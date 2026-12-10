@@ -56,7 +56,8 @@ fn running_job_repo(store: &Store, lane: TicketId, job: &str) -> Result<String, 
 /// time, `held` and why.
 ///
 /// The slot is the caller's guard's to claim: one not claimed within
-/// [`CLAIM_WITHIN`], or taken for a caller that left, is given back.
+/// [`CLAIM_WITHIN`], or taken for a caller that left, is given back. It is
+/// taken only once its hold is kept in the store, with that deadline.
 pub fn take(
     config: &Config,
     store: &Store,
@@ -82,6 +83,7 @@ pub fn take(
     );
     let mut need = Need::of(config, &repo, lane);
     need.hold_secs = Some(timeout.as_secs()).filter(|secs| *secs > 0);
+    need.claim_within = Some(CLAIM_WITHIN);
     let host_slots = shared.slots(&host);
     match host_slots.take_unless(&key, bound, &need, &|_| {}, gone) {
         Ok(slot) if gone() => {
@@ -92,7 +94,6 @@ pub fn take(
             ))
         }
         Ok(slot) => {
-            host_slots.lend(&key, CLAIM_WITHIN);
             let value = json!({
                 "key": key,
                 "slot": slot,
@@ -133,17 +134,26 @@ fn hosts(config: &Config) -> impl Iterator<Item = &String> {
         .chain(std::iter::once(&config.service.host))
 }
 
-/// `yard slot claim`: the guard of the slot `key` holds it, for `lane`'s own
-/// job; refused when the slot was given back, so the guard runs nothing.
+/// `yard slot claim`: the guard of the slot `key`, running as `pid`, holds
+/// it, for `lane`'s own job; refused when the slot was given back, so the
+/// guard runs nothing, or when the claim cannot be kept.
 pub fn claim(
     config: &Config,
     store: &Store,
     shared: &Shared,
     lane: TicketId,
     key: &str,
+    pid: Option<u32>,
 ) -> Result<Output, CliError> {
     owned(store, lane, key)?;
-    if !hosts(config).any(|host| shared.slots(host).claim(key)) {
+    let mut claimed = false;
+    for host in hosts(config) {
+        claimed |= shared
+            .slots(host)
+            .claim(key, pid)
+            .map_err(|error| CliError::Service(format!("keeping the claim of {key}: {error}")))?;
+    }
+    if !claimed {
         return Err(CliError::Service(format!(
             "{key} was given back before its guard claimed it"
         )));
@@ -241,6 +251,21 @@ fn call_worker(
         Ok(other) => Err(format!("unexpected reply: {other:?}")),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// Whether the guard of `hold` is running on `host`: known only for a host
+/// yardd runs, where its process can be asked after.
+pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) -> bool {
+    let Some(pid) = hold
+        .guard_pid
+        .and_then(|pid| libc::pid_t::try_from(pid).ok())
+    else {
+        return false;
+    };
+    // SAFETY: signal 0 only asks whether the process exists.
+    let found = unsafe { libc::kill(pid, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    pid > 0 && !config.remote(host) && found
 }
 
 /// How long a reading of a host's slot directories is used before the next
@@ -373,11 +398,41 @@ mod tests {
 
     /// A ledger that keeps its rows in memory.
     #[derive(Default)]
-    struct Kept(Mutex<Vec<SlotHold>>);
+    struct Kept(Mutex<Vec<SlotHold>>, std::sync::atomic::AtomicBool);
+
+    impl Kept {
+        /// Make every write fail, as a full disk does.
+        fn refuse(&self, refuse: bool) {
+            self.1.store(refuse, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn refusing(&self) -> Result<(), String> {
+            match self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                true => Err("database or disk is full".to_string()),
+                false => Ok(()),
+            }
+        }
+    }
 
     impl HoldLedger for Kept {
-        fn kept(&self, hold: &SlotHold) {
+        fn kept(&self, hold: &SlotHold) -> Result<(), String> {
+            self.refusing()?;
             self.0.lock().unwrap().push(hold.clone());
+            Ok(())
+        }
+        fn claimed(&self, key: &str, pid: Option<u32>) -> Result<(), String> {
+            self.refusing()?;
+            for hold in self
+                .0
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .filter(|hold| hold.key == key)
+            {
+                hold.claim_by_ms = None;
+                hold.guard_pid = pid.map(i64::from);
+            }
+            Ok(())
         }
         fn dropped(&self, key: &str) {
             self.0.lock().unwrap().retain(|hold| hold.key != key);
@@ -541,10 +596,10 @@ mod tests {
         let lost = take(&config, &store, &shared, id, &job, zero, &mut never()).unwrap();
         let kept = kept.value["key"].as_str().unwrap().to_string();
         let lost = lost.value["key"].as_str().unwrap().to_string();
-        claim(&config, &store, &shared, id, &kept).unwrap();
+        claim(&config, &store, &shared, id, &kept, None).unwrap();
         // Both claims fall due: the unclaimed slot goes, the claimed stays.
         shared.slots(&host).lend(&lost, Duration::ZERO);
-        let refused = claim(&config, &store, &shared, id, &lost).unwrap_err();
+        let refused = claim(&config, &store, &shared, id, &lost, None).unwrap_err();
         assert!(refused.to_string().contains("given back"), "{refused}");
         assert_eq!(shared.slots(&host).in_use(), 1);
         assert!(shared.slots(&host).number(&kept).is_some());
@@ -581,9 +636,58 @@ mod tests {
             assert_eq!((kept[0].key.as_str(), kept[0].slot), (key.as_str(), 1));
             assert_eq!(kept[0].host, host);
             assert!(kept[0].until_ms.is_some());
+            // Kept with the deadline for its guard's claim.
+            assert!(kept[0].claim_by_ms.is_some());
+        }
+        // A claim that cannot be kept leaves the slot unclaimed.
+        ledger.refuse(true);
+        let refused = claim(&config, &store, &shared, id, &key, Some(7)).unwrap_err();
+        assert!(refused.to_string().contains("disk is full"), "{refused}");
+        assert!(shared.slots(&host).is_unclaimed(&key));
+        ledger.refuse(false);
+        claim(&config, &store, &shared, id, &key, Some(7)).unwrap();
+        {
+            let kept = ledger.0.lock().unwrap();
+            assert_eq!((kept[0].claim_by_ms, kept[0].guard_pid), (None, Some(7)));
         }
         free(&config, &store, &shared, id, &key).unwrap();
         assert!(ledger.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_take_whose_hold_cannot_be_kept_gives_no_slot_until_it_can() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(2);
+        let ledger = Arc::new(Kept::default());
+        shared.keep_holds(ledger.clone());
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        ledger.refuse(true);
+        let held = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(held.value["held"], "unkept");
+        assert_eq!(shared.slots(&host).in_use(), 0);
+        ledger.refuse(false);
+        let taken = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(taken.value["slot"], 1);
     }
 
     #[test]
@@ -604,6 +708,8 @@ mod tests {
             mem_mb: 0,
             disk_gb: 0,
             until_ms,
+            claim_by_ms: None,
+            guard_pid: None,
         };
         let far = crate::ports::job_runner::remote::now_ms() + 3_600_000;
         store.keep_slot_hold(&hold(&key, 2, Some(far))).unwrap();
@@ -617,10 +723,80 @@ mod tests {
         assert_eq!(slots.number(&key), Some(2));
         assert_eq!(slots.number(&old), None);
         assert_eq!(store.slot_holds(&host).unwrap().len(), 1);
+        // Claimed before the restart: it comes back claimed.
+        assert!(!slots.is_unclaimed(&key));
         // The next build is not given the restarted command's slot.
         let need = Need::of(&config, "example/widgets", id);
         assert_eq!(slots.take("next", Duration::ZERO, &need), Ok(1));
         assert!(slots.take("later", Duration::ZERO, &need).is_err());
+    }
+
+    /// A hold taken before a restart and not yet claimed by its guard keeps
+    /// its deadline, so a guard that died is given up on as before; one past
+    /// its deadline, or past its end with its guard gone, is dropped, and one
+    /// past its end whose guard still runs is kept.
+    #[test]
+    fn a_restart_restores_an_unclaimed_hold_with_its_deadline_and_keeps_a_running_guards() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let now = crate::ports::job_runner::remote::now_ms();
+        let hold = |tag: &str, slot: u32| SlotHold {
+            key: format!("{job}{MARK}{tag}"),
+            host: host.clone(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(now + 3_600_000),
+            claim_by_ms: None,
+            guard_pid: None,
+        };
+        let unclaimed = SlotHold {
+            claim_by_ms: Some(now + 30_000),
+            ..hold("unclaimed", 1)
+        };
+        let overdue = SlotHold {
+            claim_by_ms: Some(now - 1),
+            ..hold("overdue", 2)
+        };
+        // Past its end: the guard is this very process, which runs.
+        let running = SlotHold {
+            until_ms: Some(1),
+            guard_pid: Some(i64::from(std::process::id())),
+            ..hold("running", 3)
+        };
+        let gone = SlotHold {
+            until_ms: Some(1),
+            guard_pid: Some(i64::from(i32::MAX)),
+            ..hold("gone", 4)
+        };
+        for held in [&unclaimed, &overdue, &running, &gone] {
+            store.keep_slot_hold(held).unwrap();
+        }
+        let shared = Shared::new(8);
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None).unwrap();
+        let slots = shared.slots(&host);
+        assert_eq!(slots.number(&unclaimed.key), Some(1));
+        assert!(slots.is_unclaimed(&unclaimed.key));
+        assert_eq!(slots.number(&overdue.key), None);
+        assert_eq!(slots.number(&running.key), Some(3));
+        assert!(!slots.is_unclaimed(&running.key));
+        assert_eq!(slots.number(&gone.key), None);
+        let left: Vec<String> = store
+            .slot_holds(&host)
+            .unwrap()
+            .into_iter()
+            .map(|held| held.key)
+            .collect();
+        assert_eq!(left, [unclaimed.key.clone(), running.key.clone()]);
+        // The running guard's hold is kept past its end for one more grace.
+        let kept = store.slot_holds(&host).unwrap().pop().unwrap();
+        assert!(kept.until_ms.unwrap() > now);
     }
 
     #[test]

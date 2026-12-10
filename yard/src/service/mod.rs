@@ -757,13 +757,23 @@ pub fn reserve_unfinished(
     // The slots the store kept for this host (repos.md section 3). A `yard
     // slot run`'s hold comes back as it was, for as long as its guard may
     // still be running the command: yardd's restart does not free its slot.
-    // A check keeps the number it was given, so it keeps its checkout.
+    // A check keeps the number it was given, so it keeps its checkout. A hold
+    // whose guard has not claimed it keeps its deadline; one past its end is
+    // dropped unless, on a host yardd runs, its guard is still running.
     let kept = store.slot_holds(host)?;
     let now_ms = crate::ports::job_runner::remote::now_ms();
     for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
-        if hold.until_ms.is_some_and(|until| until < now_ms) {
+        let unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
+        let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+        if unclaimed_for.is_some_and(|left| left <= 0)
+            || (ended && !(slot::guard_runs(config, host, hold)))
+        {
             store.drop_slot_hold(&hold.key)?;
             continue;
+        }
+        if ended {
+            let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
+            store.extend_slot_hold(&hold.key, now_ms.saturating_add(grace))?;
         }
         let need = gate::Need {
             ticket: hold.ticket.map(TicketId),
@@ -772,8 +782,15 @@ pub fn reserve_unfinished(
             mem_mb: hold.mem_mb,
             disk_gb: hold.disk_gb,
             hold_secs: None,
+            claim_within: None,
         };
         slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
+        if let Some(left) = unclaimed_for {
+            slots.lend(
+                &hold.key,
+                Duration::from_millis(u64::try_from(left).unwrap_or(0)),
+            );
+        }
     }
     let slot = |job: &UnfinishedJob| -> Option<u32> {
         kept.iter()
@@ -1621,12 +1638,16 @@ struct StoreHolds {
 }
 
 impl gate::HoldLedger for StoreHolds {
-    fn kept(&self, hold: &crate::store::SlotHold) {
-        let kept = Store::open_configured(&self.config, Arc::new(SystemClock))
-            .and_then(|store| store.keep_slot_hold(hold));
-        if let Err(error) = kept {
-            eprintln!("yardd: keeping the slot hold {}: {error}", hold.key);
-        }
+    fn kept(&self, hold: &crate::store::SlotHold) -> Result<(), String> {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.keep_slot_hold(hold))
+            .map_err(|error| error.to_string())
+    }
+
+    fn claimed(&self, key: &str, pid: Option<u32>) -> Result<(), String> {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.claim_slot_hold(key, pid.map(i64::from)))
+            .map_err(|error| error.to_string())
     }
 
     fn dropped(&self, key: &str) {

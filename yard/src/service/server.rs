@@ -753,8 +753,8 @@ impl Server {
                         super::slot::TAKE_WAIT,
                         gone,
                     ),
-                    SlotCommand::Claim { key } => {
-                        super::slot::claim(&self.config, &store, &self.shared, lane, key)
+                    SlotCommand::Claim { key, pid } => {
+                        super::slot::claim(&self.config, &store, &self.shared, lane, key, *pid)
                     }
                     SlotCommand::Free { key } => {
                         super::slot::free(&self.config, &store, &self.shared, lane, key)

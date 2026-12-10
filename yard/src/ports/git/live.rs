@@ -515,7 +515,9 @@ impl LiveGit {
             )?;
         }
         self.git(checkout, &["reset", "--quiet", "--hard"])?;
-        self.git(checkout, &["clean", "-q", "-f", "-d", "-x"])?;
+        // Forced twice: once leaves an untracked directory that holds a Git
+        // repository of its own, which a check may have made.
+        self.git(checkout, &["clean", "-q", "-f", "-f", "-d", "-x"])?;
         self.git(checkout, &["checkout", "--quiet", "--detach", &want])?;
         let head = self.git(checkout, &["rev-parse", "--verify", "HEAD"])?;
         if head != want {

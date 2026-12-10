@@ -3076,6 +3076,36 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
 }
 
+/// The stop of a check is made on a runner of its own, not the one whose wait
+/// began the base run's start: it must still wait for that start, which may
+/// be changing the slot's checkout, before the slot is freed.
+#[test]
+fn a_stop_on_another_runner_waits_for_the_base_start_the_first_began() {
+    let setup = Setup::new("check-base-stop-other-runner");
+    let started = LiveJobRunner::new(setup.config());
+    let stopper = LiveJobRunner::new(setup.config());
+    let base = base_key("t-3-check-1-1");
+    // A start in progress, as the first runner's wait registered it.
+    let running = Arc::new(super::Setup::default());
+    super::SETUPS
+        .lock()
+        .unwrap()
+        .insert(started.dir(&base), running.clone());
+    let (returned, stopped) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        stopper.await_base_start(&base);
+        returned.send(()).unwrap();
+    });
+    // The start is still going: the stop has not returned.
+    assert!(
+        stopped.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the stop returned while the base start ran"
+    );
+    running.finish(Ok(()));
+    stopped.recv().unwrap();
+    waiter.join().unwrap();
+}
+
 /// A base run whose checkout exists but whose supervisor has not locked
 /// yet: the stop of its check takes the run, and the supervisor that
 /// arrives late is refused and runs nothing.
@@ -3187,6 +3217,30 @@ fn adding_a_base_worktree_that_is_already_there_keeps_it() {
         .ready_slot_checkout(&lane, &checkout, "refs/remotes/origin/main")
         .unwrap();
     assert!(checkout.exists());
+}
+
+/// A check that left an untracked directory with a repository of its own in
+/// the slot's checkout does not show it to the next check.
+#[test]
+fn a_slot_checkout_is_cleaned_of_an_untracked_nested_repository() {
+    let setup = Setup::new("slot-nested-repo");
+    let lane = setup.repo();
+    let runner = setup.runner();
+    let checkout = setup.root.join("state/t-3-check-1-1-base/checkout");
+    let rev = "refs/remotes/origin/main";
+    runner
+        .git
+        .ready_slot_checkout(&lane, &checkout, rev)
+        .unwrap();
+    let nested = checkout.join("vendor/inner");
+    fs::create_dir_all(&nested).unwrap();
+    run_git(&nested, &["init", "--quiet"]);
+    fs::write(nested.join("left"), "x").unwrap();
+    runner
+        .git
+        .ready_slot_checkout(&lane, &checkout, rev)
+        .unwrap();
+    assert!(!checkout.join("vendor").exists());
 }
 
 #[test]

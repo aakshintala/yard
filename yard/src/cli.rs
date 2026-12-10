@@ -1047,7 +1047,13 @@ pub enum SlotCommand {
     /// Claim the slot `slot run` took, as its guard; refused once it was
     /// given back. yardd only.
     #[command(hide = true)]
-    Claim { key: String },
+    Claim {
+        key: String,
+        /// The guard's process id, kept so a restart of yardd can tell a
+        /// guard still running from one gone.
+        #[arg(long)]
+        pid: Option<u32>,
+    },
     /// Free the slot `slot run` took. yardd only.
     #[command(hide = true)]
     Free { key: String },

@@ -39,8 +39,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -544,13 +543,55 @@ pub const ORDER: &str = "order.json";
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
 
+/// A base run's start on its own thread: git may wait on the clone lock, so
+/// a start can outlast the call that began it, and the stop of its check may
+/// come from another runner of the process.
+#[derive(Default)]
+struct Setup {
+    state: Mutex<SetupState>,
+    done: Condvar,
+}
+
+#[derive(Default)]
+struct SetupState {
+    finished: bool,
+    /// What the start returned, until the call that asked for it takes it.
+    result: Option<Result<(), PortError>>,
+}
+
+impl Setup {
+    fn finish(&self, result: Result<(), PortError>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.finished {
+            state.finished = true;
+            state.result = Some(result);
+            self.done.notify_all();
+        }
+    }
+}
+
+/// Finishes its setup as ended with no result if its thread dies first.
+struct Finishing(Arc<Setup>);
+
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        self.0.finish(Err(failed(
+            "the start of a base run ended with no result".to_string(),
+        )));
+    }
+}
+
+/// The base runs being started in this process, by their job directory: one
+/// registry for every runner, since the call that stops a check is made on a
+/// runner of its own and must wait out the start another began, which may be
+/// changing the slot's checkout.
+static SETUPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Setup>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 pub struct LiveJobRunner {
     config: LiveConfig,
     /// Adds and removes the base run's worktrees under the clone's lock.
     git: LiveGit,
-    /// Base runs being started on their own thread, by base key. Git may wait
-    /// on the clone lock, so a start can outlast the call that began it.
-    setups: Mutex<HashMap<String, Receiver<Result<(), PortError>>>>,
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
@@ -642,7 +683,6 @@ impl LiveJobRunner {
         LiveJobRunner {
             config,
             git,
-            setups: Mutex::new(HashMap::new()),
             tokens: Tokens::default(),
             through_tool: false,
             send_mid_run: true,
@@ -1221,38 +1261,45 @@ impl LiveJobRunner {
         if self.dir(base).join("lock").exists() {
             return Ok(true);
         }
-        let mut setups = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
-        let setup = match setups.remove(base) {
-            Some(setup) => setup,
-            None => self.spawn_base(key, base, names),
-        };
-        drop(setups);
-        match setup.recv_timeout(timeout) {
-            Ok(started) => started.map(|()| true),
-            Err(RecvTimeoutError::Timeout) => {
-                let mut setups = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
-                setups.insert(base.to_string(), setup);
-                Ok(false)
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(failed(format!("the start of {base} ended with no result")))
-            }
+        let dir = self.dir(base);
+        let setup = SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(dir.clone())
+            .or_insert_with(|| self.spawn_base(key, base, names))
+            .clone();
+        let state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut state, _) = setup
+            .done
+            .wait_timeout_while(state, timeout, |state| !state.finished)
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.finished {
+            return Ok(false);
+        }
+        let result = state.result.take();
+        drop(state);
+        SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&dir);
+        match result {
+            Some(started) => started.map(|()| true),
+            // Another call took the result: the start is over, and was
+            // either made or refused there.
+            None => Ok(true),
         }
     }
 
-    fn spawn_base(
-        &self,
-        key: &str,
-        base: &str,
-        names: &[String],
-    ) -> Receiver<Result<(), PortError>> {
-        let (sent, received) = mpsc::channel();
+    fn spawn_base(&self, key: &str, base: &str, names: &[String]) -> Arc<Setup> {
+        let setup = Arc::new(Setup::default());
         let runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
         let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
+        let finishing = Finishing(setup.clone());
         thread::spawn(move || {
-            let _ = sent.send(runner.start_base(&key, &base, &names));
+            let result = runner.start_base(&key, &base, &names);
+            finishing.0.finish(result);
         });
-        received
+        setup
     }
 
     /// Start the base run of a failed check: `names` run again with the repo's
@@ -1649,13 +1696,24 @@ impl LiveJobRunner {
     /// thread: it may be checking out the slot's checkout, which must not
     /// change once the slot is freed for the next build.
     fn await_base_start(&self, base: &str) {
-        let setup = self
-            .setups
+        let dir = self.dir(base);
+        let setup = SETUPS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(base);
+            .get(&dir)
+            .cloned();
         if let Some(setup) = setup {
-            let _ = setup.recv();
+            let state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+            drop(
+                setup
+                    .done
+                    .wait_while(state, |state| !state.finished)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            SETUPS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&dir);
         }
     }
 

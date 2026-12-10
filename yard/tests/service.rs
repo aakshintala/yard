@@ -3058,6 +3058,8 @@ fn a_restart_keeps_a_running_checks_kept_slot_number_with_no_check_started_event
             mem_mb: 0,
             disk_gb: 0,
             until_ms: None,
+            claim_by_ms: None,
+            guard_pid: None,
         })
         .unwrap();
     let shared = Shared::new(2);
@@ -3281,14 +3283,14 @@ fn status_shows_each_slot_directory_a_workers_runner_reports() {
 fn status_does_not_wait_for_a_worker_that_does_not_answer_for_its_slot_directories() {
     // The peer end is held and never read: the worker's runner is stuck.
     let (world, _peer) = world_with_worker("status-worker-silent");
-    let started = std::time::Instant::now();
+    // Each status returns with no slot directories though the read never
+    // ends: a status that waited on the worker would not return. No clock is
+    // read; the second status finds the first's read still going and takes
+    // what is known.
     let status = world.ask(&["status"]);
-    assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(status.value["hosts"][0]["slot_dirs"], json!([]));
-    // The second status does not wait for the read still going.
-    let started = std::time::Instant::now();
-    world.ask(&["status"]);
-    assert!(started.elapsed() < Duration::from_secs(1));
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["hosts"][0]["slot_dirs"], json!([]));
 }
 
 #[test]

@@ -4,13 +4,17 @@
 //!
 //! The command runs under a guard: a `yard slot-guard` in a session of its
 //! own, so a kill of the caller's process group does not reach it. The guard
-//! runs the command in a process group of its own and reads its stdin, a pipe
-//! from `yard slot run`: end of file means the caller died. At that, or at
-//! the timeout, the guard kills the command's group, waits until no process
-//! of it is left, and only then frees the slot. On a normal exit it does the
-//! same for anything the command left running.
+//! claims the slot first, then makes the slot's directory (which may remove
+//! one over its cap, a long walk), so the hold is the guard's the whole time
+//! the directory is touched. It runs the command in a process group of its
+//! own, with the caller's stdin, and reads [`LIVENESS_FD`], a pipe from `yard
+//! slot run`: end of file means the caller died. At that, or at the timeout,
+//! the guard kills the command's group, waits until no process of it is left,
+//! and only then frees the slot. On a normal exit it does the same for
+//! anything the command left running.
 
 use std::io::Read;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
@@ -27,6 +31,9 @@ use crate::ports::job_runner::slots::{SlotPaths, fill_check_env};
 pub const EXIT_TIMEOUT: i32 = 124;
 /// The exit code when the caller died and the command was killed.
 pub const EXIT_CALLER_GONE: i32 = 137;
+/// The descriptor the guard reads to see the caller die: the read end of a
+/// pipe whose write end only `yard slot run` holds.
+const LIVENESS_FD: i32 = 3;
 
 /// `yard slot run`: take a slot through `ask`, waiting while every slot is
 /// held, then run `command` under a guard and answer with its exit code.
@@ -70,34 +77,42 @@ pub fn run(
         });
         ask(command, String::new()).map(|_| ())
     };
-    let env = match slot_env(&taken) {
-        Ok(env) => env,
-        Err(error) => {
-            free(&key, ask)?;
-            return Err(error);
-        }
-    };
     let timeout = taken["timeout_secs"].as_u64().unwrap_or(0);
     let exe = std::env::current_exe().map_err(CliError::Exe)?;
+    // The caller's end of the liveness pipe closes when this process ends.
+    let (alive, caller) = match std::io::pipe() {
+        Ok(ends) => ends,
+        Err(error) => {
+            free(&key, ask)?;
+            return Err(CliError::Usage(format!("making the guard's pipe: {error}")));
+        }
+    };
+    let alive = alive.as_raw_fd();
     let mut guard = Process::new(exe);
     guard
         .arg("slot-guard")
         .arg(&key)
         .arg(timeout.to_string())
         .arg(config.map_or_else(PathBuf::new, Path::to_path_buf))
+        .arg(taken.to_string())
         .args(command)
-        .stdin(Stdio::piped());
-    for entry in &env {
-        if let Some((name, value)) = entry.split_once('=') {
-            guard.env(name, value);
-        }
-    }
-    // SAFETY: setsid takes no arguments and only changes the new child's
-    // session; it is async-signal-safe.
+        .stdin(Stdio::inherit());
+    // SAFETY: setsid, dup2 and fcntl take plain integers and are
+    // async-signal-safe.
     unsafe {
-        guard.pre_exec(|| match libc::setsid() {
-            -1 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
+        guard.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let moved = match alive == LIVENESS_FD {
+                // Already there: only keep it across the exec.
+                true => libc::fcntl(alive, libc::F_SETFD, 0),
+                false => libc::dup2(alive, LIVENESS_FD),
+            };
+            match moved {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            }
         });
     }
     let mut guard = match guard.spawn() {
@@ -111,7 +126,7 @@ pub fn run(
     };
     // Held open until this process ends: the guard reads its end of file as
     // the caller gone.
-    let _caller = guard.stdin.take();
+    let _caller = caller;
     let status = guard
         .wait()
         .map_err(|error| CliError::Usage(format!("waiting for the slot's guard: {error}")))?;
@@ -128,7 +143,7 @@ pub fn run(
 /// The `check_env` entries for the slot yardd answered with: filled for
 /// it under `job_build_dir = "slot"`, after making `{cache}` and
 /// `{slot_dir}` in the lane's host; under `worktree`, the entries with no
-/// placeholder.
+/// placeholder. Run by the guard once it holds the slot.
 fn slot_env(taken: &Value) -> Result<Vec<String>, CliError> {
     let entries: Vec<String> = taken["check_env"]
         .as_array()
@@ -201,7 +216,8 @@ pub fn guard(
     caller_gone: &Receiver<()>,
     free: impl FnOnce(),
 ) -> std::io::Result<Ended> {
-    let mut child = command.process_group(0).stdin(Stdio::null()).spawn();
+    // Its stdin is the caller's, unless the caller of `guard` set another.
+    let mut child = command.process_group(0).spawn();
     let child = match child.as_mut() {
         Ok(child) => child,
         Err(_) => {
@@ -251,13 +267,19 @@ fn end_group(group: libc::pid_t, child: &mut std::process::Child) {
 
 /// Call `yard slot <verb> <key>` under `config`, when it names one, as this
 /// process: with the lane's token it inherited.
-fn slot_call(config: &std::ffi::OsStr, verb: &str, key: &str) -> Result<(), CliError> {
+fn slot_call(
+    config: &std::ffi::OsStr,
+    verb: &str,
+    key: &str,
+    extra: &[String],
+) -> Result<(), CliError> {
     let mut argv = vec![std::ffi::OsString::from("yard")];
     if !config.is_empty() {
         argv.push("--config".into());
         argv.push(config.to_os_string());
     }
     argv.extend(["slot".into(), verb.into(), key.into()]);
+    argv.extend(extra.iter().map(std::ffi::OsString::from));
     <super::Cli as clap::Parser>::try_parse_from(&argv)
         .map_err(|error| CliError::Usage(error.to_string()))
         .and_then(|cli| super::run(&cli))
@@ -277,17 +299,18 @@ fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), 
     false
 }
 
-/// How often the freer a guard hands off to asks yardd, and how long it
-/// goes on: a day.
+/// How often the freer a guard hands off to asks yardd. It goes on until
+/// yardd answers: a slot is never left held for want of a deadline.
 const FREER_PAUSE: Duration = Duration::from_secs(10);
-const FREER_TRIES: u32 = 8640;
 
 /// Free `key` as the guard does once its command's group is gone. A few
 /// quick tries answer the caller at once; when yardd stays out of reach a
 /// freer of its own, in a session apart, goes on asking until it answers, so
 /// the slot is never left held for want of three tries.
 fn free_slot(key: &str, config: &std::ffi::OsStr) {
-    if retried(3, Duration::from_secs(1), || slot_call(config, "free", key)) {
+    if retried(3, Duration::from_secs(1), || {
+        slot_call(config, "free", key, &[])
+    }) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
@@ -315,21 +338,21 @@ fn free_slot(key: &str, config: &std::ffi::OsStr) {
     }
 }
 
-/// `yard slot-guard <key> <timeout-secs> <config> <command>...`: started
-/// by [`run`], never by hand. Claims the slot, runs the command, and frees
-/// the slot through yardd with the caller's token, under `<config>` when it
-/// names one. `yard slot-guard --free <key> <config>` is the freer it hands
-/// off to.
+/// `yard slot-guard <key> <timeout-secs> <config> <slot> <command>...`:
+/// started by [`run`], never by hand; `<slot>` is yardd's answer to the take.
+/// Claims the slot, makes its directory, runs the command, and frees the slot
+/// through yardd with the caller's token, under `<config>` when it names one.
+/// `yard slot-guard --free <key> <config>` is the freer it hands off to.
 pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     if let [flag, key, config] = args
         && flag == "--free"
     {
-        let freed = retried(FREER_TRIES, FREER_PAUSE, || {
-            slot_call(config, "free", &key.to_string_lossy())
+        let freed = retried(u32::MAX, FREER_PAUSE, || {
+            slot_call(config, "free", &key.to_string_lossy(), &[])
         });
         return if freed { 0 } else { 1 };
     }
-    let [key, timeout, config, command @ ..] = args else {
+    let [key, timeout, config, taken, command @ ..] = args else {
         eprintln!("yard slot-guard: started without its arguments");
         return 2;
     };
@@ -338,31 +361,80 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         return 2;
     };
     let key = key.to_string_lossy().into_owned();
-    // The slot is the command's only once the guard says so: one taken for a
-    // caller that has gone is given back, and the command never runs.
-    if !retried(3, Duration::from_secs(1), || {
-        slot_call(config, "claim", &key)
-    }) {
-        eprintln!("yard slot-guard: the slot {key} was not claimed: the command did not run");
-        return 1;
-    }
+    let pid = vec!["--pid".to_string(), std::process::id().to_string()];
+    let (gone, caller_gone) = mpsc::channel();
+    watch_caller(gone);
     let timeout = timeout
         .to_str()
         .and_then(|secs| secs.parse::<u64>().ok())
         .filter(|secs| *secs > 0)
         .map(Duration::from_secs);
-    let (gone, caller_gone) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut sink = [0u8; 256];
-        let mut stdin = std::io::stdin();
-        while stdin.read(&mut sink).is_ok_and(|read| read > 0) {}
-        let _ = gone.send(());
-    });
     let mut process = Process::new(program);
     process.args(&command[1..]);
-    match guard(&mut process, timeout, &caller_gone, || {
-        free_slot(&key, config)
-    }) {
+    run_guarded(
+        &mut process,
+        timeout,
+        &caller_gone,
+        &Steps {
+            // The slot is the command's only once the guard says so: one
+            // taken for a caller that has gone is given back, and the command
+            // never runs.
+            claim: &|| {
+                retried(3, Duration::from_secs(1), || {
+                    slot_call(config, "claim", &key, &pid)
+                })
+            },
+            env: &|| {
+                serde_json::from_str::<Value>(&taken.to_string_lossy())
+                    .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
+                    .and_then(|taken| slot_env(&taken))
+            },
+            free: &|| free_slot(&key, config),
+        },
+    )
+}
+
+/// What a guard does around its command, in this order: claim the slot, make
+/// the environment (which makes the slot's directory), and, after the
+/// command, free the slot.
+struct Steps<'a> {
+    claim: &'a dyn Fn() -> bool,
+    env: &'a dyn Fn() -> Result<Vec<String>, CliError>,
+    free: &'a dyn Fn(),
+}
+
+/// Claim the slot, make `command`'s environment, run it under [`guard`] and
+/// free the slot; the guard's exit code. The directory is made only once the
+/// slot is claimed, and the slot is freed after it, whatever ends the run.
+fn run_guarded(
+    command: &mut Process,
+    timeout: Option<Duration>,
+    caller_gone: &Receiver<()>,
+    steps: &Steps,
+) -> i32 {
+    if !(steps.claim)() {
+        eprintln!("yard slot-guard: the slot was not claimed: the command did not run");
+        return 1;
+    }
+    let env = match (steps.env)() {
+        Ok(env) => env,
+        Err(error) => {
+            eprintln!("yard slot-guard: {error}");
+            (steps.free)();
+            return 1;
+        }
+    };
+    // A caller that died while the directory was made has no use for the run.
+    if !matches!(caller_gone.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+        (steps.free)();
+        return EXIT_CALLER_GONE;
+    }
+    for entry in &env {
+        if let Some((name, value)) = entry.split_once('=') {
+            command.env(name, value);
+        }
+    }
+    match guard(command, timeout, caller_gone, steps.free) {
         Ok(Ended::TimedOut) => {
             eprintln!("yard: the command ran past the repo's check timeout and was killed");
             EXIT_TIMEOUT
@@ -373,6 +445,21 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             1
         }
     }
+}
+
+/// Send on `gone` once the caller's end of the liveness pipe closes.
+fn watch_caller(gone: mpsc::Sender<()>) {
+    // SAFETY: the descriptor is the guard's own, passed by `run`; it is owned
+    // here from now on, and kept from the command.
+    let mut pipe = unsafe {
+        libc::fcntl(LIVENESS_FD, libc::F_SETFD, libc::FD_CLOEXEC);
+        std::fs::File::from_raw_fd(LIVENESS_FD)
+    };
+    std::thread::spawn(move || {
+        let mut sink = [0u8; 256];
+        while pipe.read(&mut sink).is_ok_and(|read| read > 0) {}
+        let _ = gone.send(());
+    });
 }
 
 #[cfg(test)]
@@ -476,6 +563,86 @@ mod tests {
         .unwrap();
         assert_eq!(ended, Ended::TimedOut);
         assert!(*freed.lock().unwrap());
+    }
+
+    /// The events a guard's steps and its command leave, in order.
+    fn steps_run(
+        claimed: bool,
+        env: Result<Vec<String>, CliError>,
+        caller_gone: bool,
+        script: &str,
+    ) -> (i32, Vec<String>) {
+        let events = std::cell::RefCell::new(Vec::new());
+        let note = |event: &str| events.borrow_mut().push(event.to_string());
+        let (gone, rx) = mpsc::channel::<()>();
+        if caller_gone {
+            drop(gone);
+        }
+        let env = std::cell::RefCell::new(Some(env));
+        let mut command = Process::new("sh");
+        command.args(["-c", script]);
+        let code = run_guarded(
+            &mut command,
+            None,
+            &rx,
+            &Steps {
+                claim: &|| {
+                    note("claim");
+                    claimed
+                },
+                env: &|| {
+                    note("env");
+                    env.borrow_mut().take().unwrap()
+                },
+                free: &|| note("free"),
+            },
+        );
+        let events = events.into_inner();
+        (code, events)
+    }
+
+    #[test]
+    fn the_slot_is_claimed_before_its_directory_is_made_and_freed_after_the_command() {
+        let (code, events) = steps_run(true, Ok(vec!["X=1".into()]), false, "test \"$X\" = 1");
+        assert_eq!(code, 0);
+        assert_eq!(events, ["claim", "env", "free"]);
+    }
+
+    #[test]
+    fn a_slot_that_was_given_back_makes_no_directory_and_runs_nothing() {
+        let (code, events) = steps_run(false, Ok(vec![]), false, "exit 0");
+        assert_eq!(code, 1);
+        assert_eq!(events, ["claim"]);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_made_frees_the_slot_and_runs_nothing() {
+        let error = CliError::Usage("no space".to_string());
+        let (code, events) = steps_run(true, Err(error), false, "exit 0");
+        assert_eq!(code, 1);
+        assert_eq!(events, ["claim", "env", "free"]);
+    }
+
+    #[test]
+    fn a_caller_that_died_while_the_directory_was_made_runs_nothing_and_frees() {
+        let (code, events) = steps_run(true, Ok(vec![]), true, "exit 0");
+        assert_eq!(code, EXIT_CALLER_GONE);
+        assert_eq!(events, ["claim", "env", "free"]);
+    }
+
+    #[test]
+    fn the_command_reads_the_stdin_it_is_given() {
+        let dir = std::env::temp_dir().join(format!("yard-slot-stdin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        std::fs::write(dir.join("in"), "data\n").unwrap();
+        let (_gone, caller_gone) = mpsc::channel::<()>();
+        let mut command = Process::new("sh");
+        command
+            .args(["-c", "read x; test \"$x\" = data"])
+            .stdin(std::fs::File::open(dir.join("in")).unwrap());
+        let ended = guard(&mut command, None, &caller_gone, || {}).unwrap();
+        assert_eq!(ended, Ended::Exited(0));
     }
 
     #[test]

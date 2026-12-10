@@ -8388,13 +8388,13 @@ fn a_build_that_never_started_before_a_restart_runs_again_and_does_not_park() {
     assert_eq!(count(&world, JobKind::Build), 0);
     // A build held for a job slot records no job (D-178-2: it waits for a
     // job slot, not a build slot), so the restart has none to end.
+    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 0);
     let restarted = restart_yardd(&world);
-    for job in rows_of(&world, ticket, JobKind::Build) {
-        assert!(job.never_started(), "{:?}", job.log);
-    }
+    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 0);
 
     assert_eq!(restarted.run(&world, ticket).unwrap(), done());
     assert_eq!(count(&world, JobKind::Build), 1);
+    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 1);
     assert!(!world.record(ticket).contains(&"parked".to_string()));
 }
 

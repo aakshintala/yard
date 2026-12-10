@@ -26,6 +26,11 @@ pub struct SlotHold {
     /// When the guard has killed the command at the latest, in ms since the
     /// epoch; `None` for a check.
     pub until_ms: Option<i64>,
+    /// When the hold is given back if its guard has not claimed it, in ms
+    /// since the epoch; `None` once claimed, and for a check.
+    pub claim_by_ms: Option<i64>,
+    /// The process id of the guard that claimed the hold.
+    pub guard_pid: Option<i64>,
 }
 
 impl Store {
@@ -33,8 +38,9 @@ impl Store {
     pub fn keep_slot_hold(&self, hold: &SlotHold) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO slot_holds
-                 (key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms, claim_by_ms,
+                  guard_pid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 hold.key,
                 hold.host,
@@ -44,8 +50,28 @@ impl Store {
                 hold.builds,
                 i64::try_from(hold.mem_mb).unwrap_or(i64::MAX),
                 i64::try_from(hold.disk_gb).unwrap_or(i64::MAX),
-                hold.until_ms
+                hold.until_ms,
+                hold.claim_by_ms,
+                hold.guard_pid
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Record that a hold's guard claimed it, running as `pid`.
+    pub fn claim_slot_hold(&self, key: &str, pid: Option<i64>) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE slot_holds SET claim_by_ms = NULL, guard_pid = ?2 WHERE key = ?1",
+            params![key, pid],
+        )?;
+        Ok(())
+    }
+
+    /// Move a hold's end to `until_ms`.
+    pub fn extend_slot_hold(&self, key: &str, until_ms: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE slot_holds SET until_ms = ?2 WHERE key = ?1",
+            params![key, until_ms],
         )?;
         Ok(())
     }
@@ -60,7 +86,8 @@ impl Store {
     /// The holds kept for `host`, in the order they were taken.
     pub fn slot_holds(&self, host: &str) -> Result<Vec<SlotHold>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms
+            "SELECT key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms, claim_by_ms,
+                    guard_pid
              FROM slot_holds WHERE host = ?1 ORDER BY rowid",
         )?;
         let holds = statement
@@ -75,6 +102,8 @@ impl Store {
                     mem_mb: row.get::<_, i64>(6)?.try_into().unwrap_or(0),
                     disk_gb: row.get::<_, i64>(7)?.try_into().unwrap_or(0),
                     until_ms: row.get(8)?,
+                    claim_by_ms: row.get(9)?,
+                    guard_pid: row.get(10)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
