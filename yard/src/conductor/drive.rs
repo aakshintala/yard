@@ -6289,8 +6289,10 @@ fn ci_missing_cause(
 }
 
 /// The `ci_missing` park for a PR with no check at `commit`, when the window
-/// since its push, or since the latest unpark if that is later, has run out at
-/// `now`. The window is the store's clock against the record's stamps.
+/// since its push, the latest unpark or the PR's opening, whichever is
+/// latest, has run out at `now`. A `pull_request` run cannot start before the
+/// PR exists, so time before `open_pr.done` never counts. The window is the
+/// store's clock against the record's stamps.
 fn ci_missing_report(
     rows: &[EventRow],
     now: Timestamp,
@@ -6307,7 +6309,12 @@ fn ci_missing_report(
         .filter(|row| row.name == UNPARKED)
         .map(|row| row.at)
         .max();
-    let start = pushed_at.max(unparked_at)?;
+    let opened_at = rows
+        .iter()
+        .filter(|row| row.name == "open_pr.done")
+        .map(|row| row.at)
+        .max();
+    let start = pushed_at.max(unparked_at).max(opened_at)?;
     let waited = u64::try_from(now.0 - start.0).unwrap_or(0);
     let waited = Duration::from_millis(waited);
     if waited <= window {
@@ -6612,6 +6619,32 @@ mod tests {
         ];
         assert_eq!(minute(wait_since(&rows)), Some(61));
         assert_eq!(wait_since(&[]), None);
+    }
+
+    /// t-293: a head pushed 70 minutes before its PR opens is not
+    /// `ci_missing` when the PR opens; the window runs from the opening.
+    #[test]
+    fn the_ci_missing_window_runs_from_the_pr_opening_not_the_push() {
+        let row = |seq: i64, name: &str, minute: i64| crate::store::EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload: serde_json::json!({ "commit": "ce9d75bd" }),
+            at: Timestamp(minute * 60_000),
+        };
+        let commit = CommitSha("ce9d75bd".to_string());
+        let window = Duration::from_secs(30 * 60);
+        let at = |minute: i64| Timestamp(minute * 60_000);
+        let rows = [
+            row(1, "push.done", 0),
+            row(2, UNPARKED, 0),
+            row(3, "open_pr.done", 70),
+        ];
+        assert!(ci_missing_report(&rows, at(70), &commit, window).is_none());
+        assert!(ci_missing_report(&rows, at(100), &commit, window).is_none());
+        let report = ci_missing_report(&rows, at(101), &commit, window).expect("parks");
+        assert_eq!(report.reason, ParkReason::CiMissing);
+        assert!(report.seen.contains("in 31 minutes"), "{}", report.seen);
     }
 
     /// worker.md 6b: a hold of `yardd`'s names its limit in the wait, a
