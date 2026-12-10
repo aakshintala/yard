@@ -6039,6 +6039,25 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The test above skips without `YARD_TEST_LANE_USER`, so a plain `cargo
+/// test` passes it untried: Linux CI must run it by name with the lane user
+/// set, or CI goes green without it.
+#[test]
+fn linux_ci_runs_the_two_user_worker_test_with_a_lane_user() {
+    let workflow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/yard.yml");
+    let workflow = fs::read_to_string(&workflow).unwrap();
+    let name = "worker::tests::\
+        a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment";
+    let at = workflow
+        .find(name)
+        .expect("the workflow does not run the two-user worker test");
+    let step = &workflow[workflow[..at].rfind("- if:").unwrap()..at];
+    assert!(
+        step.contains("YARD_TEST_LANE_USER=yard-test-lane"),
+        "the step that runs the two-user worker test does not set YARD_TEST_LANE_USER"
+    );
+}
+
 /// A tools repo `o/tools` in the worker's clones, and the commit of each
 /// `(hello's output, the skill's text)` in turn.
 fn tools_repo(dir: &Path, versions: &[(&str, &str)]) -> Vec<String> {
