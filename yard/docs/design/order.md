@@ -221,7 +221,7 @@ Only a run whose branch is the repo's default branch counts. Config load fails o
 
 | Item | Rule |
 |---|---|
-| The run that decides | The newest completed run of the workflow that counts. Runs still in progress are ignored until they complete |
+| The run that decides | Of the workflow's completed runs that count, the one that started last: runs are ordered by when they were created, never by when they completed. A run still in progress is ignored until it completes, so the newest completed run before it decides meanwhile. A dispatched run can finish before an earlier scheduled one; ordered by completion, the older run's result would then replace the newer one's |
 | Red | Its conclusion is `failure`, `timed_out` or `startup_failure`. The repo's merges are held |
 | Green | Its conclusion is `success`. Nothing is held |
 | Neither | A run that ended `cancelled`, `skipped`, `neutral` or `action_required` does not count, and the run before it decides |
@@ -277,7 +277,7 @@ Blocked by O6.
 - [ ] Config: `release_hold` loads with its defaults, and each bad form fails the load with a message naming the key (tests).
 - [ ] The two `GitHub` reads, on the live port and the fake.
 - [ ] With the newest counting run red, an unmarked ticket builds, passes its checks and waits at its merge with `merge` and `release_red`; a marked ticket merges; a second marked ticket merges after it; the hold stays on after both (tests on the fake `GitHub` and clock).
-- [ ] A later run that counts and passes ends the hold and the held ticket merges; a later green run whose `jobs` were skipped does not end it; a later run of another event, or on another branch, changes nothing; a cancelled run changes nothing; a rerun that passes ends it (a test for each).
+- [ ] A later run that counts and passes ends the hold and the held ticket merges; a later green run whose `jobs` were skipped does not end it; an older run that completes after a newer one does not change what the newer one decided; a later run of another event, or on another branch, changes nothing; a cancelled run changes nothing; a rerun that passes ends it (a test for each).
 - [ ] A head that fails its own checks during the hold gets a fix round.
 - [ ] With main red and the release run red, an unmarked ticket merges only when both have cleared.
 - [ ] After a start, a repo with the setting merges no unmarked ticket before the first successful read; a failed read keeps the last state.
