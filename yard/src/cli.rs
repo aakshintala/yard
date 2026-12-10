@@ -80,10 +80,16 @@ pub struct Cli {
 
 /// The stack clap builds the root parser on. clap's derive emits one
 /// function for all of `Command`'s variants, and a debug build gives each
-/// builder temporary its own stack slot: about 1.4 MB for that function,
-/// 2 MB in all with the nested enums, the whole of a test thread's default
-/// stack. Each new variant adds to it. 32 MiB is reserved, not committed:
-/// only the pages the build touches are used.
+/// builder temporary its own stack slot, so the build and a parse peak at
+/// about 1.6 MiB (macOS arm64 debug, t-493), most of a test thread's 2 MiB
+/// default. Each new variant adds to it. Run on the caller's stack, the
+/// network-API tests needed 1.6 MiB each (a test thread fails below that);
+/// with the build on this thread they need 368 KiB and 240 KiB. 32 MiB is
+/// reserved, not committed: only the pages the build touches are used, 20
+/// times the peak. To measure a peak, run the test binary with
+/// `RUST_MIN_STACK=<bytes> <binary> --exact <test> --test-threads 2` and
+/// halve the size until it aborts; the parser alone, as a thread of that stack
+/// size running `<Cli as clap::CommandFactory>::command()` and a parse.
 const PARSER_STACK: usize = 32 << 20;
 
 /// Runs `build` on a thread with [`PARSER_STACK`], so building the parser
@@ -6178,11 +6184,8 @@ mod tests {
             .collect()
     }
 
-    /// Console 43: `post --file` stores the files and puts them on the post,
-    /// a refused one posts nothing, and the client's chunked upload and
-    /// `file get` carry the bytes whole.
-    /// Building the root parser takes about 2 MB of stack in a debug build,
-    /// all a test thread has by default (t-493). `Cli::try_parse_from` and
+    /// Building the root parser takes about 1.6 MiB of stack in a debug build,
+    /// most of the 2 MiB a test thread has by default (t-493). `Cli::try_parse_from` and
     /// `Cli::command` build it on their own thread, so a caller with a
     /// 256 KiB stack, an eighth of a test thread's, parses and gets the
     /// command; a new root `Command` variant grows only the parser's stack.
@@ -6200,6 +6203,9 @@ mod tests {
         small.join().unwrap();
     }
 
+    /// Console 43: `post --file` stores the files and puts them on the post,
+    /// a refused one posts nothing, and the client's chunked upload and
+    /// `file get` carry the bytes whole.
     #[test]
     fn post_file_stores_reads_and_gets_its_files() {
         let mut world = World::new("cli-files");
@@ -6350,17 +6356,26 @@ mod tests {
         }
     }
 
-    /// Building clap's command tree takes little stack. Debug builds keep every
-    /// temporary of the derive's code in the frame, so the frame grows with each
-    /// argument of a variant written in place: the tests that parse a command
-    /// on a test thread (2 MiB) overflowed it on Linux when `flake` was added.
-    /// A variant with many arguments keeps them in an `Args` struct of its own.
-    /// The budget is the size the tree built in before that, less 0.2 MiB.
+    /// The root parser's own build fits in a quarter of [`PARSER_STACK`]. This
+    /// builds clap's tree with clap's own functions, not `Cli::command`, which
+    /// would build it on the 32 MiB thread, and parses on the same small stack.
+    /// It replaces the old budget of 1.8 MB, which guarded the caller's stack:
+    /// the callers no longer build the parser, so what needs guarding is the
+    /// margin of the reserved stack. Measured in a debug build (t-493): the
+    /// build and a parse peak at about 1.6 MiB, so a quarter is 5 times
+    /// that. When this overflows, the tree has grown past what 32 MiB is
+    /// meant to cover: raise [`PARSER_STACK`] with it.
     #[test]
-    fn the_command_tree_builds_in_a_small_stack() {
+    fn the_command_tree_builds_in_a_quarter_of_the_parser_stack() {
         std::thread::Builder::new()
-            .stack_size(1_800_000)
-            .spawn(|| Cli::command().debug_assert())
+            .stack_size(PARSER_STACK / 4)
+            .spawn(|| {
+                <Cli as clap::CommandFactory>::command().debug_assert();
+                let cli =
+                    <Cli as Parser>::try_parse_from(["yard", "--config", "c", "ticket", "list"])
+                        .unwrap();
+                assert!(matches!(cli.command, Command::Ticket { .. }));
+            })
             .unwrap()
             .join()
             .unwrap();
