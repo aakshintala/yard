@@ -75,7 +75,7 @@ pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
         "github" if name == "github" => ("switchyard", &["flywheel"]),
         "host" | "ci" | "fit" => ("switchyard", &[]),
         "main" | "quota" => ("flywheel", &[]),
-        _ => ("owner", &[]),
+        _ => (OWNER, &[]),
     }
 }
 

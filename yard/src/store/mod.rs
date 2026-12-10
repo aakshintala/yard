@@ -27,6 +27,7 @@ mod flakes;
 mod github_calls;
 mod guard;
 mod handoffs;
+mod helpers;
 mod import;
 mod improve;
 pub mod reviewer_forms;
@@ -122,6 +123,7 @@ pub use handoffs::{
     AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, reviewer_claims,
     validate,
 };
+pub use helpers::{CANCELLED, Delegated, Helper};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 #[cfg(test)]

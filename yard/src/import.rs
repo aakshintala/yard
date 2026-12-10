@@ -16,7 +16,7 @@ use crate::config::{BlockerThen, Config, HoldWord, Import, ImportState, Repo, St
 use crate::ports::PortError;
 use crate::ports::github::{GitHub, Issue, IssueComment, IssueState};
 use crate::store::{
-    ArchiveRow, FromLabels, Hold, ImportedText, ImportedTicket, Moved, NewTicket, Store,
+    ArchiveRow, FromLabels, Hold, ImportedText, ImportedTicket, Moved, NewTicket, OWNER, Store,
     StoreError, TicketKind,
 };
 use crate::types::{IssueNumber, TicketId, Tier};
@@ -229,7 +229,7 @@ fn settings<'a>(config: &'a Config, repo: &str) -> Result<Settings<'a>, ImportEr
     }
     if let Some((key, name)) = takers
         .into_iter()
-        .find(|(_, name)| *name != "owner" && !roles.contains(name))
+        .find(|(_, name)| *name != OWNER && !roles.contains(name))
     {
         return Err(refused(format!(
             "[repos.{repo:?}.import] {key} names {name:?}, which is not a role or owner"
@@ -662,7 +662,7 @@ pub fn plan(
         if let Some(taker) = park_files
             .get(&issue.number)
             .and_then(|park| park.taker.as_deref())
-            && taker != "owner"
+            && taker != OWNER
             && !roles.contains(&taker)
         {
             return Err(refused(format!(
@@ -686,7 +686,7 @@ pub fn plan(
             .collect();
         let park_state = states
             .iter()
-            .filter(|(_, state)| matches!(state, ImportState::Park { park } if park == "owner"))
+            .filter(|(_, state)| matches!(state, ImportState::Park { park } if park == OWNER))
             .chain(
                 states
                     .iter()

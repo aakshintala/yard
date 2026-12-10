@@ -11,12 +11,10 @@ use serde_json::{Value, json};
 use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
-    Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic, Work,
-    WorkKind,
+    OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic,
+    Work, WorkKind,
 };
 use crate::types::{TicketId, Timestamp};
-
-pub(super) const OWNER: &str = "owner";
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
