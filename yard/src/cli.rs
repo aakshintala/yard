@@ -5143,9 +5143,13 @@ fn wait_retrying(
     warn: &mut dyn FnMut(&str),
 ) -> Result<Output, CliError> {
     let deadline = match &request.command {
-        Command::Wait { timeout, .. } => {
-            timeout.map(|secs| pace.clock.monotonic() + Duration::from_secs(secs))
-        }
+        // A timeout too long to count from now sets no deadline here:
+        // `yardd` refuses it, and that answer is returned as it is.
+        Command::Wait { timeout, .. } => timeout.and_then(|secs| {
+            pace.clock
+                .monotonic()
+                .checked_add(Duration::from_secs(secs))
+        }),
         _ => None,
     };
     let mut request = request.clone();
@@ -5166,7 +5170,7 @@ fn wait_retrying(
         {
             *timeout = Some(u64::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u64::MAX));
         }
-        let error = match ask(&request, left.map(|left| left + ASK_GRACE)) {
+        let error = match ask(&request, left.map(|left| left.saturating_add(ASK_GRACE))) {
             Err(CliError::Unreachable(error)) => error,
             answer => return answer,
         };
