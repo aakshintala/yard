@@ -601,11 +601,12 @@ impl Dispatcher {
                         && !closing.contains(&id)
                         && (self.store.is_held(id)? || !self.store.open_blockers(id)?.is_empty()));
                 if idle {
-                    self.store.condition_release(&open.name, id)?;
                     // A ticket let go of a harness wait needs a lane again,
                     // as one whose gap ended does (`end_harness_waits`).
                     if unmarked && ticket.state != TicketState::Closed {
-                        self.shared.lock().harness_resumed.insert(id);
+                        resume_harness_wait(&self.store, &self.shared, &open.name, id)?;
+                    } else {
+                        self.store.condition_release(&open.name, id)?;
                     }
                 }
             }
@@ -632,15 +633,13 @@ impl Dispatcher {
                 // The host's worker cannot read an entry, but a mark taken
                 // off is in yardd's own state: that wait ends now (D-164-2).
                 for id in self.store.harness_unmarked(&open.name)? {
-                    self.store.condition_release(&open.name, id)?;
-                    self.shared.lock().harness_resumed.insert(id);
+                    resume_harness_wait(&self.store, &self.shared, &open.name, id)?;
                 }
                 continue;
             }
             for (id, kind, tier) in self.store.harness_holders(&open.name)? {
                 if self.lanes.harness_gap(id, host, kind, tier) == Some(false) {
-                    self.store.condition_release(&open.name, id)?;
-                    self.shared.lock().harness_resumed.insert(id);
+                    resume_harness_wait(&self.store, &self.shared, &open.name, id)?;
                 }
             }
         }
@@ -1766,6 +1765,35 @@ pub fn pinned(events: &[EventRow], config: &Config) -> Option<String> {
         .then(|| config.service.host.clone())
 }
 
+/// Let `id` go of the harness wait `name` and mark it `harness_resumed`: it
+/// takes no lane until `admit` lets it in. The mark goes on before the
+/// release, so a lane count under the state lock ([`host_lanes`]) that sees
+/// the condition gone always finds the ticket there, or running once
+/// admitted (t-336). A release that fails takes the mark off.
+fn resume_harness_wait(
+    store: &Store,
+    shared: &Shared,
+    name: &str,
+    id: TicketId,
+) -> Result<(), StoreError> {
+    resume_with(shared, id, || store.condition_release(name, id))
+}
+
+/// [`resume_harness_wait`] with `release` letting the wait go, so a test can
+/// count lanes at each step of the transition.
+fn resume_with(
+    shared: &Shared,
+    id: TicketId,
+    release: impl FnOnce() -> Result<bool, StoreError>,
+) -> Result<(), StoreError> {
+    let marked = shared.lock().harness_resumed.insert(id);
+    let released = release();
+    if released.is_err() && marked {
+        shared.lock().harness_resumed.remove(&id);
+    }
+    released.map(|_| ())
+}
+
 /// The tickets taking a lane now, each with its host: held ones that are
 /// not stopped or waiting on an unpark, and every running pass.
 pub fn in_flight(
@@ -1854,7 +1882,9 @@ pub fn placement(
     let awaiting = shared.lock().awaiting.clone();
     // Where the ticket is placed already: a guard that holds it there holds
     // this ticket, which the condition counts.
-    let placed_on = pinned(&store.events(ticket.id)?, config);
+    let events = store.events(ticket.id)?;
+    let placed_on = pinned(&events, config);
+    let released = released_workflow_edit(store, ticket.id, &events)?;
     let mut best: Option<(i64, String)> = None;
     let mut barred = false;
     // The best of the hosts past a guard, which are offered no ticket.
@@ -1907,8 +1937,9 @@ pub fn placement(
         // cap that it may not, but not one with a lane free.
         let score = match free <= 0
             && !repo_full
-            && may_pass_cap(config, shared, ticket, &in_flight, host, used, lanes)
-        {
+            && may_pass_cap(
+                config, shared, ticket, released, &in_flight, host, used, lanes,
+            ) {
             true => 1,
             false => free * 2,
         };
@@ -2031,6 +2062,13 @@ pub fn admit(
     asked: Option<&str>,
     medians: &mut Medians,
 ) -> Result<Result<String, String>, StoreError> {
+    // `admit` is where a pass is asked for (`yard run`, `yard run --host`):
+    // a ticket roles work by hand is refused here even with a close pending.
+    // Only the tick's own close pass goes past the mark, through `admission`
+    // (parks.md, "Tickets no lane works").
+    if let Some(bar) = crate::store::run_bar(&store.ticket(id)?) {
+        return Ok(Err(Refusal::RunMarked(bar).to_string()));
+    }
     Ok(admission(store, config, lanes, shared, id, asked, medians)?.map_err(|why| why.to_string()))
 }
 
@@ -2054,6 +2092,14 @@ pub fn admission(
         return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
+    // A ticket roles work by hand starts no pass of work (parks.md, "Tickets
+    // no lane works"); the tick's close of it goes on, as on any other. An
+    // explicit run is refused in [`admit`], close or no close.
+    if let Some(bar) = crate::store::run_bar(&ticket)
+        && !store.close_requested()?.contains(&id)
+    {
+        return Ok(Err(Refusal::RunMarked(bar)));
+    }
     let events = store.events(id)?;
     let host = match (pinned(&events, config), asked) {
         (Some(pinned), Some(asked)) if pinned != asked => {
@@ -2138,7 +2184,10 @@ pub fn admission(
         // The fix for a red main does not wait behind the cap a role set:
         // one per repo may start over it, while the host is under its
         // worker's `capacity` (`docs/design/order.md`, section 4).
-        let over_cap = may_pass_cap(config, shared, &ticket, &in_flight, &host, used, lanes);
+        let released = released_workflow_edit(store, id, &events)?;
+        let over_cap = may_pass_cap(
+            config, shared, &ticket, released, &in_flight, &host, used, lanes,
+        );
         if used >= lanes as usize && !closing && !over_cap {
             return Ok(Err(Refusal::LaneCap { host, lanes }));
         }
@@ -2196,25 +2245,56 @@ pub fn admission(
     Ok(Ok(host))
 }
 
-/// Whether `ticket`, the fix for its repo's red main, may take a lane on
-/// `host` over the cap a role set: its repo's main is red, no other marked
-/// ticket of the repo is in flight, and the host's `used` lanes are under its
-/// worker's `capacity` (`docs/design/order.md`, section 4).
+/// Whether `ticket` may take a lane on `host` over the cap a role set, while
+/// the host's `used` lanes are under its worker's `capacity`
+/// (`docs/design/order.md`, section 4): it is the fix for its repo's red main
+/// and no other marked ticket of the repo is in flight, or it is `released`
+/// from a `workflow_edit` park ([`released_workflow_edit`]), whose next pass
+/// publishes a head the role already pushed.
+#[allow(clippy::too_many_arguments)]
 fn may_pass_cap(
     config: &Config,
     shared: &Shared,
     ticket: &Ticket,
+    released: bool,
     in_flight: &[(String, Ticket)],
     host: &str,
     used: usize,
     lanes: u32,
 ) -> bool {
-    ticket.fixes_main
+    let fix = ticket.fixes_main
         && shared.lock().red.contains(&ticket.repo)
         && !in_flight.iter().any(|(_, other)| {
             other.id != ticket.id && other.repo == ticket.repo && other.fixes_main
-        })
-        && used < capacity(config, shared, host).unwrap_or(lanes) as usize
+        });
+    (fix || released) && used < capacity(config, shared, host).unwrap_or(lanes) as usize
+}
+
+/// Whether the ticket's last stop is a `workflow_edit` park that an unpark
+/// released with the role's push recorded (`push.done` between the two), and
+/// no pass has run since: the head is on the remote, and the pass that
+/// follows opens the PR. It waits for no lane the cap holds back
+/// (`docs/design/order.md`, section 4).
+fn released_workflow_edit(
+    store: &Store,
+    id: TicketId,
+    events: &[EventRow],
+) -> Result<bool, StoreError> {
+    let Some(stop) = events
+        .iter()
+        .rposition(|event| STOPS.contains(&event.name.as_str()))
+    else {
+        return Ok(false);
+    };
+    let after = &events[stop + 1..];
+    let Some(unpark) = after.iter().position(|event| event.name == UNPARKED) else {
+        return Ok(false);
+    };
+    Ok(events[stop].payload["reason"] == "workflow_edit"
+        && after[..unpark]
+            .iter()
+            .any(|event| event.name == "push.done")
+        && !store.ran_after(id, after[unpark].seq)?)
 }
 
 /// The most lanes `host` can run, whatever cap a role set: its worker's
@@ -2231,38 +2311,60 @@ fn capacity(config: &Config, shared: &Shared, host: &str) -> Option<u32> {
     }
 }
 
-/// `host`'s live claims and the passes running on it (each on the host
-/// `admit` let it in on, else `[service] host`), read together under the
-/// state lock, for the console and `yard status`. A pass takes its
-/// running mark before its claim and gives up its claim before its mark, so
-/// with the lock held no ticket can finish and the next start between the two
-/// reads. Read apart, a snapshot could hold the finished one's claim and the
-/// next one's mark, and report two lanes where the cap was never passed. The
-/// read is one indexed query on a WAL database, which no writer holds up.
-/// `admit` does not use it: it keeps the lock off the store (see there), and
-/// a torn snapshot there at worst refuses a ticket until the next tick.
-pub fn held_and_running(
+/// How the lane cap counts `host`'s tickets now, for the console and `yard
+/// status`: its live claims, the passes running on it (each on the host
+/// `admit` let it in on, else `[service] host`), the tickets let go of a
+/// harness wait and not yet admitted, and each held ticket's standing, all
+/// read under one hold of the state lock, so the count is of one instant.
+/// A pass takes its running mark before its claim and gives up its claim
+/// before its mark, so no ticket can finish and the next start inside the
+/// count, which would report two lanes where the cap was never passed. A
+/// harness waiter is marked resumed before its wait is let go
+/// ([`resume_with`]), and admission marks it running before it takes the
+/// mark off, so within the count it is either still waiting, resumed, or
+/// running: never an idle ticket taking a lane (t-336). The reads are
+/// indexed queries on a WAL database, which no writer holds up. `admit`
+/// does not use it: it keeps the lock off the store (see there), and a torn
+/// snapshot there at worst refuses a ticket until the next tick.
+pub fn host_lanes(
     store: &Store,
     config: &Config,
     shared: &Shared,
     host: &str,
-) -> Result<(Vec<TicketId>, BTreeSet<TicketId>), StoreError> {
+) -> Result<LaneUse, StoreError> {
+    host_lanes_between(store, config, shared, host, || {})
+}
+
+/// [`host_lanes`] calling `between` after each read, so a test can try to
+/// change what the count reads at the points a split read would let go of
+/// the state lock.
+fn host_lanes_between(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    mut between: impl FnMut(),
+) -> Result<LaneUse, StoreError> {
     let state = shared.lock();
     // A claim on this host whose pass runs on another counts there only.
-    let held = store
+    let held: Vec<TicketId> = store
         .held_by(&holder(host))?
         .into_iter()
         .filter(|id| {
             !state.running.contains(id) || state.on_host.get(id).is_none_or(|on| on == host)
         })
         .collect();
+    between();
     let running = state
         .running
         .iter()
         .filter(|id| state.on_host.get(id).unwrap_or(&config.service.host) == host)
         .copied()
         .collect();
-    Ok((held, running))
+    between();
+    let lanes = lanes_in_use(store, &held, &running, &state.harness_resumed, None);
+    between();
+    lanes
 }
 
 /// A host's tickets as the lane cap counts them.
@@ -2280,13 +2382,17 @@ pub struct LaneUse {
 /// (the passes running on it), less
 /// `exclude`, the ticket `admit` is judging. Only a ticket that takes a lane
 /// counts against the cap and shares its repo with a sweep: a parked ticket
-/// gave its lane up, and an unparked one has not taken one again. The
-/// console and `yard status` count lanes here; `admit` and placement count
-/// them with [`in_flight`], which judges each ticket the same way.
-pub fn lanes_in_use(
+/// gave its lane up, and an unparked one has not taken one again. A ticket in
+/// `resumed` (let go of a harness wait, not yet admitted) takes no lane
+/// until its pass runs, as in [`in_flight`]. The console and `yard status`
+/// count lanes here through [`host_lanes`], which reads all of these at one
+/// instant; `admit` and placement count them with [`in_flight`], which
+/// judges each ticket the same way.
+fn lanes_in_use(
     store: &Store,
     held: &[TicketId],
     running: &BTreeSet<TicketId>,
+    resumed: &BTreeSet<TicketId>,
     exclude: Option<TicketId>,
 ) -> Result<LaneUse, StoreError> {
     let mut lanes = LaneUse::default();
@@ -2297,7 +2403,9 @@ pub fn lanes_in_use(
         {
             continue;
         }
-        if running.contains(other) || standing(store, *other)? == Standing::Taking {
+        if running.contains(other)
+            || (!resumed.contains(other) && standing(store, *other)? == Standing::Taking)
+        {
             lanes.taking.push(*other);
         } else {
             lanes.held_parked.push(*other);
@@ -3243,9 +3351,7 @@ mod tests {
         };
         let mut most = 0;
         while !done.load(std::sync::atomic::Ordering::SeqCst) {
-            let (held, running) =
-                held_and_running(&store, &config, &shared, &config.service.host).unwrap();
-            let lanes = lanes_in_use(&store, &held, &running, None).unwrap();
+            let lanes = host_lanes(&store, &config, &shared, &config.service.host).unwrap();
             most = most.max(lanes.taking.len());
         }
         handover.join().unwrap();
@@ -3956,7 +4062,8 @@ mod tests {
             .holding(false);
         assert!(store.wait_set(waiting, &row).unwrap());
         // The status and the console count lanes the same way admission does.
-        let used = lanes_in_use(&store, &[waiting], &BTreeSet::new(), None).unwrap();
+        let used =
+            lanes_in_use(&store, &[waiting], &BTreeSet::new(), &BTreeSet::new(), None).unwrap();
         assert!(used.taking.is_empty(), "{used:?}");
         assert_eq!(used.held_parked, [waiting]);
 
@@ -5857,20 +5964,170 @@ mod tests {
         );
     }
 
+    /// [`harness_waiter`] with the waiter's claim taken on its host, so
+    /// [`host_lanes`] counts it as the console and `yard status` do.
+    fn claimed_harness_waiter(
+        name: &str,
+    ) -> (
+        Config,
+        Arc<Shared>,
+        Store,
+        TicketId,
+        String,
+        String,
+        TempDir,
+    ) {
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let (dispatcher, shared, store, _, id, wait, dir) = harness_waiter(name, lanes);
+        let config = dispatcher.config.clone();
+        let host = config.hosts.keys().next().unwrap().clone();
+        store
+            .claim(id, &holder(&host), Duration::from_secs(3600))
+            .unwrap();
+        (config, shared, store, id, wait, host, dir)
+    }
+
     /// D-164-1: a ticket that waits on a harness holds no lane, so with a
     /// cap of one another ticket may start; it takes one again once the wait
-    /// ends.
+    /// ends. t-336: let go of the wait and marked resumed, it still takes
+    /// none until `admit` lets it in.
     #[test]
     fn a_ticket_that_waits_for_a_harness_takes_no_lane() {
-        let lanes = Arc::new(Gap(Mutex::new(None)));
-        let (_, _, store, _, id, name, _dir) = harness_waiter("harness-lane", lanes);
-        let running = BTreeSet::new();
-        let used = lanes_in_use(&store, &[id], &running, None).unwrap();
+        let (config, shared, store, id, name, host, _dir) = claimed_harness_waiter("harness-lane");
+        let count = || host_lanes(&store, &config, &shared, &host).unwrap();
+        let used = count();
         assert!(used.taking.is_empty(), "{used:?}");
         assert!(!takes_lane(&store, id).unwrap());
         store.condition_release(&name, id).unwrap();
-        let used = lanes_in_use(&store, &[id], &running, None).unwrap();
+        assert_eq!(count().taking, [id]);
+        shared.lock().harness_resumed.insert(id);
+        let used = count();
+        assert!(used.taking.is_empty(), "{used:?}");
+        assert_eq!(used.held_parked, [id]);
+    }
+
+    /// t-336: a ticket let go of a harness wait but not yet admitted takes
+    /// no lane in the console and status count, as in [`in_flight`]; once
+    /// its pass runs it takes one.
+    #[test]
+    fn a_resumed_harness_waiter_takes_no_lane_until_its_pass_runs() {
+        let (config, shared, store, id, name, host, _dir) =
+            claimed_harness_waiter("harness-resumed-lane");
+        resume_harness_wait(&store, &shared, &name, id).unwrap();
+        let used = host_lanes(&store, &config, &shared, &host).unwrap();
+        assert!(used.taking.is_empty(), "{used:?}");
+        assert_eq!(used.held_parked, [id]);
+        {
+            let mut state = shared.lock();
+            state.running.insert(id);
+            state.on_host.insert(id, host.clone());
+        }
+        let used = host_lanes(&store, &config, &shared, &host).unwrap();
         assert_eq!(used.taking, [id]);
+    }
+
+    /// t-336: a lane count taken at any step of a harness wait's release
+    /// never shows the idle waiter taking a lane: before the store lets the
+    /// wait go the ticket is marked resumed, and after it the mark is still
+    /// there. The counts run inside the release, between its steps, so the
+    /// interleaving is fixed.
+    #[test]
+    fn a_lane_count_at_each_step_of_a_harness_release_never_counts_the_waiter() {
+        let (config, shared, store, id, name, host, _dir) =
+            claimed_harness_waiter("harness-resume-steps");
+        let count = || host_lanes(&store, &config, &shared, &host).unwrap();
+        assert!(count().taking.is_empty());
+        let mut seen = Vec::new();
+        resume_with(&shared, id, || {
+            assert!(shared.lock().harness_resumed.contains(&id), "marked first");
+            seen.push(count());
+            let released = store.condition_release(&name, id);
+            seen.push(count());
+            released
+        })
+        .unwrap();
+        assert!(store.conditions_held(id).unwrap().is_empty());
+        seen.push(count());
+        for used in &seen {
+            assert!(used.taking.is_empty(), "{seen:?}");
+            assert_eq!(used.held_parked, [id]);
+        }
+        // A release that fails takes the mark off: the wait still holds.
+        let failed = resume_with(&shared, TicketId(id.0 + 1000), || {
+            Err(StoreError::NotWal("test".into()))
+        });
+        assert!(failed.is_err());
+        assert!(
+            !shared
+                .lock()
+                .harness_resumed
+                .contains(&TicketId(id.0 + 1000))
+        );
+    }
+
+    /// t-336: on a one-lane host, ticket A finishing and resumed ticket B
+    /// being admitted never shows two lanes in use. [`host_lanes`] reads the
+    /// claims, the running set, the resumed marks and each standing under
+    /// one hold of the state lock, so a count falls between two steps of the
+    /// handover, never inside one; every such point is counted here.
+    #[test]
+    fn a_lane_count_at_each_step_of_a_handover_to_a_resumed_waiter_counts_one_lane() {
+        let (config, shared, store, b, name, host, _dir) =
+            claimed_harness_waiter("harness-handover-steps");
+        let a = ticket(&store, "a", &[]).id;
+        let lease = Duration::from_secs(3600);
+        {
+            let mut state = shared.lock();
+            state.running.insert(a);
+            state.on_host.insert(a, host.clone());
+        }
+        store.claim(a, &holder(&host), lease).unwrap();
+        resume_harness_wait(&store, &shared, &name, b).unwrap();
+        let count = || host_lanes(&store, &config, &shared, &host).unwrap();
+        let mut seen = vec![count()];
+        // A finishes: it gives up its claim, then its running mark.
+        store.release_claim(a, &holder(&host)).unwrap();
+        seen.push(count());
+        shared.lock().running.remove(&a);
+        seen.push(count());
+        // `admit` lets B in: it is marked running, then `start` takes its
+        // resumed mark off.
+        {
+            let mut state = shared.lock();
+            state.running.insert(b);
+            state.on_host.insert(b, host.clone());
+        }
+        seen.push(count());
+        shared.lock().harness_resumed.remove(&b);
+        seen.push(count());
+        let taking: Vec<Vec<TicketId>> = seen.into_iter().map(|used| used.taking).collect();
+        assert_eq!(
+            taking,
+            [vec![a], vec![a], vec![], vec![b], vec![b]],
+            "a one-lane host counted as using more than one lane"
+        );
+    }
+
+    /// t-336 (P-1190): no one can change the claims, the running set or the
+    /// resumed marks between the reads of one [`host_lanes`] count: at each
+    /// point between them the state lock is still held. A count that read
+    /// the claims and the marks under separate holds would let a handover
+    /// in, and this fails.
+    #[test]
+    fn a_lane_count_holds_the_state_lock_across_all_its_reads() {
+        let (config, shared, store, _id, _name, host, _dir) =
+            claimed_harness_waiter("harness-lock-across");
+        let mut points = 0;
+        let used = host_lanes_between(&store, &config, &shared, &host, || {
+            points += 1;
+            assert!(
+                shared.try_lock().is_none(),
+                "the state lock was free at read {points}"
+            );
+        })
+        .unwrap();
+        assert_eq!(points, 3);
+        assert!(used.taking.is_empty());
     }
 
     /// Every lane of `host` but `free` held by a filler ticket.
