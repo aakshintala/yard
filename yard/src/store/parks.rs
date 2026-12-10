@@ -204,7 +204,7 @@ impl ParkRouting {
                 "surveyor"
             }
             "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
-            "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
+            "workflow_edit" => self.workflows.first().map_or(super::OWNER, String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
             // spend.stopped, stopped, and a reason this build does not know:
@@ -774,7 +774,7 @@ impl Store {
         if why.trim().is_empty() {
             return Err(StoreError::BlankWhy);
         }
-        if to != "owner" && !self.routing.roles.iter().any(|role| role == to) {
+        if to != super::OWNER && !self.routing.roles.iter().any(|role| role == to) {
             return Err(StoreError::Refused {
                 ticket,
                 reason: format!(

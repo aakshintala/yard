@@ -181,20 +181,21 @@ impl Store {
     ) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, kind, at, body FROM posts
-             WHERE sender = 'owner' AND addressee = ?1 AND kind IN ('note', 'answer')
+             WHERE sender = ?3 AND addressee = ?1 AND kind IN ('note', 'answer')
                AND at >= ?2
              ORDER BY at DESC, id DESC",
         )?;
-        let rows = statement.query_map(params![role, period.now.0 - WEEK_MS], |row| {
-            let (id, kind, at, body): (i64, String, i64, String) =
-                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
-            let new = if at >= period.since.0 { " (new)" } else { "" };
-            Ok(format!(
-                "### P-{id} {kind} from owner, {}{new}\n{}\n\n",
-                when(Timestamp(at)),
-                cut(&plain(body.trim_end()), OWNER_ENTRY_MAX)
-            ))
-        })?;
+        let rows =
+            statement.query_map(params![role, period.now.0 - WEEK_MS, super::OWNER], |row| {
+                let (id, kind, at, body): (i64, String, i64, String) =
+                    (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+                let new = if at >= period.since.0 { " (new)" } else { "" };
+                Ok(format!(
+                    "### P-{id} {kind} from owner, {}{new}\n{}\n\n",
+                    when(Timestamp(at)),
+                    cut(&plain(body.trim_end()), OWNER_ENTRY_MAX)
+                ))
+            })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
