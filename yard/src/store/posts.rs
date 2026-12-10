@@ -2556,7 +2556,10 @@ impl Store {
     }
 
     /// The posts a filter selects, oldest first. A question is open while
-    /// its topic is.
+    /// its topic is. A post to `all` inside a topic is for the topic's
+    /// members: a name other than `all` gets it only as a member or when the
+    /// post tags or copies it. A root, and a post in no topic, to `all` is
+    /// for every name.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
@@ -2573,7 +2576,14 @@ impl Store {
                     p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
                     p.quiet, p.detail, p.major
              FROM posts p
-             WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
+             WHERE (p.addressee = ?1
+                    OR (p.addressee = 'all'
+                        AND (?1 = 'all' OR p.topic IS NULL
+                             OR EXISTS (SELECT 1 FROM topic_members m
+                                        WHERE m.topic = p.topic AND m.name = ?1)
+                             OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = ?1)
+                             OR EXISTS (SELECT 1 FROM json_each(p.cc) WHERE value = ?1))))
+               AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
                AND (?4 = 0 OR (CASE WHEN p.topic IS NULL
                     THEN NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {CLOSES})
@@ -4625,6 +4635,148 @@ mod thread_tests {
             store.new_post_tagged(&reply("surveyor", other), &names(&["flywheel"]), &[]),
             "max_tokens_per_day",
         );
+    }
+
+    /// The ids `read_posts` gives `name`, as `yard read --for` and
+    /// `yard wait --for` read them, recording the pick-ups those commands do.
+    fn read_for(store: &Store, name: &str) -> Vec<i64> {
+        let ids: Vec<i64> = store
+            .read_posts(&PostFilter {
+                addressee: name,
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap()
+            .iter()
+            .map(|post| post.id)
+            .collect();
+        store.pick_up_for(name, &ids).unwrap();
+        ids
+    }
+
+    fn picked_up(store: &Store, name: &str) -> Vec<i64> {
+        store
+            .pickups_by(name)
+            .unwrap()
+            .into_iter()
+            .map(|(post, _)| post)
+            .collect()
+    }
+
+    #[test]
+    fn a_reply_to_all_in_a_topic_reaches_only_its_members() {
+        let (store, clock) = store();
+        // owner, surveyor and flywheel: the tagging reply goes to `all`.
+        let (root, tagged) = three(&store, &clock);
+        assert_eq!(tagged.addressee, "all");
+        clock.advance(Duration::from_millis(1));
+        let later = store.new_post(&reply("flywheel", root)).unwrap();
+        assert_eq!(later.addressee, "all");
+        // switchyard is no member: neither reply reaches it, nor any event,
+        // and nothing is picked up for it.
+        assert!(read_for(&store, "switchyard").is_empty());
+        assert!(picked_up(&store, "switchyard").is_empty());
+        // Each member gets both.
+        for member in ["owner", "surveyor", "flywheel"] {
+            let ids = read_for(&store, member);
+            assert!(ids.contains(&tagged.id), "{member}: {ids:?}");
+            assert!(ids.contains(&later.id), "{member}: {ids:?}");
+        }
+        // A pick-up is a role's, of a post it did not write.
+        assert!(picked_up(&store, "surveyor").contains(&later.id));
+        assert!(picked_up(&store, "flywheel").contains(&tagged.id));
+        // `--for all` is unchanged: it lists every post to `all`.
+        let all = read_for(&store, "all");
+        assert!(all.contains(&tagged.id) && all.contains(&later.id));
+        // A reply that tags switchyard reaches it from then on.
+        clock.advance(Duration::from_millis(1));
+        let tagging = store
+            .new_post_tagged(&reply("owner", root), &names(&["switchyard"]), &[])
+            .unwrap();
+        assert_eq!(tagging.addressee, "all");
+        let ids = read_for(&store, "switchyard");
+        assert!(ids.contains(&tagging.id), "{ids:?}");
+        // switchyard is a role that picks up: its earlier none was the filter.
+        assert!(picked_up(&store, "switchyard").contains(&tagging.id));
+    }
+
+    #[test]
+    fn a_tagged_or_copied_name_gets_the_post_to_all_that_names_it() {
+        let (store, clock) = store();
+        let (root, _) = three(&store, &clock);
+        clock.advance(Duration::from_millis(1));
+        let copied = store
+            .new_post_tagged(&reply("owner", root), &[], &names(&["switchyard"]))
+            .unwrap();
+        assert_eq!(copied.addressee, "all");
+        assert!(read_for(&store, "switchyard").contains(&copied.id));
+        // Even were it no member, the post that tags it is for it.
+        store
+            .conn
+            .execute(
+                "DELETE FROM topic_members WHERE topic = ?1 AND name = 'switchyard'",
+                [root],
+            )
+            .unwrap();
+        assert_eq!(read_for(&store, "switchyard"), vec![copied.id]);
+    }
+
+    #[test]
+    fn a_root_to_all_reaches_every_role() {
+        let (store, _) = store();
+        let root = store.new_post(&note("surveyor", "all")).unwrap();
+        for role in ["owner", "flywheel", "switchyard", "lane-t-1"] {
+            assert_eq!(read_for(&store, role), vec![root.id], "{role}");
+        }
+    }
+
+    #[test]
+    fn a_post_to_all_in_no_topic_reaches_every_role() {
+        let (store, _) = store();
+        let report = store
+            .new_post(&NewPost {
+                kind: PostKind::Report,
+                ..note("surveyor", "all")
+            })
+            .unwrap();
+        assert_eq!(report.topic, None);
+        let due = store
+            .insert_post(Post {
+                id: 0,
+                at: store.now(),
+                sender: "yardd".to_string(),
+                addressee: "all".to_string(),
+                kind: PostKind::Due,
+                ticket: None,
+                reply_to: None,
+                body: "C-1: look\ntrigger: t".to_string(),
+                topic: None,
+                tags: Vec::new(),
+                cc: Vec::new(),
+                decision: None,
+                headline: None,
+                quiet: false,
+                detail: None,
+            })
+            .unwrap();
+        for role in ["flywheel", "switchyard"] {
+            assert_eq!(read_for(&store, role), vec![report.id, due.id], "{role}");
+        }
+    }
+
+    #[test]
+    fn a_muted_member_still_gets_a_reply_to_all() {
+        let (store, clock) = store();
+        let (root, _) = three(&store, &clock);
+        store.set_muted(root, "flywheel", true).unwrap();
+        store.set_muted(root, "owner", true).unwrap();
+        clock.advance(Duration::from_millis(1));
+        let later = store.new_post(&reply("surveyor", root)).unwrap();
+        assert_eq!(later.addressee, "all");
+        for member in ["flywheel", "owner"] {
+            assert!(read_for(&store, member).contains(&later.id), "{member}");
+        }
     }
 }
 
