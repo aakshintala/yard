@@ -9,6 +9,7 @@ mod describe;
 mod drive;
 mod event;
 mod evidence;
+mod fix_quotes;
 mod measure;
 mod path_filter;
 pub mod pipeline;
