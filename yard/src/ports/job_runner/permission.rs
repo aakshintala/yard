@@ -5,8 +5,8 @@
 //! permission prompt tool: `yard supervise --permission-mcp <socket>`, a
 //! stdio server with one tool, [`TOOL`]. Each call it gets is one line on
 //! the supervisor's `ask` socket in the job dir; the supervisor removes the
-//! input's secrets, holds the run's idle windows, and runs `yard permission
-//! ask` with the activation's token, which waits for the owner's answer.
+//! input's secrets, holds the run's idle windows, and runs `yard activation
+//! permission ask` with the activation's token, which waits for the owner's answer.
 //! The answer goes back as one text block of JSON: `allow` with the input
 //! the session asked for, unchanged, or `deny` with the ruled message.
 //!
@@ -44,7 +44,7 @@ pub struct PermissionOrder {
     /// `[owner] permission_wait_secs`.
     pub wait_secs: u64,
     /// The command that puts a request to the owner, request on stdin.
-    /// Absent: `<this yard> permission ask --json`. Tests set one.
+    /// Absent: `<this yard> activation permission ask --json`. Tests set one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Vec<String>>,
 }
@@ -169,6 +169,7 @@ impl Asker {
                 let exe = std::env::current_exe()?;
                 vec![
                     exe.display().to_string(),
+                    "activation".into(),
                     "permission".into(),
                     "ask".into(),
                     "--json".into(),

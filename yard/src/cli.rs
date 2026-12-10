@@ -643,13 +643,6 @@ pub enum Command {
         #[command(subcommand)]
         command: JournalCommand,
     },
-    /// A tool call a role's session asks the owner for: run by `yard
-    /// supervise` with the activation's token (harness.md, H12).
-    #[command(hide = true)]
-    Permission {
-        #[command(subcommand)]
-        command: permission::PermissionCommand,
-    },
     /// Full-text search over the text of posts, decisions, journal lines,
     /// lessons and commitments, newest first (roles.md, section 10). A
     /// role finds only its own journal lines. Not for a lane.
@@ -1906,6 +1899,16 @@ pub enum ActivationCommand {
         #[arg(long, requires = "quality")]
         day: Option<String>,
     },
+    /// A tool call a role's session asks the owner for: run by `yard
+    /// supervise` with the activation's token (harness.md, H12). It sits
+    /// here, not at the top: a variant of the root `Command` adds its
+    /// builder's whole frame to the one clap builds the parser in, and a
+    /// debug test thread's stack has no room left for it.
+    #[command(hide = true)]
+    Permission {
+        #[command(subcommand)]
+        command: permission::PermissionCommand,
+    },
 }
 
 /// An activation id: `A-<n>` or `<n>`.
@@ -2067,8 +2070,12 @@ fn activation_command(
     command: &ActivationCommand,
     store: &Store,
     config: &Config,
+    stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
     let (role, subject) = match command {
+        ActivationCommand::Permission { command } => {
+            return permission::permission_command(command, store, config, stdin);
+        }
         ActivationCommand::Brief { role, subject } => (role, subject),
         ActivationCommand::List { role, days } => {
             let since = days.map(|days| {
@@ -2395,8 +2402,11 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
-        Command::Permission {
-            command: permission::PermissionCommand::Ask,
+        Command::Activation {
+            command:
+                ActivationCommand::Permission {
+                    command: permission::PermissionCommand::Ask,
+                },
         } => {
             let mut stdin = String::new();
             std::io::stdin()
@@ -3207,9 +3217,6 @@ pub fn execute_store_on(
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
-        Command::Permission { command } => {
-            permission::permission_command(command, store, config, stdin)
-        }
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search {
             words,
@@ -3229,7 +3236,7 @@ pub fn execute_store_on(
             search::search(store, &words.join(" "), &filter)
         }
         Command::Query { select, schema } => search::query(store, select.as_deref(), *schema),
-        Command::Activation { command } => activation_command(command, store, config),
+        Command::Activation { command } => activation_command(command, store, config, stdin),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
         } => {

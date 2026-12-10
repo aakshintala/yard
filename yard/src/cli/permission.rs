@@ -1,4 +1,4 @@
-//! `yard permission`: a tool call a role's session asked for, put to the
+//! `yard activation permission`: a tool call a role's session asked for, put to the
 //! owner (`docs/design/harness.md`, Amendment 2026-12-05, H12). Only
 //! `yard supervise` runs it, with the activation's token; the owner answers
 //! on the console, and no command here answers.
@@ -10,7 +10,7 @@ use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{CliError, Command, Output};
+use super::{ActivationCommand, CliError, Command, Output};
 use crate::config::Config;
 use crate::store::{Asked, PermissionAsk, Store, StoreError};
 
@@ -60,7 +60,7 @@ pub(super) fn permission_command(
 ) -> Result<Output, CliError> {
     let Some(activation) = store.caller_activation() else {
         return Err(CliError::Usage(
-            "yard permission runs only from an activation: it needs the activation's own token"
+            "yard activation permission runs only from an activation: it needs the activation's own token"
                 .to_string(),
         ));
     };
@@ -116,7 +116,9 @@ pub(super) fn ask(
     stdin: String,
     ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
 ) -> Result<Output, CliError> {
-    let permission = |command| Command::Permission { command };
+    let permission = |command| Command::Activation {
+        command: ActivationCommand::Permission { command },
+    };
     let asked = ask(permission(PermissionCommand::Ask), stdin)?;
     let Some(id) = asked.value["id"].as_i64() else {
         return Ok(asked);

@@ -1222,7 +1222,7 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
     drop(clients);
 }
 
-/// `yard permission ask` over the network with a running activation's
+/// `yard activation permission ask` over the network with a running activation's
 /// token stores a request and waits; the owner's answer ends the wait with
 /// the request's state. A lane's token asks nothing (harness.md, H12).
 #[test]
@@ -1248,12 +1248,17 @@ fn an_activation_asks_the_owner_and_waits_for_the_answer() {
         .unwrap();
     let request = r#"{"tool":"Bash","input":"{\"command\":\"git push\"}","removed":0,"reason":"to ship","input_hash":"h"}"#;
 
-    let out = yard_by_url(&world, LANE, &["permission", "ask", "--json"], request);
+    let out = yard_by_url(
+        &world,
+        LANE,
+        &["activation", "permission", "ask", "--json"],
+        request,
+    );
     assert!(!out.status.success());
     assert!(world.store.permission_request(1).is_err());
 
     let mut asking = std::process::Command::new(crate::worker::tests::yard_binary())
-        .args(["permission", "ask", "--json"])
+        .args(["activation", "permission", "ask", "--json"])
         .env_remove("YARD_CONFIG")
         .env("YARD_URL", url(&world))
         .env("YARD_TOKEN", token)
