@@ -308,7 +308,7 @@ impl Store {
     }
 
     /// Each activation of `role` in the period that ended `unsettled`,
-    /// `timeout` or `failed`, newest first, with its restart and how that
+    /// `timeout`, `failed` or `compacted`, newest first, with its restart and how that
     /// ended, and the first 600 bytes of the final text of each.
     pub fn improve_retries(
         &self,
@@ -322,7 +322,7 @@ impl Store {
              LEFT JOIN activations r ON r.id =
                  (SELECT MIN(id) FROM activations WHERE retry_of = a.id)
              WHERE a.role = ?1 AND a.queued_at >= ?2
-               AND a.end_reason IN ('unsettled', 'timeout', 'failed')
+               AND a.end_reason IN ('unsettled', 'timeout', 'failed', 'compacted')
              ORDER BY a.queued_at DESC, a.id DESC",
         )?;
         let rows = statement.query_map(params![role, period.since.0], |row| {
@@ -472,7 +472,7 @@ impl Store {
             "SELECT id, subject_kind, subject_id, ticket, COALESCE(end_reason, state), {TOKENS}
              FROM activations
              WHERE role = ?1 AND queued_at >= ?2 AND subject_kind <> 'park'
-               AND (end_reason IS NULL OR end_reason NOT IN ('unsettled', 'timeout', 'failed'))
+               AND (end_reason IS NULL OR end_reason NOT IN ('unsettled', 'timeout', 'failed', 'compacted'))
              ORDER BY queued_at DESC, id DESC"
         ))?;
         let rows = statement.query_map(params![role, period.since.0], |row| {

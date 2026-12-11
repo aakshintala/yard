@@ -589,6 +589,31 @@ pub struct Role {
     /// sum within it.
     #[serde(default = "default_improve_brief_max_bytes")]
     pub improve_brief_max_bytes: usize,
+    /// The context size at which the harness compacts a session (section
+    /// 10), set on each activation job. Claude Code takes no less than
+    /// [`MIN_COMPACT_WINDOW_TOKENS`], so config load refuses less.
+    #[serde(default = "default_compact_window_tokens")]
+    pub compact_window_tokens: u64,
+    /// Whether the harness runs `yard activation compact-note` and
+    /// `restore` at a compaction. Without them a session whose last turn
+    /// read more than half the window is not resumed (section 10).
+    #[serde(default = "default_activations")]
+    pub compaction_hooks: bool,
+    /// Budget for the subject's newest posts `yard activation restore`
+    /// prints after the subject header.
+    #[serde(default = "default_restore_posts_max_bytes")]
+    pub restore_posts_max_bytes: usize,
+}
+
+/// The smallest `compact_window_tokens` Claude Code accepts.
+pub const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
+
+fn default_compact_window_tokens() -> u64 {
+    150_000
+}
+
+fn default_restore_posts_max_bytes() -> usize {
+    12_000
 }
 
 /// Any value: the key is there.
@@ -649,6 +674,9 @@ impl Default for Role {
             attach_stale_secs: default_attach_stale_secs(),
             improve_every_hours: default_improve_every_hours(),
             improve_brief_max_bytes: default_improve_brief_max_bytes(),
+            compact_window_tokens: default_compact_window_tokens(),
+            compaction_hooks: default_activations(),
+            restore_posts_max_bytes: default_restore_posts_max_bytes(),
         }
     }
 }
@@ -820,6 +848,13 @@ impl Role {
         if self.max_parallel == 0 {
             return Err(format!(
                 "[roles.{name}] max_parallel is 0: no activation could run"
+            ));
+        }
+        if self.compact_window_tokens < MIN_COMPACT_WINDOW_TOKENS {
+            return Err(format!(
+                "[roles.{name}] compact_window_tokens is {}, less than the \
+                 {MIN_COMPACT_WINDOW_TOKENS} Claude Code accepts",
+                self.compact_window_tokens
             ));
         }
         if let Some(path) = &self.charter {
@@ -4586,6 +4621,37 @@ mod tests {
         let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
         let error = Config::parse(&unknown, Path::new("")).unwrap_err();
         assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
+        let full = testing::text("yard.db");
+        let role = Role::default();
+        assert_eq!(
+            (
+                role.compact_window_tokens,
+                role.compaction_hooks,
+                role.restore_posts_max_bytes
+            ),
+            (150_000, true, 12_000)
+        );
+        let table = |more: &str| format!("{full}\n[roles.flywheel]\n{more}");
+        let config = Config::parse(
+            &table("compact_window_tokens = 100000\ncompaction_hooks = false\n"),
+            Path::new(""),
+        )
+        .unwrap();
+        let role = config.role("flywheel");
+        assert_eq!(
+            (role.compact_window_tokens, role.compaction_hooks),
+            (100_000, false)
+        );
+        let error =
+            Config::parse(&table("compact_window_tokens = 99999\n"), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("compact_window_tokens is 99999"),
+            "{error}"
+        );
     }
 
     #[test]

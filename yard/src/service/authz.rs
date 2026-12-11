@@ -906,6 +906,9 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Activation {
                 command: ActivationCommand::Start { .. }
                     | ActivationCommand::Stop { .. }
+                    | ActivationCommand::CompactNote
+                    | ActivationCommand::Restore
+                    | ActivationCommand::Restored { .. }
                     // New with permission prompts (harness.md, H12).
                     | ActivationCommand::Permission { .. }
             }

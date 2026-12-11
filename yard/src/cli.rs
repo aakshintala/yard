@@ -2141,6 +2141,32 @@ pub enum ActivationCommand {
         #[arg(value_parser = parse_activation)]
         id: i64,
     },
+    /// Print the instruction the harness's summary follows at a compaction
+    /// (roles.md, section 10). Run by the `PreCompact` hook yardd writes.
+    CompactNote,
+    /// After a compaction: print the brief as built now, with the subject
+    /// header in place of part 6 and its newest posts, and record the
+    /// compaction. Run by the `SessionStart` hook yardd writes, from the
+    /// activation, with the hook's input on stdin.
+    Restore,
+    /// Record the compaction `restore` printed the brief for. Run by
+    /// `yard activation restore` itself once its text is out, so a restore
+    /// that never reached the harness is not recorded as one that did.
+    #[command(hide = true)]
+    Restored {
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long)]
+        after: Option<u64>,
+        #[arg(long)]
+        mark: Option<String>,
+        /// The store sequence number the printed brief was built at.
+        #[arg(long)]
+        shown_seq: i64,
+        /// The hash of the fixed part the printed brief carried.
+        #[arg(long)]
+        fixed_hash: Option<String>,
+    },
     /// Per role and UTC day: the activations' tokens, wall time and cost,
     /// the count of unprompted notes, and the long session's recorded day
     /// beside them.
@@ -2184,7 +2210,7 @@ fn parse_activation(text: &str) -> Result<i64, String> {
 
 /// One line of `yard activation cost`: the activations' figures, then the
 /// long session's recorded day. An unknown figure prints as `-`.
-fn cost_line(day: &crate::store::CostDay) -> String {
+pub fn cost_line(day: &crate::store::CostDay) -> String {
     let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
     let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
     let session = match &day.session {
@@ -2200,6 +2226,39 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         ),
         None => "none recorded".to_string(),
     };
+    let late = match day.late_wakes.as_slice() {
+        [] => "none".to_string(),
+        wakes => wakes
+            .iter()
+            .map(|wake| format!("A-{} cache write {}", wake.activation, n(wake.cache_write)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let kinds = match day.cost_by_kind.is_empty() {
+        true => "-".to_string(),
+        false => day
+            .cost_by_kind
+            .iter()
+            .map(|(kind, cost)| format!("{kind} ${cost:.2}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let by_session = match day.compactions_by_session.as_slice() {
+        [] => String::new(),
+        each => format!(
+            " ({})",
+            each.iter()
+                .map(|each| match each.session {
+                    Some(session) => format!("session {session}: {}", each.compactions),
+                    None => format!("no session: {}", each.compactions),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let park = day
+        .park_answer_median_ms
+        .map_or("-".to_string(), |ms| format!("{:.0} s", ms / 1000.0));
     let per = match day.activations {
         0 => "-".to_string(),
         n => format!("{:.1}", day.journal_lines as f64 / n as f64),
@@ -2210,6 +2269,8 @@ fn cost_line(day: &crate::store::CostDay) -> String {
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
          journal {} lines, {per} per activation, {} activations wrote none\t\
          lookups {} searches, {} queries, {} found nothing, {} session shows\t\
+         compactions {} in {} sessions{by_session}\tlate wakes {late}\tcost by kind {kinds}\t\
+         park to answer median {park}\t\
          improve runs {} tokens, stand-up {} tokens\t\
          long session: {session}",
         day.role,
@@ -2234,6 +2295,8 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         day.queries,
         day.lookups_empty,
         day.session_shows,
+        day.compactions,
+        day.sessions,
         day.improve_tokens,
         day.standup_tokens,
     )
@@ -2336,6 +2399,61 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
     )
 }
 
+/// `yard activation restore`: for the caller's activation, the brief put
+/// back after a compaction. `stdin` is the hook's input, or the caller's
+/// reading of it (see [`request`]).
+fn restore_command(
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let id = store.caller_activation().ok_or_else(|| {
+        CliError::Usage("yard activation restore runs from an activation's token".to_string())
+    })?;
+    let mut input = String::new();
+    stdin.read_to_string(&mut input).map_err(CliError::Body)?;
+    let hook: Value = match input.trim() {
+        "" => Value::Null,
+        text => serde_json::from_str(text)
+            .map_err(|error| CliError::Usage(format!("the hook's input is not JSON: {error}")))?,
+    };
+    let (text, shown_seq, fixed_hash) =
+        crate::activations::restore(store, config, id).map_err(CliError::Usage)?;
+    // What the caller records once the text is out: `yardd` records nothing
+    // until then (see [`restored_after`]).
+    let (before, after, mark) = crate::activations::compaction_of(&hook);
+    Output::raw(
+        json!({ "brief": text, "brief_bytes": text.len(), "shown_seq": shown_seq,
+                "fixed_hash": fixed_hash, "before": before, "after": after, "mark": mark }),
+        text,
+    )
+}
+
+/// After `yard activation restore` printed its text: the command that
+/// records the compaction, built from what `yardd` answered with.
+pub fn restored_after(cli: &Cli, output: &Output) -> Option<Cli> {
+    let Command::Activation {
+        command: ActivationCommand::Restore,
+    } = &cli.command
+    else {
+        return None;
+    };
+    Some(Cli {
+        config: cli.config.clone(),
+        json: cli.json,
+        direct: cli.direct,
+        command: Command::Activation {
+            command: ActivationCommand::Restored {
+                before: output.value["before"].as_u64(),
+                after: output.value["after"].as_u64(),
+                mark: output.value["mark"].as_str().map(str::to_string),
+                shown_seq: output.value["shown_seq"].as_i64()?,
+                fixed_hash: output.value["fixed_hash"].as_str().map(str::to_string),
+            },
+        },
+    })
+}
+
 fn activation_command(
     command: &ActivationCommand,
     store: &Store,
@@ -2386,6 +2504,29 @@ fn activation_command(
             let mut lines: Vec<String> = rows.iter().map(cost_line).collect();
             lines.extend(github_budget_lines(&store.github_budgets()?));
             return Output::new(rows, lines.join("\n"));
+        }
+        ActivationCommand::CompactNote => {
+            let text = crate::brief::COMPACT_NOTE.trim_end().to_string();
+            return Output::raw(json!({ "note": text }), text);
+        }
+        ActivationCommand::Restore => {
+            return restore_command(store, config, &mut std::io::empty());
+        }
+        ActivationCommand::Restored {
+            before,
+            after,
+            mark,
+            shown_seq,
+            fixed_hash,
+        } => {
+            let id = store.caller_activation().ok_or_else(|| {
+                CliError::Usage("a compaction is recorded from an activation's token".to_string())
+            })?;
+            let hook = json!({ "before": before, "after": after, "mark": mark });
+            let added =
+                crate::activations::restored(store, id, &hook, *shown_seq, fixed_hash.as_deref())
+                    .map_err(CliError::Usage)?;
+            return Output::new(json!({ "recorded": added }), String::new());
         }
         ActivationCommand::Show { id } => {
             let row = store.activation(*id)?;
@@ -3087,6 +3228,20 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         *path = PathBuf::from("-");
         stdin = base64::engine::general_purpose::STANDARD.encode(bytes);
     }
+    // A compaction's hook input names the transcript, which only the
+    // caller can read: what yardd records is read from it here.
+    if let Command::Activation {
+        command: ActivationCommand::Restore,
+    } = &command
+    {
+        let mut input = String::new();
+        std::io::stdin()
+            .read_to_string(&mut input)
+            .map_err(CliError::Body)?;
+        let hook: Value = serde_json::from_str(input.trim()).unwrap_or(Value::Null);
+        let (before, after, mark) = crate::activations::compaction_of(&hook);
+        stdin = json!({ "before": before, "after": after, "mark": mark }).to_string();
+    }
     // A bundle comes back in the answer and the caller writes it: yardd is
     // told no path.
     if let Command::Park {
@@ -3596,6 +3751,9 @@ pub fn execute_store_on(
             search::search(store, &words.join(" "), &filter)
         }
         Command::Query { select, schema } => search::query(store, select.as_deref(), *schema),
+        Command::Activation {
+            command: ActivationCommand::Restore,
+        } => restore_command(store, config, stdin),
         Command::Activation { command } => activation_command(command, store, config, stdin),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
@@ -11941,6 +12099,65 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             });
         }
         body
+    }
+
+    #[test]
+    fn compact_note_prints_the_summary_instruction_and_restore_puts_the_brief_back() {
+        let mut world = World::new("activation-restore");
+        world.activate_flywheel();
+        world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let note = world.yard(&["activation", "compact-note"]).unwrap();
+        assert!(note.text.contains("<yard-fixed>"), "{}", note.text);
+        assert!(
+            note.text
+                .contains("Keep every item the session said it is holding")
+        );
+        let id = world.activation();
+        let restored = world
+            .yard_in(id, "flywheel", &["activation", "restore"])
+            .unwrap();
+        assert!(
+            restored.text.starts_with("<yard-fixed>\n"),
+            "{}",
+            restored.text
+        );
+        assert!(
+            restored
+                .text
+                .contains("### The newest posts on the subject\n")
+        );
+        // The text alone records nothing: the caller records the compaction
+        // once the text is out, with what the answer carried.
+        assert_eq!(world.store.compactions_recorded(id).unwrap(), 0);
+        let cli = Cli::parse_from(["yard", "activation", "restore"]);
+        let next = restored_after(&cli, &restored).unwrap();
+        let Command::Activation {
+            command: ActivationCommand::Restored { shown_seq, .. },
+        } = &next.command
+        else {
+            panic!("{:?}", next.command)
+        };
+        assert_eq!(restored.value["shown_seq"], *shown_seq);
+        world
+            .yard_in(
+                id,
+                "flywheel",
+                &[
+                    "activation",
+                    "restored",
+                    "--shown-seq",
+                    &shown_seq.to_string(),
+                    "--mark",
+                    "m1",
+                ],
+            )
+            .unwrap();
+        assert_eq!(world.store.compactions_recorded(id).unwrap(), 1);
+        let refused = world.yard(&["activation", "restore"]).unwrap_err();
+        assert!(
+            refused.to_string().contains("activation's token"),
+            "{refused}"
+        );
     }
 
     #[test]
