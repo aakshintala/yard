@@ -8,6 +8,14 @@ on:
 permissions:
   contents: read
 
+# Light-gate trial (owner, yard post 2785/2793): a PR runs formatting and clippy
+# only; the full suite runs on main. On a PR a new push cancels the old run. On
+# main a run is never cancelled: one runs and the newest push waits, so main is
+# tested back to back.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -41,8 +49,15 @@ jobs:
             && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
             docs_only=true
           fi
+          # The tests run on main, and on a PR that changes the build environment.
+          full=false
+          if [ "$EVENT" != pull_request ] || printf '%s\n' "$files" \
+            | grep -qE '^(yard/(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|build\.rs)|\.github/workflows/)'; then
+            full=true
+          fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          printf 'changed:\n%s\ndocs only: %s\n' "$files" "$docs_only"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          printf 'changed:\n%s\ndocs only: %s\nfull: %s\n' "$files" "$docs_only" "$full"
       # Installs the toolchain pinned in yard/rust-toolchain.toml.
       - if: steps.scope.outputs.docs_only != 'true'
         run: rustup toolchain install && cargo --version
@@ -50,8 +65,11 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: yard
-      - run: bash console/check.sh
-      - run: python3 -m unittest discover -s eval
+          save-if: ${{ github.event_name == 'push' }}
+      - if: steps.scope.outputs.full == 'true'
+        run: bash console/check.sh
+      - if: steps.scope.outputs.full == 'true'
+        run: python3 -m unittest discover -s eval
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo fmt --check
       - if: steps.scope.outputs.docs_only != 'true'
@@ -59,7 +77,7 @@ jobs:
       # The viewer's browser test runs in full Chrome, which the runner image
       # has, and in chrome-headless-shell, fetched here from Chrome for
       # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
-      - if: steps.scope.outputs.docs_only != 'true'
+      - if: steps.scope.outputs.full == 'true'
         run: |
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64) platform=linux64 ;;
@@ -73,7 +91,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
           echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
       # A lane's local check always sets these; a test that reads them must pass with them set.
-      - if: steps.scope.outputs.docs_only != 'true'
+      - if: steps.scope.outputs.full == 'true'
         env:
           YARD_TOKEN: dummy
           YARD_URL: http://127.0.0.1:9
@@ -89,7 +107,7 @@ jobs:
       # cargo as root rebuilt every crate. So cargo, as this job's user, names
       # the lib test binary `cargo test` built, and sudo is handed what cargo
       # gives a test run, plus the built `yard` so no test runs cargo as root.
-      - if: steps.scope.outputs.docs_only != 'true'
+      - if: steps.scope.outputs.full == 'true'
         run: |
           me="$(id -un)"
           lib="$(cargo test --lib --no-run --message-format=json \
@@ -105,7 +123,7 @@ jobs:
       # Make them, then run it from a fresh login of this user, so the new
       # group is live; the run above skipped it. As above, cargo names the
       # test binary `cargo test` built and only that runs under sudo.
-      - if: steps.scope.outputs.docs_only != 'true'
+      - if: steps.scope.outputs.full == 'true'
         run: |
           me="$(id -un)"
           lane_uid="$(cargo test --test lane_uid --no-run --message-format=json \
@@ -123,6 +141,8 @@ jobs:
   # Linux and fails there. Formatting and the console check do not depend on
   # the platform, so `check` alone runs them.
   check-macos:
+    # Light-gate trial: macOS runs on main only.
+    if: github.event_name == 'push'
     runs-on: macos-latest
     timeout-minutes: 20
     # As in `check`: SQLite's memory statistics off, for CI's builds only.
@@ -150,14 +170,22 @@ jobs:
             && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
             docs_only=true
           fi
+          # The tests run on main, and on a PR that changes the build environment.
+          full=false
+          if [ "$EVENT" != pull_request ] || printf '%s\n' "$files" \
+            | grep -qE '^(yard/(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|build\.rs)|\.github/workflows/)'; then
+            full=true
+          fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          printf 'changed:\n%s\ndocs only: %s\n' "$files" "$docs_only"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          printf 'changed:\n%s\ndocs only: %s\nfull: %s\n' "$files" "$docs_only" "$full"
       - if: steps.scope.outputs.docs_only != 'true'
         run: rustup toolchain install && cargo --version
       - if: steps.scope.outputs.docs_only != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: yard
+          save-if: ${{ github.event_name == 'push' }}
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
       # The viewer's browser test runs in full Chrome, which the runner image
