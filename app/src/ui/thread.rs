@@ -95,6 +95,10 @@ struct Unsure {
     /// The ids of the files it carried (D-319-1).
     #[serde(default)]
     files: Vec<u64>,
+    /// How many files it carried. Their ids are known only once the answer is lost, so until
+    /// then a restarted app matches the post by this count.
+    #[serde(default)]
+    attached: usize,
     /// When the send started, on the device's clock.
     at: i64,
     /// The number of the send, so its answer settles this one and not a later one.
@@ -334,7 +338,9 @@ impl Unsure {
         let mut mine = self.files.clone();
         files.sort_unstable();
         mine.sort_unstable();
-        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && files == mine
+        // The ids are not kept yet (the app went away before the answer): the count stands in.
+        let same = if mine.is_empty() && self.attached > 0 { files.len() == self.attached } else { files == mine };
+        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && same
     }
 }
 
@@ -516,6 +522,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
             draft: draft.clone(),
             words: words.clone(),
             files: Vec::new(),
+            attached: files.len(),
             at: now,
             send: st.sends,
             check: Check::Reading,
@@ -1781,6 +1788,36 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(draft_text(&mut rt), "Yes");
         assert!(!send_disabled(&mut rt), "Send is offered again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_reply_with_files_sent_before_a_restart_is_found_by_its_file_count() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-pending-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("files.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        // What a send with one attached file saved when it started: no file ids yet.
+        let unsure = Unsure {
+            draft: "Yes".into(),
+            words: "Yes".into(),
+            files: Vec::new(),
+            attached: 1,
+            at: crate::ui_tests::NOW,
+            send: 1,
+            check: Check::Reading,
+            read: None,
+        };
+        prefs.set(&unsure_key(KEPT, 10), &unsure).unwrap();
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/10", with_owner_files("Yes", Some(101)));
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert!(writes(&fake, 10, "reply").is_empty(), "nothing is sent again");
         std::fs::remove_dir_all(&dir).ok();
     }
 
