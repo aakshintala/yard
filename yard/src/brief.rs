@@ -424,10 +424,14 @@ fn restore_subject(
         }
     };
     let mut kept: Vec<String> = Vec::new();
-    let mut used = head.len() + left_out(posts.len(), posts.first().map(|post| post.id)).len();
+    let mut used = head.len();
     for post in &posts {
         let entry = post_entry(post, None);
-        if used + entry.len() > budget {
+        // Room for the post and for the note of the older ones it leaves
+        // out; the newest post's own omission note is only printed when it
+        // does not fit, so it takes no room here.
+        let after = left_out(posts.len() - kept.len() - 1, None).len();
+        if used + entry.len() + after > budget {
             break;
         }
         used += entry.len();

@@ -311,13 +311,13 @@ pub fn restored(
 /// for it, from the `SessionStart` hook's input: its `before`, `after` and
 /// `mark` when the caller has read them already, or else the last
 /// `compact_boundary` line of the transcript at `transcript_path`
-/// (`compactMetadata.preTokens` and `postTokens`, and its `uuid`), when no
-/// turn of the model follows it. A transcript with no boundary line of this
-/// compaction yet, none at all or an earlier one's, gives the mark
-/// `transcript:<bytes>`, its size: the hook runs before the session's next
-/// turn, so a second run for the same compaction sees the same size, and a
-/// later compaction a larger one. A hook input that leads to no transcript
-/// gives no mark, and [`restored`] records no compaction for it.
+/// (`compactMetadata.preTokens` and `postTokens`), when no turn of the model
+/// follows it. The mark is `turns:<n>`, the model's turns in the transcript:
+/// the hook runs before the session's next turn, so every run for one
+/// compaction sees the same count whether or not its boundary line is
+/// written yet, and a later compaction, which needs a turn between, a
+/// larger one. A hook input that leads to no transcript gives no mark, and
+/// [`restored`] records no compaction for it.
 pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Option<String>) {
     let read = |value: &serde_json::Value| {
         (
@@ -336,7 +336,12 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
         return (None, None, None);
     };
     let lines: Vec<&str> = text.lines().collect();
-    let bytes = || Some(format!("transcript:{}", text.len()));
+    let turns = lines
+        .iter()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|line| line["type"] == "assistant")
+        .count();
+    let mark = Some(format!("turns:{turns}"));
     // The last boundary line, which is this compaction's only if no turn of
     // the model follows it: the hook runs before the session's next turn,
     // and when this compaction's own boundary is not written yet the last
@@ -360,10 +365,10 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
             (
                 meta["preTokens"].as_u64(),
                 meta["postTokens"].as_u64(),
-                line["uuid"].as_str().map(str::to_string),
+                mark,
             )
         }
-        None => (None, None, bytes()),
+        None => (None, None, mark),
     }
 }
 
@@ -2280,16 +2285,41 @@ mod tests {
         // The first compaction's boundary is the last line: its id is the mark.
         let first = format!("{{\"type\":\"assistant\"}}\n{}", boundary("b1"));
         std::fs::write(&path, &first).unwrap();
-        assert_eq!(compaction_of(&hook), (Some(9), Some(3), Some("b1".into())));
+        assert_eq!(compaction_of(&hook), (Some(9), Some(3), Some("turns:1".into())));
         assert!(restore_now());
         // The session went on, and compacted again: a turn follows the old
         // boundary and the new one is not written yet.
         std::fs::write(&path, format!("{first}{{\"type\":\"assistant\"}}\n")).unwrap();
         let (before, after, mark) = compaction_of(&hook);
         assert_eq!((before, after), (None, None));
-        assert!(mark.unwrap().starts_with("transcript:"));
+        assert_eq!(mark.as_deref(), Some("turns:2"));
         assert!(restore_now());
         assert_eq!(h.store.compactions_recorded(id).unwrap(), 2);
+    }
+
+    #[test]
+    fn restores_straddling_one_boundarys_append_count_once_and_a_later_compaction_is_still_seen() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let path = h._dir.join("transcript.jsonl");
+        let boundary = "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"b1\",\
+                        \"compactMetadata\":{\"preTokens\":9,\"postTokens\":3}}\n";
+        let hook = json!({"transcript_path": path});
+        let restore_now = || {
+            let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+            restored(&h.store, id, &hook, shown_seq, Some(&hash)).unwrap()
+        };
+        // One compaction: a restore before its boundary is written, another
+        // after it is, and no turn of the model between them.
+        std::fs::write(&path, "{\"type\":\"assistant\"}\n").unwrap();
+        assert!(restore_now());
+        std::fs::write(&path, format!("{{\"type\":\"assistant\"}}\n{boundary}")).unwrap();
+        assert!(!restore_now());
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 1);
+        // A second compaction that no restore follows: seen is 2, recorded 1.
+        assert!(unrestored(&h.store, id, Some(2)).unwrap());
     }
 
     /// Drive a park activation on a fresh ticket to `end`, then start the
@@ -4831,7 +4861,7 @@ mod tests {
                           "transcript_path": transcript.display().to_string()});
         assert_eq!(
             compaction_of(&hook),
-            (Some(155_000), Some(21_000), Some("b".to_string()))
+            (Some(155_000), Some(21_000), Some("turns:0".to_string()))
         );
         let read = json!({"before": 9, "after": null, "mark": "c"});
         assert_eq!(compaction_of(&read), (Some(9), None, Some("c".to_string())));
@@ -5348,6 +5378,32 @@ mod tests {
             )),
             "{text}"
         );
+    }
+
+    #[test]
+    fn restore_keeps_a_newest_post_that_fits_the_budget_without_the_omission_note() {
+        let h = harness("restore_posts_max_bytes = 1000");
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        // Larger than the budget less the note that would say it was left
+        // out, and smaller than the budget less the heading.
+        let reply = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body: "y".repeat(880),
+        };
+        let newest = h
+            .store
+            .new_post_headed(&reply, &[], &[], Some("A fitting reply"))
+            .unwrap()
+            .id;
+        let (text, ..) = restore(&h.store, &h.config, id).unwrap();
+        assert!(text.contains(&"y".repeat(880)), "{text}");
+        assert!(!text.contains(&format!("P-{newest}, is larger")), "{text}");
     }
 
     #[test]
