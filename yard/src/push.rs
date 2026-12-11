@@ -212,27 +212,39 @@ pub fn binding(config: &Config, key: &PushKey) -> String {
     format!("{}@{origin}", key.fingerprint())
 }
 
-/// End every subscription not made under `key` and this console's origin.
-/// Returns how many were removed.
+/// Read the key file and end every subscription not made under it and this
+/// console's origin, in one write transaction. The key is read after the
+/// write lock is held, so a rotation or a subscription made meanwhile is
+/// never judged against an older key. Returns the key and how many devices
+/// were removed.
 pub fn end_stale(
     config: &Config,
     store: &Store,
-    key: &PushKey,
     by: &str,
     why: &str,
-) -> Result<usize, StoreError> {
-    store.remove_push_devices_not_bound_to(&binding(config, key), by, why)
+) -> Result<(PushKey, usize), StoreError> {
+    store.joined(|| {
+        let key = PushKey::open(&key_path(config))
+            .map_err(|error| StoreError::Board(format!("the push key: {error}")))?;
+        let removed = store.remove_push_devices_not_bound_to(&binding(config, &key), by, why)?;
+        Ok((key, removed))
+    })
 }
 
 /// `yard push rotate`: a new pair, and every subscription made with the old
-/// one removed. The new file is in place first, so a stop between the two
-/// steps leaves old subscriptions that [`end_stale`] removes at the next
-/// start, and a device that subscribes in between keeps its subscription.
-/// Returns how many devices were removed.
+/// one removed. The new file is put in place and the old subscriptions are
+/// removed inside one write transaction, so a subscription cannot be made
+/// between the two and then lost. A stop or a failed write in between rolls
+/// the removal back and leaves old subscriptions that [`end_stale`] removes
+/// at the next start. Returns how many devices were removed.
 pub fn rotate(config: &Config, store: &Store, by: &str) -> Result<usize, String> {
-    let key =
-        PushKey::rotate(&key_path(config)).map_err(|error| format!("the push key: {error}"))?;
-    end_stale(config, store, &key, by, "rotate").map_err(|error| error.to_string())
+    store
+        .atomically(|| {
+            PushKey::rotate(&key_path(config))
+                .map_err(|error| StoreError::Board(format!("the push key: {error}")))?;
+            end_stale(config, store, by, "rotate").map(|(_, removed)| removed)
+        })
+        .map_err(|error| error.to_string())
 }
 
 /// Why a notification is sent: which switch holds it.
@@ -792,9 +804,7 @@ impl Pusher {
     /// The key pair, made first when there is none, after ending each
     /// subscription not made under it and this console's origin.
     fn key(&self, store: &Store) -> Result<PushKey, StoreError> {
-        let key = PushKey::open(&key_path(&self.config))
-            .map_err(|error| StoreError::Board(format!("the push key: {error}")))?;
-        let ended = end_stale(&self.config, store, &key, YARDD, "key or origin changed")?;
+        let (key, ended) = end_stale(&self.config, store, YARDD, "key or origin changed")?;
         if ended > 0 {
             eprintln!(
                 "yardd: notifications: {ended} subscription(s) ended: the key or origin changed"

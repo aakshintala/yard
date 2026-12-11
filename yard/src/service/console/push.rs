@@ -179,15 +179,14 @@ impl Console {
             )
             .answer();
         }
-        let key = match PushKey::open(&key_path(&self.config)) {
-            Ok(key) => key,
-            Err(error) => {
-                eprintln!("yardd: console {SUBSCRIPTIONS}: the push key: {error}");
-                return Answer::error(500, true);
-            }
-        };
-        let bound_to = binding(&self.config, &key);
         self.push_write(by, |store| {
+            // Read inside the write transaction, so a rotation cannot land
+            // between reading the key and storing the device.
+            let key = PushKey::open(&key_path(&self.config)).map_err(|error| {
+                eprintln!("yardd: console {SUBSCRIPTIONS}: the push key: {error}");
+                writes::Refusal::new(500, "the push key could not be read")
+            })?;
+            let bound_to = binding(&self.config, &key);
             let id = store.add_push_device(
                 &subscription.endpoint,
                 &subscription.keys.p256dh,

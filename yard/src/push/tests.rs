@@ -1013,6 +1013,41 @@ fn an_interrupted_rotate_is_finished_and_a_new_subscription_survives_it() {
     assert_ne!(old.id, new.id);
 }
 
+/// A cleanup that is waiting for the write lock while a rotation and a new
+/// subscription are made reads the key after the wait, so it does not
+/// remove the new subscription.
+#[test]
+fn a_cleanup_waiting_on_a_rotation_keeps_the_subscription_made_under_it() {
+    let bench = bench("rotate-race");
+    bench.device(1);
+    let waiting = bench
+        .store
+        .atomically(|| {
+            let config = bench.config.clone();
+            let clock = bench.clock.clone();
+            let waiting = std::thread::spawn(move || {
+                let store = Store::open(&config.database, clock).unwrap();
+                end_stale(&config, &store, YARDD, "key or origin changed")
+                    .unwrap()
+                    .1
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            PushKey::rotate(&key_path(&bench.config)).unwrap();
+            let new = bench.device(2);
+            Ok::<_, StoreError>((waiting, new))
+        })
+        .unwrap();
+    let (waiting, new) = waiting;
+    assert_eq!(waiting.join().unwrap(), 1, "only the old subscription goes");
+    let left: Vec<i64> = bench
+        .store
+        .push_devices()
+        .unwrap()
+        .iter()
+        .map(|device| device.id)
+        .collect();
+    assert_eq!(left, [new.id]);
+}
 /// An error while making a notification leaves its post, and the tests asked
 /// for, to the next tick.
 #[test]
