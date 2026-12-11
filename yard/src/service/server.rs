@@ -23,11 +23,12 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
-    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
-    PostArgs, RestartCommand, ReviewCommand, SessionCommand, TicketCommand, ToolsCommand,
-    TopicCommand, UnparkArgs, WorkCommand, adopted, execute_store_on, named, outcome,
-    record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    ActivationCommand, BuildCommand, CacheCommand, CliError, Command, CommitmentCommand,
+    DecisionCommand, DiagnoseCommand, HostCommand, ImportCommand, JobCommand, LaneCommand,
+    LessonCommand, Output, Pace, ParkCommand, PostArgs, RestartCommand, ReviewCommand,
+    SessionCommand, SlotCommand, TicketCommand, ToolsCommand, TopicCommand, UnparkArgs,
+    WorkCommand, adopted, execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs,
+    stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -161,6 +162,9 @@ impl Server {
     /// [`Server::answer_from`], for a waiter whose client may leave: `gone`
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
+        if let Some(released) = self.release(request, request.token.as_deref()) {
+            return released;
+        }
         let caller = self.caller(request, peer);
         self.respond_as(request, caller, None, gone)
     }
@@ -179,6 +183,9 @@ impl Server {
         from: &str,
         gone: &mut dyn FnMut() -> bool,
     ) -> (bool, Response) {
+        if let Some(released) = self.release(request, Some(bearer)) {
+            return (true, released);
+        }
         let caller = Store::open_configured(&self.config, self.clock.clone())
             .and_then(|store| actor::resolve_bearer(&store, bearer, from));
         let caller = match caller {
@@ -261,6 +268,34 @@ impl Server {
                 Response::Error(error)
             }
         }
+    }
+
+    /// `yard slot free` under a lane's token, whether the token is live or
+    /// was revoked: a guard frees its slot once its command's process group
+    /// is gone, and an owner's stop revokes the lane's token before that.
+    /// The token names the lane, which may free only its own job's slots;
+    /// nothing else a revoked token carries is accepted. `None` for any other
+    /// request, which goes the usual way.
+    fn release(&self, request: &Request, token: Option<&str>) -> Option<Response> {
+        let Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Free { key },
+        }) = &request.command
+        else {
+            return None;
+        };
+        let store = Store::open_configured(&self.config, self.clock.clone()).ok()?;
+        let row = store.token_by_hash(&actor::hash(token?)).ok()??;
+        let lane = match (actor::Kind::of(&row.identity), row.claim_gen) {
+            (Some(actor::Kind::Lane), Some(_)) => row.ticket?,
+            _ => return None,
+        };
+        eprintln!("yardd: slot free from lane:{lane}");
+        Some(
+            match super::slot::free(&self.config, &store, &self.shared, lane, key) {
+                Ok(output) => Response::Ok(output),
+                Err(error) => Response::Error(error.to_string()),
+            },
+        )
     }
 
     /// Resolve who sent `request`, and log it.
@@ -702,6 +737,38 @@ impl Server {
                     notes: Vec::new(),
                 })
             }
+            Command::Build(BuildCommand::Slot { command }) => {
+                let name = caller.actor.name();
+                let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
+                    return Err(CliError::Service(format!(
+                        "{name} may not take a build slot: only a lane does"
+                    )));
+                };
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                match command {
+                    SlotCommand::Take { job } => super::slot::take(
+                        &self.config,
+                        &store,
+                        &self.shared,
+                        lane,
+                        job,
+                        super::slot::TAKE_WAIT,
+                        gone,
+                    ),
+                    SlotCommand::Claim { key, pid } => {
+                        super::slot::claim(&self.config, &store, &self.shared, lane, key, *pid)
+                    }
+                    SlotCommand::Free { key } => {
+                        super::slot::free(&self.config, &store, &self.shared, lane, key)
+                    }
+                    SlotCommand::Run { .. } => Err(CliError::Usage(
+                        "slot run runs on the caller's side, not in yardd".to_string(),
+                    )),
+                }
+            }
+            Command::Build(BuildCommand::Cache {
+                command: CacheCommand::Clear { repo, host },
+            }) => super::slot::clear_cache(&self.config, &self.shared, repo, host.as_deref()),
             Command::Job {
                 command: JobCommand::Run { model, cwd, .. },
             } => {
@@ -1551,11 +1618,33 @@ pub fn status(
         let down_since = super::hosts::down_since(&store, config, shared, name)?;
         let now = crate::ports::job_runner::remote::now_ms();
         let alert = super::hosts::alerting(config, down_since, now);
+        // The guarded disks' free space and, for a host whose builds run
+        // here, each slot directory's size (repos.md section 3).
+        let gauges = host_slots.gauges();
+        let disks: Vec<String> = gauges
+            .iter()
+            .flat_map(|read| &read.disks)
+            .map(|disk| format!("{} {} GB free", disk.path, disk.free_gb))
+            .collect();
+        let slot_dirs = match connected {
+            true => super::slot::slot_dirs(config, shared, name),
+            false => Vec::new(),
+        };
+        let mut sizes: Vec<String> = slot_dirs
+            .iter()
+            .map(|size| format!("{} {} {} GB", size.repo, size.dir, size.gb))
+            .collect();
+        if !disks.is_empty() {
+            sizes.insert(0, format!("disks: {}", disks.join(", ")));
+        }
         let test_threads = test_threads_of(config, shared, name);
         hosts.push(json!({
             "name": name,
             "connected": connected,
             "in_process": in_process,
+            "slot_dirs": slot_dirs.iter().map(|size| json!({
+                "repo": size.repo, "dir": size.dir, "slot_dir_gb": size.gb,
+            })).collect::<Vec<_>>(),
             "down_since": down_since,
             "alert": alert,
             "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
@@ -1590,6 +1679,9 @@ pub fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        if !sizes.is_empty() {
+            host_lines.push(format!("\n  {}", sizes.join("; ")));
+        }
     }
     // The review worker registers as its own host, with job slots and no
     // lanes (worker.md section 6a); it is shown while connected.
@@ -1880,6 +1972,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Improve { .. }
         | Command::Ledger { .. }
         | Command::Job { .. }
+        | Command::Build(_)
         | Command::Tools { .. }
         | Command::Host { .. }
         | Command::Alert { .. }
@@ -2295,7 +2388,6 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use clap::Parser;
 
     #[test]
     fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {

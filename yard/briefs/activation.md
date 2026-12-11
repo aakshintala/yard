@@ -28,7 +28,7 @@ You post no status: the console shows it.
 
 ## Headlines
 
-Every post carries a headline: one line, 140 bytes at most, saying plainly what the post changes for its reader; a question's is its `title`.
+Every post carries a headline: one line, 140 bytes at most, saying plainly what the post changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 

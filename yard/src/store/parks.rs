@@ -189,11 +189,11 @@ impl ParkRouting {
     /// `host_fit` park is `[alerts] host`'s whatever a `parks` list holds
     /// (models.md M6), as its alert is.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
-        // A stop by hand is flywheel's whatever a config routes: the report
-        // that comes with it goes there too (identities.md ticket 17). A
-        // `spec_gap` park goes to the filer whatever a `parks` list holds
+        // A `spec_gap` park goes to the filer whatever a `parks` list holds
         // (review-rounds.md, section 1d): the filer is the role that can rule.
-        if !matches!(reason, "stopped" | "spec_gap" | "host_fit")
+        // A stop by hand follows a `parks` list like any other reason, and
+        // the stop's report goes to the same role (identities.md ticket 17).
+        if !matches!(reason, "spec_gap" | "host_fit")
             && let Some(role) = self.parks.get(reason)
         {
             return role.clone();
@@ -357,6 +357,23 @@ impl Store {
         Ok(self
             .routing
             .taker(reason, self.filed_by(ticket)?.as_deref()))
+    }
+
+    /// Who a `stopped` park of `ticket` would go to if parked now: the
+    /// addressee of its open `stopped` park, which a repeat keeps (see
+    /// `before_append`), else the routed taker.
+    pub fn stopped_taker(&self, ticket: TicketId) -> Result<String, StoreError> {
+        if let Some(root) = self.open_park(ticket)? {
+            let last = self
+                .events(ticket)?
+                .iter()
+                .rev()
+                .find_map(|event| stop_reason(&event.name, &event.payload));
+            if last.as_deref() == Some("stopped") {
+                return Ok(root.addressee.clone());
+            }
+        }
+        self.park_taker("stopped", ticket)
     }
 
     /// The ticket's filer, when one was recorded.
@@ -1172,23 +1189,17 @@ mod tests {
 
     #[test]
     fn the_failing_check_card_closes_when_the_park_ends_or_the_head_changes() {
-        use crate::store::cards::{FailedCheck, red_check_card, red_check_key};
+        use crate::store::cards::red_check_key;
 
+        // A card written before a `ci_failed` park stopped sending one.
         let (store, _) = store();
         let id = ticket(&store, "Fix it", &[]).id;
         let card = |head: &str| {
-            let checks = [FailedCheck {
-                name: "test".into(),
-                url: None,
-            }];
-            let card = red_check_card(
-                "Fix it",
-                id,
-                (4, "https://github.com/o/r/pull/4"),
-                &checks,
-                "flywheel",
-                head,
-            );
+            let card = Card {
+                first: "Fix it (t-1) can merge only past a failing check".into(),
+                detail: Some(head.into()),
+                ..Card::default()
+            };
             store
                 .card_once(
                     PostKind::Alert,
@@ -1248,120 +1259,6 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-    }
-
-    /// The failing-check alert of `id` at `head`, as the conductor writes
-    /// it after a `ci_failed` park.
-    fn red_alert(store: &Store, id: TicketId, head: &str) -> Option<Post> {
-        let checks = [crate::store::cards::FailedCheck {
-            name: "test".into(),
-            url: None,
-        }];
-        let card = crate::store::cards::red_check_card(
-            "Fix it",
-            id,
-            (4, "https://github.com/o/r/pull/4"),
-            &checks,
-            "flywheel",
-            head,
-        );
-        store.red_check_alert(id, head, card).unwrap()
-    }
-
-    #[test]
-    fn a_failing_check_park_that_comes_back_on_the_same_commit_alerts_again() {
-        let (store, _) = store();
-        let id = ticket(&store, "Fix it", &[]).id;
-        park(&store, id, "ci_failed", "rerun refused");
-        let first = red_alert(&store, id, "aaa").expect("the first alert");
-        store
-            .append_event(id, "unparked", &json!({"by": "flywheel"}))
-            .unwrap();
-        assert!(!store.topic(first.id).unwrap().open);
-
-        park(&store, id, "ci_failed", "rerun refused again");
-        let second = red_alert(&store, id, "aaa").expect("a new alert for the new park");
-        assert_ne!(second.id, first.id);
-        assert!(second.body.contains("again"), "{}", second.body);
-        assert!(
-            second.body.contains(&format!("post {}", first.id)),
-            "{}",
-            second.body
-        );
-        // The earlier one is not reopened: it keeps its close.
-        assert!(!store.topic(first.id).unwrap().open);
-        assert!(store.topic(second.id).unwrap().open);
-    }
-
-    #[test]
-    fn a_failing_check_park_while_its_alert_is_open_alerts_once() {
-        let (store, _) = store();
-        let id = ticket(&store, "Fix it", &[]).id;
-        park(&store, id, "ci_failed", "rerun refused");
-        let first = red_alert(&store, id, "aaa").expect("the first alert");
-        // The same park, written again: nothing new.
-        park(&store, id, "ci_failed", "rerun refused, seen changed");
-        assert!(red_alert(&store, id, "aaa").is_none());
-        // A second park on the commit while the first alert is open, as one
-        // written before alerts were keyed by park: nothing new either.
-        store
-            .append_event(id, "unparked", &json!({"by": "flywheel"}))
-            .unwrap();
-        park(&store, id, "ci_failed", "rerun refused");
-        let legacy = store
-            .card_once(
-                PostKind::Alert,
-                OWNER,
-                Some(id),
-                &crate::store::cards::red_check_key(id, "aaa"),
-                Card {
-                    first: "Fix it can merge only past a failing check".into(),
-                    ..Card::default()
-                },
-            )
-            .unwrap()
-            .expect("an alert keyed by its head alone");
-        assert!(red_alert(&store, id, "aaa").is_none());
-        let alerts: Vec<i64> = store
-            .open_cards(&crate::store::cards::red_check_key(id, "aaa"))
-            .unwrap()
-            .into_iter()
-            .map(|(_, root)| root)
-            .collect();
-        assert_eq!(alerts, vec![legacy.id]);
-        assert!(!store.topic(first.id).unwrap().open);
-    }
-
-    #[test]
-    fn a_second_park_on_the_commit_while_the_first_parks_alert_is_open_alerts_nothing() {
-        let (store, _) = store();
-        let id = ticket(&store, "Fix it", &[]).id;
-        let first_park = park(&store, id, "ci_failed", "rerun refused");
-        store
-            .append_event(id, "unparked", &json!({"by": "flywheel"}))
-            .unwrap();
-        park(&store, id, "ci_failed", "rerun refused");
-        // The first park's alert, keyed by its park, is written after the
-        // second park began (a park ends and returns while the conductor
-        // writes): it is open when the second park's alert is due.
-        let first = store
-            .card_once(
-                PostKind::Alert,
-                OWNER,
-                Some(id),
-                &crate::store::cards::red_check_park_key(id, "aaa", first_park.seq),
-                Card {
-                    first: "Fix it can merge only past a failing check".into(),
-                    ..Card::default()
-                },
-            )
-            .unwrap()
-            .expect("the first park's alert");
-        assert!(
-            red_alert(&store, id, "aaa").is_none(),
-            "the open alert of the first park already asks for this decision"
-        );
-        assert!(store.topic(first.id).unwrap().open);
     }
 
     #[test]
@@ -1442,6 +1339,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(taker(&store, id, &row), "flywheel");
+
+        // A `stopped` park goes to the role whose `parks` list holds it, and
+        // to flywheel when no list does.
+        let roles = ["surveyor", "flywheel", "switchyard"];
+        for (parks, expected) in [
+            (&[("stopped", "switchyard")][..], "switchyard"),
+            (&[("job_failed", "switchyard")][..], "flywheel"),
+        ] {
+            let (routed, _) = crate::store::testing::store();
+            let routed = routed.with_routing(routing(&roles, &[], parks));
+            let id = ticket(&routed, "stop", &[]).id;
+            let row = park(&routed, id, "stopped", "by hand");
+            assert_eq!(taker(&routed, id, &row), expected, "{parks:?}");
+        }
     }
 
     fn routing(roles: &[&str], workflows: &[&str], parks: &[(&str, &str)]) -> ParkRouting {
@@ -2047,26 +1958,18 @@ mod tests {
 
     #[test]
     fn a_failing_check_card_with_a_long_detail_keeps_its_key_and_the_size_limit() {
-        use crate::store::cards::{FailedCheck, POST_MAX_BYTES, red_check_card, red_check_key};
+        use crate::store::cards::{POST_MAX_BYTES, red_check_key};
 
+        // A card written before a `ci_failed` park stopped sending one.
         let (store, _) = store();
         let id = ticket(&store, "Fix it", &[]).id;
         park(&store, id, "ci_failed", "red");
-        let checks = [FailedCheck {
-            name: "test".into(),
-            url: None,
-        }];
         let key = red_check_key(id, "aaa");
         let seen = "x".repeat(POST_MAX_BYTES * 2);
-        let make = || {
-            red_check_card(
-                "Fix it",
-                id,
-                (4, "https://github.com/o/r/pull/4"),
-                &checks,
-                "flywheel",
-                &seen,
-            )
+        let make = || Card {
+            first: "Fix it (t-1) can merge only past a failing check".into(),
+            detail: Some(seen.clone()),
+            ..Card::default()
         };
         let post = store
             .card_once(PostKind::Alert, OWNER, Some(id), &key, make())

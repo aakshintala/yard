@@ -2980,6 +2980,7 @@ fn running_build(world: &World) -> (TicketId, String) {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -3160,20 +3161,26 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
         assert_eq!(report.seen, "failed checks after a rerun: ci");
     }
     assert_eq!(world.github.reruns(), [sha("c1")]);
-    // One alert to the owner for the head, however often it parks there.
-    let alerts = owner_alerts(&world);
-    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    // The park goes to the role that takes it, and to nobody else: the
+    // owner gets no card, no entry under Needs you and no notification.
+    let taker = world.store.park_taker("ci_failed", ticket).unwrap();
+    assert_ne!(taker, "owner");
+    let parks = world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: &taker,
+            after: 0,
+            kind: Some(yard::store::PostKind::Park),
+            open_questions: false,
+        })
+        .unwrap();
     assert!(
-        alerts[0].starts_with(&format!(
-            "Add the widget ({ticket}) can merge only past a failing check\n\n\
-             Yard will not merge it."
-        )),
-        "{alerts:?}"
+        parks
+            .iter()
+            .any(|post| post.sender == "yardd" && post.ticket == Some(ticket)),
+        "{parks:?}"
     );
-    assert!(
-        alerts[0].contains("- [ci](https://github.com/example/widgets/actions/runs/1) failed"),
-        "{alerts:?}"
-    );
+    assert_eq!(owner_posts(&world), Vec::<String>::new());
     let reruns = world.record(ticket);
     // Main was in the branch already, so the rerun came with no merge.
     assert!(!reruns.contains(&"wait_ci.merged_main_before_rerun".to_string()));
@@ -3186,7 +3193,22 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
     );
 }
 
-/// yardd's notes to the owner, oldest first.
+/// Every post addressed to the owner, of any kind and from anyone.
+fn owner_posts(world: &World) -> Vec<String> {
+    world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: None,
+            open_questions: false,
+        })
+        .unwrap()
+        .into_iter()
+        .map(|post| post.body)
+        .collect()
+}
+
 /// The clearing lines `yardd` closed the owner's alerts with: each closes
 /// the alert's topic (console-api.md Amendment 15).
 fn owner_notes(world: &World) -> Vec<String> {
@@ -3302,7 +3324,7 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
 }
 
 #[test]
-fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_one_parks() {
+fn a_required_check_red_after_its_rerun_parks_and_still_leaves_the_owner_no_alert() {
     use yard::ports::github::{Check, RunAttempt};
 
     let world = World::new();
@@ -3333,7 +3355,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
     };
     assert_eq!(report.reason, ParkReason::CiFailed);
     assert_eq!(owner_alerts(&world), Vec::<String>::new());
-    // Once `ci` was rerun and is red again, the same park alerts.
+    // Once `ci` was rerun and is red again, the park is its role's alone.
     world.append(
         ticket,
         &Event::RerunRequested {
@@ -3355,7 +3377,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
     conductor_with(&world, &world.github, &["ci"])
         .run(ticket)
         .unwrap();
-    assert_eq!(owner_alerts(&world).len(), 1);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
 }
 
 #[test]
@@ -3990,8 +4012,9 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded(
     );
     // Not retried: the park is the pass's end, and only one rerun was asked.
     assert!(world.github.reruns().is_empty());
-    // A refused rerun leaves the red check for the owner too.
-    assert_eq!(owner_alerts(&world).len(), 1);
+    // A refused rerun parks `ci_failed` like any red check: the park goes to
+    // the role that takes it, not to the owner.
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
     assert!(
         !world
             .record(ticket)
@@ -4000,11 +4023,10 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded(
     );
 }
 
-/// The `ci_failed` park and the owner's alert are one write: a pass that
-/// stops between them leaves neither, and the pass after a restart writes
-/// both, the alert once.
+/// A pass that stops writing a `ci_failed` park leaves none, and the pass
+/// after a restart writes it, with no alert to the owner either time.
 #[test]
-fn a_pass_that_stops_writing_a_ci_failed_park_leaves_no_alert_and_the_next_writes_one() {
+fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it_with_no_alert() {
     let dir = passes_dir("crash");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("yard.db");
@@ -4035,7 +4057,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_no_alert_and_the_next_write
     assert!(!world.record(ticket).contains(&"parked".to_string()));
     assert_eq!(owner_alerts(&world), Vec::<String>::new());
 
-    // Restarted, the pass parks again and the owner hears of it once.
+    // Restarted, the pass parks again; the owner hears nothing of it.
     other.execute_batch("DROP TRIGGER stop;").unwrap();
     world
         .github
@@ -4044,7 +4066,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_no_alert_and_the_next_write
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::CiFailed);
-    assert_eq!(owner_alerts(&world).len(), 1, "{:?}", owner_alerts(&world));
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
 }
 
 /// An unpark with a ruling on a `ci_failed` park sends a fix, not a rerun:
@@ -5296,6 +5318,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
         activation: None,
         docs: String::new(),
         head: None,
+        slot: None,
         builds: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -6391,6 +6414,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -6790,6 +6814,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -8731,7 +8756,16 @@ struct FullHost {
 impl FullHost {
     fn new() -> FullHost {
         let shared = yard::service::Shared::new(1);
-        shared.slots("test-host").reserve("other-ticket-job", None);
+        // Another ticket's job holds the host's one job slot: a build or
+        // fix job takes a job slot, not a build slot (D-178-2).
+        let slots = shared.slots("test-host");
+        slots.set_job_caps(Some(1), Some(1));
+        let other = yard::service::gate::JobAsk {
+            ticket: None,
+            repo: "example/other".to_string(),
+            fix: false,
+        };
+        slots.reserve_job("other-ticket-job", None, other);
         FullHost {
             shared,
             starts: Default::default(),
@@ -8836,14 +8870,15 @@ fn a_build_that_never_started_before_a_restart_runs_again_and_does_not_park() {
         report.outcome
     );
     assert_eq!(count(&world, JobKind::Build), 0);
-
+    // A build held for a job slot records no job (D-178-2: it waits for a
+    // job slot, not a build slot), so the restart has none to end.
+    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 0);
     let restarted = restart_yardd(&world);
-    let ended = rows_of(&world, ticket, JobKind::Build);
-    assert_eq!(ended.len(), 1);
-    assert!(ended[0].never_started(), "{:?}", ended[0].log);
+    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 0);
 
     assert_eq!(restarted.run(&world, ticket).unwrap(), done());
-    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 2);
+    assert_eq!(count(&world, JobKind::Build), 1);
+    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 1);
     assert!(!world.record(ticket).contains(&"parked".to_string()));
 }
 
@@ -9570,6 +9605,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
@@ -10497,6 +10533,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -14825,6 +14862,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         activation: None,
         docs: String::new(),
         not_harness: Vec::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
