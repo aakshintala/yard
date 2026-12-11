@@ -278,6 +278,7 @@
     "pending": true
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [
     {
