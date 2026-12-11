@@ -174,20 +174,34 @@ impl PrTemplate {
                     // wherever a placeholder joins them.
                     let mut text = String::new();
                     let mut other = String::new();
+                    // Text after the link is joined to it without a digit
+                    // touching the link's issue number (`#1` + `23`).
+                    let push_other = |text: &mut String, other: &mut String, linked: bool| {
+                        let safe = unlink(&std::mem::take(other));
+                        if linked
+                            && text.ends_with(|c: char| c.is_ascii_digit())
+                            && safe.starts_with(|c: char| c.is_ascii_digit())
+                        {
+                            text.push(' ');
+                        }
+                        text.push_str(&safe);
+                    };
+                    let mut linked = false;
                     for piece in line {
                         match piece {
                             // An empty link separates nothing: the text on
                             // both sides is one phrase.
                             Piece::Part(LINK) if parts[LINK].text.is_empty() => {}
                             Piece::Part(LINK) => {
-                                text.push_str(&unlink(&std::mem::take(&mut other)));
+                                push_other(&mut text, &mut other, linked);
                                 text.push_str(&parts[LINK].text);
+                                linked = true;
                             }
                             Piece::Part(index) => other.push_str(&parts[*index].text),
                             Piece::Text(literal) => other.push_str(literal),
                         }
                     }
-                    text.push_str(&unlink(&other));
+                    push_other(&mut text, &mut other, linked);
                     text
                 }
             };
@@ -252,7 +266,13 @@ impl Templates {
             PrTemplate::parse(&read(path)?)
                 .map_err(|error| format!("template {}: {error}", path.display()))
         };
-        let dir = dir.or(default_dir.is_dir().then_some(default_dir));
+        // Only a path that is certainly absent gives the shipped files: a
+        // regular file or an unreadable path named `templates` is in use,
+        // and its missing `ticket.md` fails naming the file.
+        let dir = dir.or(default_dir
+            .try_exists()
+            .unwrap_or(true)
+            .then_some(default_dir));
         let file = |name: &str| -> Option<PathBuf> { dir.map(|dir| dir.join(name)) };
         let mut templates = Templates::default();
         if let Some(path) = file("ticket.md") {
@@ -459,6 +479,29 @@ mod tests {
         std::fs::remove_file(dir.join("ticket.md")).unwrap();
         let error = Templates::load(None, dir.path(), []).unwrap_err();
         assert!(error.contains("ticket.md"), "{error}");
+    }
+
+    #[test]
+    fn a_regular_file_named_templates_is_refused_naming_the_missing_file() {
+        let dir = crate::testing::TempDir::new("templates", "file-not-dir");
+        std::fs::write(dir.join("templates"), "not a directory").unwrap();
+        let error = Templates::load(None, &dir.join("templates"), []).unwrap_err();
+        assert!(error.contains("ticket.md"), "{error}");
+    }
+
+    #[test]
+    fn digits_after_the_link_do_not_extend_its_issue_number() {
+        let body = fill(
+            "{link}{problem}",
+            &[("link", "Closes #1"), ("problem", "23")],
+        );
+        assert_eq!(body, "Closes #1 23");
+        // Text that is not a digit stays joined.
+        let body = fill(
+            "{link}{problem}",
+            &[("link", "Closes #1"), ("problem", ".")],
+        );
+        assert_eq!(body, "Closes #1.");
     }
 
     #[test]
