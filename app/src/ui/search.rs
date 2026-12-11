@@ -862,12 +862,14 @@ mod tests {
             open: Mutex::new(false),
             opened: Condvar::new(),
         });
-        let mut rt = crate::ui::app(
-            Arc::clone(&held) as _,
-            kept(KEPT),
-            crate::ui_tests::device(PHONE, crate::profile::Profile::None),
-        )
-        .headless_runtime(PHONE, rune::Env::new(false, 2.0));
+        let mut rt = crate::ui_tests::headless(
+            crate::ui::app(
+                Arc::clone(&held) as _,
+                kept(KEPT),
+                crate::ui_tests::device(PHONE, crate::profile::Profile::None),
+            ),
+            PHONE,
+        );
         rt.frame(0.0);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);

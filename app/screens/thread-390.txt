@@ -50,7 +50,7 @@ mark-owner "" 16 -51 28 28 empty
 - "the \u{2066}console's\u{2069} answer path" 118 315 256 22 bg=#e0e0e0 ink=#202020
 - "•" 54 341 32 22 bg=#e0e0e0 ink=#606060
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 86 341 288 22 bg=#e0e0e0 ink=#202020
-- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 67 388 1041 20 bg=#e0e0e0 ink=#202020
+- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 67 388 1037 20 bg=#e0e0e0 ink=#202020
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 54 445 320 22 bg=#e0e0e0 ink=#202020
 - "Flywheel" 54 479 56 20 bg=#e0e0e0 ink=#202020
 - "11:52" 116 483 25 12 bg=#e0e0e0 ink=#808080

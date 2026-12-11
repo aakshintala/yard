@@ -26,6 +26,7 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
 | `screens/` | The kept drawings, one file per screen |
+| `tests/fonts/` | Tests only: the monospace face the kept drawings measure code with, and its licence (SIL OFL 1.1). Not in the app's bundle |
 | `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
 | `install.py`, `signing.example.toml` | Build, sign and install the app on the Mac or an iPhone, from a settings file outside the repository |
 | `tests/install.rs` | The install script's preflight, run with no Mac |
@@ -55,6 +56,8 @@ The tests open no window, so they run on any lane host and in CI.
 ## Check a screen
 
 Each screen has a test in `src/ui_tests.rs` that renders it with no window, from the console's fixtures, and compares its drawing with the one kept in `screens/<name>.txt`. A drawing lists each of the app's keyed elements and each text, with its place and size in points and the colours rendered there: the one most common (the background) and the one furthest from it (the ink), so text drawn in its background's colour shows as a diff.
+
+A drawing is the same file on the Mac and on Linux: the tests load no font from the machine. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests.rs`). A test that fails prints the first line that differs.
 
 When a change moves a screen on purpose, rewrite the kept drawings and read the diff before committing it:
 
