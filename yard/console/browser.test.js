@@ -25,6 +25,9 @@
      most 1,000px and centred; an event line starts at the posts' text;
    - at 390px and 1280px a question's card draws each option's prose inset under its label, with no For or Against label,
      and the recommendation first on the recommended option; an answered card is one row, and Show unfolds it into Hide;
+   - at 1280px and 390px section headings are 13px, weight 600, 14px above and 6px below; a day line is 12px with a hairline
+     each side, 14px above and 4px below; a channel entry has 10px above and below, its text 15px and cut at two lines (three
+     in a channel 560px wide or more);
    - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
      typing @ opens the roles above the box, inside the page, and a press on one writes @<name>; in the Direct composer
@@ -570,6 +573,55 @@ wait("the confirm card", () => D().querySelector("li.confirm .linkrow button"), 
 }, done));
 </script>`;
 
+/* Spacing (console-api.md Amendment 2026-12-07 (20)) at width w on page `hash`: each section heading shown in the left
+   column and the list (its size, weight, and the space between it and what comes before and after), each day line
+   (size, the hairline each side, the space before and after), and each channel entry (the space above its first line
+   and below its last, the size of its text, the lines it is cut at, and whether a long one is cut). */
+const spacingHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+const shown = e => e && e.checkVisibility();
+const box = e => e.getBoundingClientRect();
+const prevShown = e => { for (let p = e.previousElementSibling; p; p = p.previousElementSibling) if (shown(p)) return p; return null; };
+const nextShown = e => { for (let n = e.nextElementSibling; n; n = n.nextElementSibling) if (shown(n)) return n; return null; };
+wait("the page", () => D().querySelector("#list .t, #posts > .day, #thread #chat-posts .ew") && (${w} < 900 || D().querySelector(".work h2")), () => settled(W(), () => {
+  const d = D(), cs = (e, pseudo) => W().getComputedStyle(e, pseudo);
+  const heading = (h, around) => { const c = cs(h), p = prevShown(around), n = nextShown(around);
+    return { text: h.textContent, size: c.fontSize, weight: c.fontWeight, color: c.color,
+      above: p ? Math.round((box(h).top - box(p).bottom) * 10) / 10 : null, below: n ? Math.round((box(n).top - box(h).bottom) * 10) / 10 : null }; };
+  out.quiet = cs(d.documentElement).getPropertyValue("--quiet").trim();
+  const probe = d.createElement("span"); probe.style.color = "var(--quiet)"; d.body.appendChild(probe); out.quietColor = cs(probe).color; probe.remove();
+  out.left = [...d.querySelectorAll(".work h2")].filter(shown).map(h => heading(h, h));
+  out.list = [...d.querySelectorAll("#list header.sub")].filter(shown).map(hd => heading(hd.querySelector("h2"), hd));
+  out.days = [...d.querySelectorAll("#posts > .day")].filter(shown).map(e => { const c = cs(e), b = cs(e, "::before"), a = cs(e, "::after"), p = prevShown(e), n = nextShown(e);
+    return { size: c.fontSize, before: { line: b.borderTopWidth, style: b.borderTopStyle, w: parseFloat(b.width) }, after: { line: a.borderTopWidth, style: a.borderTopStyle, w: parseFloat(a.width) },
+      above: p ? Math.round((box(e).top - box(p).bottom) * 10) / 10 : null, below: n ? Math.round((box(n).top - box(e).bottom) * 10) / 10 : null }; });
+  const lineCut = (last, lc) => { const h = box(last).height; last.style.webkitLineClamp = "unset"; const full = box(last).height; last.style.webkitLineClamp = ""; return { lines: Math.round(h / parseFloat(lc.lineHeight) * 10) / 10, cut: full > h + 1 }; };
+  out.entries = [...d.querySelectorAll("#list .t:not(.e)")].filter(shown).map(t => { const kids = [...t.children].filter(k => shown(k) && k.tagName !== "TIME"), last = t.querySelector(".root"), lc = cs(last), mk = t.querySelector(":scope > .mark");
+    return { above: Math.round((Math.min(...kids.map(k => box(k).top)) - box(t).top - parseFloat(cs(t).borderTopWidth)) * 10) / 10,
+      below: Math.round((box(t).bottom - Math.max(...kids.map(k => box(k).bottom))) * 10) / 10,
+      mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, ...lineCut(last, lc) }; });
+  // A channel's chat entries, beside an open thread and on the channel on its own: the starter's mark, the root's text.
+  out.chat = [...d.querySelectorAll("#list .ew, #thread #chat-posts .ew")].filter(shown).map(ew => { const kids = [...ew.children].filter(shown), tx = ew.querySelector(".etext"), lc = cs(tx), mk = ew.querySelector(":scope > .mark"), eb = ew.querySelector(".eb"), inner = [...eb.children].filter(shown), pad = cs(ew);
+    const first = Math.min(...kids.map(k => box(k).top)), end = Math.max(...kids.map(k => k === eb ? Math.max(...inner.map(c => box(c).bottom)) : box(k).bottom));
+    const r = { above: Math.round((first - box(ew).top) * 10) / 10, below: Math.round((box(ew).bottom - end) * 10) / 10, padding: [pad.paddingTop, pad.paddingBottom],
+      mark: mk ? [box(mk).width, box(mk).height] : null, text: tx.textContent.trim().length, textShown: !!shown(tx) && box(tx).height > 0 && box(tx).width > 0, markShown: !!mk && !!shown(mk), size: lc.fontSize, clamp: lc.webkitLineClamp, owed: !!ew.querySelector(".t.ask"), ...lineCut(tx, lc) };
+    const hold = tx.innerHTML; tx.innerHTML = "<p>" + "a long root line that goes on and on. ".repeat(80) + "</p>"; r.long = lineCut(tx, lc); tx.innerHTML = hold; return r; });
+  out.listWidth = box(d.getElementById("list")).width;
+  const ps = d.getElementById("posts");
+  if (ps) { const mk = (cls, html) => { const e = d.createElement("div"); e.className = cls; e.innerHTML = html; ps.appendChild(e); return e; };
+    const ev = mk("event", "an event"), d1 = mk("day", "Tomorrow"), c = mk("post cont", "<div></div><div>a post right after midnight</div>"), p2 = mk("post", "<div></div><div>last</div>"), d2 = mk("day", "Next day");
+    out.synth = { eventToDay: Math.round((box(d1).top - box(ev).bottom) * 10) / 10, dayToCont: Math.round((box(c).top - box(d1).bottom) * 10) / 10, postToDay: Math.round((box(d2).top - box(p2).bottom) * 10) / 10 }; }
+  done();
+}, done));
+</script>`;
+
 /* A question's card (console-api.md Amendment 2026-12-07 (20)) at width w on thread `hash`. A folded card is measured as
    a row, then Show is pressed. The open card's options are read: the key's left edge, the prose's left edge, the number of
    prose paragraphs, where the recommendation sits and how it starts. Also any For or Against label, and whether the card
@@ -969,6 +1021,7 @@ function olderPage(d) {
     if (url.pathname === "/files.html") return res.writeHead(200, { "content-type": "text/html" }).end(filesHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("role") || "design"));
     if (url.pathname === "/question.html") return res.writeHead(200, { "content-type": "text/html" }).end(questionHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
+    if (url.pathname === "/spacing.html") return res.writeHead(200, { "content-type": "text/html" }).end(spacingHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/confirm.html") return res.writeHead(200, { "content-type": "text/html" }).end(confirmHarness);
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
@@ -1005,6 +1058,11 @@ function olderPage(d) {
           question: { context: [], options: [], recommendation: "Push it.", diffs: [{ path: ".github/workflows/a.yml", text: lines(12, 20).replace(/^/gm, "+") + "\n", shown: 3 }] } },
         { ...base, id: 79, at: base.at + 180000, text: lines(100, 40) });
       d.last_id = 79;
+      body = JSON.stringify(d);
+    }
+    if (url.pathname === "/fixtures/threads/50.json") {   // the spacing harness: the thread's root a day before its replies, so a day line follows a post
+      const d = JSON.parse(body);
+      d.posts[0].at -= 86400000;
       body = JSON.stringify(d);
     }
     if (url.pathname === "/fixtures/sessions/14/events.json") { const d = JSON.parse(body); d.events = runEvents.slice(); d.run.events = d.events.length; body = JSON.stringify(d); }
@@ -1324,6 +1382,59 @@ function olderPage(d) {
     }
     assert.ok(scrolled, "a long post's Show more, brought into view by Show less, is scrolled to in one case at least");
     console.log("ok   headless Chrome: at 390px and 1280px a long post and a code excerpt open with Show less after their last line, and Show less brings Show more into view, scrolling only when it is not");
+    // Spacing (Amendment 2026-12-07 (20)): section headings, day lines and channel entries at 1280px and 390px, and an
+    // entry's text cut at three lines in a channel 560px wide or more (700px, where the list fills the window).
+    for (const [w, hash] of [[1280, "needs"], [390, "needs"], [700, "needs"], [1280, "w/flaky-tests/topic/50"], [390, "w/flaky-tests/topic/50"], [1280, "w/identities"], [390, "w/identities"]]) {
+      const o = await dump(`${base}/spacing.html?w=${w}&hash=${encodeURIComponent(hash)}`, BUDGET);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${hash} at ${w}px: the spacing harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${hash} at ${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Standing", "Direct"], at + "the left column's headings" + show);
+      else assert.equal(v.left.length, 0, at + "the left column is a row of chips, with no headings" + show);
+      if (hash === "needs") assert.deepEqual(v.list.map(h => h.text), ["Yours, nothing needed", "Muted"], at + "the list's headings" + show);
+      for (const h of v.left.concat(v.list)) {
+        assert.deepEqual([h.size, h.weight, h.color], ["13px", "600", v.quietColor], at + `"${h.text}" is 13px, weight 600, in the quiet colour` + show);
+        assert.deepEqual([h.above, h.below], [14, 6], at + `"${h.text}" has 14px above and 6px below` + show);
+      }
+      if (hash.includes("/topic/")) {
+        assert.equal(v.days.length, 2, at + "the thread has two day lines" + show);
+        for (const d of v.days) {
+          assert.equal(d.size, "12px", at + "a day line is 12px" + show);
+          for (const side of [d.before, d.after]) assert.ok(side.line === "1px" && side.style === "solid" && side.w > 20, at + "a hairline each side of a day line" + show);
+          assert.equal(d.below, 4, at + "4px below a day line" + show);
+        }
+        assert.equal(v.synth.eventToDay, 14, at + "14px between an event line and the day line after it" + show);
+        assert.equal(v.synth.dayToCont, 4, at + "a post continuing its writer's, right after a day line, is 4px below it" + show);
+        assert.equal(v.days[1].above, 14, at + "14px between a post and the day line after it" + show);
+      }
+      if (hash === "w/identities" || (w >= 900 && hash.includes("/topic/"))) {
+        assert.ok(v.chat.length >= 3, at + "the channel holds chat entries" + show);
+        for (const e of v.chat) {
+          assert.deepEqual(e.padding, ["10px", "10px"], at + "10px above and below an entry" + show);
+          assert.ok(e.text > 0 && e.textShown, at + "an entry shows its root text" + show);
+          assert.ok(e.markShown, at + "an entry shows its mark" + show);
+          assert.equal(e.size, "15px", at + "an entry's root text is 15px" + show);
+          assert.deepEqual(e.mark, [34, 34], at + "an entry's mark is 34px" + show);
+          assert.equal(e.clamp, e.owed ? "none" : "8", at + "an entry's root is cut at eight lines, never where the owner owes" + show);
+          if (!e.owed) assert.ok(e.long.cut && Math.abs(e.long.lines - 8) < 0.05, at + "a long root is cut at eight lines, not three or two" + show);
+        }
+      }
+      if (hash === "needs") {   // a channel on its own draws chat entries, checked above
+        assert.ok(v.entries.length >= 3, at + "the list holds entries" + show);
+        const lines = hash === "needs" && w === 700 ? 3 : 2;
+        assert.ok(w !== 700 || v.listWidth >= 560, at + "the channel is 560px wide or more" + show);
+        assert.ok(w === 700 || v.listWidth < 560, at + "the channel is under 560px wide" + show);
+        for (const e of v.entries) {
+          assert.deepEqual([e.above, e.below], [10, 10], at + "10px above an entry's first line and below its last" + show);
+          assert.equal(e.size, "15px", at + "an entry's root text is 15px" + show);
+          assert.deepEqual(e.mark, [34, 34], at + "an entry's mark is 34px" + show);
+          assert.ok(e.clamp === String(lines) && e.lines <= lines + 0.05, at + `an entry's text is cut at ${lines} lines` + show);
+        }
+        if (lines === 2 && hash === "needs") assert.ok(v.entries.some(e => e.cut && Math.abs(e.lines - 2) < 0.05), at + "a long entry's text is cut at two lines" + show);
+      }
+    }
+    console.log("ok   headless Chrome: at 1280px and 390px section headings are 13px, weight 600 and quiet, with 14px above and 6px below; a day line is 12px with a hairline each side, 14px above and 4px below; a channel entry has 10px above and below and its 15px text cut at two lines, and at three in a channel 560px wide or more");
     // The confirm card at 390px (ticket 34).
     {
       const o = await dump(`${base}/confirm.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
