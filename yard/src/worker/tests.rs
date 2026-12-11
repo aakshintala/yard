@@ -283,6 +283,7 @@ fn check_order(lane: &Path) -> Order {
         env: Vec::new(),
         start_within_secs: Some(60),
         harness: None,
+        permission: None,
         token: None,
         tools: None,
         pin_tools: false,

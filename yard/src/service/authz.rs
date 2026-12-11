@@ -624,6 +624,15 @@ pub fn authorize(
             }
             _ => refuse("set a ledger measure or outcome: only the stand-up's chair does"),
         },
+        // A tool call put to the owner (harness.md, H12): only a role's
+        // activation asks, which the store checks; no token answers here,
+        // the owner answers on the console.
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } if role => Ok(()),
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } => refuse("ask the owner for a permission: only a role's activation does"),
         // A read of what a role's activation would be told.
         Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
@@ -888,7 +897,10 @@ pub fn always_applied(command: &Command) -> bool {
                     | crate::cli::SessionCommand::Reset { .. }
             }
             | Command::Activation {
-                command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
+                command: ActivationCommand::Start { .. }
+                    | ActivationCommand::Stop { .. }
+                    // New with permission prompts (harness.md, H12).
+                    | ActivationCommand::Permission { .. }
             }
     )
 }
