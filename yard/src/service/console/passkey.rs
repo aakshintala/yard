@@ -469,11 +469,24 @@ impl Console {
         let client: Value = serde_json::from_slice(&assertion.response.client_data_json)
             .map_err(|_| unreadable())?;
         let challenge = client["challenge"].as_str().ok_or_else(unreadable)?;
-        let waiting = store.challenge(challenge)?.ok_or_else(|| refuse(USED))?;
+        // Every outcome past this point names the origin the assertion
+        // carried, so the owner can read what a device sends (t-522).
+        let refused = |why: &str| {
+            eprintln!(
+                "yardd: console passkey: assertion refused: {why} (its origin: {})",
+                client["origin"]
+            );
+        };
+        let waiting = store.challenge(challenge)?.ok_or_else(|| {
+            refused(USED);
+            refuse(USED)
+        })?;
         if waiting.action_hash != action {
+            refused("it is for another request");
             return Err(refuse("the passkey assertion is for another request"));
         }
         if waiting.session_hash.as_deref() != session_hash {
+            refused("its challenge was issued to another session");
             return Err(refuse(
                 "the passkey challenge was issued to another session",
             ));
@@ -482,12 +495,13 @@ impl Console {
         let result = webauthn
             .finish_passkey_authentication(assertion, &state)
             .map_err(|error| {
-                eprintln!(
-                    "yardd: console passkey: assertion refused: {error} (its origin: {})",
-                    client["origin"]
-                );
+                refused(&error.to_string());
                 refuse(UNVERIFIED)
             })?;
+        eprintln!(
+            "yardd: console passkey: assertion accepted (its origin: {})",
+            client["origin"]
+        );
         let id = base64url(result.cred_id().as_ref());
         let credential = store
             .owner_credentials()?

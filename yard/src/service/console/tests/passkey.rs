@@ -1608,3 +1608,65 @@ fn the_origin_without_a_port_verifies_only_for_a_token_sign_in_with_app_ids() {
     let answer = post(addr, "/auth/login", &body);
     assert_eq!(status(&answer), "200", "{answer}");
 }
+
+/// t-522, D-2608 (b): with the console's origin `https://<rp_id>:<port>`, a
+/// begin request from its own origin reaches a challenge, and one from
+/// `https://<rp_id>` alone (the same scheme, no port) is refused.
+#[test]
+fn a_sign_in_begin_request_differing_only_in_the_port_is_refused() {
+    let world = world_with_passkeys("app-origin-https-port");
+    // A passkey, enrolled on the world's own console, so a challenge can issue.
+    code(&world, "abcde-12345", "phone");
+    let answer = enrol(world.addr, &Authenticator::new(7), "abcde-12345");
+    assert_eq!(status(&answer), "200", "{answer}");
+    let mut config = world.config.clone();
+    let console = config.console.as_mut().unwrap();
+    console.app_ids = vec!["ABCDE12345.com.example.yard".to_string()];
+    console.origin = Some("https://localhost:8443".to_string());
+    let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let begin = |origin: &str| {
+        let head = format!("Origin: {origin}\r\n");
+        raw(addr, "POST", "/auth/login/options", &head, "{}")
+    };
+    let own = begin("https://localhost:8443");
+    assert_eq!(status(&own), "200", "{own}");
+    let bare = begin("https://localhost");
+    assert_eq!(status(&bare), "403", "{bare}");
+}
+
+/// t-522, D-2608 (b): registration stays on the console's origin alone,
+/// even while `[console] app_ids` is set: a credential made at
+/// `https://<rp_id>` is refused and stores nothing, and one made at the
+/// console's origin is stored.
+#[test]
+fn enrolment_from_the_origin_without_a_port_is_refused_while_app_ids_is_set() {
+    let world = world_with_passkeys("app-origin-enrol");
+    let (addr, page, _) = app_console(&world);
+    let before = world.store.owner_credentials().unwrap().len();
+    let tablet = Authenticator::new(9);
+    code(&world, "fghjk-23456", "tablet");
+    let options = post(addr, "/auth/enrol/options", &json!({ "code": "fghjk-23456" }));
+    assert_eq!(status(&options), "200", "{options}");
+    let credential = tablet.create(&json_body(&options), "https://localhost");
+    let body = json!({ "code": "fghjk-23456", "credential": credential });
+    let answer = post(addr, "/auth/enrol", &body);
+    assert!(status(&answer).starts_with('4'), "{answer}");
+    assert_eq!(world.store.owner_credentials().unwrap().len(), before);
+    // The code is not spent by the refusal: the console's origin succeeds.
+    let options = post(addr, "/auth/enrol/options", &json!({ "code": "fghjk-23456" }));
+    assert_eq!(status(&options), "200", "{options}");
+    let credential = tablet.create(&json_body(&options), &page);
+    let body = json!({ "code": "fghjk-23456", "credential": credential });
+    let answer = post(addr, "/auth/enrol", &body);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(world.store.owner_credentials().unwrap().len(), before + 1);
+}
