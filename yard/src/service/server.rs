@@ -2388,7 +2388,6 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use clap::Parser;
 
     #[test]
     fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
