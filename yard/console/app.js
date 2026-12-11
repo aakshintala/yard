@@ -99,6 +99,7 @@ async function load(name) {
 /* The list behind a view. */
 function listSource(view = state.view) {
   if (view === "system") return "system";
+  if (view === "search") return "nav";   // search reads on each key, not on the poll
   if (view.startsWith("dm/")) return `direct/${encodeURIComponent(view.slice(3))}`;
   // A channel reads as a chat: every thread, open or done, by when it started (Amendment 2026-12-05 (5), (10)).
   if (view.startsWith("w/")) return `topics?work=${encodeURIComponent(view.slice(2))}&state=any&order=started`;
@@ -113,6 +114,7 @@ function openSources() {
   const id = encodeURIComponent(o.id);
   if (o.kind === "t") return [`tickets/${id}`, `topics?state=open&ticket=${id}`, `topics?state=closed&ticket=${id}`];
   if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`, `roles/${id}/activations?days=7`];
+  if (o.kind === "s") return [];   // a run's events are read by syncRun, which appends
   return [`topics/${id}`];
 }
 /* System's fix rounds by cause over the last 7 days (review-rounds.md section 1e). */
@@ -167,6 +169,7 @@ async function refresh() {
       if (await syncChatOlder()) changed.push(true);
       if (chatOlder.want != null) await loadBackTo();   // a quote pressed while the list could not load
       if (await syncListOlder()) changed.push(true);
+      if (await syncSessions()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
@@ -481,6 +484,7 @@ function renderNav() {
   const sys = { running: ["ok", "all running"], paused: ["paused", "paused"], trouble: ["trouble", "needs a look"] }[d.system.state] || ["ok", d.system.state];
   const ws = d.works.filter(w => w.kind === "work" && !w.hidden), ss = d.works.filter(w => w.kind === "stream" && !w.hidden);
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
+    ${navButton("search", "Search", "", { cls: "search" })}
     ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
     <h2>Channels</h2>
     ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "", unseen: rowUnread(w) })).join("")}
@@ -893,7 +897,8 @@ function render() {
   if (!pane() || (chatView() && state.open)) {   // a chat stands in the list column beside its open thread
     const list = $("#list"), first = list.dataset.view !== state.view;
     const box = wide() ? list : document.scrollingElement, held = !first && box && box.scrollTop > 0 ? anchorRow(box) : null;
-    list.innerHTML = chatView() ? chatListHtml() : listHtml();
+    if (state.view === "search") renderSearch(list, first);
+    else list.innerHTML = chatView() ? chatListHtml() : listHtml();
     list.dataset.view = state.view;
     if (held) holdRow(box, held);
     else if (first && chatView() && wide()) list.scrollTop = list.scrollHeight;   // it opens at the newest
@@ -1718,6 +1723,7 @@ function renderOpen(full) {
     else syncComposer();   // nav may have just brought the roles and channels the panel lists
     return;
   }
+  if (o.kind === "s") { renderRun(full); return; }
   const [name, ...more] = openSources(), v = data[name];
   if (o.kind === "topic") {
     markSeen();
@@ -1754,8 +1760,8 @@ function renderOpen(full) {
 /* ---------- routing ----------
    The hash names the view and the open item: #needs, #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
    Every change goes through it, so a reload or a pasted link restores the view and Back works. */
-const VIEWS = ["needs", "general", "system", "all"];
-const KINDS = ["topic", "new", "t", "r"];
+const VIEWS = ["needs", "general", "system", "all", "search"];
+const KINDS = ["topic", "new", "t", "r", "s"];
 function parseRoute(hash) {
   const parts = String(hash || "").replace(/^#\/?/, "").split("/");
   let view = parts[0], rest = parts.slice(1);
@@ -1767,11 +1773,13 @@ function parseRoute(hash) {
   if (KINDS.includes(kind) && id.length && id[0]) { try { open = { kind, id: decodeURIComponent(id.join("/")) }; } catch { /* a bad escape: nothing open */ } }
   // A post's address: the thread's, with /post/<id> after it (Amendment 2026-12-07 (20), "Copy link").
   if (open && kind === "topic" && id.length === 3 && id[1] === "post" && /^\d+$/.test(id[2])) { try { open = { kind, id: decodeURIComponent(id[0]), post: Number(id[2]) }; } catch { open = null; } }
+  // A session run's page, at one event: #<view>/s/<run>/event/<n> (Amendment 26).
+  if (open && kind === "s") open = /^\d+$/.test(id[0]) && (id.length === 1 || (id.length === 3 && id[1] === "event" && /^\d+$/.test(id[2]))) ? { kind, id: id[0], ...(id.length === 3 ? { event: Number(id[2]) } : {}) } : null;
   if (open && open.kind === "new" && !["thread", "work", "stream"].includes(open.id)) open = null;
   return { view, open };
 }
 const enc = v => v.split("/").map(encodeURIComponent).join("/");
-const routeOf = (view, o) => o ? `${enc(view)}/${o.kind}/${encodeURIComponent(o.id)}` : enc(view);
+const routeOf = (view, o) => o ? `${enc(view)}/${o.kind}/${encodeURIComponent(o.id)}${o.kind === "s" && o.event != null ? `/event/${o.event}` : ""}` : enc(view);
 function navigate(view, open) {
   const h = routeOf(view, open);
   if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
@@ -1780,6 +1788,7 @@ function applyRoute({ view, open }) {
   closeMenu(false);
   state.jump = null;   // set at the end: the first drawing below opens the thread at its newest post
   const viewChanged = view !== state.view;
+  if (viewChanged && view === "search") search.from = state.view;   // Escape goes back here
   if (viewChanged) { state.view = view; window.scrollTo(0, 0); resetChatOlder(); resetListOlder(); }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (viewChanged || !same) { stand.key = null; stand.behind = false; }
@@ -1801,6 +1810,8 @@ function applyRoute({ view, open }) {
   if (viewChanged || !same) { render(); refresh(); }
   if (!open && pane()) renderPane();
   if (open && open.kind === "topic" && open.post != null) { state.jump = { topic: String(open.id), post: open.post }; jumpTo(); }
+  if (open && open.kind === "s" && open.event != null) { runJump = { run: String(open.id), n: open.event }; jumpRun(); }
+  if (view === "search" && viewChanged && !open) { const b = $("#sq"); if (b) b.focus(); }
 }
 /* A new open item starts with nothing quoted or answered and no panel open; its box keeps its draft and the draft's picks.
    A new thread starts where it was opened (startNew). */
@@ -1996,6 +2007,7 @@ function ticketView(t, [openTs, closedTs]) {
   const live = t.decisions.filter(d => !d.replaced_by), replaced = t.decisions.filter(d => d.replaced_by);
   h += `<div class="card" data-part="decisions"><h3>Decisions</h3>${live.length ? `<div class="list">${live.map(decisionRow).join("")}</div>` : `<p class="meta">None recorded.</p>`}
     ${replaced.length ? `<details class="replaced"><summary>Show replaced (${replaced.length})</summary><div class="list">${replaced.map(decisionRow).join("")}</div></details>` : ""}</div>`;
+  h += runsCard(sess[runsSource(t.id)]);
   if (openTs && closedTs && (openTs.topics.length || closedTs.topics.length || older.length)) h += `<h3 class="sec" data-part="topics">Threads</h3>${topicList(openTs.topics.concat(closedTs.topics, older), "None.")}${olderButton(closedTs.next_before)}`;
   if (t.steps.length) h += `<details class="card" data-part="steps"${t.park ? " open" : ""}><summary>Steps</summary><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></details>`;
   const links = [];
@@ -2006,6 +2018,174 @@ function ticketView(t, [openTs, closedTs]) {
   if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
   return h;
+}
+/* ---------- sessions (harness.md section 3; console-api.md, Amendment 26) ----------
+   A ticket's runs on its page, one run on a page of its own, and search over every run's events. These reads want the
+   owner signed in, so they are read apart from the others: a 401 offers Sign in where the content would be, and never
+   reads as yardd being down. Every event's text is drawn as plain text: it is what a session was given or wrote. */
+const sess = {};   // a ticket's runs, by read name: { status, data } or { status, error }
+const runs = {};   // run id -> { run, events, drawn: how many events are on screen, status, error }
+let runJump = null;   // { run, n }: the event a search hit opened, until it is drawn
+const search = { q: "", turn: 0, timer: null, answer: null, from: "needs" };
+const runsSource = id => `tickets/${encodeURIComponent(id)}/sessions`;
+async function sessRead(name) {
+  try {
+    const r = await getJSON(source(name));
+    const j = await r.text().then(JSON.parse).catch(() => null);
+    if (!r.ok || !j) return { status: r.status, error: (j && (j.detail || j.error)) || `HTTP ${r.status}` };
+    return { status: r.status, data: j };
+  } catch (e) { return { status: 0, error: e.message }; }
+}
+const sessFailed = s => s.status === 401
+  ? `<p class="meta">Sessions are read signed in.</p><button type="button" class="btn" data-sess-signin>Sign in</button>`
+  : `<p class="empty">Could not load: ${esc(s.error)}</p>`;
+/* The session reads behind what is on screen: the open ticket's runs, or the open run's new events. True when either changed. */
+async function syncSessions() {
+  const o = state.open;
+  if (o && o.kind === "t") {
+    const name = runsSource(o.id), was = JSON.stringify(sess[name]);
+    sess[name] = await sessRead(name);
+    return JSON.stringify(sess[name]) !== was;
+  }
+  return o && o.kind === "s" ? syncRun(String(o.id)) : false;
+}
+/* A run's events after the last held. A run that has ended has nothing more to read. */
+async function syncRun(id) {
+  const have = runs[id];
+  if (have && have.run && have.run.ended_at != null) return false;
+  const after = have && have.events.length ? have.events[have.events.length - 1].n : null;
+  const s = await sessRead(`sessions/${encodeURIComponent(id)}/events${after != null ? `?after=${after}` : ""}`);
+  if (s.error) {
+    const changed = !have || have.error !== s.error;
+    runs[id] = { ...(have || { run: null, events: [], drawn: 0 }), status: s.status, error: s.error };
+    return changed;
+  }
+  const fresh = s.data.events.filter(e => after == null || e.n > after);
+  const changed = !have || !have.run || !!have.error || fresh.length > 0 || have.run.ended_at !== s.data.run.ended_at;
+  runs[id] = { run: s.data.run, events: (have ? have.events : []).concat(fresh), drawn: have ? have.drawn : 0, status: s.status, error: null };
+  return changed;
+}
+const KIND_WORD = { told: "Told", said: "Said", tool: "Tool", compacted: "Context compacted", usage: "Usage", end: "Ended" };
+const runWhen = r => `started ${when(r.started_at)}${r.ended_at == null ? ", running" : `, ended ${when(r.ended_at)}`}`;
+function runsCard(s) {
+  let h = `<div class="card" data-part="sessions"><h3>Sessions</h3>`;
+  if (!s) return h + `<p class="meta">Loading…</p></div>`;
+  if (s.error) return h + sessFailed(s) + `</div>`;
+  if (!s.data.runs.length) return h + `<p class="meta">No sessions yet.</p></div>`;
+  return h + `<div class="list">${s.data.runs.map(r => `<button type="button" class="t run" data-open="s" data-id="${esc(r.id)}"><span class="title">${esc(cap(r.kind))}${r.side === "review" && r.kind !== "review" ? " (review)" : ""}${r.model ? ` · ${esc(r.model)}` : ""}</span><span class="meta">${esc(runWhen(r))} · ${esc(plural(r.events, "event", "events"))}</span></button>`).join("")}</div></div>`;
+}
+/* The run's one line: its ticket or role, kind, model and harness, when, and what was removed. */
+function runHead(r) {
+  const who = r.ticket ? `<a href="#${esc(state.view)}/t/${esc(r.ticket)}" data-ticket="${esc(r.ticket)}">${esc(r.ticket)}</a>` : esc(nameOf(r.role || ""));
+  const ran = [r.model, r.harness].filter(Boolean).map(esc).join(" in ");
+  return `<p class="meta" id="run-head">${who} · ${esc(r.kind)}${r.side === "review" && r.kind !== "review" ? " (review)" : ""}${ran ? ` · ${ran}` : ""} · ${esc(runWhen(r))}${r.removed ? ` · ${esc(plural(r.removed, "secret", "secrets"))} removed` : ""}</p>`;
+}
+const num = v => v == null ? "?" : Number(v).toLocaleString();
+function eventHtml(e) {
+  const m = e.meta || {}, at = `<time>${esc(hm(e.at))}</time>`, gone = m.removed ? ` <span class="meta">${esc(plural(m.removed, "secret", "secrets"))} removed</span>` : "";
+  const plain = text => text ? `<pre class="evt">${esc(text)}</pre>` : "";
+  let head = `<b>${KIND_WORD[e.kind] || esc(e.kind)}</b>`, body = "";
+  if (e.kind === "told" || e.kind === "said") body = plain(e.text);
+  else if (e.kind === "tool") {
+    head = `<b>${esc(m.name || "Tool")}</b>${m.failed ? ' <span class="tag">failed</span>' : ""}`;
+    body = `${e.text ? `<pre class="evt code">${esc(e.text)}</pre>` : ""}${m.result ? `<pre class="evt result">${esc(m.result)}</pre>` : ""}${m.left_out ? `<p class="meta">${esc(plural(m.left_out, "byte", "bytes"))} left out</p>` : ""}`;
+  } else if (e.kind === "compacted") body = m.before != null || m.after != null ? `<p class="meta">${num(m.before)} → ${num(m.after)} tokens</p>` : "";
+  else if (e.kind === "usage") body = `<p class="meta">In ${num(m.input)}, out ${num(m.output)}, cache read ${num(m.cache_read)}, cache write ${num(m.cache_write)}</p>`;
+  else if (e.kind === "end") body = `<p class="meta">${[m.status ? esc(m.status) : "", m.ended && m.ended !== "finished" ? esc(m.ended) : "", m.limit ? "stopped by a limit" : "", m.retries ? esc(plural(m.retries, "retry", "retries")) : ""].filter(Boolean).join(" · ")}</p>${plain(e.text)}`;
+  else body = plain(e.text);
+  return `<div class="ev ${esc(e.kind)}" id="ev-${esc(e.n)}" data-n="${esc(e.n)}"><p class="evh">${head} ${at}${gone}</p>${body}</div>`;
+}
+function runBody(r) {
+  if (!r) return `<p class="empty">Loading…</p>`;
+  if (!r.run) return sessFailed(r);
+  /* An error after the run loaded (a 401 once the owner's session ends) shows above the events, which stay: the notice is
+     its own element so a poll can set or clear it without drawing the events again. */
+  const events = r.run.pruned_at != null && !r.events.length
+    ? `<p class="empty">Its events were deleted ${esc(when(r.run.pruned_at))}, by age. The run's row stays.</p>`
+    : r.events.length ? r.events.map(eventHtml).join("") : `<p class="empty">No events yet.</p>`;
+  return `${runHead(r.run)}<div id="run-notice">${r.error ? sessFailed(r) : ""}</div><div class="events" id="run-events" data-run="${esc(r.run.id)}">${events}</div>`;
+}
+/* Whether the end of the events is in view: then an append keeps it in view; else the reader's place does not move. */
+function atEnd(box) { return box.scrollHeight - box.scrollTop - box.clientHeight < 4; }
+function renderRun(full) {
+  const col = $("#thread"), id = String(state.open.id), r = runs[id], list = col.querySelector("#run-events");
+  col.dataset.topic = ""; col.dataset.state = "";
+  if (!full && r && r.run && list && list.dataset.run === id) {   // a poll: the line and notice are redrawn and new events appended
+    const before = canMeasure() ? scrollBox(list) : null, end = before ? atEnd(before) : false;
+    col.querySelector("#run-head").outerHTML = runHead(r.run);
+    col.querySelector("#run-notice").innerHTML = r.error ? sessFailed(r) : "";
+    if (r.events.length > r.drawn) {
+      if (!r.drawn) list.innerHTML = "";   // the "No events yet." line, or the note that they were deleted
+      list.insertAdjacentHTML("beforeend", r.events.slice(r.drawn).map(eventHtml).join(""));
+      r.drawn = r.events.length;
+    }
+    /* The box is chosen again after the append: a run that just grew past the window scrolls in its column, not the page. */
+    if (end && canMeasure()) { const box = scrollBox(list); box.scrollTop = box.scrollHeight; }
+    jumpRun();
+    return;
+  }
+  col.innerHTML = `<header><div><h2>${BACK}Session ${esc(id)}</h2></div></header><div class="screen">${runBody(r)}</div>`;
+  if (r && r.run) r.drawn = r.events.length;
+  jumpRun();
+}
+/* A search hit opens the run at its event, scrolled to it and marked, once the event is drawn. */
+function jumpRun() {
+  const j = runJump;
+  if (!j || !state.open || state.open.kind !== "s" || String(state.open.id) !== j.run) return;
+  const e = document.querySelector(`#thread #ev-${j.n}`);
+  if (!e || !e.classList) return;
+  runJump = null;
+  e.classList.add("hit");
+  if (e.scrollIntoView) e.scrollIntoView({ block: "center" });
+}
+/* Search: Sessions as a kind (Amendment 11; Amendment 26). Until ticket 42 adds threads and tickets, it is the only kind,
+   so the place and sender chips are not drawn. */
+function openSearch() {
+  if (state.view === "search" && !state.open) { const b = $("#sq"); if (b) b.focus(); return; }
+  navigate("search", null);
+}
+function searchInput(q) {
+  search.q = q;
+  search.turn++;   // an answer to the query before this key is not drawn, while the next waits out its 200 ms
+  clearTimeout(search.timer);
+  search.timer = setTimeout(runSearch, 200);   // asked 200 ms after the last key
+}
+async function runSearch() {
+  const q = search.q.trim(), turn = ++search.turn;
+  if (new TextEncoder().encode(q).length < 2) { search.answer = null; drawResults(); return; }
+  const s = await sessRead(`sessions/search?q=${encodeURIComponent(q)}`);
+  if (turn !== search.turn) return;   // an answer to an older query is dropped
+  search.answer = { q, ...s };
+  drawResults();
+}
+/* The snippet, escaped, with each found word bold: the store marks a found word with [ and ]; a bracket that holds no word
+   of the query is the text's own and stays. */
+function snippetHtml(text, q) {
+  const words = String(q).toLowerCase().split(/[\s\p{P}]+/u).filter(Boolean);
+  return esc(text).replace(/\[([^[\]]*)\]/g, (all, w) => words.some(x => w.toLowerCase().startsWith(x)) ? `<b>${w}</b>` : all);
+}
+function hitRow(h, q) {
+  const who = h.ticket ? `${esc(h.ticket)}${h.title ? ` ${esc(h.title)}` : ""}` : esc(nameOf(h.role || ""));
+  const cur = state.open && state.open.kind === "s" && String(state.open.id) === String(h.run) && state.open.event === h.n;
+  return `<button type="button" class="t hit" data-open="s" data-id="${esc(h.run)}" data-event="${esc(h.n)}"${cur ? ' aria-current="true"' : ""}><span class="title">${who}</span><span class="meta">${esc(KIND_WORD[h.kind] || h.kind)} · ${esc(when(h.at))}</span><span class="snip">${snippetHtml(h.snippet, q)}</span></button>`;
+}
+function resultsHtml() {
+  const a = search.answer;
+  if (!a) return "";
+  if (a.error) return sessFailed(a);
+  return a.data.hits.length ? a.data.hits.map(h => hitRow(h, a.q)).join("") : `<p class="empty">No sessions match.</p>`;
+}
+function drawResults() {
+  const r = document.querySelector("#list #sres");
+  if (r && state.view === "search") r.innerHTML = resultsHtml();
+}
+/* The box is drawn once: a poll redraws only the results, so typing is never interrupted. */
+function renderSearch(list, first) {
+  if (!first && list.querySelector("#sq") && list.querySelector("#sres")) { drawResults(); return; }
+  list.innerHTML = `<header><h2 id="list-title">Search</h2></header>
+    <div class="field"><label class="sr" for="sq">Search</label><input type="search" id="sq" autocomplete="off" placeholder="Search" value="${esc(search.q)}"></div>
+    <div class="kchips" role="group" aria-label="Kind"><button type="button" class="kchip" aria-pressed="true" disabled>Sessions</button></div>
+    <div class="results" id="sres">${resultsHtml()}</div>`;
 }
 /* A role's usage per day (roles.md section 6): its activations beside the long session's recorded day. */
 const count = n => n == null ? "–" : Number(n).toLocaleString("en");
@@ -2797,6 +2977,7 @@ document.addEventListener("paste", e => {
 });
 /* Typing @ (or # in a new thread) opens the panel at once: boxInput. */
 document.addEventListener("input", e => {
+  if (e.target && e.target.id === "sq") { searchInput(e.target.value); return; }
   const ta = e.target, k = ta.dataset && ta.dataset.draft;
   if (!k) return;
   if (ta.id === "reply-text") boxInput(ta, e.data, e.inputType); else draft.set(k, ta.value);
@@ -2838,7 +3019,8 @@ document.addEventListener("click", async e => {
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.jump) { e.preventDefault(); const p = $(`#${d.jump}`); if (p) p.scrollIntoView({ block: "start" }); return; }
   if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`) || $(`[data-answer="${d.post}"]`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
-  if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
+  if (d.open) { navigate(state.view, { kind: d.open, id: d.id, ...(d.open === "s" && d.event != null ? { event: Number(d.event) } : {}) }); return; }
+  if (d.sessSignin !== undefined) { try { await signIn(); } catch (err) { toast(`Could not sign in: ${err.message}`); return; } refresh(); if (state.view === "search") runSearch(); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.done) { await done(d.done); return; }
   if (d.more) { moreSheet(d.more); return; }
@@ -3062,9 +3244,9 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
    dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
    does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
 const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
-  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["g then t", "Open a ticket by its number"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: its menu, Reply, Copy text and Copy link; with text selected in it, Quote"], ["Q, R, ⌘C or Ctrl + C", "In a post's menu: Quote, Reply, Copy text"], ["?", "This list"]];
+  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["g then t", "Open a ticket by its number"], ["⌘K or Ctrl + K", "Search sessions"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: its menu, Reply, Copy text and Copy link; with text selected in it, Quote"], ["Q, R, ⌘C or Ctrl + C", "In a post's menu: Quote, Reply, Copy text"], ["?", "This list"]];
 const G_VIEWS = { n: "needs", g: "general", s: "system" };
-function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, ticketBox }) {
+function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, ticketBox, searchBox }) {
   if (e.key === "Enter" && ticketBox) return e.isComposing || e.keyCode === 229 ? null : "goticket";
   // With the panel open, the box's Enter picks the marked row and the arrows move the mark.
   if (panel && typing && composer && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
@@ -3079,6 +3261,8 @@ function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, 
     return "send";
   }
   if (e.key === "Escape") return sheet ? null : "clear";   // the dialog closes itself on Esc
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "k" || e.key === "K")) return sheet ? null : "search";
+  if (searchBox && e.key === "ArrowDown") return "next";   // from the search box down to its rows
   if (typing || sheet || e.metaKey || e.ctrlKey || e.altKey) return null;
   if (g && G_VIEWS[e.key]) return `view:${G_VIEWS[e.key]}`;
   if (g && e.key === "t") return "ticket";
@@ -3108,7 +3292,7 @@ document.addEventListener("keydown", e => {
   if ((e.key === "Enter" || e.key === " ") && a && a.matches && a.matches("button[data-people]") && !e.repeat) { e.preventDefault(); peopleSheet(a.dataset.people); return; }
   if (state.menu) { menuKey(e); return; }   // an open post's menu takes every key (D-389-1)
   const post = focusedPost(a);
-  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel, ticketBox: !!a && a.id === "gt-num" });
+  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel, ticketBox: !!a && a.id === "gt-num", searchBox: !!a && a.id === "sq" });
   gAt = 0;
   if (!act) return;
   if (act === "postmenu") { if (wide() ? openMenu(post, null, true) : postSheet(post)) e.preventDefault(); return; }
@@ -3117,10 +3301,12 @@ document.addEventListener("keydown", e => {
   if (act === "send") { e.preventDefault(); const b = $("#thread [data-send]"); if (b) b.click(); return; }
   if (act === "goticket") { e.preventDefault(); goTicket(); return; }
   if (act === "ticket") { e.preventDefault(); ticketBox(); return; }
+  if (act === "search") { e.preventDefault(); openSearch(); return; }
   if (act === "clear") {
     if (state.full != null) { showFull(false); return; }
     if (state.panel) { state.panel = null; syncComposer(); return; }
     if (state.open) navigate(state.view, null);
+    else if (state.view === "search") navigate(search.from, null);   // Escape closes search, back where it was opened
     return;
   }
   if (act.startsWith("view:")) { navigate(act.slice(5), null); return; }

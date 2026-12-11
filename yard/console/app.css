@@ -1,5 +1,7 @@
 /* Yard console. Layout, type and colour follow docs/design/console-sketch.html. */
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Medium.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 600; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-SemiBold.woff2") format("woff2"); }
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
 :root {
   --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff; --tint: rgba(28, 42, 36, .04);
@@ -537,6 +539,20 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 /* Over the columns, not in them: .app is a grid of exactly three. */
 #origin-notice { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 30; margin: 0; max-width: 92%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); }
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
+/* Sessions (Amendment 26): a run's events as plain text, and search's box, chip and hits. */
+.t .meta, .t .snip { display: block; color: var(--quiet); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere; }
+.t .snip b { color: var(--ink); }
+.ev { margin: 0 0 14px; padding: 4px 6px; border-radius: 6px; }
+.ev.hit { box-shadow: inset 4px 0 0 var(--lamp); }
+.ev .evh { margin: 0 0 4px; }
+.ev .evh time { color: var(--quiet); font-size: 13px; margin-left: 6px; }
+.ev.usage, .ev.compacted { color: var(--quiet); font-size: 13px; }
+pre.evt { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0 0 6px; }
+pre.evt.code, pre.evt.result { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
+.threads .field { padding: 0 18px; margin: 0 0 10px; }
+#sq { width: 100%; }
+.kchips { display: flex; gap: 6px; margin: 0 0 12px; padding: 0 18px; }
+.kchip { border: 1px solid var(--rule); border-radius: 99px; padding: 3px 12px; background: var(--sheet); color: var(--ink); font-size: 14px; }
 /* Dark overrides of rules above, last so they win at equal specificity. */
 @media (prefers-color-scheme: dark) {
   .threads, .trow .t { background: var(--ballast); }
