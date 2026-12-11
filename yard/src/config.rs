@@ -1055,6 +1055,63 @@ pub struct Console {
     /// console's passkey (app.md, Sign-in). Empty, that path is 404.
     #[serde(default)]
     pub app_ids: Vec<String>,
+    /// The push services a notification subscription's endpoint may be on,
+    /// each a bare host name matched exactly (console-api.md, Amendment
+    /// 2026-12-05 (9)). Default Apple's, Google's and Mozilla's.
+    #[serde(default = "push_hosts", deserialize_with = "push_hosts_of")]
+    pub push_hosts: Vec<String>,
+    /// The contact the push services are told for the sender: a `mailto:`
+    /// address or an `https` URL. No default: setting it is the owner's
+    /// step, and notifications cannot be turned on until it is set.
+    #[serde(default, deserialize_with = "push_contact_of")]
+    pub push_contact: Option<String>,
+}
+
+/// `[console] push_hosts` when none is given.
+pub const DEFAULT_PUSH_HOSTS: &[&str] = &[
+    "web.push.apple.com",
+    "fcm.googleapis.com",
+    "updates.push.services.mozilla.com",
+];
+
+fn push_hosts() -> Vec<String> {
+    DEFAULT_PUSH_HOSTS
+        .iter()
+        .map(|host| host.to_string())
+        .collect()
+}
+
+fn push_hosts_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    use serde::de::Error;
+    let hosts = Vec::<String>::deserialize(deserializer)?;
+    for host in &hosts {
+        check_host_name(host).map_err(|why| {
+            D::Error::custom(format!(
+                "[console] push_hosts holds {host:?}, not a bare host name: {why}"
+            ))
+        })?;
+    }
+    Ok(hosts)
+}
+
+fn push_contact_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let contact = String::deserialize(deserializer)?;
+    let well_formed = match contact.split_once(':') {
+        Some(("mailto", rest)) => rest.contains('@') && !rest.contains(char::is_whitespace),
+        Some(("https", rest)) => rest.starts_with("//") && !rest.contains(char::is_whitespace),
+        _ => false,
+    };
+    if !well_formed {
+        return Err(D::Error::custom(format!(
+            "[console] push_contact is {contact:?}: give a mailto: address or an https URL"
+        )));
+    }
+    Ok(Some(contact))
 }
 
 fn file_max_bytes() -> u64 {
@@ -1465,6 +1522,11 @@ pub struct Repo {
     /// `yard ticket return` put back for a ticket's state (move.md section 8).
     #[serde(default)]
     pub export: Export,
+    /// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09): the
+    /// workflow whose newest counting run, while red, holds the repo's
+    /// merges. Absent: no release run holds anything, and none is read.
+    #[serde(default)]
+    pub release_hold: Option<ReleaseHold>,
     /// Optional: this repo's most lanes on any one host, under the host's
     /// own cap (repos.md section 5). Unset, it may use the whole host.
     #[serde(default)]
@@ -1506,6 +1568,46 @@ pub enum JobBuildDir {
 
 fn default_receipt_days() -> u32 {
     3
+}
+
+/// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseHold {
+    /// The workflow's file name, such as `release.yml`. Required.
+    pub workflow: String,
+    /// The run events that may count. A run of any other event never does.
+    #[serde(default = "default_release_events")]
+    pub events: Vec<String>,
+    /// Job names: a run counts only when, for each, it has a job whose name
+    /// is that name or begins with it and whose conclusion is not `skipped`.
+    /// Empty: every run of a listed event counts.
+    #[serde(default)]
+    pub jobs: Vec<String>,
+}
+
+fn default_release_events() -> Vec<String> {
+    vec!["schedule".to_string(), "workflow_dispatch".to_string()]
+}
+
+impl ReleaseHold {
+    /// Why the setting cannot be used, naming the key: a blank `workflow`,
+    /// an empty `events`, or an empty name in `events` or `jobs`.
+    fn check(&self) -> Result<(), String> {
+        if self.workflow.trim().is_empty() {
+            return Err("workflow is empty: name the workflow's file, such as release.yml".into());
+        }
+        if self.events.is_empty() {
+            return Err("events is empty: no run could count".into());
+        }
+        if self.events.iter().any(|event| event.trim().is_empty()) {
+            return Err("events holds an empty name".into());
+        }
+        if self.jobs.iter().any(|job| job.trim().is_empty()) {
+            return Err("jobs holds an empty name".into());
+        }
+        Ok(())
+    }
 }
 
 /// `[repos.<repo>] quiet_close` (move.md section 4a). `days` is required;
@@ -2879,6 +2981,11 @@ impl Config {
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
+            if let Some(hold) = &repo.release_hold {
+                hold.check().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}.release_hold] {error}"))
+                })?;
+            }
             if let Some(patterns) = &repo.failed_test_pattern {
                 patterns.compile().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
@@ -3686,6 +3793,65 @@ mod tests {
         );
     }
 
+    /// Order O7: `release_hold` loads with its defaults, and each bad form
+    /// fails the load naming the key.
+    #[test]
+    fn release_hold_loads_with_its_defaults_and_a_bad_form_names_its_key() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].release_hold, None);
+
+        let with =
+            |table: &str| format!("{text}\n[repos.\"example/widgets\".release_hold]\n{table}");
+        let config = Config::parse(&with("workflow = \"release.yml\"\n"), Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].release_hold,
+            Some(ReleaseHold {
+                workflow: "release.yml".to_string(),
+                events: vec!["schedule".to_string(), "workflow_dispatch".to_string()],
+                jobs: Vec::new(),
+            })
+        );
+        let config = Config::parse(
+            &with("workflow = \"release.yml\"\nevents = [\"schedule\"]\njobs = [\"preflight\"]\n"),
+            Path::new(""),
+        )
+        .unwrap();
+        let hold = config.repos["example/widgets"]
+            .release_hold
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (hold.events, hold.jobs),
+            (vec!["schedule".to_string()], vec!["preflight".to_string()])
+        );
+
+        for (table, names) in [
+            ("events = [\"schedule\"]\n", "workflow"),
+            ("workflow = \"\"\n", "workflow"),
+            ("workflow = \"release.yml\"\nevents = []\n", "events"),
+            ("workflow = \"release.yml\"\nevents = [\"\"]\n", "events"),
+            (
+                "workflow = \"release.yml\"\njobs = [\"build\", \"\"]\n",
+                "jobs",
+            ),
+        ] {
+            let error = Config::parse(&with(table), Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(names), "{table}: {error}");
+            assert!(error.contains("release_hold"), "{table}: {error}");
+        }
+        // A key the table does not have is refused by name, with its line.
+        let error = Config::parse(
+            &with("workflow = \"release.yml\"\nbranch = \"main\"\n"),
+            Path::new(""),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("unknown field `branch`"), "{error}");
+    }
+
     #[test]
     fn ci_start_minutes_is_read_defaults_to_fifteen_and_rejects_zero() {
         let text = testing::text("yard.db");
@@ -3994,6 +4160,7 @@ mod tests {
             milestones: Vec::new(),
             import: Import::default(),
             export: Export::default(),
+            release_hold: None,
             lanes: None,
             builds: None,
             build_mem_gb: 0,
@@ -4321,6 +4488,7 @@ mod tests {
             .find(|line| line.starts_with("path = "))
             .unwrap()
             .to_string();
+        // hermetic: the refusal names this process's own PATH, and the test compares it.
         let here = std::env::var("PATH").unwrap();
         let copy = path_line(&here);
         for text in [
@@ -4330,7 +4498,7 @@ mod tests {
             let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
             assert!(error.contains("[jobs] path is not set"), "{error}");
             assert!(error.contains(&copy), "{error}");
-            let dir = std::env::temp_dir().join(format!("yard-no-path-{}", std::process::id()));
+            let dir = crate::testing::temp_path("no-path");
             std::fs::create_dir_all(&dir).unwrap();
             let file = dir.join("yard.toml");
             std::fs::write(&file, &text).unwrap();
@@ -5019,6 +5187,34 @@ mod tests {
     }
 
     #[test]
+    fn push_hosts_default_and_push_contact_is_a_mailto_or_https_or_nothing() {
+        let text = testing::text("yard.db");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let console = Config::parse(&on, Path::new("")).unwrap().console.unwrap();
+        assert_eq!(console.push_hosts, DEFAULT_PUSH_HOSTS);
+        assert_eq!(console.push_contact, None);
+        for good in ["mailto:ops@example.com", "https://example.com/contact"] {
+            let set = format!("{on}push_contact = {good:?}\npush_hosts = [\"push.example.com\"]\n");
+            let console = Config::parse(&set, Path::new("")).unwrap().console.unwrap();
+            assert_eq!(console.push_contact.as_deref(), Some(good));
+            assert_eq!(console.push_hosts, ["push.example.com"]);
+        }
+        for bad in [
+            "ops@example.com",
+            "http://example.com",
+            "mailto:nobody",
+            "mailto:a b@c.d",
+            "",
+        ] {
+            let set = format!("{on}push_contact = {bad:?}\n");
+            let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[console] push_contact"), "{bad:?}: {error}");
+        }
+        let hosts = format!("{on}push_hosts = [\"https://push.example.com\"]\n");
+        assert!(Config::parse(&hosts, Path::new("")).is_err());
+    }
+
+    #[test]
     fn the_upload_floor_is_the_service_hosts_not_a_workers() {
         let mut config = Config::parse(&testing::text("/data/yard.db"), Path::new("")).unwrap();
         let disk = |gb| crate::gauges::DiskFloor {
@@ -5146,7 +5342,7 @@ mod tests {
             "{error}"
         );
         // The same through `load`, which is what yardd and the CLI call.
-        let dir = std::env::temp_dir().join(format!("yard-enforce-{}", std::process::id()));
+        let dir = crate::testing::temp_path("enforce");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.toml");
         std::fs::write(&path, &on).unwrap();
