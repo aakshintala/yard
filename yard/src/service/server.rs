@@ -1586,6 +1586,17 @@ pub fn status(
     }
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
+    // Merge-held tickets keep their lanes (move.md, section 3): those that
+    // hold a claim and take a lane now are the lanes merge holds take. A
+    // parked ticket, or one waiting to be admitted, keeps its claim and takes
+    // none.
+    let merge_held = store.merge_holds()?;
+    let mut merge_held_lanes = 0;
+    for (ticket, _) in &merge_held {
+        if held.contains(ticket) && dispatcher::takes_lane(&store, *ticket)? {
+            merge_held_lanes += 1;
+        }
+    }
     let conditions = store.open_conditions()?;
     let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
@@ -1727,6 +1738,13 @@ pub fn status(
             "taker": park.taker,
             "since": park.since,
         })).collect::<Vec<_>>(),
+        "merge_held": merge_held.iter().map(|(ticket, hold)| json!({
+            "ticket": ticket,
+            "by": hold.by,
+            "why": hold.why,
+            "since": hold.since,
+        })).collect::<Vec<_>>(),
+        "merge_held_lanes": merge_held_lanes,
         "conditions": conditions.iter().map(|open| json!({
             "name": open.name,
             "role": open.role,
@@ -1767,6 +1785,11 @@ pub fn status(
         let held: Vec<String> = parked.iter().map(ToString::to_string).collect();
         text += &format!("\nholding a lane while parked: {}", held.join(", "));
     }
+    let ids = merge_held.iter().map(|(ticket, _)| ticket.to_string());
+    text += &format!("\nmerge held: {}", list(ids.collect()));
+    if !merge_held.is_empty() {
+        text += &format!(" ({merge_held_lanes} lanes held by merge holds)");
+    }
     text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
     text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
     text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
@@ -1795,6 +1818,15 @@ pub fn status(
             park.reason,
             park.taker,
             age(minutes)
+        );
+    }
+    for (ticket, hold) in &merge_held {
+        let minutes = (now.0 - hold.since.0).max(0) / 60_000;
+        text += &format!(
+            "\nmerge hold: {ticket}\t{}\t{}\t{}",
+            hold.by,
+            age(minutes),
+            hold.why
         );
     }
     for open in &conditions {
@@ -2115,6 +2147,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
                 | TicketCommand::Capture { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Hold { by, .. }
                 | TicketCommand::Mark { by, .. },
         }
         | Command::Park {

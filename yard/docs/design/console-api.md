@@ -187,6 +187,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `waiting.cause` | string or null | What within the reason held it, such as `t-12 priority` or `memory` | ticket_waits.cause |
 | `waiting.detail` | string or null | The refusal's own words | ticket_waits.detail |
 | `waiting.since` | ms | When the row opened | ticket_waits.started_at |
+| `merge_hold` | object or null | The ticket's merge hold (move.md, section 3), `{by, why, since}` with `since` in ms; `null` with none. The page does not draw it yet | merge_holds |
 
 The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review, with the fix-round count (`rounds`, apart from the review round) and each finding's first line, its cause and the round it was raised in, and the round it closed in or "open"; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
 

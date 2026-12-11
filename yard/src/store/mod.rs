@@ -38,6 +38,8 @@ mod journal;
 mod lessons;
 mod major;
 mod marks;
+mod merge_holds;
+pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 #[cfg(test)]
 mod migration_checks;
 mod overrides;

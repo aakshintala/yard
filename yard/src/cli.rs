@@ -1471,7 +1471,9 @@ pub enum TicketCommand {
         clear: bool,
     },
     /// Hold a ticket off the ready list until a condition that ends by
-    /// itself. --clear alone removes every hold; with a kind, that one.
+    /// itself. --clear alone removes every such hold; with a kind, that one.
+    /// --merge-only instead lets every step run and holds the merge until
+    /// --merge-only --clear; a plain --clear leaves it.
     Hold {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -1487,6 +1489,19 @@ pub enum TicketCommand {
         issue: Vec<i64>,
         #[arg(long)]
         clear: bool,
+        /// Hold the merge only: jobs, checks, reviews and fix rounds run, and
+        /// the ticket waits at merge until --merge-only --clear. Takes
+        /// --why when set; may be set on a running ticket.
+        #[arg(long, conflicts_with_all = ["until", "sighting", "issue"])]
+        merge_only: bool,
+        /// Why the merge waits, one line of at most 200 bytes. With
+        /// --merge-only only.
+        #[arg(long)]
+        why: Option<String>,
+        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
     /// Rule on a `cause_not_found` park that more evidence is needed
     /// (`docs/design/move.md`, section 4a): file an internal task for the
@@ -4911,6 +4926,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TicketCommand::Capture { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Hold { by, .. }
                 | TicketCommand::Mark { by, .. },
         }
         | Command::Park {
@@ -5789,10 +5805,22 @@ fn ticket_command(
         }
         TicketCommand::Hold {
             ticket,
+            clear,
+            merge_only: true,
+            why,
+            by,
+            ..
+        } => merge_hold(store, *ticket, *clear, why.as_deref(), named(by)?),
+        TicketCommand::Hold { why: Some(_), .. } => Err(CliError::Usage(
+            "--why goes with --merge-only: a start hold needs no reason".to_string(),
+        )),
+        TicketCommand::Hold {
+            ticket,
             until,
             sighting,
             issue,
             clear,
+            ..
         } => {
             hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
             show(store, *ticket)
@@ -6120,6 +6148,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
         Wait::PrNotRead => "the PR was not read".to_string(),
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
+        Wait::MergeHeld(held) => format!("a merge hold, {held}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
@@ -6203,6 +6232,30 @@ fn hold(
     Ok(())
 }
 
+/// `yard ticket hold --merge-only`: set the ticket's merge hold, or clear
+/// it with `clear` (move.md, section 3). Setting one on a `fixes_main`
+/// ticket warns that main stays red until it is cleared.
+fn merge_hold(
+    store: &Store,
+    ticket: TicketId,
+    clear: bool,
+    why: Option<&str>,
+    by: &str,
+) -> Result<Output, CliError> {
+    store.set_merge_hold(ticket, !clear, by, why)?;
+    let mut output = show(store, ticket)?;
+    output.text = match clear {
+        true => format!("{ticket}'s merge hold cleared by {by}\n{}", output.text),
+        false => format!("{ticket}'s merge held by {by}\n{}", output.text),
+    };
+    if !clear && store.ticket(ticket)?.fixes_main {
+        output.notes.push(format!(
+            "{ticket} is marked as fixing main: while its merge is held, a red main stays red"
+        ));
+    }
+    Ok(output)
+}
+
 /// A hold as `yard ticket show` prints it.
 fn hold_line(hold: &Hold) -> String {
     match hold {
@@ -6279,6 +6332,15 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     for hold in &holds {
         text += &format!("\nheld {}", hold_line(hold));
     }
+    let merge_hold = store.merge_hold(id)?;
+    if let Some(hold) = &merge_hold {
+        text += &format!(
+            "\nmerge held by {} since {}: {}",
+            hold.by,
+            format_at(hold.since),
+            hold.why
+        );
+    }
     // Why it waits now (worker.md section 6b).
     let waiting = store.open_wait(id)?;
     if let Some(waiting) = &waiting {
@@ -6313,6 +6375,7 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
     value["holds"] = json!(holds);
+    value["merge_hold"] = json!(merge_hold);
     value["spent"] = json!(spent);
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
@@ -10385,6 +10448,39 @@ mod tests {
                 "{bad:?}"
             );
         }
+
+        // A merge hold leaves the ticket ready and shows who set it and why.
+        world.value(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--merge-only",
+            "--why",
+            "measure first",
+            "--by",
+            "flywheel",
+        ]);
+        assert_eq!(ready(), 0);
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+        assert!(shown.contains("\nmerge held by flywheel since "), "{shown}");
+        assert!(shown.contains(": measure first"), "{shown}");
+        // A merge hold takes no start-hold kind, and --why needs it.
+        for bad in [
+            &["ticket", "hold", "t-1", "--merge-only", "--sighting"][..],
+            &[
+                "ticket",
+                "hold",
+                "t-1",
+                "--merge-only",
+                "--until",
+                "2026-12-25",
+            ],
+        ] {
+            let args = ["yard", "--config", "c"].iter().chain(bad);
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
+        let bad = ["ticket", "hold", "t-1", "--why", "x", "--sighting"];
+        assert!(matches!(world.yard(&bad), Err(CliError::Usage(_))));
     }
 
     #[test]
