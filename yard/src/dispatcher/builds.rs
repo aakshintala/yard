@@ -4,10 +4,11 @@
 //! A worktree with no job running is idle. Its build output goes at once
 //! when its ticket is closing or closed, and a day after the ticket parked.
 //! Each tick, before its launches, and again before a build takes its
-//! slot, a host whose lanes disk is under
-//! `clear_below_gb` clears idle worktrees, closing first, then parked, then
-//! waiting, each oldest first, until it is back above; the disk guard then
-//! decides as before.
+//! slot, a host whose lanes disk is under the higher of `clear_below_gb`
+//! and its `min_free_gb` clears idle worktrees, closing first, then
+//! parked, then waiting, each oldest first, until it is back above; the
+//! disk guard then decides as before. A held host therefore always clears
+//! what it can before it is held (D-438-2).
 //!
 //! A clear holds the ticket's start fence ([`Shared::starts`]) and looks at
 //! the ticket again under it, so a job that starts meanwhile either is seen
@@ -201,7 +202,8 @@ impl Clearing<'_> {
         }
     }
 
-    /// While `host`'s lanes disk is under `clear_below_gb`, clear its idle
+    /// While `host`'s lanes disk is under the higher of `clear_below_gb`
+    /// and its `min_free_gb`, clear its idle
     /// worktrees, closing first, then parked, then waiting, each oldest
     /// first. Each clear counts its bytes in the host's reading, which a
     /// heartbeat replaces, so it stops as soon as the disk is back above.

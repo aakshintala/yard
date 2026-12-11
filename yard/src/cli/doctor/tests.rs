@@ -179,6 +179,42 @@ fn a_check_whose_program_is_not_on_the_jobs_path_fails() {
 }
 
 #[test]
+fn a_clear_below_gb_under_the_lanes_floor_is_a_note_not_a_refusal() {
+    let dir = temp_dir("clear-below");
+    let path = install(&dir);
+    let mut config = Config::load(&path).unwrap();
+    let worktrees = config.worktrees.clone();
+    let host = config.hosts.get_mut("lane-host").unwrap();
+    host.disks = vec![crate::gauges::DiskFloor {
+        path: worktrees,
+        min_free_gb: 50,
+    }];
+    host.clear_below_gb = 30;
+    // The config still loads: the setting is harmless, so refusing it
+    // would stop a running install.
+    let checks = all_checks(&config);
+    assert_eq!(failures(&checks), None);
+    let check = checks
+        .iter()
+        .find(|check| check.name == "[hosts.lane-host] clear_below_gb")
+        .unwrap();
+    let note = check.note.as_deref().unwrap();
+    assert!(note.contains("no effect"), "{note}");
+    assert!(note.contains("30"), "{note}");
+    assert!(note.contains("50"), "{note}");
+    // At or above the floor there is nothing to say.
+    config.hosts.get_mut("lane-host").unwrap().clear_below_gb = 50;
+    let checks = all_checks(&config);
+    let check = checks
+        .iter()
+        .find(|check| check.name == "[hosts.lane-host] clear_below_gb")
+        .unwrap();
+    assert_eq!(check.problem, None);
+    assert_eq!(check.note, None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_empty_briefs_directory_fails_the_start_checks() {
     let dir = temp_dir("briefs");
     let path = install(&dir);

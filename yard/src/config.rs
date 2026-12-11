@@ -1945,7 +1945,8 @@ pub struct Host {
     pub max_mem_pressure: Option<u32>,
     /// Free space on the lanes disk, in GB, under which idle worktrees'
     /// build output is cleared before a launch (repos.md section 5).
-    /// Default 30.
+    /// In effect the threshold is the higher of this and the lanes disk's
+    /// `min_free_gb` (D-438-2). Default 30.
     #[serde(default = "crate::gauges::default_clear_below_gb")]
     pub clear_below_gb: u64,
     /// Optional: whether a running job on this host is given messages

@@ -6,6 +6,7 @@ use super::*;
 use crate::gauges::{DiskGauge, Gauges};
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::{JobKind, JobState};
+use crate::store::testing::ticket;
 
 /// Notes each ticket whose build output it clears, and frees `bytes` each.
 struct FakeLanes {
@@ -15,7 +16,14 @@ struct FakeLanes {
 
 impl Lanes for FakeLanes {
     fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
-        unreachable!("no pass in this test")
+        // A pass that waits: a tick launches it, and the test settles it.
+        Ok(Report {
+            outcome: Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::RateLimited(Duration::ZERO),
+            },
+            alerts: Vec::new(),
+        })
     }
 
     fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
@@ -80,6 +88,18 @@ impl Rig {
         std::mem::take(&mut *self.lanes.cleared.lock().unwrap())
     }
 
+    /// A dispatcher tick, through placement and admission as it runs
+    /// before its launches: what it launched, and what its reclamation
+    /// cleared.
+    fn tick(&mut self) -> (Vec<TicketId>, Vec<TicketId>) {
+        let launched = self.dispatcher.tick().unwrap();
+        self.dispatcher.settle();
+        (
+            launched,
+            std::mem::take(&mut *self.lanes.cleared.lock().unwrap()),
+        )
+    }
+
     /// The low-disk rule, as a build about to take its slot runs it.
     fn clear_low(&self) -> Vec<TicketId> {
         self.clearing(&|ticket| self.lanes.clear_build(ticket).map_err(|e| e.to_string()))
@@ -121,11 +141,16 @@ impl Rig {
     }
 
     fn disk(&self, free_gb: u64) {
+        self.disk_on(free_gb, 20, 30);
+    }
+
+    /// The host's reading with its own floor and `clear_below_gb`.
+    fn disk_on(&self, free_gb: u64, min_free_gb: u64, clear_below_gb: u64) {
         self.shared.slots("lane-host").set_gauges(Some(Gauges {
             disks: vec![DiskGauge {
                 path: "/lanes".to_string(),
                 free_gb,
-                min_free_gb: 20,
+                min_free_gb,
                 lanes: true,
                 unreadable: false,
             }],
@@ -133,7 +158,7 @@ impl Rig {
             mem_pressure: None,
             min_avail_mem_pct: 0,
             max_mem_pressure: None,
-            clear_below_gb: 30,
+            clear_below_gb,
         }));
     }
 
@@ -222,21 +247,43 @@ fn a_low_disk_clears_parked_before_waiting_until_back_above() {
 }
 
 /// A host below `min_free_gb` is held by its guard, so no build reaches
-/// the clear before its slot: the tick clears it anyway, parked before
-/// waiting, until the disk is back above `clear_below_gb`, which lifts the
-/// guard.
+/// the clear before its slot: the tick clears it anyway, through placement
+/// and admission, parked before waiting, until the disk is back above,
+/// which lifts the guard and lets the waiting lane launch.
 #[test]
 fn a_tick_clears_a_guarded_host_with_no_pass_running() {
-    let rig = rig("builds-guarded", 15_000_000_000);
+    let mut rig = rig("builds-guarded", 15_000_000_000);
     let waiting = rig.worktree("waiting");
     rig.advance(HOUR);
     let parked = rig.worktree("parked");
     rig.park(parked);
     rig.disk(10);
     assert!(rig.shared.slots("lane-host").past_a_limit().is_some());
-    assert_eq!(rig.clear(), vec![parked, waiting]);
+    // Held before the tick: neither placement nor admission lets the
+    // waiting lane in.
+    let row = rig.store.ticket(waiting).unwrap();
+    assert!(matches!(
+        placement(&rig.store, &rig.dispatcher.config, &rig.shared, &row),
+        Ok(Err(_))
+    ));
+    assert!(
+        admission(
+            &rig.store,
+            &rig.dispatcher.config,
+            &*rig.lanes,
+            &rig.shared,
+            waiting,
+            None,
+            &mut Default::default(),
+        )
+        .unwrap()
+        .is_err()
+    );
+    let (launched, cleared) = rig.tick();
+    assert_eq!(cleared, vec![parked, waiting]);
     assert_eq!(rig.free_gb(), 40);
     assert!(rig.shared.slots("lane-host").past_a_limit().is_none());
+    assert_eq!(launched, vec![waiting]);
     let reasons: Vec<String> = rig
         .store
         .events(waiting)
@@ -246,6 +293,67 @@ fn a_tick_clears_a_guarded_host_with_no_pass_running() {
         .map(|event| event.payload["why"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(reasons, ["low disk"]);
+}
+
+/// Finding 2289's case (D-438-2): a lanes-disk floor of 50 GB,
+/// `clear_below_gb` of 30, and 40 free. The host is held for disk though
+/// the reading is not below `clear_below_gb`, and the tick still clears
+/// through placement and admission, with no pass running: the threshold is
+/// the higher of the two.
+#[test]
+fn a_tick_clears_a_host_held_above_clear_below_gb() {
+    let mut rig = rig("builds-held-above-clear", 15_000_000_000);
+    let older = rig.worktree("older parked");
+    rig.advance(HOUR);
+    let newer = rig.worktree("newer parked");
+    rig.park(newer);
+    rig.park(older);
+    let ready = ticket(&rig.store, "ready", &[]).id;
+    rig.disk_on(40, 50, 30);
+    assert!(rig.shared.slots("lane-host").past_a_limit().is_some());
+    // Held before the tick: placement holds the ready ticket on the disk
+    // guard.
+    let row = rig.store.ticket(ready).unwrap();
+    assert!(matches!(
+        placement(&rig.store, &rig.dispatcher.config, &rig.shared, &row),
+        Ok(Err(_))
+    ));
+    let (launched, cleared) = rig.tick();
+    assert_eq!(cleared, vec![older]);
+    assert_eq!(rig.free_gb(), 55);
+    assert!(rig.shared.slots("lane-host").past_a_limit().is_none());
+    assert_eq!(launched, vec![ready]);
+}
+
+/// A host above the floor and above `clear_below_gb` clears nothing on a
+/// tick, while its launches go through as before.
+#[test]
+fn a_tick_with_room_clears_nothing() {
+    let mut rig = rig("builds-room", 15_000_000_000);
+    let parked = rig.worktree("parked");
+    rig.park(parked);
+    let waiting = rig.worktree("waiting");
+    let ready = ticket(&rig.store, "ready", &[]).id;
+    rig.disk_on(60, 50, 30);
+    assert!(rig.shared.slots("lane-host").past_a_limit().is_none());
+    let (launched, cleared) = rig.tick();
+    assert_eq!(cleared, Vec::<TicketId>::new());
+    assert_eq!(rig.free_gb(), 60);
+    let mut launched = launched;
+    launched.sort();
+    let mut want = vec![waiting, ready];
+    want.sort();
+    assert_eq!(launched, want);
+    for id in [parked, waiting, ready] {
+        assert!(
+            rig.store
+                .events(id)
+                .unwrap()
+                .iter()
+                .all(|event| event.name != crate::store::BUILD_CLEARED),
+            "{id} was cleared"
+        );
+    }
 }
 
 /// A closed ticket keeps its worktree when it was returned, not merged: it

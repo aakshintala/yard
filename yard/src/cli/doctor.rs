@@ -155,6 +155,40 @@ fn files_check(database: &Path) -> Check {
     }
 }
 
+/// A host whose `clear_below_gb` is under its lanes disk's `min_free_gb`
+/// clears at the floor instead, so the lower value has no effect
+/// (repos.md section 5; D-438-2). Only hosts that run in process are
+/// checked: a worker host's guards come from its own `worker.toml`.
+fn clear_below_checks(config: &Config) -> Vec<Check> {
+    config
+        .hosts
+        .iter()
+        .filter(|(name, _)| !config.remote(name))
+        .map(|(name, host)| {
+            let floor = host
+                .disks
+                .iter()
+                .find(|disk| disk.path == config.worktrees)
+                .map_or(
+                    crate::gauges::LANES_DISK_MIN_FREE_GB,
+                    |disk| disk.min_free_gb,
+                );
+            let note = (host.clear_below_gb < floor).then(|| {
+                format!(
+                    "clear_below_gb of {} GB is below the lanes disk's {} GB floor, \
+                     so it has no effect: the host clears below {} GB",
+                    host.clear_below_gb, floor, floor
+                )
+            });
+            Check {
+                name: format!("[hosts.{name}] clear_below_gb"),
+                problem: None,
+                note,
+            }
+        })
+        .collect()
+}
+
 /// Every check: [`start_checks`], the App key files, each repo's clone and
 /// the programs each harness and the check start, looked up on the jobs'
 /// `PATH`.
@@ -173,6 +207,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         Ok(()),
     ));
     checks.push(job_api_check(config));
+    checks.extend(clear_below_checks(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
     git.credential_socket = true;
