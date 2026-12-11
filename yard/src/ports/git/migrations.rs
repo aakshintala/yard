@@ -18,39 +18,48 @@ pub fn stem(name: &str) -> &str {
 }
 
 /// The renames that put the migrations the branch adds after main's:
-/// `(from, to)` in name order. Empty when none of the entries in `head` and
+/// `(from, to)` in version order. Empty when none of the entries in `head` and
 /// not in `main` takes a version main's newest has or sorts after. When one
 /// does, every such entry is renamed, keeping their order, to the versions
-/// after the newest in `head`, so none takes a version any other has. `Err`
-/// says why it cannot be done: a version that does not read as `format`.
+/// after the newest in `head`, so none takes a version any other has.
+/// Versions compare as numbers, so `9` sorts before `10`. `Err` says why it
+/// cannot be done: a version of an added entry that does not read as `format`.
 pub fn plan(
     main: &[String],
     head: &[String],
     format: VersionFormat,
 ) -> Result<Vec<(String, String)>, String> {
-    let Some(newest_main) = main.iter().filter_map(|name| version(name)).max() else {
+    let mut added: Vec<(u64, &String)> = Vec::new();
+    for name in head {
+        if main.contains(name) {
+            continue;
+        }
+        if let Some(v) = version(name) {
+            added.push((read(v, format)?, name));
+        }
+    }
+    added.sort();
+    let newest_of = |names: &[String]| {
+        names
+            .iter()
+            .filter_map(|name| version(name))
+            .filter_map(|v| read(v, format).ok().map(|n| (n, v.to_string())))
+            .max()
+    };
+    let Some((newest_main, _)) = newest_of(main) else {
         return Ok(Vec::new());
     };
-    let mut added: Vec<&String> = head
-        .iter()
-        .filter(|name| !main.contains(name) && version(name).is_some())
-        .collect();
-    added.sort();
-    if !added
-        .iter()
-        .any(|name| version(name).is_some_and(|v| v <= newest_main))
-    {
+    if !added.iter().any(|(number, _)| *number <= newest_main) {
         return Ok(Vec::new());
     }
-    let newest = head
-        .iter()
-        .filter_map(|name| version(name))
+    let mut at = newest_of(head)
+        .into_iter()
+        .chain(newest_of(main))
         .max()
-        .unwrap_or(newest_main)
-        .max(newest_main);
-    let mut at = newest.to_string();
+        .map(|(_, v)| v)
+        .unwrap_or_default();
     let mut renames = Vec::new();
-    for name in added {
+    for (_, name) in added {
         let old = version(name).unwrap_or_default();
         at = next(&at, format)?;
         renames.push((name.clone(), format!("{at}{}", &name[old.len()..])));
@@ -58,8 +67,21 @@ pub fn plan(
     Ok(renames)
 }
 
+/// The number a version is, when it reads as `format`: digits only, and for
+/// a date format the width and a date that exist.
+fn read(version: &str, format: VersionFormat) -> Result<u64, String> {
+    let bad = || format!("migration version {version} is not {}", name(format));
+    if version.is_empty() || version.len() > 18 || !version.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    if format != VersionFormat::Number {
+        next(version, format)?;
+    }
+    version.parse().map_err(|_| bad())
+}
+
 /// The version after `version` in `format`: a minute or a second later, or
-/// one more at the same width.
+/// one more, as wide as the number needs.
 pub fn next(version: &str, format: VersionFormat) -> Result<String, String> {
     let bad = || format!("migration version {version} is not {}", name(format));
     if !version.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -68,13 +90,8 @@ pub fn next(version: &str, format: VersionFormat) -> Result<String, String> {
     match format {
         VersionFormat::Number => {
             let number: u64 = version.parse().map_err(|_| bad())?;
-            let next = format!("{:0width$}", number + 1, width = version.len());
-            match next.len() == version.len() {
-                true => Ok(next),
-                false => Err(format!(
-                    "migration version {version} has no next number of its width"
-                )),
-            }
+            let next = number.checked_add(1).ok_or_else(bad)?;
+            Ok(format!("{next:0width$}", width = version.len()))
         }
         VersionFormat::Minute | VersionFormat::Second => {
             let seconds = format == VersionFormat::Second;
@@ -196,6 +213,19 @@ pub fn replace(text: &str, stems: &[(&str, &str)]) -> (String, Vec<usize>) {
     (out, used)
 }
 
+/// Whether `text` holds one of `versions` standing alone (not next to a
+/// letter, digit or `_`), a reference by version that is not a stem. A
+/// version under six digits is too common a number to read as one.
+pub fn names_version(text: &str, versions: &[&str]) -> bool {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    versions.iter().filter(|v| v.len() >= 6).any(|version| {
+        text.match_indices(version).any(|(at, _)| {
+            !word(text[..at].chars().next_back())
+                && !word(text[at + version.len()..].chars().next())
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,7 +299,7 @@ mod tests {
         let main = names(&["2026_b.sql"]);
         let head = names(&["2026_b.sql", "2025_d.sql"]);
         let error = plan(&main, &head, VersionFormat::Minute).unwrap_err();
-        assert!(error.contains("2026 is not YYYYMMDDHHMM"), "{error}");
+        assert!(error.contains("2025 is not YYYYMMDDHHMM"), "{error}");
     }
 
     #[test]
@@ -284,7 +314,7 @@ mod tests {
             "20270101000000"
         );
         assert_eq!(next("0013", VersionFormat::Number).unwrap(), "0014");
-        assert!(next("9999", VersionFormat::Number).is_err());
+        assert_eq!(next("9999", VersionFormat::Number).unwrap(), "10000");
         assert!(next("202613011000", VersionFormat::Minute).is_err());
     }
 
@@ -304,5 +334,40 @@ mod tests {
             replace("nothing — here", &stems),
             ("nothing — here".to_string(), vec![])
         );
+    }
+
+    #[test]
+    fn an_added_version_not_in_the_format_is_refused_renumber_plan() {
+        let main = names(&["202612111100_main.sql"]);
+        for bad in ["202602300900_bad.sql", "202600000000_bad.sql", "2026_bad.sql"] {
+            let head = names(&["202612111100_main.sql", bad]);
+            assert!(plan(&main, &head, VersionFormat::Minute).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn numbers_compare_by_value_not_by_width() {
+        let main = names(&["9_a.sql"]);
+        let head = names(&["9_a.sql", "10_b.sql"]);
+        assert!(plan(&main, &head, VersionFormat::Number).unwrap().is_empty());
+        let main = names(&["10_a.sql"]);
+        let head = names(&["10_a.sql", "9_b.sql"]);
+        assert_eq!(
+            plan(&main, &head, VersionFormat::Number).unwrap(),
+            [("9_b.sql".to_string(), "11_b.sql".to_string())]
+        );
+        let main = names(&["9_a.sql"]);
+        let head = names(&["9_a.sql", "9_b.sql"]);
+        assert_eq!(
+            plan(&main, &head, VersionFormat::Number).unwrap(),
+            [("9_b.sql".to_string(), "10_b.sql".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_version_alone_is_found_but_a_stem_or_a_short_number_is_not() {
+        assert!(names_version("applied == 202612110900;", &["202612110900"]));
+        assert!(!names_version("202612110900_init", &["202612110900"]));
+        assert!(!names_version("a 12 b", &["12"]));
     }
 }

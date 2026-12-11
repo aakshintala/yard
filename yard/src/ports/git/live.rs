@@ -2033,11 +2033,19 @@ impl Git for LiveGit {
             .iter()
             .map(|(from, to)| (migrations::stem(from), migrations::stem(to).to_string()))
             .collect();
-        // Every tracked file naming a stem, text or not: one that is not
-        // text cannot be rewritten, and the renumber is left undone.
+        let versions: Vec<&str> = renames
+            .iter()
+            .filter_map(|(from, _)| migrations::version(from))
+            .collect();
+        // Every tracked file naming a stem or a version, text or not: one
+        // that is not text cannot be rewritten, and the renumber is left
+        // undone.
         let mut args = vec!["grep", "-z", "-l", "-F"];
         for (from, _) in &stems {
             args.extend(["-e", from]);
+        }
+        for version in &versions {
+            args.extend(["-e", version]);
         }
         let grep = self.run(path, &args)?;
         if !grep.success && grep.code != Some(1) {
@@ -2047,14 +2055,23 @@ impl Git for LiveGit {
             .iter()
             .map(|(from, to)| (*from, to.as_str()))
             .collect();
+        let in_dir = format!("{dir}/");
         let mut rewrites = Vec::new();
         for file in grep.stdout.split('\0').filter(|file| !file.is_empty()) {
             let Ok(text) = fs::read_to_string(path.join(file)) else {
                 return Ok(None);
             };
-            let (text, used) = migrations::replace(&text, &pairs);
+            let (replaced, used) = migrations::replace(&text, &pairs);
+            // A migration's own text is what it does: a name in it may be
+            // data, not a reference, so it is not rewritten, and a mention
+            // is no mechanical renumber. Nor is a version named alone.
+            if (file.starts_with(&in_dir) && !used.is_empty())
+                || migrations::names_version(&replaced, &versions)
+            {
+                return Ok(None);
+            }
             if !used.is_empty() {
-                rewrites.push((file.to_string(), text, used));
+                rewrites.push((file.to_string(), replaced, used));
             }
         }
         // Where a renamed file ends up, so the event names it as it is now.
@@ -2069,27 +2086,40 @@ impl Git for LiveGit {
                 })
                 .unwrap_or_else(|| file.to_string())
         };
+        // The renamed file is a file changed, then the files that named it.
         let mut renumbers: Vec<Renumber> = renames
             .iter()
             .map(|(from, to)| Renumber {
                 from: from.clone(),
                 to: to.clone(),
-                files: Vec::new(),
+                files: vec![format!("{dir}/{to}")],
             })
             .collect();
-        for (file, text, used) in &rewrites {
-            fs::write(path.join(file), text)
-                .map_err(|error| failed(format!("write {file}: {error}")))?;
-            self.git(path, &["add", "--", file])?;
+        for (file, _, used) in &rewrites {
             for index in used {
                 renumbers[*index].files.push(moved(file));
             }
         }
-        for (from, to) in &renames {
-            let (from, to) = (format!("{dir}/{from}"), format!("{dir}/{to}"));
-            self.git(path, &["mv", "--", &from, &to])?;
+        let apply = || -> Result<(), PortError> {
+            for (file, text, _) in &rewrites {
+                fs::write(path.join(file), text)
+                    .map_err(|error| failed(format!("write {file}: {error}")))?;
+                self.git(path, &["add", "--", file])?;
+            }
+            for (from, to) in &renames {
+                let (from, to) = (format!("{dir}/{from}"), format!("{dir}/{to}"));
+                self.git(path, &["mv", "--", &from, &to])?;
+            }
+            self.git(path, &["commit", "--quiet", "--amend", "--no-edit"])?;
+            Ok(())
+        };
+        if let Err(error) = apply() {
+            // The worktree was clean: put the merge back as git made it, so
+            // the clash takes today's path and a retry sees no half-made
+            // renumber.
+            let _ = self.run(path, &["reset", "--quiet", "--hard", head.0.as_str()]);
+            return Err(error);
         }
-        self.git(path, &["commit", "--quiet", "--amend", "--no-edit"])?;
         Ok(Some(Renumbered {
             commit: self.head(path)?,
             renumbers,
@@ -4561,7 +4591,10 @@ mod tests {
             [Renumber {
                 from: "202612111100_second.sql".to_string(),
                 to: "202612111101_second.sql".to_string(),
-                files: vec!["src/store/search.rs".to_string()],
+                files: vec![
+                    format!("{MIGRATIONS}/202612111101_second.sql"),
+                    "src/store/search.rs".to_string()
+                ],
             }]
         );
         // The merge commit itself, amended: the same two parents, nothing
@@ -4633,7 +4666,7 @@ mod tests {
     /// A reference in a file that is not text cannot be rewritten: the
     /// renumber is left undone and the merge stays as git made it.
     #[test]
-    fn a_reference_in_a_file_that_is_not_text_leaves_the_merge_as_it_was() {
+    fn a_reference_in_a_file_that_is_not_text_leaves_the_renumber_undone() {
         let sandbox = Sandbox::new();
         let base = format!("{MIGRATIONS}/202612111000_base.sql");
         sandbox.push_to_main("base", &base, "base\n");
@@ -4658,6 +4691,97 @@ mod tests {
         assert_eq!(sandbox.git.head(path).unwrap(), merged);
         assert!(path.join(&mine).exists());
         assert!(!sandbox.git.changed(&worktree).unwrap());
+    }
+
+    /// A branch with one migration at main's version, `other` committed
+    /// beside it, then main's first merged in.
+    fn clash_with(other: &str, text: &str) -> (Sandbox, Worktree, CommitSha) {
+        let sandbox = Sandbox::new();
+        let base = format!("{MIGRATIONS}/202612111000_base.sql");
+        sandbox.push_to_main("base", &base, "base\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = &worktree.path;
+        let mine = format!("{MIGRATIONS}/202612111100_second.sql");
+        sandbox.write(path, &mine, "second\n");
+        sandbox.write(path, other, text);
+        sandbox.git.commit(&worktree, "t-7: second").unwrap();
+        let first = format!("{MIGRATIONS}/202612111100_first.sql");
+        sandbox.push_to_main("first", &first, "first\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        (sandbox, worktree, merged)
+    }
+
+    fn renumber_is_left_undone(sandbox: &Sandbox, worktree: &Worktree, merged: &CommitSha) {
+        let done = sandbox
+            .git
+            .renumber_migrations(worktree, &migrations_rule())
+            .unwrap();
+        assert_eq!(done, None);
+        assert_eq!(&sandbox.git.head(&worktree.path).unwrap(), merged);
+        assert!(!sandbox.git.changed(worktree).unwrap());
+    }
+
+    /// Another migration's text that holds the stem is data it may act on:
+    /// it is not rewritten, and the renumber is not mechanical.
+    #[test]
+    fn a_renumber_does_not_rewrite_a_migrations_own_text() {
+        let other = format!("{MIGRATIONS}/202612111050_audit.sql");
+        let text = "INSERT INTO audit VALUES ('202612111100_second');\n";
+        let (sandbox, worktree, merged) = clash_with(&other, text);
+        renumber_is_left_undone(&sandbox, &worktree, &merged);
+    }
+
+    /// A reference by version alone cannot be found by the stem, so the
+    /// renumber is not mechanical.
+    #[test]
+    fn a_renumber_with_a_reference_by_version_alone_is_left_undone() {
+        let (sandbox, worktree, merged) =
+            clash_with("check.sh", "test \"$applied\" = 202612111100\n");
+        renumber_is_left_undone(&sandbox, &worktree, &merged);
+    }
+
+    /// A version that is no date is refused whole: nothing is renamed.
+    #[test]
+    fn a_renumber_with_an_added_version_that_is_no_date_is_left_undone() {
+        let sandbox = Sandbox::new();
+        let base = format!("{MIGRATIONS}/202612111000_base.sql");
+        sandbox.push_to_main("base", &base, "base\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let bad = format!("{MIGRATIONS}/202602300900_bad.sql");
+        sandbox.write(&worktree.path, &bad, "bad\n");
+        sandbox.git.commit(&worktree, "t-7: bad").unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        renumber_is_left_undone(&sandbox, &worktree, &merged);
+    }
+
+    /// A step that fails part way puts the merge back as git made it.
+    #[test]
+    fn a_renumber_that_fails_part_way_is_rolled_back() {
+        let other = "src/store/search.rs";
+        let (sandbox, worktree, merged) =
+            clash_with(other, "include_str!(\"migrations/202612111100_second.sql\");\n");
+        let path = &worktree.path;
+        // An ignored file at the new name makes `git mv` fail after the
+        // reference was rewritten and staged.
+        let exclude = sandbox.run(path, &["rev-parse", "--git-path", "info/exclude"]);
+        let exclude = path.join(exclude.trim());
+        fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        fs::write(&exclude, "202612111101_second.sql\n").unwrap();
+        let in_the_way = path.join(MIGRATIONS).join("202612111101_second.sql");
+        fs::write(&in_the_way, "in the way\n").unwrap();
+        let done = sandbox
+            .git
+            .renumber_migrations(&worktree, &migrations_rule());
+        assert!(done.is_err(), "{done:?}");
+        assert_eq!(sandbox.git.head(path).unwrap(), merged);
+        assert!(!sandbox.git.changed(&worktree).unwrap());
+        let search = fs::read_to_string(path.join(other)).unwrap();
+        assert!(search.contains("202612111100_second"), "{search}");
     }
 
     #[test]
