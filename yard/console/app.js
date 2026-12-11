@@ -1126,7 +1126,15 @@ function questionHtml(p, t, ctx) {
     : picked ? `<p class="answered"><b>${ans.sender === OWNER ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
   return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}${hit}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
     <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
-    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
+    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${toOwner ? mergePast(t.ci_failed) : ""}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
+}
+/* Under a question to the owner while its ticket is stopped on a failing check (its last record a `ci_failed` park): the
+   console's own line, since yard never merges past red CI and the owner answers in the thread (console-api.md, the cards
+   table). yardd says only that the park is the last record, and the pull request. */
+function mergePast(red) {
+  if (!red) return "";
+  const url = httpsOnly(red.pr_url), pr = url ? `: <a href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(red.pr)}">pull request #${esc(red.pr)}</a>` : "";
+  return `<p class="mergepast">Yard will not merge it. Merging past it is yours alone, on GitHub${pr}.</p>`;
 }
 /* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
 function wholeChange(diffs, key = "") {
