@@ -57,7 +57,7 @@ pub fn series_label(title: &str) -> Option<String> {
     (!word.is_empty()).then(|| format!("area:{word}"))
 }
 
-/// The data step of migration `202612101200_milestones`: every ticket whose
+/// The data step of migration `202612111100_milestones`: every ticket whose
 /// title has a series word gains its `area:` label. The title is left as
 /// it is.
 pub(super) fn area_labels(tx: &Transaction<'_>) -> Result<(), StoreError> {
@@ -134,24 +134,29 @@ impl Store {
     pub fn seed_milestones(&self, lists: &Milestones) -> Result<(), StoreError> {
         // A read first: opening the store must not take the write lock once
         // the list has been read.
-        let pending: Option<i64> = self
-            .conn
-            .query_row("SELECT pending FROM milestones_config_pending", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        if pending.is_none() {
+        if !self.milestones_pending()? {
             return Ok(());
         }
+        self.seed_milestones_locked(lists)
+    }
+
+    /// Whether the migration's mark is still there.
+    fn milestones_pending(&self) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT pending FROM milestones_config_pending", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?
+            .is_some())
+    }
+
+    /// The write half of [`Self::seed_milestones`], after the mark was read.
+    fn seed_milestones_locked(&self, lists: &Milestones) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         // Another open may have read the list while this one waited for the
         // lock, and a `yard milestone rank` since then must not be undone.
-        let still: Option<i64> = tx
-            .query_row("SELECT pending FROM milestones_config_pending", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        if still.is_none() {
+        if !self.milestones_pending()? {
             return Ok(());
         }
         let order = self.milestone_order()?;

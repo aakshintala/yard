@@ -1962,15 +1962,21 @@ impl Store {
         let name = ticket.to_string();
         let rows: Vec<(i64, String)> = self
             .conn
-            .prepare(
-                "SELECT COALESCE(topic, id), body FROM posts
-                 WHERE instr(body, ?1) > 0 ORDER BY id",
-            )?
+            .prepare("SELECT id, body FROM posts WHERE instr(body, ?1) > 0 ORDER BY id")?
             .query_map([&name], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let mut roots: Vec<i64> = Vec::new();
-        for (root, body) in rows {
-            if names_ticket(&body, &name) && !roots.contains(&root) {
+        for (id, body) in rows {
+            if !names_ticket(&body, &name) {
+                continue;
+            }
+            // An action and a standalone report are in no thread.
+            let root = match self.topic_root(id) {
+                Ok(root) => root.id,
+                Err(StoreError::NotInTopic(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            if !roots.contains(&root) {
                 roots.push(root);
             }
         }

@@ -2539,6 +2539,44 @@ fn a_ticket_read_lists_the_threads_that_name_it() {
     );
 }
 
+/// An action ("Stopped t-45") and a standalone report naming the ticket are
+/// in no thread: a ticket read skips them and still answers.
+#[test]
+fn a_ticket_read_skips_an_action_and_a_standalone_report_that_name_it() {
+    let world = world("ticket-threads-loose", Duration::from_secs(5));
+    let ticket = super::tickets::ticket_n(&world, 45, "example/yard", "A ticket", "", None);
+    world
+        .store
+        .action_post("owner", Some(ticket), "Stopped t-45")
+        .unwrap();
+    world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "owner",
+            PostKind::Report,
+            None,
+            "Done with t-45",
+        ))
+        .unwrap();
+    let general = world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "all",
+            PostKind::Note,
+            None,
+            "Thread on t-45",
+        ))
+        .unwrap()
+        .id;
+    let read = json_of(&world, &format!("/api/tickets/{ticket}"));
+    assert_eq!(
+        read["threads"],
+        json!([{"topic": general, "title": "Thread on t-45", "place": "General"}])
+    );
+}
+
 /// A General thread the owner tagged to the triage role has two members but
 /// is not Direct, so a ticket read places it in General as the topic
 /// endpoints do.

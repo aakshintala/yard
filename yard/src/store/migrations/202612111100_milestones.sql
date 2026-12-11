@@ -2,7 +2,7 @@
 -- Amendment 25, as DECISION-C77-2 gives it; order.md section 3). Ranks run
 -- 1 to the count within a repo, with no gap and no tie; `yard milestone
 -- rank` moves one. Seeded here from the names tickets hold, each repo's in
--- the order each name was first used (its lowest ticket id).
+-- the order each name was first used.
 CREATE TABLE milestones (
     repo TEXT    NOT NULL,
     name TEXT    NOT NULL,
@@ -10,6 +10,11 @@ CREATE TABLE milestones (
     PRIMARY KEY (repo, name)
 ) STRICT;
 
+-- D-451-6: the store never recorded when a milestone was first set (no
+-- milestone events exist), so true first use cannot be recovered for existing
+-- tickets. The lowest ticket id holding a name is the best approximation; it
+-- covers only the milestones that exist today. From here on a name's first use
+-- is the moment a ticket first holds it (the triggers below).
 INSERT INTO milestones (repo, name, rank)
 SELECT repo, milestone, ROW_NUMBER() OVER (PARTITION BY repo ORDER BY MIN(id))
 FROM tickets
@@ -57,6 +62,9 @@ CREATE TABLE milestones_config_pending (
     pending INTEGER PRIMARY KEY CHECK (pending = 1)
 ) STRICT;
 INSERT INTO milestones_config_pending (pending) VALUES (1);
+
+-- `works.kind = design` goes: a row of that kind is a plain channel, `work`.
+UPDATE works SET kind = 'work' WHERE kind = 'design';
 
 -- Every title's series word becomes an `area:<word>` label: a data step in
 -- Rust under this migration's name (`store::milestones::area_labels`).

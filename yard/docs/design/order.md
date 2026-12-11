@@ -345,6 +345,8 @@ A ticket is started once its build has finished: it has a `build.done` event. Th
 
 A started `later` ticket therefore goes before an unstarted chat ticket of the same priority. Priority and urgency still beat it. Within the started and the unstarted, milestone order holds.
 
+As D-451-1 reads it (t-451), items 1 to 3 are urgent, then a started ticket of `urgent` or `normal` priority before an unstarted one, then milestone rank, then `normal` before `low`. A started `low` ticket does not lead: it sorts by milestone, and within its milestone after every `normal` ticket, started or not, so a started `low` ticket never goes before an unstarted `normal` one of its own milestone.
+
 ### Rejected
 
 Started first only within a milestone. Milestone order stays strict, but a started ticket in a later milestone still waits behind every ticket of the earlier ones, which is the delay this rule removes.

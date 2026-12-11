@@ -1384,8 +1384,9 @@ impl Store {
     /// 3): effectively `urgent` tickets first, those whose `fixes_main`
     /// mark is in effect leading, by the time each was marked (section 4),
     /// then by the time `urgent` was set, earliest first; then a
-    /// [started](Store::started) ticket before an unstarted one (the
-    /// amendment of 2026-12-10 (2)); then the effective milestone's rank (a
+    /// [started](Store::started) `normal` ticket before an unstarted one (the
+    /// amendment of 2026-12-10 (2); a started `low` one is not first, so
+    /// `normal` still goes before `low` in a milestone); then the effective milestone's rank (a
     /// ticket with none comes after every ranked one); then `normal` before
     /// `low`; then id. The ranks are read from `milestones` at each call, so
     /// a new rank applies at the next tick.
@@ -1408,12 +1409,16 @@ impl Store {
             .collect();
         ready.sort_by_key(|(ticket, effective)| {
             let urgent = effective.level == Priority::Urgent;
+            // A started `low` ticket does not lead: within a milestone
+            // `normal` goes before `low`, started or not (order.md,
+            // Amendment 2026-12-10 (2), as read with D-451-1).
+            let leads = started.contains(&ticket.id) && effective.level != Priority::Low;
             (
                 !urgent,
                 effective.fixes_main_at.is_none(),
                 effective.fixes_main_at,
                 effective.urgent_at,
-                !started.contains(&ticket.id),
+                !leads,
                 match urgent {
                     true => 0,
                     false => positions.get(&ticket.id).copied().unwrap_or(usize::MAX),
@@ -2333,6 +2338,21 @@ mod tests {
             build_done(&store, id);
         }
         assert_eq!(ready_in(&store), vec![early, early_too, late, unstarted]);
+    }
+
+    #[test]
+    fn a_started_low_ticket_does_not_go_before_an_unstarted_normal_one_of_its_milestone() {
+        let (store, _) = store();
+        let normal = ticket(&store, "normal, unstarted", &[]).id;
+        let low = ticket(&store, "low, started", &[]).id;
+        for id in [normal, low] {
+            in_milestone(&store, id, "v1");
+        }
+        store
+            .set_priority(low, Priority::Low, "flywheel", None)
+            .unwrap();
+        build_done(&store, low);
+        assert_eq!(ready_in(&store), vec![normal, low]);
     }
 
     #[test]

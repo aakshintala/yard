@@ -3,11 +3,17 @@ use crate::store::testing::{store, ticket};
 use crate::store::{NewTicket, TicketKind};
 use crate::types::{TicketId, Tier};
 
-const MIGRATION: &str = "202612101200_milestones";
+const MIGRATION: &str = "202612111100_milestones";
 
 /// A store migrated up to this ticket's migration, holding `rows` as
 /// (repo, title, milestone), then migrated the rest of the way.
 fn migrated_from(rows: &[(&str, &str, Option<&str>)]) -> Store {
+    migrated_with(rows, |_| {})
+}
+
+/// As [`migrated_from`], with `before` run on the store just before the
+/// migration, to put in rows the old schema allowed.
+fn migrated_with(rows: &[(&str, &str, Option<&str>)], before: impl FnOnce(&Store)) -> Store {
     let (store, _clock) = store();
     let old = Store {
         conn: rusqlite::Connection::open_in_memory().unwrap(),
@@ -40,6 +46,7 @@ fn migrated_from(rows: &[(&str, &str, Option<&str>)]) -> Store {
             )
             .unwrap();
     }
+    before(&old);
     old.migrate().unwrap();
     old
 }
@@ -159,24 +166,18 @@ fn an_open_that_waited_for_the_lock_does_not_seed_again() {
     in_repo(&first, W, "a", "v1");
     in_repo(&first, W, "b", "v2");
     let second = Store::open(&path, Arc::new(SystemClock)).unwrap();
-    // The first open holds the write lock, seeds and commits after the
-    // second has read the mark and is waiting on the lock.
+    // The second has read the mark; the first then seeds and commits before
+    // the second takes the lock.
+    assert!(second.milestones_pending().unwrap());
     first.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let config = Milestones::from([(W.to_string(), vec!["v2".to_string(), "v1".to_string()])]);
-    let waiting = std::thread::spawn(move || {
-        second.seed_milestones(&config).unwrap();
-        second
-    });
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    // Seeded, then the owner's rank left v1 first.
     first
         .conn
         .execute("DELETE FROM milestones_config_pending", [])
         .unwrap();
     first.conn.execute_batch("COMMIT").unwrap();
-    let second = waiting.join().unwrap();
+    let config = Milestones::from([(W.to_string(), vec!["v2".to_string(), "v1".to_string()])]);
+    second.seed_milestones_locked(&config).unwrap();
     assert_eq!(ranks(&second), owned(&[(W, "v1", 1), (W, "v2", 2)]));
-    drop((first, second));
 }
 
 #[test]
@@ -306,6 +307,35 @@ fn a_channel_of_kind_design_is_refused() {
         [],
     );
     assert!(design.is_err());
+}
+
+/// A row of the retired kind `design` becomes a plain channel. The old
+/// schema's CHECK refuses the kind, so the row is put in with checks off, as
+/// a store written before that CHECK could hold it.
+#[test]
+fn a_channel_of_kind_design_becomes_a_plain_channel() {
+    let store = migrated_with(&[], |old| {
+        old.conn
+            .execute_batch("PRAGMA ignore_check_constraints = ON")
+            .unwrap();
+        old.conn
+            .execute(
+                "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
+                 VALUES ('d', 'D', 'design', 's', 'surveyor', 1, 1)",
+                [],
+            )
+            .unwrap();
+        old.conn
+            .execute_batch("PRAGMA ignore_check_constraints = OFF")
+            .unwrap();
+    });
+    let (kind, keeper): (String, Option<String>) = store
+        .conn
+        .query_row("SELECT kind, keeper FROM works WHERE slug = 'd'", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((kind.as_str(), keeper), ("work", None));
 }
 
 /// Every file under `dir`, recursively.
