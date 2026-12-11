@@ -218,6 +218,8 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             // The jobs table keeps neither: a ticket's spend sums its jobs.
             cost_per_session: None,
             duration_ms: None,
+            compactions: None,
+            last_context: None,
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),

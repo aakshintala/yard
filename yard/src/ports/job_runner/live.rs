@@ -51,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::builtin;
+use super::compactions;
 use super::reading::host_reading;
 use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
@@ -1852,6 +1853,10 @@ impl LiveJobRunner {
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
                 ("YARD_TOKEN".to_string(), job.token.clone()),
+                (
+                    "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                    job.compact_window_tokens.to_string(),
+                ),
             ];
             order.permission = job.permission_wait_secs.map(|wait_secs| {
                 Box::new(super::permission::PermissionOrder {
@@ -2853,6 +2858,11 @@ fn usage(record: &Value) -> Usage {
         // session's earlier runs, and times no run: these were `delegate`'s.
         cost_per_session: None,
         duration_ms: None,
+        compactions: record
+            .pointer("/yard/compactions")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        last_context: count("/yard/lastContext"),
     }
 }
 
@@ -3248,6 +3258,20 @@ impl JobRunner for LiveJobRunner {
             Some(record) => tokens(&record).ok().flatten(),
             None => builtin::tokens_so_far(&dir),
         })
+    }
+
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if self.kind(key)? == JobKind::Check {
+            return Ok(None);
+        }
+        let events = read(&self.dir(key).join(builtin::EVENTS))?.unwrap_or_default();
+        Ok(Some(compactions::in_events(&events, ended)))
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

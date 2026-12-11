@@ -4092,7 +4092,11 @@ fn accept_with(listener: &TcpListener, lease_secs: u64, stop: Vec<String>) -> (F
     };
     assert!(matches!(register, Message::Register { .. }), "{register:?}");
     let mut yardd = FakeYardd { stream, reader };
-    yardd.send(&Message::Registered { lease_secs, stop });
+    yardd.send(&Message::Registered {
+        lease_secs,
+        stop,
+        token_expires_at: None,
+    });
     (yardd, register)
 }
 
@@ -4217,7 +4221,10 @@ fn heartbeats_carry_seq_and_each_ack_renews_the_lease_from_when_its_heartbeat_we
     let received = now_ms();
     assert_eq!(seq, 1);
     std::thread::sleep(Duration::from_millis(300));
-    yardd.send(&Message::HeartbeatAck { seq });
+    yardd.send(&Message::HeartbeatAck {
+        seq,
+        token_expires_at: None,
+    });
     wait_until("the ack to renew the lease", || lease() > first);
     assert!(
         lease() <= received + 600_000,
@@ -4381,7 +4388,12 @@ fn a_pending_launch_named_in_registered_stop_leaves_a_tombstone_and_never_starts
 /// Connect to a listener at `addr` as `lane-host` with a `register`, as a
 /// worker would, and return the connection.
 fn register_raw(dir: &Path, addr: &str) -> FakeYardd {
-    let config = worker_config(dir, addr, RIGHT);
+    register_raw_with(dir, addr, RIGHT)
+}
+
+/// [`register_raw`], carrying `token`.
+fn register_raw_with(dir: &Path, addr: &str, token: &str) -> FakeYardd {
+    let config = worker_config(dir, addr, token);
     let stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(wait::bound())).unwrap();
     let mut worker = FakeYardd {
@@ -4390,7 +4402,7 @@ fn register_raw(dir: &Path, addr: &str) -> FakeYardd {
     };
     worker.send(&Message::Register {
         host: config.host,
-        token: RIGHT.to_string(),
+        token: token.to_string(),
         version: protocol::VERSION.to_string(),
         clones: config.clones,
         worktrees: config.worktrees,
@@ -4492,6 +4504,84 @@ fn a_failed_removal_of_a_forgotten_worktree_ends_the_registration_and_the_next_o
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Issue `token` to `worker:lane-host` in `config`'s store, with no expiry.
+fn issue_worker_token(config: &Config, token: &str) -> i64 {
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let new = crate::store::NewToken {
+        identity: "worker:lane-host".to_string(),
+        hash: crate::service::actor::hash(token),
+        scope: serde_json::json!({}),
+        bind_uid: None,
+        ticket: None,
+        claim_gen: None,
+        expires_at: None,
+    };
+    store.issue_token(&new, "admin").unwrap().id
+}
+
+/// A token revoked while yardd waits on a forgotten worktree's removal ends
+/// the registration at once: the connection is not in the table yet, and the
+/// revoke still reaches it, with no line from the worker, none acked and
+/// nothing a buffered line did.
+#[test]
+fn a_revoke_during_forgotten_worktree_cleanup_ends_the_registration() {
+    let dir = temp_dir("removal-revoked");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let ticket = forgotten_ticket(&config);
+    let issued = "yard_worker_lane-host-issued-for-the-cleanup-test";
+    let id = issue_worker_token(&config, issued);
+
+    let mut worker = register_raw_with(&dir, &addr, issued);
+    removal_call(&mut worker, ticket);
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    shared
+        .workers
+        .revoking(|| store.revoke_tokens(&crate::store::Revoke::Id(id), "admin"))
+        .unwrap();
+    // The worker's next line would be acked if the token were live.
+    let end = worker.recv("refusal at the revoke");
+    assert!(matches!(end, Message::Refused { .. }), "{end:?}");
+    let end = read(&mut worker.reader);
+    assert!(closed_by_peer(&end), "yardd kept the connection: {end:?}");
+    assert!(shared.workers.get("lane-host").is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A worker registered with the file keeps its acks until a token is
+/// issued, also while yardd waits on a forgotten worktree's removal; its
+/// next heartbeat is not acked and the connection closes.
+#[test]
+fn an_issue_during_forgotten_worktree_cleanup_closes_a_link_on_the_file() {
+    let dir = temp_dir("removal-issued");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let ticket = forgotten_ticket(&config);
+
+    let mut worker = register_raw(&dir, &addr);
+    removal_call(&mut worker, ticket);
+    worker.send(&Message::Heartbeat {
+        seq: 1,
+        running: 0,
+        gauges: None,
+    });
+    let ack = worker.recv("heartbeat_ack");
+    assert!(
+        matches!(ack, Message::HeartbeatAck { seq: 1, .. }),
+        "{ack:?}"
+    );
+    issue_worker_token(&config, "yard_worker_lane-host-issued-after-the-file");
+    worker.send(&Message::Heartbeat {
+        seq: 2,
+        running: 0,
+        gauges: None,
+    });
+    let end = read(&mut worker.reader);
+    assert!(closed_by_peer(&end), "yardd kept the connection: {end:?}");
+    assert!(shared.workers.get("lane-host").is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_heartbeat_during_forgotten_worktree_cleanup_sets_the_hosts_gauges() {
     let dir = temp_dir("removal-gauges");
@@ -4513,7 +4603,10 @@ fn a_heartbeat_during_forgotten_worktree_cleanup_sets_the_hosts_gauges() {
         gauges: Some(reading.clone()),
     });
     let ack = worker.recv("heartbeat_ack");
-    assert!(matches!(ack, Message::HeartbeatAck { seq: 1 }), "{ack:?}");
+    assert!(
+        matches!(ack, Message::HeartbeatAck { seq: 1, .. }),
+        "{ack:?}"
+    );
     worker.send(&Message::Reply {
         id,
         ok: serde_json::Value::Null,
@@ -8742,6 +8835,7 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
 
 mod fit_pick;
 mod park_bundle;
+mod rotation;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.
 fn dead_pid() -> u32 {

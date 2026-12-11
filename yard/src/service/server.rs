@@ -186,8 +186,10 @@ impl Server {
         if let Some(released) = self.release(request, Some(bearer)) {
             return (true, released);
         }
-        let caller = Store::open_configured(&self.config, self.clock.clone())
-            .and_then(|store| actor::resolve_bearer(&store, bearer, from));
+        let caller = self.authenticating(bearer, || {
+            Store::open_configured(&self.config, self.clock.clone())
+                .and_then(|store| actor::resolve_bearer(&store, bearer, from))
+        });
         let caller = match caller {
             Ok(Some(caller)) => caller,
             Ok(None) => return (false, Response::Error("unauthorized".to_string())),
@@ -246,7 +248,17 @@ impl Server {
             {
                 *holder = authz::claim_holder(&caller.actor);
             }
-            self.execute(&request, &caller, from, gone)
+            // A token command can revoke a worker's token: it commits with
+            // every worker's gate held, and the link that holds a dead token
+            // is closed before the command returns, with no line from the
+            // worker (identities.md, amendment 2026-12-06).
+            match request.command {
+                Command::Token { .. } => self
+                    .shared
+                    .workers
+                    .revoking(|| self.execute(&request, &caller, from, gone)),
+                _ => self.execute(&request, &caller, from, gone),
+            }
         });
         match result {
             Ok(output) => Response::Ok(output),
@@ -298,22 +310,40 @@ impl Server {
         )
     }
 
+    /// Run `resolve`, which marks `token` used. The first use of a worker's
+    /// rotated token revokes the one it replaces: that commits with every
+    /// worker's gate held, and the link on the old token closes with it
+    /// ([`Workers::revoking`]).
+    fn authenticating<T>(&self, token: &str, resolve: impl FnOnce() -> T) -> T {
+        let rotated = Store::open_configured(&self.config, self.clock.clone())
+            .and_then(|store| store.token_by_hash(&actor::hash(token)))
+            .ok()
+            .flatten()
+            .is_some_and(|row| row.replaces.is_some() && row.identity.starts_with("worker:"));
+        match rotated {
+            true => self.shared.workers.revoking(resolve),
+            false => resolve(),
+        }
+    }
+
     /// Resolve who sent `request`, and log it.
     fn caller(&self, request: &Request, peer: u32) -> Result<Caller, CliError> {
         let caller = match &request.token {
             None => actor::resolve_without_token(peer, actor::own_uid()),
             Some(token) => {
-                let looked_up = Store::open_configured(&self.config, self.clock.clone())
-                    .map_err(CliError::from)
-                    .and_then(|store| {
-                        Ok(actor::resolve(
-                            &store,
-                            &self.config,
-                            Some(token),
-                            peer,
-                            actor::own_uid(),
-                        )?)
-                    });
+                let looked_up = self.authenticating(token, || {
+                    Store::open_configured(&self.config, self.clock.clone())
+                        .map_err(CliError::from)
+                        .and_then(|store| {
+                            Ok(actor::resolve(
+                                &store,
+                                &self.config,
+                                Some(token),
+                                peer,
+                                actor::own_uid(),
+                            )?)
+                        })
+                });
                 match looked_up {
                     Ok(caller) => caller,
                     // Opening the store takes the write lock. Under `off` and
@@ -1653,6 +1683,12 @@ pub fn status(
             sizes.insert(0, format!("disks: {}", disks.join(", ")));
         }
         let test_threads = test_threads_of(config, shared, name);
+        // A worker host's token, when it needs saying; yardd's own host
+        // has no worker.
+        let token = match in_process {
+            true => None,
+            false => super::workers::token_state(&store, name)?,
+        };
         hosts.push(json!({
             "name": name,
             "connected": connected,
@@ -1667,6 +1703,7 @@ pub fn status(
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
             "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
+            "worker_token": super::workers::TokenState::json(token),
         }));
         let standing = match (connected, down_since) {
             (true, _) => "connected".to_string(),
@@ -1694,6 +1731,9 @@ pub fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        if let Some(token) = token {
+            host_lines.push(format!("; {}", token.line(name)));
+        }
         if !sizes.is_empty() {
             host_lines.push(format!("\n  {}", sizes.join("; ")));
         }
