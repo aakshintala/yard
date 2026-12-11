@@ -9,6 +9,19 @@
       "builds_busy": 1,
       "gauges": null,
       "past": [],
+      "connected": true,
+      "since": 1796190000000,
+      "jobs": 4,
+      "jobs_busy": 3,
+      "waiting": {
+        "lanes": 2,
+        "builds": 0,
+        "jobs": 0
+      },
+      "worker": {
+        "version": "0.1.0",
+        "threads": 4
+      },
       "worker_token": null
     },
     {
@@ -38,6 +51,19 @@
       "past": [
         "disk"
       ],
+      "connected": true,
+      "since": 1796195000000,
+      "jobs": 2,
+      "jobs_busy": 1,
+      "waiting": {
+        "lanes": 0,
+        "builds": 0,
+        "jobs": 0
+      },
+      "worker": {
+        "version": "0.1.0",
+        "threads": 2
+      },
       "worker_token": {
         "state": "expires_soon",
         "days": 3
@@ -61,21 +87,60 @@
       "title": "Pick the backup disk",
       "kind": "owner",
       "on": "owner",
-      "since": 1796201000000
+      "since": 1796201000000,
+      "why": null
     },
     {
       "ticket": "t-47",
       "title": "Lane cap per host",
       "kind": "role",
       "on": "surveyor",
-      "since": 1796203000000
+      "since": 1796203000000,
+      "why": null
     },
     {
       "ticket": "t-55",
       "title": "Fonts from the box",
       "kind": "blocker",
       "on": "t-41, t-49",
-      "since": 1796204000000
+      "since": 1796204000000,
+      "why": null
+    },
+    {
+      "ticket": "t-57",
+      "title": "Retry budget per repo",
+      "kind": "ready",
+      "on": "box",
+      "since": 1796205000000,
+      "why": {
+        "reason": "lane_cap",
+        "host": "box",
+        "cause": "unplaced",
+        "detail": "box has 4 of 4 lanes in use",
+        "since": 1796205000000
+      }
+    },
+    {
+      "ticket": "t-58",
+      "title": "Shorter review prompts",
+      "kind": "ready",
+      "on": "box",
+      "since": 1796206000000,
+      "why": {
+        "reason": "lane_cap",
+        "host": "box",
+        "cause": "unplaced",
+        "detail": "box has 4 of 4 lanes in use",
+        "since": 1796206000000
+      }
+    },
+    {
+      "ticket": "t-59",
+      "title": "Name the backup host",
+      "kind": "ready",
+      "on": null,
+      "since": 1796207000000,
+      "why": null
     }
   ],
   "mains": [
@@ -300,14 +365,12 @@
       "since": 1796219820000
     }
   ],
-  "merged_today": {
-    "count": 3,
-    "latest": {
-      "ticket": "t-38",
-      "title": "Console 44: files in the page",
-      "at": 1796217600000
-    }
+  "version": "0.1.0",
+  "up_since": 1796190000000,
+  "deployed": {
+    "at": 1796100000000
   },
-  "quota_warn_pct": 20,
-  "version": "0.1.0"
+  "db_bytes": 412000000,
+  "silent": [],
+  "start_command": "systemctl --user start yardd"
 }
