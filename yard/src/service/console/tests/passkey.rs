@@ -870,17 +870,12 @@ fn every_method_but_get_and_head_under_api_needs_a_session() {
 
 /// A write to a path with no route is 404 `not_found` with a session and
 /// without one, and with no challenge: it is not refused as wanting the
-/// owner's passkey (t-366). `/api/topics/{id}/summary` has no route until
-/// Console 17 (t-120) builds it.
+/// owner's passkey (t-366).
 #[test]
 fn an_unrouted_write_with_a_session_is_not_found_not_an_auth_error() {
     let (world, phone) = enrolled("unrouted");
     for session in [Some(phone.session.as_str()), None] {
-        for path in [
-            "/api/topics/1/summary",
-            "/api/nothing",
-            "/api/topics/1/nothing",
-        ] {
+        for path in ["/api/nothing", "/api/topics/1/nothing"] {
             for method in ["POST", "DELETE"] {
                 let answer = request(world.addr, session, method, path, "{}", None);
                 assert_eq!(status(&answer), "404", "{method} {path}: {answer}");
@@ -893,7 +888,6 @@ fn an_unrouted_write_with_a_session_is_not_found_not_an_auth_error() {
     // A bearer token that is no live session does not come first, and nor
     // does a valid session at a nested path under a prefix with routes.
     for path in [
-        "/api/topics/1/summary",
         "/api/nothing",
         "/api/roles/flywheel/nothing",
         "/api/roles/flywheel/activations/more",
@@ -1075,6 +1069,8 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         origin: origin.map(str::to_string),
         session_days: 7,
         idle_close_days: 14,
+        summary_reserve_tokens: 20_000,
+        max_summary_tokens_per_day: 200_000,
         signed_writes: false,
         triage: "surveyor".to_string(),
         yardd_replies_to: None,

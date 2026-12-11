@@ -56,7 +56,13 @@
   "root_text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "ticket": null,
   "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "to": "switchyard",
