@@ -1,6 +1,7 @@
 {
   "activity": [],
   "at": 1796200000000,
+  "ci_failed": null,
   "closed_at": 1796200600000,
   "closed_by": "owner",
   "continued_in": [],
@@ -97,6 +98,7 @@
         "options": [],
         "recommendation": "Thursday, both machines: the queue is shortest then."
       },
+      "quote": null,
       "reply_to": null,
       "sender": "coordinator",
       "tags": [],
@@ -133,6 +135,7 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
+      "quote": null,
       "reply_to": 40,
       "sender": "owner",
       "tags": [],

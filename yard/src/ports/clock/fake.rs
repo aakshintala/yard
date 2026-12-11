@@ -9,6 +9,8 @@ pub struct FakeClock {
     wall: AtomicI64,
     /// Milliseconds since the clock was made, for [`Clock::monotonic`].
     elapsed: AtomicI64,
+    /// Milliseconds the clock's zone is ahead of UTC; 0 until a test sets it.
+    offset: AtomicI64,
 }
 
 impl FakeClock {
@@ -16,6 +18,7 @@ impl FakeClock {
         FakeClock {
             wall: AtomicI64::new(start.0),
             elapsed: AtomicI64::new(0),
+            offset: AtomicI64::new(0),
         }
     }
 
@@ -31,6 +34,11 @@ impl FakeClock {
     pub fn step(&self, to: Timestamp) {
         self.wall.store(to.0, Ordering::Relaxed);
     }
+
+    /// The clock's time zone is `offset_ms` ahead of UTC (negative west).
+    pub fn set_utc_offset(&self, offset_ms: i64) {
+        self.offset.store(offset_ms, Ordering::Relaxed);
+    }
 }
 
 impl Clock for FakeClock {
@@ -40,5 +48,9 @@ impl Clock for FakeClock {
 
     fn monotonic(&self) -> Duration {
         Duration::from_millis(self.elapsed.load(Ordering::Relaxed).unsigned_abs())
+    }
+
+    fn utc_offset_ms(&self, _at: Timestamp) -> i64 {
+        self.offset.load(Ordering::Relaxed)
     }
 }

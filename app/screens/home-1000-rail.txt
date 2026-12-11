@@ -48,6 +48,7 @@ thread-members "Coordinator, You" 316 85 668 12 bg=#e0e0e0 ink=#606060
 - "Coordinator" 354 141 74 20 bg=#e0e0e0 ink=#202020
 - "12:10" 434 145 26 12 bg=#e0e0e0 ink=#808080
 - "Create the 22 eval repos now?" 354 163 630 22 bg=#e0e0e0 ink=#202020
-reply "" 316 741 604 51 bg=#e0e0e0 ink=#808080
+- "Attach" 328 757 41 20 bg=#e0e0e0 ink=#202020
+reply "" 389 741 532 51 bg=#e0e0e0 ink=#808080
 send "" 928 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
 - "Send" 940 743 32 20 bg=#e0e0e0 ink=#808080

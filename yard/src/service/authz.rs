@@ -3,8 +3,9 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, FileCommand, JobCommand, JournalCommand,
-    LessonCommand, RoleCommand, TicketCommand, TokenCommand, WorkCommand,
+    ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
+    JournalCommand, LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs,
+    WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -262,7 +263,8 @@ pub fn authorize(
         | Command::Status { .. }
         | Command::Pipeline { .. }
         | Command::Card { .. }
-        | Command::Waits { .. } => Ok(()),
+        | Command::Waits { .. }
+        | Command::Flake { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
@@ -292,9 +294,9 @@ pub fn authorize(
         },
         // An override acts under a team decision two roles made: only a
         // role records one, never a lane, a worker or the owner's console.
-        Command::Unpark {
+        Command::Unpark(UnparkArgs {
             overrides: true, ..
-        } => match who {
+        }) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("override a refusal: only a role may"),
@@ -302,13 +304,13 @@ pub fn authorize(
         // A ruling is a role decision, which every later brief carries: only
         // what may `answer` may record one, so a lane's unpark takes none.
         // So is the CI job that proves a fix, or a waiver of that proof.
-        Command::Unpark {
+        Command::Unpark(UnparkArgs {
             ruling,
             ruling_file,
             ci_job,
             waive_proof,
             ..
-        } if ruling.is_some() || ruling_file.is_some() || ci_job.is_some() || *waive_proof => {
+        }) if ruling.is_some() || ruling_file.is_some() || ci_job.is_some() || *waive_proof => {
             match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
@@ -317,12 +319,12 @@ pub fn authorize(
         }
         // A recheck says the host, not the change, failed the check: a
         // role's claim, never a lane's about its own work.
-        Command::Unpark { recheck: true, .. } => match who {
+        Command::Unpark(UnparkArgs { recheck: true, .. }) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("rerun a failed check with --recheck: only a role may"),
         },
-        Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
+        Command::Unpark(UnparkArgs { ticket, .. }) | Command::Adopt { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(own) if own == *ticket => check(
@@ -406,10 +408,36 @@ pub fn authorize(
             Lane(_) | Who::Reviewer => Ok(()),
             _ => refuse("end a job: only the lane running it does"),
         },
+        // A helper job is an activation's (harness.md, section 1): only a
+        // role starts or reads one, and the store holds the start to the
+        // activation behind the token and the read to the role's own.
+        Command::Job {
+            command: JobCommand::Run { .. },
+        } => match who {
+            _ if role => Ok(()),
+            _ => refuse("start a helper job: only a role's activation does"),
+        },
+        Command::Job {
+            command: JobCommand::Wait { .. },
+        } => match who {
+            _ if role => Ok(()),
+            _ => refuse("wait for a helper job: only the role whose activation started it does"),
+        },
         Command::Job { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("stop, move or show a ticket's jobs"),
+        },
+        // A lane takes and frees a build slot for its own ticket's job;
+        // yardd checks the job is the lane's.
+        Command::Build(BuildCommand::Slot { .. }) => match who {
+            Lane(_) => Ok(()),
+            _ => refuse("take a build slot: only a lane does, for its own job"),
+        },
+        Command::Build(BuildCommand::Cache { .. }) => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("clear a repo's build cache"),
         },
         // Any role may deploy the tools it uses; no grant.
         Command::Tools { .. } => match who {
@@ -453,6 +481,12 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("set a host's caps"),
+        },
+        // settings.md, `yard set`: every role and admin; no lane, no worker.
+        Command::Settings => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the settings"),
         },
         Command::Work {
             command: WorkCommand::List,
@@ -501,10 +535,10 @@ pub fn authorize(
         // A decision post reaches every later brief, a lane's Amendments
         // included, and may replace another: only what may `answer` may
         // post one, as for a note on an unpark.
-        Command::Post {
+        Command::Post(PostArgs {
             kind: PostKind::Decision,
             ..
-        } => match who {
+        }) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("post a decision: only a role, the owner or admin may"),
@@ -526,12 +560,12 @@ pub fn authorize(
         },
         // A lane reads and waits but posts nothing, and closes no thread:
         // it asks through its job's result, which parks (parks.md section 3).
-        Command::Read { .. } | Command::Wait { .. } => match who {
+        Command::Read(_) | Command::Wait { .. } => match who {
             Owner | Admin | Lane(_) => Ok(()),
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post { .. } | Command::Close { .. } => match who {
+        Command::Post(_) | Command::Close { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(_) => {
@@ -591,6 +625,15 @@ pub fn authorize(
             }
             _ => refuse("set a ledger measure or outcome: only the stand-up's chair does"),
         },
+        // A tool call put to the owner (harness.md, H12): only a role's
+        // activation asks, which the store checks; no token answers here,
+        // the owner answers on the console.
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } if role => Ok(()),
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } => refuse("ask the owner for a permission: only a role's activation does"),
         // A read of what a role's activation would be told.
         Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
@@ -790,7 +833,7 @@ pub fn always_applied(command: &Command) -> bool {
     // A note to the lane reaches a running job as a message from yard
     // (`docs/design/harness.md` section 2): never a lane's, whatever
     // `enforce`.
-    if let Command::Post { to: Some(to), .. } = command
+    if let Command::Post(PostArgs { to: Some(to), .. }) = command
         && to == crate::store::LANE
     {
         return true;
@@ -808,6 +851,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }
+            | Command::Settings
             | Command::Decision { .. }
             | Command::Answer {
                 owner_said: Some(_),
@@ -854,14 +898,16 @@ pub fn always_applied(command: &Command) -> bool {
                     | crate::cli::SessionCommand::Reset { .. }
             }
             | Command::Activation {
-                command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
+                command: ActivationCommand::Start { .. }
+                    | ActivationCommand::Stop { .. }
+                    // New with permission prompts (harness.md, H12).
+                    | ActivationCommand::Permission { .. }
             }
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
 
     use super::*;
     use crate::cli::Cli;
@@ -1021,6 +1067,22 @@ mod tests {
         assert!(!always_applied(&command(&["activation", "list"])));
     }
 
+    /// A helper job is a role's (harness.md section 1, H9): a lane, a
+    /// worker, the owner and admin may neither start one nor wait for one,
+    /// under every `enforce` value. The store holds a start to the
+    /// activation behind the token.
+    #[test]
+    fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
+        let facts = holding();
+        let run = ["job", "run", "--model", "model-a", "--prompt-file", "p.md"];
+        let wait = ["job", "wait", "7"];
+        //                      oasfslwru
+        row(&run, &facts, "--yyy----");
+        row(&wait, &facts, "--yyy----");
+        assert!(always_applied(&command(&run)));
+        assert!(always_applied(&command(&wait)));
+    }
+
     /// harness.md section 2 (H6): a note to the lane is a role's or the
     /// owner's, never a lane's, under every `enforce` value; any other post
     /// keeps its warn period.
@@ -1133,6 +1195,7 @@ mod tests {
         row(&["ticket", "ready"], &facts, "yyyyyyyy-");
         row(&["events", "t-1"], &facts, "yyyyyyyy-");
         row(&["status"], &facts, "yyyyyyyy-");
+        row(&["settings"], &facts, "-yyyy----");
         // Setting a role's status line: the caller's name is checked against
         // `--role` outside the table, like `--by`.
         row(

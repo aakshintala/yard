@@ -116,6 +116,18 @@ impl CallError {
     }
 }
 
+/// One call on a lane host's repo caches (repos.md section 3), answered by
+/// the runner, which owns them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum CacheCall {
+    /// Remove `repo`'s whole `{cache}`; the reply is whether there was one.
+    Clear { repo: String },
+    /// Each slot directory and its size; the reply is a
+    /// `[SlotDirSize]`.
+    SlotDirs,
+}
+
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
 /// The worker replies with the method's return value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +237,9 @@ pub enum GitCall {
     Uncommitted {
         worktree: Worktree,
     },
+    WorktreeDiff {
+        worktree: Worktree,
+    },
     OnMain {
         worktree: Worktree,
         paths: Vec<String>,
@@ -308,6 +323,7 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::Uncommitted { worktree }
+            | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }
@@ -485,7 +501,7 @@ pub enum Message {
     Launch {
         id: u64,
         key: String,
-        order: Order,
+        order: Box<Order>,
         /// The lane's token, which the job gets as `YARD_TOKEN` and the
         /// worker never writes to disk. Absent until yardd issues lane
         /// tokens (identities.md, ticket 3).
@@ -564,6 +580,12 @@ pub enum Message {
         /// never the worker's own. Absent as for `launch`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+    },
+    /// yardd: one call on the host's repo caches.
+    Cache {
+        id: u64,
+        #[serde(flatten)]
+        call: CacheCall,
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
@@ -717,6 +739,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
             | Message::Jobs { id }
@@ -742,6 +765,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
             | Message::Jobs { id }
@@ -788,6 +812,7 @@ mod tests {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
                 exit: "exit 1".to_string(),
+                flaky: Vec::new(),
                 running: Vec::new(),
                 base_timed_out: false,
             },
@@ -912,6 +937,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                cache_max_gb: None,
                 running_test_pattern: None,
             }),
             job_timeout_ms: None,
@@ -919,6 +945,7 @@ mod tests {
             env: Vec::new(),
             start_within_secs: Some(60),
             harness: None,
+            permission: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
@@ -928,6 +955,8 @@ mod tests {
             }),
             pin_tools: true,
             review: None,
+            slot: None,
+            head: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());
@@ -935,7 +964,7 @@ mod tests {
             Message::Launch {
                 id: 1,
                 key,
-                order,
+                order: Box::new(order),
                 token,
             },
             "launch",
@@ -1070,6 +1099,22 @@ mod tests {
     fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
         round_trip(Message::Jobs { id: 3 }, "jobs");
         round_trip(Message::Repos { id: 4 }, "repos");
+        round_trip(
+            Message::Cache {
+                id: 5,
+                call: CacheCall::Clear {
+                    repo: "o/r".to_string(),
+                },
+            },
+            "cache",
+        );
+        round_trip(
+            Message::Cache {
+                id: 6,
+                call: CacheCall::SlotDirs,
+            },
+            "cache",
+        );
         let key = "t-1-check-1-1".to_string();
         let message = Message::Ended {
             key,

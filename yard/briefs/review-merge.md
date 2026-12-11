@@ -2,7 +2,7 @@
 
 Your task: this is how a conflict with the base branch was resolved; report where the resolution drops or changes behaviour from either side, reintroduces anything the base branch removed, or adds anything else.
 
-You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
+You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job: run `yard job end` once, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
 Read only the resolution below: each file the merge names, the merge commit against the merge git makes of its two parents, and, where a file conflicted, the merge commit against each parent. A file resolved as one parent's version shows no change against that parent and the whole of the other side's change against the other: judge whether dropping it is right. The rest of the branch was reviewed already.
 
@@ -25,7 +25,7 @@ The ticket ends with its amendments, which override its text.
 
 ## How to end
 
-End by running `yard job end <outcome> --form <file>` once, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
+End by running `yard job end <outcome> --form -` once, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
 
 The form has one field, `findings`: one object per finding, with its `text` and its `cause`. End with `approved` and an empty list when you approve, and with `findings` when there is one. For example:
 

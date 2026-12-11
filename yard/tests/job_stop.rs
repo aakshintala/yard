@@ -152,6 +152,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 0,
                 check_timeout: std::time::Duration::from_secs(1800),
+                title_max: 80,
             },
         };
         conductor.run(ticket).unwrap().outcome
@@ -208,6 +209,7 @@ fn a_stopped_check_parks_and_starts_no_repair() {
         failed: vec!["widget::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
     };
@@ -372,7 +374,8 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         send_dir: None,
         test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
-        path: None,
+        // The test's own PATH, as a config's [jobs] path names its toolchain's.
+        path: std::env::var_os("PATH").unwrap(),
         state: root.join("state"),
         briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
         models,
@@ -389,6 +392,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         running_test_pattern: None,
         job_timeout: Some(Duration::from_secs(2)),
         harness,
+        cache_max_gb: None,
     });
     // The fake git's worktree is a relative path nothing made; the harness
     // is started in it, so the jobs run in a real dir instead.
@@ -628,7 +632,8 @@ fn stopped_jobs(world: &World, ticket: TicketId) -> Vec<yard::types::JobId> {
 }
 
 /// Identities ticket 17: a stop says why, records what the worktree held,
-/// and reports to flywheel, which the ticket parks `stopped` for.
+/// and reports to flywheel, which the ticket parks `stopped` for when no
+/// `parks` list holds `stopped`.
 #[test]
 fn a_stop_records_its_reason_and_the_worktree_and_reports_to_flywheel() {
     use yard::ports::git::WorktreeState;
@@ -724,16 +729,20 @@ fn flywheels_own_stop_sends_no_report_and_a_stop_needs_a_reason() {
     assert!(reports.is_empty(), "{reports:?}");
 }
 
-/// The report goes to flywheel, as parks.md's stop row says, whatever
-/// `[roles.<name>] parks` does to who takes the `stopped` park; a stop by
-/// flywheel sends none.
+/// D-458-1: the stop's report goes to the role that takes the `stopped`
+/// park, whichever role a `parks` list names, and none goes when that role
+/// is the stopper.
 #[test]
-fn the_stop_report_goes_to_flywheel_though_the_park_is_routed_to_another_role() {
+fn the_stop_report_goes_to_the_role_that_takes_the_stopped_park() {
     use std::collections::BTreeMap;
     use yard::store::{ParkRouting, PostFilter, PostKind};
 
     let routing = ParkRouting {
-        roles: vec!["flywheel".to_string(), "switchyard".to_string()],
+        roles: vec![
+            "flywheel".to_string(),
+            "switchyard".to_string(),
+            "surveyor".to_string(),
+        ],
         parks: BTreeMap::from([("stopped".to_string(), "switchyard".to_string())]),
         ..ParkRouting::default()
     };
@@ -753,57 +762,130 @@ fn the_stop_report_goes_to_flywheel_though_the_park_is_routed_to_another_role() 
                 open_questions: false,
             })
             .unwrap()
-            .len()
+    };
+    let ticket = world.ticket();
+    let stop = |by: &str| {
+        let run = world.store.start_run(ticket, "test-host").unwrap();
+        world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        stop_jobs(
+            &world.store,
+            ticket,
+            &Some(by.to_string()),
+            "wrong approach",
+            None,
+            &|_| Ok(()),
+        )
+        .unwrap();
     };
 
-    let ticket = world.ticket();
-    let run = world.store.start_run(ticket, "test-host").unwrap();
-    world.store.new_job(run, ticket, JobKind::Build).unwrap();
-    let by = Some("coordinator".to_string());
-    stop_jobs(&world.store, ticket, &by, "wrong approach", None, &|_| {
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
+    // The taker is the stopper: no report.
+    stop("switchyard");
+    assert!(reports("switchyard").is_empty());
+    assert!(reports("flywheel").is_empty());
 
-    // Flywheel's own stop sends nothing, though another role takes the park.
-    let run = world.store.start_run(ticket, "test-host").unwrap();
-    world.store.new_job(run, ticket, JobKind::Build).unwrap();
-    let by = Some("flywheel".to_string());
-    stop_jobs(&world.store, ticket, &by, "done", None, &|_| Ok(())).unwrap();
-    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
+    // Another role stops it: the taker gets the report.
+    stop("surveyor");
+    let to_taker = reports("switchyard");
+    assert_eq!(to_taker.len(), 1, "{to_taker:?}");
+    assert_eq!(to_taker[0].sender, "surveyor");
+    assert!(reports("flywheel").is_empty());
+
+    // Flywheel stops it: the role that takes the park gets the report.
+    stop("flywheel");
+    let to_taker = reports("switchyard");
+    assert_eq!(to_taker.len(), 2, "{to_taker:?}");
+    assert_eq!(to_taker[1].sender, "flywheel");
+    assert!(reports("flywheel").is_empty());
 }
 
-/// The `stopped` park is flywheel's whatever `[roles.<name>] parks` lists, so
-/// the park and its report go to one role (D-139-1).
+/// A `stopped` park goes to the role whose `parks` list holds `stopped`,
+/// and to flywheel when no list holds it.
 #[test]
-fn a_stopped_park_is_flywheels_whatever_a_role_config_routes() {
+fn a_stopped_park_goes_to_the_role_a_parks_list_names() {
     use std::collections::BTreeMap;
     use yard::conductor::ParkReason;
     use yard::store::ParkRouting;
 
-    let routing = ParkRouting {
-        roles: vec!["flywheel".to_string(), "switchyard".to_string()],
+    let roles = vec!["flywheel".to_string(), "switchyard".to_string()];
+    let routed = ParkRouting {
+        roles: roles.clone(),
         parks: BTreeMap::from([
             ("stopped".to_string(), "switchyard".to_string()),
             ("job_failed".to_string(), "switchyard".to_string()),
         ]),
         ..ParkRouting::default()
     };
-    assert_eq!(routing.taker("stopped", None), "flywheel");
-    // Another reason is still routed.
-    assert_eq!(routing.taker("job_failed", None), "switchyard");
+    assert_eq!(routed.taker("stopped", None), "switchyard");
+    let unrouted = ParkRouting {
+        roles,
+        parks: BTreeMap::from([("job_failed".to_string(), "switchyard".to_string())]),
+        ..ParkRouting::default()
+    };
+    assert_eq!(unrouted.taker("stopped", None), "flywheel");
 
     let mut world = World::new("taker");
     let plain = std::mem::replace(
         &mut world.store,
         Store::in_memory(world.clock.clone()).unwrap(),
     );
-    world.store = plain.with_routing(routing);
+    world.store = plain.with_routing(routed);
     let ticket = world.ticket();
     yard::dispatcher::park_here(&world.store, ticket, ParkReason::Stopped, "by hand".into())
         .unwrap();
     let parks = world.store.parks().unwrap();
     assert_eq!(parks.len(), 1, "{parks:?}");
-    assert_eq!(parks[0].taker, "flywheel");
+    assert_eq!(parks[0].taker, "switchyard");
+}
+
+/// An open `stopped` park keeps its taker when stopped again, so the report
+/// goes to that taker, not to the role routing now names.
+#[test]
+fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
+    use std::collections::BTreeMap;
+    use yard::store::{ParkRouting, PostFilter, PostKind};
+
+    let mut world = World::new("taker");
+    let ticket = world.ticket();
+    // Parked while no list holds `stopped`: flywheel takes it.
+    yard::dispatcher::park_here(&world.store, ticket, ParkReason::Stopped, "by hand".into())
+        .unwrap();
+    assert_eq!(world.store.parks().unwrap()[0].taker, "flywheel");
+
+    let plain = std::mem::replace(
+        &mut world.store,
+        Store::in_memory(world.clock.clone()).unwrap(),
+    );
+    world.store = plain.with_routing(ParkRouting {
+        roles: vec![
+            "flywheel".to_string(),
+            "switchyard".to_string(),
+            "surveyor".to_string(),
+        ],
+        parks: BTreeMap::from([("stopped".to_string(), "switchyard".to_string())]),
+        ..ParkRouting::default()
+    });
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    stop_jobs(
+        &world.store,
+        ticket,
+        &Some("surveyor".to_string()),
+        "wrong approach",
+        None,
+        &|_| Ok(()),
+    )
+    .unwrap();
+    let reports = |to: &str| {
+        world
+            .store
+            .read_posts(&PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(PostKind::Report),
+                open_questions: false,
+            })
+            .unwrap()
+            .len()
+    };
+    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
 }
