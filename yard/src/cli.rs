@@ -14841,7 +14841,6 @@ mod brief_posts {
 
     #[test]
     fn the_post_help_says_the_body_is_markdown_and_to_fence_a_diagram() {
-        use clap::CommandFactory;
         let mut root = Cli::command();
         let help = root
             .find_subcommand_mut("post")
