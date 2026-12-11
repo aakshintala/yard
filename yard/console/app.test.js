@@ -77,6 +77,17 @@ test("fixture paging follows closing-post ids, even with one closed_at", async (
   assert.deepEqual(seen, [...seen].sort((a, b) => b - a));
 });
 
+test("a General thread whose one tag is the triage role is not Direct and is listed in General (t-439)", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const row = (id, root_tags, triage_note = true) => ({ id, work: null, state: "open", owes: [], members: ["owner", "surveyor"], root_tags, triage_note });
+  const all = JSON.stringify({ topics: [row(1, ["surveyor"]), row(2, []), row(3, ["surveyor"], false)] });
+  assert.equal(page.run(`isDirect(${JSON.stringify(row(1, ["surveyor"]))})`), false, "tagged triage note: General");
+  assert.equal(page.run(`isDirect(${JSON.stringify(row(2, []))})`), true, "untagged: Direct, as before");
+  assert.equal(page.run(`isDirect(${JSON.stringify(row(3, ["surveyor"], false))})`), true, "sent to the role and tagging it: still Direct");
+  assert.equal(page.run(`isDirect({ work: null, members: ["owner", "surveyor"] })`), true, "a row without root_tags reads as before");
+  assert.deepEqual(JSON.parse(page.run(`fixtureThreads("threads?general=1", ${JSON.stringify(all)})`)).topics.map(t => t.id), [1]);
+});
+
 test("fixture threads under state=any page by the last post id, newest first, open and closed together", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const all = JSON.stringify({ topics: closedTopics(45, { members: ["owner"], work: null }).map((t, i) => ({ ...t, state: i % 2 ? "open" : "closed", last_id: 5000 + ((i * 7) % 45) })) });
@@ -1023,6 +1034,74 @@ test("typing @ opens the panel; a pick writes @name and is a tag; the line says 
   await page.click({ dataset: { send: "30" }, disabled: false });
   assert.deepEqual(posts, [["api/topics/30/reply", { text: "@design and @flywheel cc @switchyard have a look", reply_to: null, tags: ["design", "flywheel"], cc: ["switchyard"] }, false]]);
   assert.equal(page.run(`store.get(PICKS("30"))`), null, "a sent draft's picks go with it");
+});
+
+test("a Direct box lists its own role only, under a line pointing to a channel; other letters show the line alone (Amendment 2026-12-09 (24))", async () => {
+  const NOTE = '<li class="note">For another role, start a thread in a channel.</li>';
+  for (const [hash, id] of [["#dm/coordinator", "dm.coordinator"], ["#dm/coordinator/topic/90", "90"], ["#needs/topic/90", "90"]]) {
+    const posts = [];
+    const page = await liveAt(hash, posts);
+    const ta = boxNow(page, id);
+    typeIn(page, ta, "@");
+    assert.deepEqual(rowsOf(page), ["coordinator"], hash);
+    assert.ok(panelOf(page).endsWith(`${NOTE}</ul>`), hash + ": the line is under the role");
+    assert.deepEqual([...panelOf(page).matchAll(/data-cc="([^"]*)"/g)].map(m => m[1]), ["coordinator"], hash + ": no Copy for another role");
+    typeIn(page, ta, "des");
+    assert.deepEqual(rowsOf(page), [], hash);
+    assert.match(panelOf(page), new RegExp(`<ul class="picker" aria-label="Roles">${NOTE}</ul>`), hash + ": the line alone");
+    assert.doesNotMatch(panelOf(page), /<button|No role by that name/, hash + ": nothing to press or Tab to");
+    // The whole name and a space is plain text here; the thread's own role is still a pick.
+    typeIn(page, ta, "ign ");
+    assert.equal(page.run("state.panel"), null);
+    typeIn(page, ta, "and @");
+    await page.click({ dataset: { tag: "coordinator" } });
+    assert.equal(ta.value, "@design and @coordinator ");
+    page.run(`data["direct/coordinator"] && (data["direct/coordinator"].standing = 90)`);
+    await page.click({ dataset: { send: id }, disabled: false });
+    assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text: "@design and @coordinator", reply_to: null, tags: ["coordinator"], cc: [] }, false], hash);
+  }
+});
+
+test("a draft restored into a Direct box drops its picks of other roles and keeps its text", async () => {
+  for (const [hash, id] of [["#dm/coordinator", "dm.coordinator"], ["#dm/coordinator/topic/90", "90"]]) {
+    const posts = [], store = new Map(), text = "@design cc @flywheel cc @coordinator look";
+    store.set(`yard.picks.${id}`, JSON.stringify([{ kind: "tag", name: "design", at: 0 }, { kind: "cc", name: "flywheel", at: 8 }, { kind: "cc", name: "coordinator", at: 21 }]));
+    const page = await liveAt(hash, posts, undefined, { store });
+    page.run(`draft.set(${JSON.stringify(id)}, ${JSON.stringify(text)})`);
+    page.run(`data["direct/coordinator"] && (data["direct/coordinator"].standing = 90)`);
+    box(page, id, text);
+    page.run("syncComposer()");
+    assert.doesNotMatch(page.el(".cfoot").innerHTML, /Design|Flywheel/, hash + ": the line names no other role");
+    await page.click({ dataset: { send: id }, disabled: false });
+    assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text, reply_to: null, tags: [], cc: ["coordinator"] }, false], hash);
+  }
+});
+
+test("a pick of another role dropped from a Direct box stays dropped when the thread moves to General", async () => {
+  const posts = [], store = new Map(), text = "@design look";
+  store.set("yard.picks.90", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
+  const page = await liveAt("#dm/coordinator/topic/90", posts, undefined, { store });
+  page.run(`draft.set("90", ${JSON.stringify(text)})`);
+  page.run(`data["direct/coordinator"] && (data["direct/coordinator"].standing = 90)`);
+  box(page, "90", text);
+  page.run("syncComposer()");
+  page.run(`data["topics/90"].members = ["owner", "coordinator", "design"]`);
+  page.run("syncComposer()");
+  await page.click({ dataset: { send: "90" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text, reply_to: null, tags: [], cc: [] }, false]);
+});
+
+test("in a channel thread and a new thread's box the panel lists every role, each with Copy", async () => {
+  const all = ["surveyor", "flywheel", "switchyard", "coordinator", "design"];
+  for (const [hash, id] of [["#w/fiber-cutover/topic/30", "30"], ["#needs/topic/10", "10"], ["#dm/design/new/thread", "new"], ["#needs/new/thread", "new"]]) {
+    for (const open of [liveAt, phoneAt]) {
+      const page = await open(hash, []);
+      typeIn(page, boxNow(page, id), "@");
+      assert.deepEqual(rowsOf(page), all, hash);
+      assert.deepEqual([...panelOf(page).matchAll(/data-cc="([^"]*)"/g)].map(m => m[1]), all, hash);
+      assert.doesNotMatch(panelOf(page), /class="note"/, hash);
+    }
+  }
 });
 
 test("Enter sends and Shift+Enter makes a new line; Enter while composing or on a touch keyboard does not send", async () => {

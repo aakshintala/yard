@@ -257,9 +257,8 @@ fn a_press_on_a_park_topic_that_is_no_longer_open_is_409_and_writes_nothing() {
 #[test]
 fn a_role_taken_ci_failed_park_shows_the_owner_nothing() {
     let world = world("ci-failed-no-owner", Duration::from_secs(5));
-    let read = |path: &str| -> Value {
-        serde_json::from_str(body(&get(world.addr, path))).unwrap()
-    };
+    let read =
+        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
     let before = read("/api/nav")["needs_you"].clone();
     let id = parked(&world, &[]);
     world

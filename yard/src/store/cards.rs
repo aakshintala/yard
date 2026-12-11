@@ -9,7 +9,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{CLOSES, HEADLINE_MAX, NewPost, Post, PostKind};
+use super::posts::{CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -432,14 +432,14 @@ impl Store {
             .query_row(
                 &format!(
                     "SELECT r.id FROM posts r
-                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
+                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?3
                        AND ({KEYED} OR (?2 <> '' AND r.detail IS NULL
                                         AND substr(r.body, 1, length(?2)) = ?2))
                        AND NOT EXISTS (SELECT 1 FROM posts c
                                        WHERE c.topic = r.id AND {CLOSES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
-                params![key_line(key), legacy.unwrap_or("")],
+                params![key_line(key), legacy.unwrap_or(""), OWNER],
                 |row| row.get(0),
             )
             .optional()?)
@@ -475,7 +475,7 @@ impl Store {
         why: &str,
     ) -> Result<(), StoreError> {
         for (key, root) in self.open_cards(&red_check_prefix(ticket))? {
-            if keep.is_some_and(|head| key == red_check_key(ticket, head)) {
+            if keep.is_some_and(|head| red_check_of(&key, ticket, head)) {
                 continue;
             }
             self.close_topic(root, super::commitments::YARDD, Some(why))?;
@@ -488,13 +488,13 @@ impl Store {
     pub fn open_cards(&self, prefix: &str) -> Result<Vec<(String, i64)>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT r.id, r.detail FROM posts r
-             WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
+             WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?1
                AND r.detail IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
              ORDER BY r.id"
         ))?;
         let rows: Vec<(i64, String)> = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([OWNER], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let wanted = key_line(prefix);
         Ok(rows
@@ -714,6 +714,20 @@ pub fn wait_cleared(name: &str, open_ms: i64) -> String {
 /// the key finds the ones written before, so they still close themselves.
 pub fn red_check_key(ticket: TicketId, head: &str) -> String {
     format!("{}{head}", red_check_prefix(ticket))
+}
+
+/// The key of the failing-check alert of `ticket` at head `head` for the
+/// park that began with event `park`.
+pub fn red_check_park_key(ticket: TicketId, head: &str, park: i64) -> String {
+    format!("{} park {park}", red_check_key(ticket, head))
+}
+
+/// Whether `key` is a failing-check card's of `ticket` at `head`: with a
+/// park, or written before alerts had one.
+fn red_check_of(key: &str, ticket: TicketId, head: &str) -> bool {
+    let base = red_check_key(ticket, head);
+    key.strip_prefix(&base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" park "))
 }
 
 fn red_check_prefix(ticket: TicketId) -> String {

@@ -77,7 +77,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// (`ticket.fixes_main`) says it fixes a red main, a host mark
 /// (`ticket.marked`) names where it runs, a placement move
 /// (`placement.moved`) moves it there, a harness mark
-/// (`ticket.not_harness`) names where it does not, a wip save records
+/// (`ticket.not_harness`) names where it does not, a run mark
+/// (`ticket.run_marked`) says roles work it by hand, a wip save records
 /// where a job's work is kept, and a clear (`build.cleared`) deleted its
 /// build output; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
@@ -94,6 +95,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_MARKED,
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
+        super::TICKET_RUN_MARKED,
         WIP_SAVED,
         WIP_FAILED,
         BUILD_CLEARED,
@@ -202,7 +204,7 @@ impl ParkRouting {
                 "surveyor"
             }
             "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
-            "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
+            "workflow_edit" => self.workflows.first().map_or(super::OWNER, String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
             // spend.stopped, stopped, and a reason this build does not know:
@@ -244,10 +246,19 @@ pub(super) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
 /// When the run of stops with `reason` that `last` ends began: the ticket
 /// has been parked since then, and the same reason again is an update.
 pub(super) fn run_since(events: &[EventRow], last: &EventRow, reason: &str) -> Timestamp {
-    let mut since = last.at;
+    run_start(events, last, reason).at
+}
+
+/// The stop that began the run of stops with `reason` that `last` ends.
+pub(super) fn run_start<'a>(
+    events: &'a [EventRow],
+    last: &'a EventRow,
+    reason: &str,
+) -> &'a EventRow {
+    let mut since = last;
     for event in events.iter().rev().filter(|event| event.seq < last.seq) {
         match stop_reason(&event.name, &event.payload) {
-            Some(earlier) if earlier == reason => since = event.at,
+            Some(earlier) if earlier == reason => since = event,
             None if matches!(
                 event.name.as_str(),
                 crate::dispatcher::UNPARKED | "close.requested"
@@ -763,7 +774,7 @@ impl Store {
         if why.trim().is_empty() {
             return Err(StoreError::BlankWhy);
         }
-        if to != "owner" && !self.routing.roles.iter().any(|role| role == to) {
+        if to != super::OWNER && !self.routing.roles.iter().any(|role| role == to) {
             return Err(StoreError::Refused {
                 ticket,
                 reason: format!(
@@ -1225,6 +1236,30 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn another_card_once_caller_stays_suppressed_after_its_card_closes() {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        let write = || {
+            store
+                .card_once(
+                    PostKind::Alert,
+                    OWNER,
+                    Some(id),
+                    "other key",
+                    Card {
+                        first: "Something else needs you".into(),
+                        ..Card::default()
+                    },
+                )
+                .unwrap()
+        };
+        let first = write().expect("the first card");
+        store.close_card("other key", None, "it ended").unwrap();
+        assert!(!store.topic(first.id).unwrap().open);
+        assert!(write().is_none(), "card_once still writes a key once ever");
     }
 
     /// The taker of the ticket's open park topic, and that the event's

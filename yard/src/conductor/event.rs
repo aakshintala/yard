@@ -326,6 +326,19 @@ pub enum Event {
         finding: FindingId,
         text: String,
     },
+    /// A sign the pipeline is going round in a circle, recorded for a reader
+    /// and read by no step. `smell` `why_not_quoted` (t-292): fix job `job`
+    /// answered `finding`, which a verify kept open with the reason `why`,
+    /// as not fixed or already fixed, with the claim line `line`, which
+    /// quotes none of `why` (D-292-1). Appended with the job's `fix.done`.
+    #[serde(rename = "pipeline.smell")]
+    PipelineSmell {
+        job: JobId,
+        finding: FindingId,
+        smell: String,
+        line: String,
+        why: String,
+    },
     #[serde(rename = "verify.done")]
     Verified {
         job: JobId,
@@ -355,6 +368,11 @@ pub enum Event {
         /// pipeline's first review node.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
+        /// What the verify's form gave that was ignored: a `titles` key that
+        /// names no pre-existing finding and no `elsewhere` string. Absent
+        /// when nothing was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A role settled open findings, held for surveyor or not; they are
     /// closed.
@@ -791,6 +809,7 @@ mod tests {
             reading: None,
             unquoted: Vec::new(),
             node: Some("behaviour_review".to_string()),
+            warning: None,
         };
         let (name, payload) = verify.to_record().unwrap();
         assert_eq!(payload["node"], "behaviour_review");

@@ -371,8 +371,8 @@ pub fn deploy(
 /// another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// About to wait for the one move at a time.
-    Waiting,
+    /// Found the one move at a time held by another retool, and waits for it.
+    Blocked,
     /// Holding it.
     Holding,
 }
@@ -415,8 +415,14 @@ pub fn retool_staged(
     // One move at a time, from the read of the job's record to its commit:
     // two overlapping would move the link in one order and record in the
     // other, so the record and the events would not say where the link is.
-    stage(Stage::Waiting);
-    let _moving = MOVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _moving = match MOVING.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            stage(Stage::Blocked);
+            MOVING.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    };
     stage(Stage::Holding);
     let (job, ticket, host) = store
         .job_placed(job)?
@@ -457,11 +463,18 @@ pub fn retool_staged(
     });
     let reply = match reply {
         Ok(reply) => reply,
-        // The worker refused: the link did not move.
+        // The worker refused, or its runner's connection broke after the
+        // call reached it: the link most likely did not move, but a runner
+        // that moved it and lost its answer leaves it moved. The link is
+        // read, under the ticket's lock on the host, and the written move
+        // settled against it; when it cannot be read, the move stays written
+        // for `settle_moves`.
         Err(error @ crate::ports::PortError::Failed { .. }) => {
-            store.end_job_move(job.id)?;
+            let settled = settle_job(store, config, &connection, &job, ticket)
+                .err()
+                .map_or(String::new(), |unread| format!("; {unread}"));
             return Err(CliError::Service(format!(
-                "retool job {}: {error}",
+                "retool job {}: {error}{settled}",
                 job.id.0
             )));
         }
@@ -552,8 +565,10 @@ fn record_move(
 
 /// Settle the written move of `job`, if any, against the link on its host:
 /// the version the worker reports is recorded as the move's result when it
-/// is not the recorded one, and the written move is cleared either way.
-/// The caller holds [`MOVING`].
+/// is not the recorded one, and the written move is cleared either way. A
+/// link read unmoved stays unmoved: the runner reads it under the ticket's
+/// lock, and a `retool` queued on that lock from a connection that dropped
+/// refuses once it gets it. The caller holds [`MOVING`].
 fn settle_job(
     store: &Store,
     config: &Config,
@@ -1227,12 +1242,16 @@ mod tests {
         settle_moves(&store, &config, &workers).unwrap();
     }
 
-    /// A worker that refuses the move clears what was written: the link did
-    /// not move, so no move is left to settle.
-    #[test]
-    fn a_worker_that_refuses_a_retool_leaves_no_written_move() {
-        let (config, store, workers, job, ticket, mut worker, connection) = retool_world();
-        let refusing = std::thread::spawn(move || {
+    /// Answer a refused retool as a worker does, then the read of the link
+    /// that follows it with `version`.
+    fn refuse_retool(
+        mut worker: BufReader<TcpStream>,
+        connection: Arc<Connection>,
+        message: &str,
+        version: &str,
+    ) -> std::thread::JoinHandle<()> {
+        let (message, version) = (message.to_string(), version.to_string());
+        std::thread::spawn(move || {
             let Message::Retool { id, .. } = read(&mut worker) else {
                 panic!("not a retool");
             };
@@ -1241,11 +1260,31 @@ mod tests {
                 error: crate::worker::protocol::CallError::from_port(
                     &crate::ports::PortError::Failed {
                         port: "job_runner",
-                        message: "tools version bbbbbbbbbbbb is not installed".to_string(),
+                        message,
                     },
                 ),
             });
-        });
+            let Message::ToolsOf { id, .. } = read(&mut worker) else {
+                panic!("not a tools_of");
+            };
+            connection.receive(Message::Reply {
+                id,
+                ok: serde_json::json!({"version": version, "unpinned": []}),
+            });
+        })
+    }
+
+    /// A worker that refuses the move clears what was written once it reads
+    /// the link unmoved: no move is left to settle.
+    #[test]
+    fn a_worker_that_refuses_a_retool_leaves_no_written_move() {
+        let (config, store, workers, job, ticket, worker, connection) = retool_world();
+        let refusing = refuse_retool(
+            worker,
+            connection,
+            "tools version bbbbbbbbbbbb is not installed",
+            "aaaaaaaaaaaa-11111111",
+        );
         let error = retool(
             &store,
             &config,
@@ -1259,6 +1298,10 @@ mod tests {
         refusing.join().unwrap();
         assert!(error.to_string().contains("not installed"), "{error}");
         assert_eq!(store.job_move(job.id).unwrap(), None);
+        assert_eq!(
+            store.job_tools(job.id).unwrap().unwrap().0,
+            "aaaaaaaaaaaa-11111111"
+        );
         assert!(
             !store
                 .events(ticket)
@@ -1266,6 +1309,39 @@ mod tests {
                 .iter()
                 .any(|event| event.name == "tools.changed")
         );
+    }
+
+    /// A failure the worker answers after the runner moved the link, such as
+    /// the runner's connection breaking before its answer, is not taken as a
+    /// refusal: the link is read, and the move it shows is recorded.
+    #[test]
+    fn a_retool_that_fails_after_the_link_moved_records_the_move() {
+        let (config, store, workers, job, ticket, worker, connection) = retool_world();
+        let (old, to) = ("aaaaaaaaaaaa-11111111", "bbbbbbbbbbbb-22222222");
+        let failing = refuse_retool(worker, connection, "the runner's connection closed", to);
+        let error = retool(
+            &store,
+            &config,
+            &workers,
+            job.id,
+            Some(to),
+            "gate",
+            "surveyor",
+        )
+        .unwrap_err();
+        failing.join().unwrap();
+        assert!(error.to_string().contains("connection closed"), "{error}");
+        assert_eq!(store.job_tools(job.id).unwrap().unwrap().0, to);
+        assert_eq!(store.job_move(job.id).unwrap(), None);
+        let changed: Vec<_> = store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "tools.changed")
+            .collect();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].payload["from"], old);
+        assert_eq!(changed[0].payload["to"], to);
     }
 
     /// Two retools of one job run one after the other: the second reads the
@@ -1308,8 +1384,7 @@ mod tests {
             connection.receive(Message::Reply { id, ok });
             to
         };
-        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
-        let (holding_tx, holding_rx) = std::sync::mpsc::channel();
+        let (stage_tx, stage_rx) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             let (config, workers, job) = (&config, &workers, job.id);
             let store_one = open();
@@ -1338,18 +1413,20 @@ mod tests {
                     "why",
                     "surveyor",
                     &|stage| {
-                        let _ = match stage {
-                            Stage::Waiting => waiting_tx.send(()),
-                            Stage::Holding => holding_tx.send(()),
-                        };
+                        let _ = stage_tx.send(stage);
                     },
                 )
                 .unwrap();
             });
-            // The second is at the lock and running; the first has not been
-            // answered, so the second must not get past it.
-            waiting_rx.recv().unwrap();
-            let held = holding_rx.recv_timeout(Duration::from_millis(500)).is_ok();
+            // The second's first step is to find the move held, while the
+            // first is still with the worker: what it says it found is the
+            // handshake, with no wait on time.
+            let found = stage_rx.recv().unwrap();
+            if found != Stage::Blocked {
+                // Fail rather than hang: both retools' calls end at once.
+                connection.close();
+                panic!("the second retool held the move while the first was with the worker");
+            }
             let Message::Retool { id, to, .. } = first else {
                 panic!("not a retool");
             };
@@ -1361,10 +1438,7 @@ mod tests {
             // Only now does the second reach the worker. It is answered
             // before the check, so a failure ends the test and not hangs it.
             asked.push(answer(&mut worker));
-            assert!(
-                !held,
-                "the second retool held the move while the first was with the worker"
-            );
+            assert_eq!(stage_rx.recv().unwrap(), Stage::Holding);
         });
         assert_eq!(asked, [Some(v2.to_string()), Some(v3.to_string())]);
         let changed: Vec<_> = store

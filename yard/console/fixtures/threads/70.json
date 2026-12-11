@@ -23,6 +23,10 @@
     "flywheel",
     "surveyor"
   ],
+  "root_tags": [
+    "flywheel"
+  ],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 71,
   "last_from": "flywheel",
