@@ -9,7 +9,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{CLOSES, HEADLINE_MAX, NewPost, Post, PostKind};
+use super::posts::{CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -432,14 +432,14 @@ impl Store {
             .query_row(
                 &format!(
                     "SELECT r.id FROM posts r
-                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
+                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?3
                        AND ({KEYED} OR (?2 <> '' AND r.detail IS NULL
                                         AND substr(r.body, 1, length(?2)) = ?2))
                        AND NOT EXISTS (SELECT 1 FROM posts c
                                        WHERE c.topic = r.id AND {CLOSES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
-                params![key_line(key), legacy.unwrap_or("")],
+                params![key_line(key), legacy.unwrap_or(""), OWNER],
                 |row| row.get(0),
             )
             .optional()?)
@@ -564,13 +564,13 @@ impl Store {
     pub fn open_cards(&self, prefix: &str) -> Result<Vec<(String, i64)>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT r.id, r.detail FROM posts r
-             WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
+             WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?1
                AND r.detail IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
              ORDER BY r.id"
         ))?;
         let rows: Vec<(i64, String)> = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([OWNER], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let wanted = key_line(prefix);
         Ok(rows

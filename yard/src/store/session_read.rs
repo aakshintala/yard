@@ -151,7 +151,7 @@ impl Store {
     /// other job, a worker or a stranger is refused.
     pub fn session_reader(&self) -> Result<SessionReader, StoreError> {
         let name = match self.caller.as_deref() {
-            None | Some("owner" | "admin") => return Ok(SessionReader::All),
+            None | Some(super::OWNER | "admin") => return Ok(SessionReader::All),
             Some(name) => name,
         };
         let Some(lane) = name.strip_prefix("lane:") else {

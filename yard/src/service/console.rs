@@ -294,7 +294,8 @@ impl Console {
             }
         };
         let origin = self.config.console.as_ref().and_then(|c| c.origin.clone());
-        let names = Arc::new(Names::new(listen, origin.as_deref()));
+        let rp_id = self.config.console.as_ref().and_then(|c| c.rp_id.clone());
+        let names = Arc::new(Names::new(listen, origin.as_deref(), rp_id.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
         let waits = Arc::new(AtomicUsize::new(0));
@@ -435,7 +436,15 @@ impl Console {
         // which guards a browser's cookie: a page on another site cannot
         // add this header without a preflight, which yardd never grants.
         let bearer = bearer(authorization.as_deref());
-        let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
+        // The app association file is public and read-only, and a device
+        // fetches it from the `rp_id` host on port 443, where the owner may
+        // forward it from (app.md, Server): that host is also taken for it.
+        let association = path == APP_SITE_ASSOCIATION
+            && (method == "GET" || method == "HEAD")
+            && host
+                .as_ref()
+                .is_some_and(|host| names.association.contains(host));
+        let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
         } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
         {
@@ -844,7 +853,7 @@ impl Console {
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
-                    let owner = topics::OWNER;
+                    let owner = crate::store::OWNER;
                     let value = match method {
                         "POST" => {
                             let set = store.set_picture(owner, body, owner)?;
@@ -1173,21 +1182,32 @@ fn newest_backup(dir: &Path) -> Option<Timestamp> {
 }
 
 /// The names a request may give the console: `host[:port]` for `Host`, and
-/// `scheme://host[:port]` for `Origin`, all lower case.
+/// `scheme://host[:port]` for `Origin`, all lower case. `association` are
+/// the further `Host` values taken for the app association file alone: the
+/// `rp_id` host bare and on port 443.
 struct Names {
     hosts: Vec<String>,
     origins: Vec<String>,
+    association: Vec<String>,
 }
 
 impl Names {
-    fn new(listen: SocketAddr, origin: Option<&str>) -> Names {
+    fn new(listen: SocketAddr, origin: Option<&str>, rp_id: Option<&str>) -> Names {
         let mut hosts = vec![listen.to_string(), format!("localhost:{}", listen.port())];
         let mut origins: Vec<String> = hosts.iter().map(|host| format!("http://{host}")).collect();
         if let Some((origin, host)) = origin.and_then(crate::config::canonical_origin) {
             hosts.push(host);
             origins.push(origin);
         }
-        Names { hosts, origins }
+        let association = rp_id
+            .map(str::to_ascii_lowercase)
+            .map(|rp_id| vec![format!("{rp_id}:443"), rp_id])
+            .unwrap_or_default();
+        Names {
+            hosts,
+            origins,
+            association,
+        }
     }
 }
 

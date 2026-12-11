@@ -20,6 +20,8 @@ if [ -z "$UDID" ]; then
   echo "No iPhone simulator is available. Add one in Xcode, under Settings, Components." >&2
   exit 1
 fi
+# The icon's renderer runs on this Mac.
+cargo build --bin render-icon
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
 cargo build --target "$TARGET"
 # The commit About shows, as install.py writes it.
@@ -54,6 +56,7 @@ cat > "$APP/Info.plist" <<PLIST
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 </dict></plist>
 PLIST
+python3 install.py icon simulator "$APP" target/debug/render-icon
 codesign --force --sign - "$APP" >/dev/null
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b >/dev/null
