@@ -1271,8 +1271,7 @@ mod tests {
     /// requests are its own and stay waiting.
     #[test]
     fn a_disconnect_expires_requests_unless_a_replacement_is_connected() {
-        let dir = std::env::temp_dir().join(format!("yard-gone-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testing::temp_path("gone");
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();

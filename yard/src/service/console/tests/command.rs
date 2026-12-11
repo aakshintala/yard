@@ -1361,9 +1361,8 @@ fn an_activation_asks_the_owner_and_waits_for_the_answer() {
     assert!(!out.status.success());
     assert!(world.store.permission_request(1).is_err());
 
-    let mut asking = std::process::Command::new(crate::worker::tests::yard_binary())
+    let mut asking = crate::testing::command(crate::testing::yard_binary())
         .args(["activation", "permission", "ask", "--json"])
-        .env_remove("YARD_CONFIG")
         .env("YARD_URL", url(&world))
         .env("YARD_TOKEN", token)
         .stdin(std::process::Stdio::piped())

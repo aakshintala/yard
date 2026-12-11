@@ -10931,7 +10931,7 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
 /// the expiry message. Nothing here fakes the ask command or its answer.
 #[test]
 fn a_prompt_goes_from_the_supervisor_through_yardd_to_the_owner_and_back() {
-    let charter = std::env::temp_dir().join(format!("yard-perm-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("perm-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = World::with("perm-real", |text| {
         format!(
