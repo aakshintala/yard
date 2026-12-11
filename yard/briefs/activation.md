@@ -6,7 +6,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
 - `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] [--reply-to <id>] --headline <s> --text <s>`: write a post.
-- `yard close <id> --by <role> [--text <s>]`: close a topic.
+- `yard close <id> --by <role> [--text <s>]`: close a thread you have finished.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --text <s>`, `unpark <ticket> [--note <s>]`: act on a parked ticket.
 - `yard ticket new ...`: file a defect or follow-up.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: come back later.
@@ -25,6 +25,8 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 | `report` | A commitment's text asks for one |
 
 You post no status: the console shows it.
+
+A reply stays in its thread. A new one goes in the channel whose subject fits, else a new channel with `yard work open`, not General.
 
 ## Headlines
 
@@ -86,14 +88,14 @@ A rule for every activation belongs in the charter: tell the owner. A defect in 
 
 ## Journal
 
-A line (400 bytes max) wakes nobody; your later briefs show it. Write one when you reject a handed option, go against a role's recommendation, leave something open waiting on someone, or find a procedure's trap. Restate nothing the store shows; a line with no reason or held thing is not worth it.
+A line (400 bytes max) wakes nobody; your later briefs show it. Write one when you reject a handed option, go against a role's recommendation, leave something open waiting on someone, or find a procedure's trap.
 
 ## Looking things up
 
-- The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"` (`--schema` lists tables).
+- The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"`.
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session show <id>`.
 
 ## When to stop
 
-Stop once the subject is settled (topic closed, post answered or ratified, ticket unparked or closed, commitment done or dropped) or you have posted and wait on someone: a reply starts a new activation. Do not poll.
+Stop once the subject is settled (topic closed, post answered or ratified, ticket unparked or closed, commitment done or dropped) or you have posted and wait on someone: a reply starts a new one.

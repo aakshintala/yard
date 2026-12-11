@@ -293,8 +293,8 @@ pub enum StoreError {
     NotAParty { name: String, topic: i64 },
     #[error(
         "{name} may not close topic {topic}: its author closes it, in a topic of two names its \
-         recipient may too, the owner may close any, and one the owner started only the owner \
-         or idle close does"
+         recipient may too, the owner may close any, and one the owner started is closed by the \
+         owner, a member role once its work there is finished, or idle close"
     )]
     MayNotClose { name: String, topic: i64 },
     #[error("a post in topic {topic} by this sender goes to {derived}, not {given}")]

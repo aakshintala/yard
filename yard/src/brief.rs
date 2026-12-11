@@ -2879,6 +2879,33 @@ mod tests {
         }
     }
 
+    /// Where a role's thread goes (console-api.md, Amendment 2026-12-08
+    /// (22), "Channels are not tied to tickets"): the thread it is in; else
+    /// the channel whose subject fits; else a new channel, not General.
+    #[test]
+    fn the_preamble_says_where_a_roles_thread_goes() {
+        let rule = PREAMBLE
+            .lines()
+            .find(|line| line.contains("`yard work open`"))
+            .unwrap();
+        let order = [
+            "stays in its thread",
+            "channel whose subject fits",
+            "else a new channel with `yard work open`, not General",
+        ];
+        let at: Vec<usize> = order
+            .iter()
+            .map(|said| rule.find(said).unwrap_or_else(|| panic!("{said}: {rule}")))
+            .collect();
+        assert!(at.is_sorted(), "{rule}");
+        // A role closes a thread it finished.
+        let close = PREAMBLE
+            .lines()
+            .find(|line| line.starts_with("- `yard close "))
+            .unwrap();
+        assert!(close.contains("close a thread you have finished"));
+    }
+
     /// A role is told a post's body is Markdown before it writes (t-361).
     #[test]
     fn the_rendered_preamble_says_a_body_is_markdown_and_to_fence_a_diagram() {
@@ -4730,7 +4757,7 @@ mod tests {
             .unwrap();
         // The note that fires `post:note` is about `t1`.
         write(&store, PostKind::Note, Some(t1), "Another note.");
-        store.close_topic(root.id, "surveyor", None).unwrap();
+        store.close_topic(root.id, "owner", None).unwrap();
         assert_eq!(store.commitment(on_topic.id).unwrap().ticket, None);
         assert_eq!(store.commitment(on_post.id).unwrap().ticket, None);
         for commitment in [on_post.id, on_topic.id] {
