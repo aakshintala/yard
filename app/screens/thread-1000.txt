@@ -88,7 +88,7 @@ mark-owner "" 316 -364 28 28 empty
 - "the \u{2066}console's\u{2069} answer path" 418 -20 566 22 bg=#e0e0e0 ink=#e0e0e0
 - "•" 354 7 32 22 bg=#e0e0e0 ink=#202020
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 386 7 598 22 bg=#e0e0e0 ink=#202020
-- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 367 54 1069 20 bg=#e0e0e0 ink=#202020
+- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 367 54 1037 20 bg=#e0e0e0 ink=#202020
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 354 110 630 22 bg=#e0e0e0 ink=#202020
 - "Flywheel" 354 144 56 20 bg=#e0e0e0 ink=#202020
 - "11:52" 416 148 25 12 bg=#e0e0e0 ink=#808080
