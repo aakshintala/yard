@@ -713,7 +713,7 @@ The console shows the headline and keeps the body behind "Show the detail". A po
 
 Rejected: `yardd` writing each headline with a model. It costs a job per post and puts a second voice between the role and the reader.
 
-A headline a role or a lane passes that is blank, over 140 bytes or holds a newline is refused. A lane's post is held to the role's rule until identities.md ticket 13 refuses a lane's `post`. `--headline` on a question is refused with an error saying a question's headline is its title, and on the owner's post with one saying the owner's posts carry none. The rule is in the activation preamble, `briefs/activation.md`, with one good and one bad example.
+A headline a role or a lane passes that is blank, over 140 bytes or holds a newline is refused. A lane's post is held to the role's rule until identities.md ticket 13 refuses a lane's `post`. `--headline` on a question is refused with an error saying a question's headline is its title, and on the owner's post with one saying the owner's posts carry none. The rule is in the activation preamble, `briefs/activation.md`, with one good and one bad example. The preamble's lines on posting also say, in one sentence, that a body is Markdown and that a diagram, a table aligned by spaces or a command goes inside a ``` fence; `yard post --help` says the same, and `yard post` warns on a body laid out as plain text (contracts.md, Board).
 
 `yardd`'s templates (D-116-1). A post `yardd` addresses to `owner`, and a park topic, takes the first line of its card under Amendment (14): a ticket by its title with its id after, the filled-in parts cut longest first to fit, the template's words and the id never cut. The other templates: plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over 140 bytes is cut at a character boundary to at most 137 bytes with "…" appended.
 
@@ -1460,7 +1460,7 @@ Done when:
 Depends on 33 and H12.
 
 Done when:
-- [ ] The write answers a waiting request once and refuses a second answer; only a console session may call it (tests).
+- [ ] ~~The write answers a waiting request once and refuses a second answer; only a console session may call it (tests).~~ Struck by D-283-1 answer 3: H12 builds and tests the write.
 - [ ] The card shows the role, its reason, tool, input, wait and the asked-before line; a long input is cut with "Show all" (test).
 - [ ] An input holding `**rm**`, a Markdown link and `<button>` shows each literally (test). A request with removed values shows the hidden line (test).
 - [ ] Allow once, and Deny with and without a note, send the write; the answered and expired cards read as ruled, and an expired one keeps its thread in Needs you until opened (tests).

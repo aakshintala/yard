@@ -332,7 +332,11 @@ impl Console {
                 | Target::Title(_)
                 | Target::Picture
                 | Target::Files
-                | Target::File(_),
+                | Target::File(_)
+                // Session-only: the owner answers a waiting permission
+                // request from Needs you, and a request waits on no
+                // challenge (D-283-1, 3).
+                | Target::Permission(_),
             ) => return Ok(false),
             // A body that does not parse is left to the write to refuse.
             Some(Target::Works) => {
