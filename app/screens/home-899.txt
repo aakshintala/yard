@@ -1,9 +1,8 @@
-home "" 0 0 899 800 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 14 792 21 bg=#e0e0e0 ink=#202020
-home-settings "" 808 12 75 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 820 14 51 20 bg=#e0e0e0 ink=#202020
+home "" 0 0 899 734 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 14 834 21 bg=#e0e0e0 ink=#202020
+- "⚙" 862 14 9 20 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 38 867 12 bg=#e0e0e0 ink=#806000
-home-list "" 0 58 899 689 bg=#e0e0e0 ink=#202020
+home-list "" 0 58 899 676 bg=#e0e0e0 ink=#202020
 needs-you "" 12 62 875 194 bg=#e0e0e0 ink=#202020
 needs-recorded "" 12 66 875 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 28 74 843 20 bg=#e0e0e0 ink=#202020
@@ -39,7 +38,16 @@ needs-recorded "" 12 66 875 36 bg=#e0e0e0 ink=#202020 label="An answer a role re
 - "Release notes" 48 662 835 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 698 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 698 835 20 bg=#e0e0e0 ink=#202020
-home-bar "" 0 748 899 52 bg=#e0e0e0 ink=#202020
-- "Home" 28 764 37 20 bg=#e0e0e0 ink=#202020
-- "System" 409 764 46 20 bg=#e0e0e0 ink=#202020
-- "New thread" 799 764 72 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 120 748 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 109 769 31 12 bg=#e0e0e0 ink=#202020
+bar-system "" 233 742 217 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 337 748 9 21 bg=#e0e0e0 ink=#202020
+- "System" 322 769 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 450 742 217 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 553 748 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 528 769 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 666 742 217 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 770 748 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 753 769 42 12 bg=#e0e0e0 ink=#606060
