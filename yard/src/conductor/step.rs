@@ -23,6 +23,9 @@ pub enum Step {
     /// A `command` node's command, run as the check is
     /// (`docs/design/pipeline.md`, section 1).
     Command,
+    /// A `park` node: the ticket waits on a role's unpark with the node's
+    /// reason (`docs/design/pipeline.md`, section 1).
+    Park,
     Push,
     OpenPr,
     WaitCi,

@@ -962,7 +962,11 @@ impl LiveJobRunner {
     /// The pick as on a host that refuses the harnesses `refused`: an entry
     /// whose harness it refuses is passed over, with that reason.
     pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
-        let list = self.config.models.get(&(spec.kind, spec.tier))?;
+        // A pipeline node's `models` names the step whose list the job walks.
+        let list = self
+            .config
+            .models
+            .get(&(spec.models.unwrap_or(spec.kind), spec.tier))?;
         Some(pick_refused(list, spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)

@@ -45,7 +45,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 
 The claim before the first node and the after-merge work after a `merge` node are not nodes. Every pipeline has them, and they are not configured.
 
-A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run` and an optional `timeout_secs`. A command that must change files, a formatter that writes, is an author job's work and not a `command` node; the node runs the formatter's check mode.
+A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run`, an optional `timeout_secs` and an optional `receipt`; one without `receipt = true` runs each time the walk reaches it, on a head it has passed too. A `park` node names its `reason` (one of the park reasons) and its `released` edge. A job's `models` names the `[models]` step whose list the job walks (`diagnose`, `build`, `review`, `behaviour`, `questions`, `fix`, `verify`); load refuses any other name. A command that must change files, a formatter that writes, is an author job's work and not a `command` node; the node runs the formatter's check mode.
 
 ### What stays the engine's
 

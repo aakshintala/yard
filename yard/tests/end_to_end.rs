@@ -2972,6 +2972,7 @@ fn running_build(world: &World) -> (TicketId, String) {
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -5318,6 +5319,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
     let left = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(left.id, &sha("c1")).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -6413,6 +6415,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -6813,6 +6816,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         .jobs
         .script(JobKind::Verify, JobState::Succeeded, stale);
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -9605,6 +9609,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     let stale = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(stale.id, &sha("A")).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -10533,6 +10538,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let left = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(left.id, &sha("c2")).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -14864,6 +14870,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let stale = world.store.new_job(run, ticket, JobKind::Review).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         head: None,

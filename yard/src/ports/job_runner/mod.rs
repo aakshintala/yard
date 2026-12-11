@@ -166,6 +166,9 @@ pub struct JobSpec {
     /// (`docs/design/models.md`, section 3). Empty when no reading is
     /// stored.
     pub quota: QuotaView,
+    /// The step whose model list the job takes, when its pipeline node
+    /// names one (`models = "fix"`); `None` takes the list of `kind`.
+    pub models: Option<JobKind>,
     /// The commit the job is for, when the step names one: the head a
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.

@@ -1744,6 +1744,7 @@ impl Gated<'_> {
                 let token = self.lane_token(spec.ticket, key, spec.kind)?;
                 go(
                     &JobSpec {
+                        models: None,
                         token: Some(token),
                         slot: number,
                         // The cap `apply_caps` set above, as placement reads
@@ -1949,6 +1950,7 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -2076,6 +2078,7 @@ mod tests {
         gated(&jobs, &slots, FOREVER, |gate| {
             let head = crate::types::CommitSha("abc123".to_string());
             let review = JobSpec {
+                models: None,
                 head: Some(head.clone()),
                 ..spec(JobKind::Review)
             };
@@ -2660,6 +2663,7 @@ mod tests {
 
     fn model_job(ticket: TicketId) -> JobSpec {
         JobSpec {
+            models: None,
             ticket,
             ..spec(JobKind::Build)
         }
@@ -2699,6 +2703,7 @@ mod tests {
         // A second model job is held at once, not queued: the pass ends as a
         // wait on yardd and nothing starts.
         let review = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Review)
         };
@@ -2713,6 +2718,7 @@ mod tests {
         // A check takes a build slot and no job slot; the model job took
         // no build slot.
         let check = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Check)
         };
@@ -2876,6 +2882,7 @@ mod tests {
         let (store, ids) = claimed(1);
         let gate = gate(&jobs, &slots, &store, FOREVER);
         let activation = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Activation)
         };
@@ -2897,6 +2904,7 @@ mod tests {
         let (store, ids) = claimed(1);
         let gate = gate(&jobs, &slots, &store, FOREVER);
         let summary = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Summarise)
         };
@@ -3083,6 +3091,7 @@ mod tests {
         let (store, ids) = claimed(1);
         let gate = gate(&jobs, &slots, &store, Duration::ZERO);
         let check = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Check)
         };
@@ -3103,12 +3112,14 @@ mod tests {
         assert!(!try_job(&gate, first));
         slots.free_key("x");
         let check = JobSpec {
+            models: None,
             ticket: first,
             ..spec(JobKind::Check)
         };
         gate.start("c1", &check).unwrap();
         assert!(slots.job_waiting().is_empty());
         let review = JobSpec {
+            models: None,
             ticket: second,
             ..spec(JobKind::Review)
         };
@@ -3256,6 +3267,7 @@ mod tests {
         let run = store.start_run(ticket, "lane-host").unwrap();
         let job = store.new_job(run, ticket, JobKind::Review).unwrap();
         let spec = JobSpec {
+            models: None,
             ticket,
             ..spec(JobKind::Review)
         };
@@ -3294,6 +3306,7 @@ mod tests {
         match gate.start(
             key,
             &JobSpec {
+                models: None,
                 ticket,
                 ..spec(kind)
             },
@@ -3429,6 +3442,7 @@ mod tests {
         gate.start(
             "k",
             &JobSpec {
+                models: None,
                 ticket: id,
                 ..spec(kind)
             },
@@ -3665,6 +3679,7 @@ mod tests {
             .start(
                 "k",
                 &JobSpec {
+                    models: None,
                     ticket: id,
                     ..spec(JobKind::Check)
                 },

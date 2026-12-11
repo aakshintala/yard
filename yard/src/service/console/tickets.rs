@@ -752,6 +752,7 @@ fn doing(read: &Read) -> String {
         Step::Build => "building".to_string(),
         Step::Check => "checking locally".to_string(),
         Step::Command => "running a command".to_string(),
+        Step::Park => "parked by a pipeline node".to_string(),
         Step::Push => "pushing".to_string(),
         Step::OpenPr => "opening the PR".to_string(),
         Step::WaitCi => "waiting on CI".to_string(),

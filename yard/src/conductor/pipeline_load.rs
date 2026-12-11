@@ -370,8 +370,24 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
         ],
         "review" => &["type", "kind", "brief", "verify_brief", "limit"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
+        "park" => &["type", "reason"],
         _ => &["type", "session", "limit"],
     }
+}
+
+/// The step of `[models]` a `models` setting names.
+pub fn models_step(name: &str) -> Option<crate::ports::job_runner::JobKind> {
+    use crate::ports::job_runner::JobKind;
+    Some(match name {
+        "diagnose" => JobKind::Diagnose,
+        "build" => JobKind::Build,
+        "review" => JobKind::Review,
+        "behaviour" => JobKind::Behaviour,
+        "questions" => JobKind::Questions,
+        "fix" => JobKind::Fix,
+        "verify" => JobKind::Verify,
+        _ => return None,
+    })
 }
 
 fn node(
@@ -394,7 +410,7 @@ fn node(
     let Some(type_name) = text(&mut table, "type", faults) else {
         if faults.len() == before {
             faults.push(format!(
-                "{at}: no type (job, review, check, command, publish, wait_ci, merge)"
+                "{at}: no type (job, review, check, command, park, publish, wait_ci, merge)"
             ));
         }
         return None;
@@ -453,20 +469,29 @@ fn node(
             NodeType::Review(kind)
         }
         "check" => NodeType::Check,
-        "command" => NodeType::Command,
+"command" => NodeType::Command,
+        "park" => NodeType::Park,
         "publish" => NodeType::Publish,
         "wait_ci" => NodeType::WaitCi,
         "merge" => NodeType::Merge,
         other => {
             faults.push(format!(
-                "{at} type {other:?}: not a node type (job, review, check, command, publish, \
-                 wait_ci, merge)"
+                "{at} type {other:?}: not a node type (job, review, check, command, park, \
+                 publish, wait_ci, merge)"
             ));
             return None;
         }
     };
     let mut node = Node::new(name, kind, &[]);
     node.models = text(&mut table, "models", faults);
+    if let Some(list) = &node.models
+        && models_step(list).is_none()
+    {
+        faults.push(format!(
+            "{at} models {list:?}: not a [models] step (diagnose, build, review, behaviour, \
+             questions, fix, verify)"
+        ));
+    }
     node.form = text(&mut table, "form", faults);
     match text(&mut table, "session", faults).as_deref() {
         None => {}
@@ -492,6 +517,25 @@ fn node(
             }
             Err(why) => faults.push(format!("{at} limit: {why}")),
         }
+    }
+    let reason = text(&mut table, "reason", faults);
+    if kind == NodeType::Park {
+        match reason.as_deref() {
+            None => faults.push(format!("{at}: a park node names its reason")),
+            Some(word) => {
+                match serde_json::from_value::<ParkReason>(
+                    serde_json::Value::String(word.to_string()),
+                ) {
+                    Ok(reason) => node.reason = Some(reason),
+                    Err(_) => faults.push(format!(
+                        "{at} reason {word:?}: not a park reason yard has (as `yard park` \
+                         names them, e.g. job_failed, environment, question)"
+                    )),
+                }
+            }
+        }
+    } else if reason.is_some() {
+        faults.push(format!("{at} reason: a {type_name} node takes no reason"));
     }
     let run = text(&mut table, "run", faults);
     let run_for_command = run.clone();
@@ -1043,6 +1087,39 @@ fail = "repair"
         assert_eq!(format.command.as_ref().unwrap().run, "cargo fmt --check");
         assert!(!format.command.as_ref().unwrap().receipt);
         assert_eq!(pipeline.node("build").unwrap().edge("done"), Some("format"));
+    }
+
+    /// A `park` node loads with its reason and its `released` edge; a
+    /// reason yard has not, or none, is refused.
+    #[test]
+    fn a_park_node_loads_with_its_reason_and_released_edge() {
+        let park = "\n[pipeline.p.hold]\ntype = \"park\"\nreason = \"environment\"\nreleased = \"check\"\n";
+        let text = DEFAULT.replace(
+            "brief = \"build\"\ndone = \"check\"",
+            "brief = \"build\"\ndone = \"hold\"",
+        ) + park;
+        let pipeline = load(&text).unwrap().get("p").unwrap();
+        let hold = pipeline.node("hold").unwrap();
+        assert_eq!(hold.kind, NodeType::Park);
+        assert_eq!(hold.reason, Some(ParkReason::Environment));
+        assert_eq!(hold.edge("released"), Some("check"));
+        let odd = text.replace("environment", "no_such_reason");
+        has(&refused(&odd), "not a park reason yard has");
+        let bare = text.replace("reason = \"environment\"\n", "");
+        has(&refused(&bare), "a park node names its reason");
+    }
+
+    /// A job node's `models` names a `[models]` step.
+    #[test]
+    fn a_job_nodes_models_names_a_models_step() {
+        let text = DEFAULT.replace(
+            "brief = \"build\"\ndone = \"check\"",
+            "brief = \"build\"\nmodels = \"fix\"\ndone = \"check\"",
+        );
+        let pipeline = load(&text).unwrap().get("p").unwrap();
+        assert_eq!(pipeline.node("build").unwrap().models.as_deref(), Some("fix"));
+        let odd = text.replace("models = \"fix\"", "models = \"nope\"");
+        has(&refused(&odd), "not a [models] step");
     }
 
     #[test]

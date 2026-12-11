@@ -272,6 +272,7 @@ struct InWorktree<'a> {
 impl InWorktree<'_> {
     fn spec(&self, spec: &JobSpec) -> JobSpec {
         JobSpec {
+            models: None,
             worktree: self.worktree.clone(),
             ..spec.clone()
         }

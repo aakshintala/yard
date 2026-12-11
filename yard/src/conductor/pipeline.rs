@@ -60,6 +60,9 @@ pub enum NodeType {
     /// Runs the node's configured command in the worktree, as the check
     /// runs: through the build slot, with the check's environment.
     Command,
+    /// Parks the ticket with the node's `reason`; an unpark leaves by its
+    /// `released` edge.
+    Park,
     Publish,
     WaitCi,
     Merge,
@@ -72,6 +75,7 @@ impl NodeType {
             NodeType::Review(_) => "review",
             NodeType::Check => "check",
             NodeType::Command => "command",
+            NodeType::Park => "park",
             NodeType::Publish => "publish",
             NodeType::WaitCi => "wait_ci",
             NodeType::Merge => "merge",
@@ -84,6 +88,7 @@ impl NodeType {
             NodeType::Job(_) => &["done", "question", "blocked"],
             NodeType::Review(_) => &["approved", "findings"],
             NodeType::Check | NodeType::Command | NodeType::WaitCi => &["pass", "fail"],
+            NodeType::Park => &["released"],
             NodeType::Publish => &["done"],
             NodeType::Merge => &["merged"],
         }
@@ -98,6 +103,7 @@ impl NodeType {
             NodeType::Job(_) | NodeType::Publish => &["done"],
             NodeType::Review(_) => &["approved", "findings"],
             NodeType::Check | NodeType::Command => &["pass", "fail"],
+            NodeType::Park => &["released"],
             NodeType::WaitCi => &["pass"],
             NodeType::Merge => &[],
         }
@@ -170,6 +176,8 @@ pub struct Node {
     pub form: Option<String>,
     /// A `job` node's `models` list, when config names one.
     pub models: Option<String>,
+    /// A `park` node's reason; `None` on every other type.
+    pub reason: Option<ParkReason>,
 }
 
 impl Node {
@@ -187,6 +195,7 @@ impl Node {
             session: None,
             form: None,
             models: None,
+            reason: None,
         }
     }
 
@@ -404,6 +413,14 @@ impl Pipeline {
         self.walk_to(shape, facts).0
     }
 
+    /// The `park` node the walk stops at, when it stops at one.
+    pub fn park_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
+        match self.walk_to(shape, facts) {
+            (Step::Park, node) => node,
+            _ => None,
+        }
+    }
+
     /// The `command` node the walk stops at, when it stops at one.
     pub fn command_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
         match self.walk_to(shape, facts) {
@@ -453,6 +470,9 @@ impl Pipeline {
             return (step, Some(node));
         }
         let mut visits: Vec<(&str, u32)> = Vec::new();
+        // The `park` nodes this walk has passed: each is released by an
+        // unpark of a park at a `park` node, in order.
+        let mut parks = 0;
         let start = facts
             .placed
             .as_deref()
@@ -477,7 +497,13 @@ impl Pipeline {
             if count > 2 {
                 return (self.guard(facts), None);
             }
-            let outcome = match self.state(at, shape, facts, count > 1) {
+            if at.kind == NodeType::Park {
+                parks += 1;
+                if facts.park_releases < parks {
+                    return (Step::Park, Some(at));
+                }
+            }
+            let outcome = match self.state(at, shape, facts, count) {
                 State::Run(step) => return (step, Some(at)),
                 State::Done(outcome) => outcome,
             };
@@ -489,7 +515,8 @@ impl Pipeline {
     }
 
     /// Whether `node` is done, by its type's rule.
-    fn state(&self, node: &Node, shape: Shape, facts: &Facts, again: bool) -> State {
+    fn state(&self, node: &Node, shape: Shape, facts: &Facts, visit: u32) -> State {
+        let again = visit > 1;
         let head = facts.head.as_ref();
         match node.kind {
             // An answer sent the ticket back here: it runs again, whatever
@@ -532,13 +559,18 @@ impl Pipeline {
             NodeType::Check if facts.failed_here(None) => State::Done("fail"),
             NodeType::Check => State::Run(Step::Check),
             // Done only on the head, as the check is: a later commit runs
-            // it again, whatever its tree.
+            // it again, whatever its tree. A command with no `receipt` runs
+            // each time the walk reaches it: its visit needs a pass of its
+            // own on the head.
             NodeType::Command
                 if head.is_some_and(|head| {
-                    facts
+                    let passes = facts
                         .commands
                         .iter()
-                        .any(|(name, commit)| *name == node.name && commit == head)
+                        .filter(|(name, commit)| *name == node.name && commit == head)
+                        .count() as u32;
+                    let receipted = node.command.as_ref().is_some_and(|command| command.receipt);
+                    passes >= if receipted { 1 } else { visit }
                 }) =>
             {
                 State::Done("pass")
@@ -564,6 +596,8 @@ impl Pipeline {
             }
             NodeType::Review(_) if self.owns_findings(node, facts) => State::Done("findings"),
             NodeType::Review(_) => State::Done("approved"),
+            // Released: the walk checked the unparks before it asked.
+            NodeType::Park => State::Done("released"),
             NodeType::Merge => State::Run(self.guard(facts)),
         }
     }
@@ -874,7 +908,7 @@ mod tests {
             node,
             Shape::from(crate::store::TicketKind::Task),
             facts,
-            again,
+            u32::from(again) + 1,
         ) {
             State::Done(outcome) => Some(outcome),
             State::Run(_) => None,

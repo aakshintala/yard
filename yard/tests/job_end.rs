@@ -1615,6 +1615,7 @@ impl JobRunner for EndsBuild<'_> {
     }
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         let spec = JobSpec {
+            models: None,
             worktree: self.worktree.clone(),
             ..spec.clone()
         };
