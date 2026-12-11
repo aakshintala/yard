@@ -37,6 +37,11 @@ pub enum PostKind {
     /// The owner pressed a console button: written by the console only, to
     /// `all`, one plain line. It opens no topic and makes no one owe.
     Action,
+    /// A role's session asks the owner for a tool call (harness.md,
+    /// Amendment 2026-12-05): written by `yardd` only, from the role to the
+    /// owner. It opens a topic the owner owes until the request is answered
+    /// or expires, which closes it.
+    Permission,
 }
 
 impl PostKind {
@@ -56,12 +61,17 @@ impl PostKind {
             PostKind::Park => "park",
             PostKind::Event => "event",
             PostKind::Action => "action",
+            PostKind::Permission => "permission",
         }
     }
 
-    /// A question, a note or a park: the kinds that open a topic.
+    /// A question, a note, a park or a permission: the kinds that open a
+    /// topic.
     pub(super) fn opens_topic(self) -> bool {
-        matches!(self, PostKind::Question | PostKind::Note | PostKind::Park)
+        matches!(
+            self,
+            PostKind::Question | PostKind::Note | PostKind::Park | PostKind::Permission
+        )
     }
 }
 
@@ -520,7 +530,7 @@ pub(super) const CLOSES: &str = "((c.kind = 'closed' OR (c.kind = 'answer' AND N
 
 /// Whether being the addressee of `post` makes its addressee owe. The owner
 /// owes only for what asks it something: a question or a tag (counted
-/// elsewhere), a park it takes, and an alert that is the topic's root
+/// elsewhere), a park it takes, and an alert or a permission request that is the topic's root
 /// (console-api.md, "Who owes"; D-193-1). A plain post addressed to the owner
 /// is read when the owner reads it. Every other name owes for any post.
 ///
@@ -542,7 +552,8 @@ fn owed_by_address(post: &Post, root: &Post) -> bool {
             return false;
         }
     }
-    post.addressee != OWNER || (post.id == root.id && post.kind == PostKind::Alert)
+    post.addressee != OWNER
+        || (post.id == root.id && matches!(post.kind, PostKind::Alert | PostKind::Permission))
 }
 
 /// Who owes in an open topic, by the two rules, in join order with names
@@ -1127,6 +1138,7 @@ impl Store {
                 ));
             }
             (PostKind::Action, _) => return Err(StoreError::ActionByPost),
+            (PostKind::Permission, _) => return Err(StoreError::PermissionByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
             (PostKind::Reply, None) if quiet => {
                 return Err(StoreError::Board(
@@ -2349,6 +2361,11 @@ impl Store {
     pub fn with_activation(mut self, id: i64, role: &str) -> Store {
         self.activation = Some((id, role.to_string()));
         self
+    }
+
+    /// The activation whose token this request carries, when one does.
+    pub fn caller_activation(&self) -> Option<i64> {
+        self.activation.as_ref().map(|(id, _)| *id)
     }
 
     /// The store with no activation's token behind its writes.

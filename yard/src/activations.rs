@@ -321,7 +321,9 @@ fn start(
             // supervisor's limit, a minute later, holds while yardd is down.
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
+            permission_wait_secs: Some(config.owner.permission_wait_secs),
         }),
+        slot: None,
     };
     // A resume that fails starts fresh, from the full brief.
     let resumed = match resume {
@@ -443,6 +445,7 @@ pub fn run_helper(
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        slot: None,
         builds: None,
         // No ticket: the key names ticket 0, as an activation's does.
         ticket: TicketId(0),
@@ -466,6 +469,7 @@ pub fn run_helper(
             timeout_ms: u64::try_from(left.max(60_000)).unwrap_or(60_000),
             // A helper holds no token.
             token: String::new(),
+            permission_wait_secs: None,
         }),
     };
     let handle = match jobs.start(&helper.key, &spec) {

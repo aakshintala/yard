@@ -40,7 +40,9 @@ mod file;
 mod journal;
 mod ledger;
 mod lessons;
+mod permission;
 mod search;
+pub mod slot_run;
 pub use archive::ArchiveCommand;
 pub use journal::JournalCommand;
 pub use ledger::LedgerCommand;
@@ -524,6 +526,12 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// `slot` and `cache`, in an enum of their own: clap builds each
+    /// subcommand of this one inside a single function, and a debug build
+    /// gives it a stack frame for every variant, which a test thread's 2 MiB
+    /// stack has little room left for.
+    #[command(flatten)]
+    Build(BuildCommand),
     /// Deploy the tools repo to every worker. yardd only.
     Tools {
         #[command(subcommand)]
@@ -886,6 +894,76 @@ pub enum JobCommand {
     Wait {
         /// The id `yard job run` printed.
         job: i64,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildCommand {
+    /// Run a build in one of the host's build slots (repos.md section 3).
+    Slot {
+        #[command(subcommand)]
+        command: SlotCommand,
+    },
+    /// A repo's build cache on a host. yardd only.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotCommand {
+    /// Run `<command>` in a build slot of the caller's host, waiting while
+    /// every slot is held. Its environment gets the repo's `check_env`, filled
+    /// for the slot by its `job_build_dir`. The slot is freed when the
+    /// command exits; at the repo's check timeout, or when this process dies,
+    /// the command's process group is killed and the slot freed once it is
+    /// gone.
+    Run {
+        /// The job it runs for, by the key it was started under. Default:
+        /// `YARD_JOB`.
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+        /// The command and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Take a slot for `slot run`, waiting a while for one. yardd only.
+    #[command(hide = true)]
+    Take {
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+    },
+    /// Claim the slot `slot run` took, as its guard; refused once it was
+    /// given back. yardd only.
+    #[command(hide = true)]
+    Claim {
+        key: String,
+        /// The guard's process id, or its command's group once it runs,
+        /// kept so a restart of yardd can tell a build still running from
+        /// one gone.
+        #[arg(long)]
+        pid: Option<u32>,
+    },
+    /// Free the slot `slot run` took. yardd only.
+    #[command(hide = true)]
+    Free { key: String },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheCommand {
+    /// Remove the repo's whole build cache on a host. Refused while a build
+    /// of the repo runs there.
+    Clear {
+        /// The repo, `owner/name`.
+        #[arg(long)]
+        repo: String,
+        /// The host. Default: `[service] host`.
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -1273,14 +1351,17 @@ pub struct PostArgs {
     /// an answer one in a question's topic.
     #[arg(long)]
     pub reply_to: Option<i64>,
-    /// The body.
+    /// The body, in Markdown: a diagram, a table aligned by spaces or a
+    /// command goes inside a ``` fence.
     #[arg(
         long,
         required_unless_present = "text_file",
         conflicts_with = "text_file"
     )]
     pub text: Option<String>,
-    /// A file holding the body, or `-` for stdin.
+    /// A file holding the body, or `-` for stdin. The body is Markdown: a
+    /// diagram, a table aligned by spaces or a command goes inside a ```
+    /// fence.
     #[arg(long, conflicts_with = "text")]
     pub text_file: Option<PathBuf>,
     /// A decision's reach: ticket (default), which settles its ticket,
@@ -2087,6 +2168,16 @@ pub enum ActivationCommand {
         #[arg(long, requires = "quality")]
         day: Option<String>,
     },
+    /// A tool call a role's session asks the owner for: run by `yard
+    /// supervise` with the activation's token (harness.md, H12). It sits
+    /// here, not at the top: a variant of the root `Command` adds its
+    /// builder's whole frame to the one clap builds the parser in, and a
+    /// debug test thread's stack has no room left for it.
+    #[command(hide = true)]
+    Permission {
+        #[command(subcommand)]
+        command: permission::PermissionCommand,
+    },
 }
 
 /// An activation id: `A-<n>` or `<n>`.
@@ -2229,13 +2320,18 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         (None, Some(tokens)) => format!(" {tokens} tokens"),
         (None, None) => String::new(),
     };
+    // Requests refused past `[owner] permission_open` (D-283-1, 2).
+    let refused = match row.permissions_refused {
+        0 => String::new(),
+        n => format!(" {n} permission requests refused"),
+    };
     // Its helper jobs (harness.md section 1), when it started any.
     let delegated = match row.delegated.jobs {
         0 => String::new(),
         _ => format!(" delegated {}", row.delegated.words()),
     };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}",
         row.id,
         row.role,
         row.subject,
@@ -2248,8 +2344,12 @@ fn activation_command(
     command: &ActivationCommand,
     store: &Store,
     config: &Config,
+    stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
     let (role, subject) = match command {
+        ActivationCommand::Permission { command } => {
+            return permission::permission_command(command, store, config, stdin);
+        }
         ActivationCommand::Brief { role, subject } => (role, subject),
         ActivationCommand::List { role, days } => {
             let since = days.map(|days| {
@@ -2673,9 +2773,24 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // A file goes in chunks and comes back in parts (D-318-1 part 1): the
     // client reads and writes the local file, never yardd.
     match &cli.command {
+        Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Run { job, command },
+        }) => return slot_run::run(job, command, cli.config.as_deref(), &mut ask),
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Activation {
+            command:
+                ActivationCommand::Permission {
+                    command: permission::PermissionCommand::Ask,
+                },
+        } => {
+            let mut stdin = String::new();
+            std::io::stdin()
+                .read_to_string(&mut stdin)
+                .map_err(CliError::Body)?;
+            return permission::ask(stdin, &mut ask);
+        }
         Command::Post(PostArgs {
             files, file_ids, ..
         }) if !files.is_empty() => {
@@ -3277,6 +3392,8 @@ pub fn live_ports(
         build_free_gb: 0,
         receipt_days: 3,
         pipeline: None,
+        job_build_dir: crate::config::JobBuildDir::Slot,
+        cache_max_gb: None,
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -3301,6 +3418,7 @@ pub fn live_ports(
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
         failed_test_pattern: repo.failed_test_pattern.clone(),
+        cache_max_gb: repo.cache_max_gb,
         running_test_pattern: repo.running_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
@@ -3620,7 +3738,7 @@ pub fn execute_store_on(
             search::search(store, &words.join(" "), &filter)
         }
         Command::Query { select, schema } => search::query(store, select.as_deref(), *schema),
-        Command::Activation { command } => activation_command(command, store, config),
+        Command::Activation { command } => activation_command(command, store, config, stdin),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
         } => {
@@ -3634,6 +3752,8 @@ pub fn execute_store_on(
             command: JobCommand::End { .. },
         } => Err(CliError::NeedsService("job end")),
         Command::Job { .. } => Err(CliError::NeedsService("job")),
+        Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
+        Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
@@ -3819,6 +3939,7 @@ pub fn execute_store_on(
                     crate::store::PostActivation::Starts(_) => None,
                 })
                 .collect();
+            notes.extend(plain_text_layout(&post.body));
             // A reply that asks the owner something tags the owner
             // (console-api.md): a question mark is not always a question, so
             // this only says so.
@@ -5583,6 +5704,70 @@ fn both_stdin(ruling: Option<&Path>, body: Option<&Path>) -> Result<(), CliError
         )),
         false => Ok(()),
     }
+}
+
+/// The warning `yard post` prints when a body looks written as plain text
+/// (contracts.md, Board): the first line outside a ``` or ~~~ fence that
+/// starts with two or more spaces and is neither a list item nor a list
+/// item's continuation, or that holds a run of three or more spaces between
+/// two other characters and is not a table row. A tab is not a space.
+fn plain_text_layout(body: &str) -> Option<String> {
+    let mut fence: Option<char> = None;
+    let mut list = false;
+    // Markdown ends a line at `\r\n`, `\n` or a lone `\r`.
+    let body = body.replace("\r\n", "\n").replace('\r', "\n");
+    for (index, line) in body.lines().enumerate() {
+        let rest = line.trim_start_matches(' ');
+        let opens = |c: char| rest.chars().take_while(|&x| x == c).count() >= 3;
+        if let Some(c) = fence {
+            if opens(c) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(c) = ['`', '~'].into_iter().find(|&c| opens(c)) {
+            fence = Some(c);
+            // A fence with no indent is not part of a list item: it ends the list.
+            if rest.len() == line.len() {
+                list = false;
+            }
+            continue;
+        }
+        if rest.trim().is_empty() {
+            continue;
+        }
+        let indent = line.len() - rest.len();
+        let item = list_item(rest);
+        if item {
+            list = true;
+        } else if indent == 0 {
+            list = false;
+        }
+        let indented = indent >= 2 && !list;
+        let run = !rest.starts_with('|') && rest.trim_end_matches(' ').contains("   ");
+        if indented || run {
+            let shown: String = line.chars().take(40).collect();
+            return Some(format!(
+                "line {} looks laid out as plain text (\"{shown}\"): a post's body is \
+                 Markdown, which collapses spaces; put it inside a ``` fence",
+                index + 1
+            ));
+        }
+    }
+    None
+}
+
+/// Whether `line`, its indent removed, starts a Markdown list item: `- `,
+/// `* `, `+ `, or digits then `. ` or `) `.
+fn list_item(line: &str) -> bool {
+    if ["- ", "* ", "+ "]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+    {
+        return true;
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && (line[digits..].starts_with(". ") || line[digits..].starts_with(") "))
 }
 
 fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
@@ -11575,6 +11760,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             activation: None,
             docs: String::new(),
             head: None,
+            slot: None,
             builds: None,
         };
         let order = |config: &Config| {
@@ -12935,6 +13121,77 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             history
                 .text
                 .contains("L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tretired")
+        );
+    }
+
+    #[test]
+    fn a_post_laid_out_as_plain_text_is_stored_with_one_warning() {
+        let world = World::new("layout");
+        for (n, body, warns) in [
+            (1, "Plan:\n  build   ->   merge", true),
+            (2, "name   state", true),
+            (3, "Plan:\n```\n  build   ->   merge\n```", false),
+            (4, "- one\n  - two", false),
+            (5, "Plain.", false),
+        ] {
+            let posted = world
+                .yard(&[
+                    "post",
+                    "--from",
+                    "owner",
+                    "--to",
+                    "surveyor",
+                    "--kind",
+                    "note",
+                    &format!("--text={body}"),
+                ])
+                .unwrap();
+            assert_eq!(posted.text, n.to_string());
+            assert_eq!(world.store.post(n).unwrap().body, body);
+            let layout: Vec<_> = posted
+                .notes
+                .iter()
+                .filter(|note| note.contains("plain text"))
+                .collect();
+            assert_eq!(
+                layout.len(),
+                usize::from(warns),
+                "{body}: {:?}",
+                posted.notes
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_post_is_scanned_for_plain_text_layout_too() {
+        let world = World::new("layout_question");
+        let body = serde_json::to_string_pretty(&json!({
+            "topic": "yard", "keep_list": true, "title": "Pay for disk?",
+            "context": ["Builds fail"],
+            "options": [
+                {"key": "A", "label": "Yes", "recommended": true, "body": ["name   state"]},
+                {"key": "B", "label": "No", "recommended": false, "body": ["No spend."]}
+            ],
+            "recommendation": "A: failures cost more"
+        }))
+        .unwrap();
+        let posted = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "owner",
+                "--kind",
+                "question",
+                &format!("--text={body}"),
+            ])
+            .unwrap();
+        assert_eq!(world.store.post(1).unwrap().body, body);
+        assert!(
+            posted.notes.iter().any(|note| note.contains("plain text")),
+            "{:?}",
+            posted.notes
         );
     }
 
@@ -15095,6 +15352,115 @@ mod brief_posts {
             .filter_map(|line| line.find("yard post ").map(|at| &line[at..]))
             .map(|command| command.trim().trim_end_matches('`'))
             .collect()
+    }
+
+    #[test]
+    fn the_post_help_says_the_body_is_markdown_and_to_fence_a_diagram() {
+        let mut root = Cli::command();
+        let help = root
+            .find_subcommand_mut("post")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Each option carries its own sentence: the one before the next
+        // option's name starts, so a sentence on the wrong option fails.
+        let under = |option: &str, next: &str| {
+            let start = help
+                .find(option)
+                .unwrap_or_else(|| panic!("{option}: {help}"));
+            let tail = &help[start + option.len()..];
+            let end = tail.find(next).unwrap_or(tail.len());
+            tail[..end].to_string()
+        };
+        let text = under("--text <TEXT>", "--text-file <TEXT_FILE>");
+        assert!(
+            text.contains(
+                "The body, in Markdown: a diagram, a table aligned by spaces or a command \
+                 goes inside a ``` fence"
+            ),
+            "{text}"
+        );
+        let file = under("--text-file <TEXT_FILE>", "--reach");
+        assert!(
+            file.contains(
+                "The body is Markdown: a diagram, a table aligned by spaces or a command \
+                 goes inside a ``` fence"
+            ),
+            "{file}"
+        );
+    }
+
+    #[test]
+    fn plain_text_layout_is_warned_outside_a_fence_a_list_and_a_table() {
+        let warned = |body: &str| plain_text_layout(body);
+        // An indented aligned line, named by its number and first 40 characters.
+        let note = warned("Here is the plan:\n  build   ->   merge\n").unwrap();
+        assert!(note.starts_with("line 2 "), "{note}");
+        assert!(note.contains("\"  build   ->   merge\""), "{note}");
+        assert!(note.contains("put it inside a ``` fence"), "{note}");
+        // A run of three spaces inside a line.
+        let note = warned("one\nname   state   age\n").unwrap();
+        assert!(note.starts_with("line 2 "), "{note}");
+        // Only the first 40 characters are named.
+        let long = format!("  {}", "─".repeat(65));
+        let note = warned(&long).unwrap();
+        assert!(
+            note.contains(&format!("\"  {}\"", "─".repeat(38))),
+            "{note}"
+        );
+        // A lone CR ends a line in Markdown.
+        assert!(warned("intro\r  continuation").is_some());
+        // A tab-only line is blank: it does not end a list.
+        assert_eq!(warned("- item\n\t\n  continuation\n"), None);
+        // A four-space block with no list above it.
+        assert!(warned("Run this:\n\n    cargo test\n").is_some());
+        // The same lines inside a fence, of backticks or tildes, are not judged.
+        assert_eq!(
+            warned("Here:\n```\n  build   ->   merge\nname   state\n```\n"),
+            None
+        );
+        assert_eq!(warned("Here:\n~~~\n  build   ->   merge\n~~~\n"), None);
+        // An unclosed fence runs to the end.
+        assert_eq!(warned("```\n  a   b\n"), None);
+        // A backtick fence is not closed by tildes.
+        assert!(warned("```\n~~~\n```\n  a   b\n").is_some());
+        // A nested list, and a continuation paragraph after a blank line.
+        assert_eq!(
+            warned(
+                "- one\n  - nested\n    more of nested\n\n  a paragraph of one\n1) two\n   3. three\nEnd.\n"
+            ),
+            None
+        );
+        // An unindented fence ends the list: the line after it is not a continuation.
+        assert!(warned("- item\n```\ncode\n```\n  continuation\n").is_some());
+        // An indented fence stays in the list.
+        assert_eq!(
+            warned("- item\n  ```\n  code\n  ```\n  continuation\n"),
+            None
+        );
+        // The excerpt keeps trailing spaces within the first 40 characters.
+        assert!(
+            warned("x\n  diagram  \n")
+                .unwrap()
+                .contains("\"  diagram  \"")
+        );
+        // A non-indented line ends the list.
+        assert!(warned("- one\nEnd.\n  indented\n").is_some());
+        // The run rule applies inside a list.
+        assert!(warned("- name   state\n").is_some());
+        // A table row with padded cells.
+        assert_eq!(
+            warned("| name   | state   |\n|--------|---------|\n| a      | b       |\n"),
+            None
+        );
+        // Leading and trailing spaces are not a run; a tab is not a space.
+        assert_eq!(warned("Done.   \n\ta\tb\t\tc\n"), None);
+        // A plain body.
+        assert_eq!(
+            warned("The merge is safe.\n\nThe check failed on a flake."),
+            None
+        );
     }
 
     /// Why `line` is refused: by the parser, or by the headline rules. A
