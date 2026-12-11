@@ -13,7 +13,7 @@ use rune_kit::{
 };
 use serde_json::{Map, Value};
 
-use super::thread::{Thread, find, find_uid, refresh, taken};
+use super::thread::{Thread, find, find_uid, refresh};
 use super::{Screen, State, home};
 use crate::client::picture::WriteError;
 use crate::client::thread::{
@@ -40,6 +40,8 @@ pub struct Cards {
     pub sending: bool,
     /// Why a card's answer was not taken, by its post.
     errors: HashMap<u64, String>,
+    /// Cards whose answer got no reply: the console may have it, and the next read says.
+    unsure: HashSet<u64>,
 }
 
 impl Cards {
@@ -51,6 +53,38 @@ impl Cards {
                 && let Some(card) = p.form().and_then(FormCard::of)
             {
                 self.forms.insert(p.id, Form::start(&card, &card.values));
+            }
+        }
+    }
+}
+
+impl Cards {
+    /// An answer to `post` is about to go: what an earlier one left under it is stale.
+    pub fn begin(&mut self, post: u64) {
+        self.errors.remove(&post);
+        self.unsure.remove(&post);
+    }
+
+    /// A read landed: what the thread now says settles what the owner had open. A card that is
+    /// no longer waiting for the owner (answered here or by another client, expired, or its
+    /// thread closed) loses its pick and its error, and an answer that got no reply is known
+    /// not to have been taken when its card still waits.
+    pub fn settle(&mut self, thread: &client::Thread) {
+        let waits = |post: u64| {
+            thread.state == "open"
+                && thread.posts.iter().any(|p| {
+                    p.id == post
+                        && p.answered.is_none()
+                        && p.permission.as_ref().is_none_or(|x| x.state == "waiting")
+                })
+        };
+        if self.pick.as_ref().is_some_and(|(post, _)| !waits(*post)) {
+            self.pick = None;
+        }
+        self.errors.retain(|post, _| waits(*post));
+        for post in std::mem::take(&mut self.unsure) {
+            if waits(post) {
+                self.errors.insert(post, WriteError::NoAnswer.line());
             }
         }
     }
@@ -228,7 +262,7 @@ fn answer(
         return;
     }
     t.cards.sending = true;
-    t.cards.errors.remove(&post);
+    t.cards.begin(post);
     let uid = t.uid();
     let started = super::run(st, work, move |st, answer, tx| {
         let Some(t) = find_uid(st, id, uid) else {
@@ -240,6 +274,7 @@ fn answer(
                 done(st, tx);
                 refresh(st, id);
             }
+            Err(WriteError::NoAnswer) => unsure(st, id, post),
             Err(e) => drop(t.cards.errors.insert(post, e.line())),
         }
     });
@@ -249,22 +284,25 @@ fn answer(
     }
 }
 
-/// Sends the option picked, with the draft as its note (the page's "Send answer").
-pub fn send_answer(st: &mut State, id: u64) {
-    let Some(t) = find(st, id) else { return };
-    let Some((post, key)) = t.cards.pick.clone() else {
-        return;
-    };
-    let (origin, draft) = (t.origin.clone(), t.draft.text.clone());
-    let note = draft.clone();
-    let work =
-        move |fetch: &dyn crate::client::Fetch| client::answer(fetch, &origin, post, &key, &note);
-    answer(st, id, post, work, move |st, tx| {
-        if let Some(c) = cards(st, id) {
-            c.pick = None;
-        }
-        taken(st, id, &draft, &[], tx);
-    });
+/// An answer to `post` of thread `id` got no reply: the console may have taken it, so the card
+/// says it is checking and the thread is read again; that read settles the line.
+pub fn unsure(st: &mut State, id: u64, post: u64) {
+    if let Some(c) = cards(st, id) {
+        c.sending = false;
+        c.unsure.insert(post);
+        c.errors.insert(
+            post,
+            "Yard did not answer. Checking whether it took this".into(),
+        );
+    }
+    refresh(st, id);
+}
+
+/// An answer to `post` of thread `id` was refused: the card says why.
+pub fn refused(st: &mut State, id: u64, post: u64, line: String) {
+    if let Some(c) = cards(st, id) {
+        c.errors.insert(post, line);
+    }
 }
 
 fn press_button(st: &mut State, id: u64, post: u64, source: String) {
@@ -378,10 +416,10 @@ pub fn answer_of<'a>(p: &Post, q: &'a Question, posts: &'a [Post]) -> Option<Ans
     })
 }
 
-/// The answer posts the thread does not draw: each matched an option and shows on its card.
-pub fn folded(thread: &client::Thread) -> HashSet<u64> {
-    thread
-        .posts
+/// The answer posts the window does not draw: each matched an option of a question in the
+/// window, and shows on its card. An answer whose question is above the window shows as a post.
+pub fn folded(thread: &client::Thread, shown: &[Post]) -> HashSet<u64> {
+    shown
         .iter()
         .filter_map(|p| answer_of(p, p.question.as_ref()?, &thread.posts))
         .filter(|a| a.opt.is_some())
@@ -1437,5 +1475,145 @@ mod tests {
                 assert!(shows(&rt, "Not during the merge."));
             }
         }
+    }
+
+    /// The thread `id` of the fixtures, changed by `change`, as the console would serve it.
+    fn edited(id: u64, change: impl FnOnce(&mut Value)) -> String {
+        let body = THREADS.iter().find(|(t, _)| *t == id).unwrap().1;
+        let mut thread: Value = serde_json::from_str(body).unwrap();
+        change(&mut thread);
+        thread.to_string()
+    }
+
+    /// Question 18 of thread 10, answered by `owner` with `text` in a post of its own.
+    fn answered_elsewhere(t: &mut Value) {
+        let mut answer = post(t, 17).clone();
+        answer["id"] = json!(900);
+        answer["sender"] = json!("owner");
+        answer["kind"] = json!("answer");
+        answer["text"] = json!("B. Only on the box");
+        post(t, 18)["answered"] = json!(900);
+        t["posts"].as_array_mut().unwrap().push(answer);
+        t["owes"] = json!([]);
+    }
+
+    /// What `GET /api/topics/{id}` really gives for a waiting permission request: a thread the
+    /// server's own test wrote (`yard/src/service/console/tests/topics.rs`).
+    const SERVER_PERMISSION: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../yard/console/fixtures/server/permission.json"
+    ));
+
+    #[test]
+    fn the_permission_card_draws_and_answers_from_the_thread_the_server_reads() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/3", SERVER_PERMISSION);
+        let mut rt = opened(&fake, TALL, 3);
+        assert!(has(&rt, "permission-3") && has(&rt, "allow-3") && has(&rt, "deny-3"));
+        assert!(
+            shows(&rt, "git push origin v1.2") && shows(&rt, "The release needs the tag pushed.")
+        );
+        assert!(shows(&rt, "1 value hidden") && shows(&rt, "Asked 1 times this week"));
+        click(&mut rt, "allow-3");
+        assert_eq!(
+            sent(&fake, "/api/permissions/2"),
+            [json!({"answer": "allow", "note": ""})]
+        );
+    }
+
+    #[test]
+    fn an_answer_in_the_window_whose_question_is_above_it_is_still_drawn() {
+        let fake = Arc::new(Fake::console());
+        // 99 posts between question 34 and its answer 35, so the window of 100 starts after 34.
+        fake.serve(
+            "/api/topics/30",
+            edited(30, |t| {
+                let posts = t["posts"].as_array_mut().unwrap();
+                let at = posts.iter().position(|p| p["id"] == 35).unwrap();
+                let filler = posts[0].clone();
+                for n in 0..99 {
+                    let mut p = filler.clone();
+                    p["id"] = json!(5000 + n);
+                    p["kind"] = json!("reply");
+                    p["question"] = json!(null);
+                    p["answered"] = json!(null);
+                    p["text"] = json!(format!("filler {n}"));
+                    posts.insert(at + n as usize, p);
+                }
+            }),
+        );
+        let rt = opened(&fake, TALL, 30);
+        assert!(!has(&rt, "question-34"), "the question is above the window");
+        assert!(
+            shows(&rt, "2 workers keep up with a normal day"),
+            "its answer is a post of the window: {:?}",
+            texts(&rt)
+        );
+    }
+
+    #[test]
+    fn a_pick_and_its_error_go_when_another_client_answers_the_question() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-A");
+        assert!(shows(&rt, "Send answer"));
+        fake.serve("/api/topics/10", edited(10, answered_elsewhere));
+        rt.update(|st, _| refresh(st, 10));
+        until(&mut rt, settled);
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
+            None
+        );
+        assert!(!shows(&rt, "Send answer"), "the box offers Send again");
+        assert!(has(&rt, "chip-18"), "the question is its folded row");
+    }
+
+    #[test]
+    fn an_answer_the_console_took_but_did_not_confirm_settles_to_answered_on_the_next_read() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", edited(10, answered_elsewhere));
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        click(&mut rt, "send");
+        assert!(
+            !has(&rt, "card-error-18"),
+            "no 'Not sent' for an answer that was taken"
+        );
+        assert!(has(&rt, "chip-18"));
+    }
+
+    #[test]
+    fn an_answer_that_never_arrived_says_so_once_the_read_shows_it_still_waits() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-A");
+        click(&mut rt, "send");
+        assert!(has(&rt, "card-error-18"));
+        assert!(
+            shows(&rt, "Not sent: Yard did not answer"),
+            "{:?}",
+            texts(&rt)
+        );
+        assert!(!shows(&rt, "Checking"));
+    }
+
+    #[test]
+    fn a_keep_list_answer_is_signed_for_its_body_before_it_is_taken() {
+        let fake = Arc::new(Fake::console());
+        fake.require_signing("/api/questions/18/answer");
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-A");
+        click(&mut rt, "send");
+        let asked: Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
+        assert_eq!(asked["path"], "/api/questions/18/answer");
+        assert_eq!(asked["body"], r#"{"option":"A"}"#);
+        assert!(fake.headers()[0].1.starts_with("X-Yard-Challenge: "));
+        assert!(!has(&rt, "card-error-18"));
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
+            None
+        );
     }
 }

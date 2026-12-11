@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::picture::{WriteError, write};
-use super::{Fetch, Method, ReadError};
+use super::{Fetch, Method, ReadError, signed};
 
 /// `GET <origin>/api/topics/<id>`.
 pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Thread, ReadError> {
@@ -40,21 +40,26 @@ pub fn seen(fetch: &dyn Fetch, origin: &str, id: u64, post: u64) -> Result<(), W
 /// The most a form card's answer may be as sent (console-cards.md, Pressing a button).
 pub const CARD_BODY: usize = 24 * 1024;
 
-/// `POST <origin>/api/questions/<id>/answer` with the option chosen, and the note under it when
-/// one was written.
+/// `POST <origin>/api/questions/<id>/answer` with the option chosen, the note under it when one
+/// was written, and the files uploaded for it. A question that holds a keep-list item is
+/// answered signed ([`signed::write_if_asked`]).
 pub fn answer(
     fetch: &dyn Fetch,
     origin: &str,
     id: u64,
     option: &str,
     note: &str,
+    files: &[u64],
 ) -> Result<(), WriteError> {
     let mut body = serde_json::json!({ "option": option });
     if !note.trim().is_empty() {
         body["text"] = note.trim().into();
     }
-    let url = format!("{origin}/api/questions/{id}/answer");
-    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
+    if !files.is_empty() {
+        body["files"] = files.into();
+    }
+    let path = format!("/api/questions/{id}/answer");
+    signed::write_if_asked(fetch, origin, &path, body.to_string().as_bytes()).map(|_| ())
 }
 
 /// `POST <origin>/api/questions/<id>/answer` with the button pressed on a form card and its
@@ -72,8 +77,8 @@ pub fn answer_card(
             "your answers are too long. Shorten them".into(),
         ));
     }
-    let url = format!("{origin}/api/questions/{id}/answer");
-    write(fetch, Method::Json, &url, body.as_bytes()).map(|_| ())
+    let path = format!("/api/questions/{id}/answer");
+    signed::write_if_asked(fetch, origin, &path, body.as_bytes()).map(|_| ())
 }
 
 /// `POST <origin>/api/permissions/<id>`: `allow` or `deny`, with the note a deny may carry.
@@ -444,8 +449,8 @@ mod tests {
     #[test]
     fn an_answer_sends_the_option_and_a_note_when_there_is_one() {
         let fake = Fake::console();
-        answer(&fake, ORIGIN, 18, "A", "  ").unwrap();
-        answer(&fake, ORIGIN, 18, "B", " Only this week. ").unwrap();
+        answer(&fake, ORIGIN, 18, "A", "  ", &[]).unwrap();
+        answer(&fake, ORIGIN, 18, "B", " Only this week. ", &[]).unwrap();
         let sent = bodies(&fake);
         assert_eq!(sent[0].0, format!("{ORIGIN}/api/questions/18/answer"));
         assert_eq!(sent[0].1, serde_json::json!({"option": "A"}));
@@ -453,6 +458,29 @@ mod tests {
             sent[1].1,
             serde_json::json!({"option": "B", "text": "Only this week."})
         );
+    }
+
+    #[test]
+    fn an_answer_carries_the_files_and_a_keep_list_answer_is_signed_for_its_body() {
+        let fake = Fake::console();
+        answer(&fake, ORIGIN, 18, "A", "", &[7, 9]).unwrap();
+        assert_eq!(
+            bodies(&fake)[0].1,
+            serde_json::json!({"option": "A", "files": [7, 9]})
+        );
+        let fake = Fake::console();
+        fake.require_signing("/api/questions/18/answer");
+        answer(&fake, ORIGIN, 18, "A", "ok", &[]).unwrap();
+        let asked: serde_json::Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
+        assert_eq!(asked["path"], "/api/questions/18/answer");
+        assert_eq!(asked["body"], r#"{"option":"A","text":"ok"}"#);
+        assert_eq!(fake.headers()[0].1, "X-Yard-Challenge: c-1");
+        let mut values = Map::new();
+        values.insert("day".into(), "2026-12-10".into());
+        let fake = Fake::console();
+        fake.require_signing("/api/questions/40/answer");
+        answer_card(&fake, ORIGIN, 40, "go", &values).unwrap();
+        assert_eq!(fake.headers().len(), 1);
     }
 
     #[test]

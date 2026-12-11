@@ -4,7 +4,7 @@
 use serde::Deserialize;
 
 use super::picture::{WriteError, write};
-use super::{Fetch, Method, ReadError};
+use super::{Fetch, Method, ReadError, signed};
 
 /// `GET <origin>/api/system`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<System, ReadError> {
@@ -40,8 +40,13 @@ fn decide(fetch: &dyn Fetch, origin: &str, decision: &str, what: &str) -> Result
     {
         return Err(WriteError::Refused("no such answer".into()));
     }
-    let url = format!("{origin}/api/decisions/{decision}/{what}");
-    write(fetch, Method::Json, &url, b"{}").map(|_| ())
+    let path = format!("/api/decisions/{decision}/{what}");
+    match what {
+        // Confirming approves a keep-list item: signed, as an answer to such a question is
+        // (console-api.md, Each signed write). Retracting is a session write.
+        "confirm" => signed::write(fetch, origin, &path, b"{}").map(|_| ()),
+        _ => write(fetch, Method::Json, &format!("{origin}{path}"), b"{}").map(|_| ()),
+    }
 }
 
 /// An answer a role recorded in the owner's name (identities.md section 4a).
@@ -123,6 +128,17 @@ mod tests {
         let written = fake.written();
         assert_eq!(written[0].1, "https://y/api/decisions/D-131-1/confirm");
         assert_eq!(written[1].1, "https://y/api/decisions/D-P412-1/retract");
+        // Confirming approves a keep-list item: it carries a challenge for this very request.
+        // Retracting is a session write.
+        assert_eq!(
+            fake.headers(),
+            [(
+                "https://y/api/decisions/D-131-1/confirm".to_owned(),
+                "X-Yard-Challenge: c-1".to_owned()
+            )]
+        );
+        assert_eq!(fake.challenges().len(), 1);
+        assert!(fake.challenges()[0].contains("/api/decisions/D-131-1/confirm"));
         assert!(
             written
                 .iter()

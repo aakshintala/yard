@@ -55,6 +55,15 @@ pub struct Fake {
     /// Pictures, by path with its query.
     pictures: Mutex<HashMap<String, Vec<u8>>>,
     written: Mutex<Vec<(Method, String, Vec<u8>)>>,
+    /// Paths a write needs signing for: sent plain, it is refused 401 `challenge_required`.
+    signing: Mutex<Vec<String>>,
+    /// Every challenge asked for: the request body, and the answer to each.
+    challenges: Mutex<Vec<String>>,
+    challenge: Mutex<(u16, String)>,
+    /// The assertion the device gives, or why it gives none.
+    passkey: Mutex<Result<String, String>>,
+    /// The header each signed write carried, as `name: value`, by URL.
+    headers: Mutex<Vec<(String, String)>>,
     /// The answer to every write.
     writes: Mutex<(u16, String)>,
     /// A write that is lost: `Some(true)` is stored and never answered, `Some(false)` never
@@ -82,6 +91,11 @@ impl Fake {
             bodies: Mutex::default(),
             pictures: Mutex::default(),
             written: Mutex::default(),
+            signing: Mutex::default(),
+            challenges: Mutex::default(),
+            challenge: Mutex::new((200, r#"{"id":"c-1","assertion":false}"#.into())),
+            passkey: Mutex::new(Err("this device cannot sign with your passkey yet".into())),
+            headers: Mutex::default(),
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
             after: Mutex::default(),
@@ -178,9 +192,59 @@ impl Fake {
             .push((path.to_owned(), body.into()));
     }
 
+    /// From now on, a write to a URL holding `path` is refused as needing a challenge unless it
+    /// is signed.
+    pub fn require_signing(&self, path: &str) {
+        self.signing.lock().unwrap().push(path.to_owned());
+    }
+
+    /// From now on, answer a request for a challenge with `status` and `body`.
+    pub fn answer_challenges(&self, status: u16, body: &str) {
+        *self.challenge.lock().unwrap() = (status, body.to_owned());
+    }
+
+    /// From now on, the device signs with `assertion`.
+    pub fn sign_with(&self, assertion: &str) {
+        *self.passkey.lock().unwrap() = Ok(assertion.to_owned());
+    }
+
+    /// Every request for a challenge: its body.
+    pub fn challenges(&self) -> Vec<String> {
+        self.challenges.lock().unwrap().clone()
+    }
+
+    /// The header of each signed write, as `name: value`, by URL.
+    pub fn headers(&self) -> Vec<(String, String)> {
+        self.headers.lock().unwrap().clone()
+    }
+
     /// Every write: its method, URL and body.
     pub fn written(&self) -> Vec<(Method, String, Vec<u8>)> {
         self.written.lock().unwrap().clone()
+    }
+
+    fn write(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+        let lost = *self.lost.lock().unwrap();
+        if lost == Some(false) {
+            return Err(NoAnswer);
+        }
+        self.written
+            .lock()
+            .unwrap()
+            .push((method, url.to_owned(), body.to_vec()));
+        for (path, body) in self.after.lock().unwrap().clone() {
+            self.serve(&path, body);
+        }
+        if lost.is_some() {
+            return Err(NoAnswer);
+        }
+        let mut held = self.writes_held.0.lock().unwrap();
+        while *held {
+            held = self.writes_held.1.wait(held).unwrap();
+        }
+        drop(held);
+        let (status, body) = self.writes.lock().unwrap().clone();
+        Ok(Answer { status, body })
     }
 
     pub fn console() -> Fake {
@@ -274,27 +338,51 @@ impl Fetch for Fake {
         if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
             return Err(NoAnswer);
         }
-        let lost = *self.lost.lock().unwrap();
-        if lost == Some(false) {
-            return Err(NoAnswer);
+        if url.ends_with("/auth/challenge") {
+            self.challenges
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(body).into_owned());
+            let (status, body) = self.challenge.lock().unwrap().clone();
+            return Ok(Answer { status, body });
         }
-        self.written
+        if self
+            .signing
             .lock()
             .unwrap()
-            .push((method, url.to_owned(), body.to_vec()));
-        for (path, body) in self.after.lock().unwrap().clone() {
-            self.serve(&path, body);
+            .iter()
+            .any(|p| url.contains(p.as_str()))
+        {
+            self.written
+                .lock()
+                .unwrap()
+                .push((method, url.to_owned(), body.to_vec()));
+            return Ok(Answer {
+                status: 401,
+                body: r#"{"ok":false,"error":"challenge_required","detail":"this needs a one-use challenge from /auth/challenge"}"#.into(),
+            });
         }
-        if lost.is_some() {
+        self.write(method, url, body)
+    }
+
+    fn send_signed(
+        &self,
+        url: &str,
+        body: &[u8],
+        (name, value): (&str, &str),
+    ) -> Result<Answer, NoAnswer> {
+        if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
             return Err(NoAnswer);
         }
-        let mut held = self.writes_held.0.lock().unwrap();
-        while *held {
-            held = self.writes_held.1.wait(held).unwrap();
-        }
-        drop(held);
-        let (status, body) = self.writes.lock().unwrap().clone();
-        Ok(Answer { status, body })
+        self.headers
+            .lock()
+            .unwrap()
+            .push((url.to_owned(), format!("{name}: {value}")));
+        self.write(Method::Json, url, body)
+    }
+
+    fn assertion(&self, _options: &serde_json::Value) -> Result<String, String> {
+        self.passkey.lock().unwrap().clone()
     }
 
     fn upload(

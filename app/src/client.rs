@@ -8,6 +8,7 @@ pub mod files;
 pub mod nav;
 pub mod needs_you;
 pub mod picture;
+pub mod signed;
 pub mod system;
 pub mod thread;
 pub mod topics;
@@ -63,6 +64,24 @@ pub trait Fetch: Send + Sync {
     /// writes never answers.
     fn send(&self, _method: Method, _url: &str, _body: &[u8]) -> Result<Answer, NoAnswer> {
         Err(NoAnswer)
+    }
+
+    /// As [`Method::Json`] with one more request header, `(name, value)`: the challenge or the
+    /// assertion that makes a write one-use (console-api.md, Each signed write).
+    fn send_signed(
+        &self,
+        _url: &str,
+        _body: &[u8],
+        _header: (&str, &str),
+    ) -> Result<Answer, NoAnswer> {
+        Err(NoAnswer)
+    }
+
+    /// The device's passkey assertion over `options`, the WebAuthn request options a challenge
+    /// came with, as the base64 the console reads, or why it gave none. The device's own
+    /// passkey call is sign-in's (app.md, ticket 3): until then none is given.
+    fn assertion(&self, _options: &serde_json::Value) -> Result<String, String> {
+        Err("this device cannot sign with your passkey yet".into())
     }
 
     /// `POST <url>` with `body` as bytes and `name`, already percent-encoded, in
@@ -168,6 +187,24 @@ impl Fetch for Http {
         // A picture is at most 512 KB; ureq's own limit of 10 MB bounds what is read.
         let body = res.body_mut().read_to_vec().unwrap_or_default();
         Ok(Bytes { status, body })
+    }
+
+    fn send_signed(
+        &self,
+        url: &str,
+        body: &[u8],
+        (name, value): (&str, &str),
+    ) -> Result<Answer, NoAnswer> {
+        let mut res = self
+            .session(self.0.post(url))
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header(name, value)
+            .send(body)
+            .map_err(|_| NoAnswer)?;
+        let status = res.status().as_u16();
+        let body = res.body_mut().read_to_string().unwrap_or_default();
+        Ok(Answer { status, body })
     }
 
     fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {

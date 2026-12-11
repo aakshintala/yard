@@ -87,10 +87,24 @@ pub(crate) fn write(
     let answer = fetch
         .send(method, url, body)
         .map_err(|NoAnswer| WriteError::NoAnswer)?;
-    if answer.status == 401 {
-        return Err(WriteError::SignIn);
-    }
+    read_reply(answer)
+}
+
+/// What a write's answer says: `ok`, or the reason it was refused.
+pub(crate) fn read_reply(answer: super::Answer) -> Result<Written, WriteError> {
     let reply: Option<Reply> = serde_json::from_str(&answer.body).ok();
+    // A 401 is the sign-in sheet's unless it names another code: a write that needs a passkey
+    // the device could not give is that, and not a session that ended.
+    if answer.status == 401 {
+        return Err(match reply {
+            Some(Reply {
+                error: Some(code),
+                detail,
+                ..
+            }) if code != "sign_in" => WriteError::Refused(detail.unwrap_or(code)),
+            _ => WriteError::SignIn,
+        });
+    }
     match reply {
         Some(r) if answer.status == 200 && r.ok => Ok(Written {
             text: r.text.unwrap_or_default(),

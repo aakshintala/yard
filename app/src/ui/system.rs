@@ -427,6 +427,28 @@ mod tests {
     }
 
     #[test]
+    fn confirm_asks_for_a_challenge_over_its_own_request_and_retract_does_not() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, WIDE);
+        rt.update(|st, _| open(st));
+        until(&mut rt, settled);
+        click(&mut rt, "confirm-D-131-1-yes");
+        click(&mut rt, "confirm-send-D-131-1");
+        let asked: Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
+        assert_eq!(asked["path"], "/api/decisions/D-131-1/confirm");
+        assert_eq!(asked["body"], "{}");
+        assert_eq!(fake.headers()[0].1, "X-Yard-Challenge: c-1");
+        assert!(!has(&rt, "confirm-error"));
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, WIDE);
+        rt.update(|st, _| open(st));
+        until(&mut rt, settled);
+        click(&mut rt, "confirm-D-131-1-no");
+        click(&mut rt, "confirm-send-D-131-1");
+        assert!(fake.challenges().is_empty());
+    }
+
+    #[test]
     fn a_refused_confirm_says_why() {
         let fake = Arc::new(Fake::console());
         fake.answer_writes(409, r#"{"error":"it is no longer pending"}"#);

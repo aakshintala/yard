@@ -288,6 +288,7 @@ fn land(t: &mut Thread, thread: client::Thread) {
     }
     t.title = thread.title.clone();
     t.cards.start(&thread);
+    t.cards.settle(&thread);
     t.read = Read::Ready(thread);
 }
 
@@ -406,7 +407,8 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
 
 /// Sends the draft as a reply: uploads each file attached, then writes the reply with them once
 /// every upload has gone. The draft stays until the console takes it, and a failed upload
-/// leaves the reply unsent.
+/// leaves the reply unsent. With an option picked on a question, the write is the answer to it:
+/// the option, the draft as its note, and the files.
 pub fn send(st: &mut State, id: u64) {
     let now = (st.device.now)();
     let wake = attach::waker(st.handle.clone());
@@ -416,22 +418,35 @@ pub fn send(st: &mut State, id: u64) {
     };
     let draft = t.draft.text.clone();
     let words = draft.trim().to_owned();
-    if (words.is_empty() && t.files.is_empty()) || t.sending || t.checking() {
+    let pick = t.cards.pick.clone();
+    if (words.is_empty() && t.files.is_empty() && pick.is_none()) || t.sending || t.checking() {
         return;
     }
     t.sending = true;
     t.error = None;
     t.unsure = None;
+    if let Some((post, _)) = &pick {
+        t.cards.begin(*post);
+    }
     let (uid, origin) = (t.uid, t.origin.clone());
     let files = t.files.clone();
     let _ = st.prefs.remove(&unsure_key(&origin, id));
     let kept = origin.clone();
     let sent = words.clone();
+    let picked = pick.clone();
     let work = move |fetch: &dyn crate::client::Fetch| {
         let up = attach::upload(fetch, &origin, dir.as_deref(), &files, now, &wake);
-        let wrote = match &up.failed {
-            None => Some(client::reply(fetch, &origin, id, &sent, &up.all())),
-            Some(_) => None,
+        let wrote = match (&up.failed, &pick) {
+            (Some(_), _) => None,
+            (None, Some((post, key))) => Some(client::answer(
+                fetch,
+                &origin,
+                *post,
+                key,
+                &sent,
+                &up.all(),
+            )),
+            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all())),
         };
         (up, wrote)
     };
@@ -450,7 +465,23 @@ pub fn send(st: &mut State, id: u64) {
         match wrote {
             // An upload failed: its chip says why and offers Retry.
             None => {}
-            Some(Ok(())) => taken(st, id, &draft, &ids, tx),
+            Some(Ok(())) => {
+                if picked.is_some()
+                    && let Some(c) = find(st, id).map(|t| &mut t.cards)
+                {
+                    c.pick = None;
+                }
+                taken(st, id, &draft, &ids, tx)
+            }
+            // An answer nothing answered: the console may have it. The read that follows says.
+            Some(Err(WriteError::NoAnswer)) if picked.is_some() => {
+                if let Some(post) = picked.as_ref().map(|(post, _)| *post) {
+                    if open {
+                        attach::forget_ids(st, to);
+                    }
+                    cards::unsure(st, id, post);
+                }
+            }
             // Nothing answered: the console may have it. The next read says.
             Some(Err(WriteError::NoAnswer)) => {
                 let unsure = Unsure {
@@ -472,7 +503,9 @@ pub fn send(st: &mut State, id: u64) {
                 if open {
                     attach::forget_ids(st, to);
                 }
-                if let Some(t) = find_uid(st, id, uid) {
+                if let Some((post, _)) = &picked {
+                    cards::refused(st, id, *post, e.line());
+                } else if let Some(t) = find_uid(st, id, uid) {
                     t.error = Some(e.line());
                 }
             }
@@ -760,7 +793,7 @@ fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
     let mut last: Option<&Post> = None;
     // An answer that chose an option shows on its question's card, not as a post.
     let folded = match &t.read {
-        Read::Ready(thread) => cards::folded(thread),
+        Read::Ready(thread) => cards::folded(thread, shown),
         _ => HashSet::new(),
     };
     for p in shown.iter().filter(|p| !folded.contains(&p.id)) {
@@ -857,7 +890,7 @@ fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
         .return_inserts_newline(cfg!(target_os = "ios"))
         .on_edit(edits(id))
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
-        .on_submit(move |st: &mut State, _: &mut Tx| send_or_answer(st, id))
+        .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
         .on_input_paste(move |st: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
             attach::paste(st, to, c, tx)
         })
@@ -893,8 +926,8 @@ fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
             .child(match &t.cards.pick {
                 // A picked option makes Send send the answer, with the draft as its note.
                 Some(_) => Button::new("Send answer")
-                    .disabled(t.cards.sending)
-                    .on_press(move |st: &mut State| cards::send_answer(st, id))
+                    .disabled(t.sending || t.checking())
+                    .on_press(move |st: &mut State| send(st, id))
                     .build(k)
                     .key("send"),
                 None => Button::new("Send")
@@ -904,15 +937,6 @@ fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
                     .key("send"),
             }),
     )
-}
-
-/// Return in the reply box: the answer when an option is picked, else the reply.
-fn send_or_answer(st: &mut State, id: u64) {
-    if find(st, id).is_some_and(|t| t.cards.pick.is_some()) {
-        cards::send_answer(st, id);
-    } else {
-        send(st, id);
-    }
 }
 
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
@@ -1741,6 +1765,30 @@ mod tests {
         assert!(writes(&fake, 10, "reply").is_empty(), "the post waits for its files");
         fake.release_uploads();
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn an_answer_carries_the_files_attached_in_the_reply_box() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        rt.click("pick-18-A");
+        rt.frame(1.0 / 60.0);
+        type_reply(&mut rt, "See the picture");
+        rt.click("send");
+        until(&mut rt, sent_back);
+        let answers: Vec<serde_json::Value> = fake
+            .written()
+            .into_iter()
+            .filter(|(_, url, _)| url.ends_with("/api/questions/18/answer"))
+            .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+            .collect();
+        assert_eq!(
+            answers,
+            [serde_json::json!({"option": "A", "text": "See the picture", "files": [101]})]
+        );
+        assert!(writes(&fake, 10, "reply").is_empty(), "no plain reply went with it");
+        assert_eq!(fake.uploads().len(), 1);
     }
 
     #[test]

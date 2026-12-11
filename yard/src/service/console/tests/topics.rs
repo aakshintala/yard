@@ -365,6 +365,54 @@ fn topic_reads_rebuild_the_fixtures() {
     assert_eq!(status(&get(world.addr, "/api/topics/3")), "404");
 }
 
+/// A permission request as `GET /api/topics/{id}` reads it, over the socket: the app's own
+/// tests read this file, so what they draw is what the server gives.
+#[test]
+fn a_permission_thread_is_read_with_its_request_and_rebuilds_its_fixture() {
+    use crate::store::{Asked, PermissionAsk};
+    let world = world("permission-read", Duration::from_secs(5));
+    let activation =
+        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
+    at(&world, 1_796_188_000_000);
+    let ask = |input: &str| PermissionAsk {
+        activation,
+        tool: "Bash".to_string(),
+        input: input.to_string(),
+        removed: 1,
+        reason: "The release needs the tag pushed.".to_string(),
+        session: None,
+        input_hash: "h".to_string(),
+    };
+    let Asked::Waiting(earlier) = world
+        .store
+        .ask_permission(&ask("git push origin v1.2"), 600_000, 5)
+        .unwrap()
+    else {
+        panic!("over the limit");
+    };
+    world
+        .store
+        .answer_permission(earlier.id, true, None, "owner")
+        .unwrap();
+    at(&world, 1_796_188_100_000);
+    let Asked::Waiting(request) = world
+        .store
+        .ask_permission(&ask("git push origin v1.2"), 600_000, 5)
+        .unwrap()
+    else {
+        panic!("over the limit");
+    };
+    at(&world, 1_796_188_200_000);
+    let read = json_of(&world, &format!("/api/topics/{}", request.post.unwrap()));
+    let card = &read["posts"][0]["permission"];
+    assert_eq!(card["state"], "waiting");
+    assert_eq!(card["tool"], "Bash");
+    assert_eq!(card["hidden"], 1);
+    assert_eq!(card["asked_before"], 1);
+    assert_eq!(card["input_more"], false);
+    rebuilt("server/permission.json", &read);
+}
+
 #[test]
 fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies() {
     let world = world("topics-owes", Duration::from_secs(5));
