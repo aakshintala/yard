@@ -1093,6 +1093,16 @@ pub struct Console {
     /// first (console-api.md Amendment 13). 1 to 100; default 20.
     #[serde(default = "quota_warn_pct")]
     pub quota_warn_pct: u32,
+    /// Minutes a post a role owes on may wait before System calls the role
+    /// silent (console-api.md Amendment 23, "A silent role"). 10 to 1440;
+    /// default 120.
+    #[serde(default = "silent_minutes")]
+    pub silent_minutes: u32,
+    /// The command that starts `yardd`, which System shows while `yardd` is
+    /// not answering (console-api.md Amendment 23). A kept setting; with
+    /// none the page names no command.
+    #[serde(default)]
+    pub start_command: Option<String>,
     /// The largest file a post may carry, in bytes (console-api.md,
     /// Amendment 2026-12-06 (12)). Default 10 MB.
     #[serde(default = "file_max_bytes")]
@@ -1283,6 +1293,16 @@ pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
 
 fn quota_warn_pct() -> u32 {
     DEFAULT_QUOTA_WARN_PCT
+}
+
+/// `[console] silent_minutes` when none is given.
+pub const DEFAULT_SILENT_MINUTES: u32 = 120;
+
+/// The bound on `[console] silent_minutes`.
+pub const SILENT_MINUTES: std::ops::RangeInclusive<u32> = 10..=1440;
+
+fn silent_minutes() -> u32 {
+    DEFAULT_SILENT_MINUTES
 }
 
 /// `[console] triage` when none is given.
@@ -1589,10 +1609,11 @@ pub struct Repo {
     /// Absent: no quiet close.
     #[serde(default)]
     pub quiet_close: Option<QuietClose>,
-    /// The repo's milestones in release order (order.md section 3). Within
-    /// a priority level a ready ticket in an earlier one starts first; one
-    /// with no milestone, or one not listed, starts after every listed one.
-    /// A name listed twice fails the load.
+    /// The repo's milestones in release order, read once, by the store's
+    /// first open after the `milestones` migration, to rank them first
+    /// (order.md section 3). After that the `milestones` table orders work
+    /// and this key is not read: it is accepted so an older file still
+    /// loads, and `yard doctor` says so.
     #[serde(default)]
     pub milestones: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
@@ -3016,6 +3037,20 @@ impl Config {
             .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
     }
 
+    /// `[console] silent_minutes`, or its default with no console.
+    pub fn silent_minutes(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_SILENT_MINUTES, |console| console.silent_minutes)
+    }
+
+    /// `[console] start_command`, or none.
+    pub fn start_command(&self) -> Option<&str> {
+        self.console
+            .as_ref()
+            .and_then(|console| console.start_command.as_deref())
+    }
+
     /// `[console] idle_close_days`, or its default with no console.
     pub fn idle_close_days(&self) -> u32 {
         self.console
@@ -3084,7 +3119,8 @@ impl Config {
             .on(self.repo_pipelines(&ticket.repo).for_kind(ticket.kind))
     }
 
-    /// Each repo's `milestones`, for the ready list's order.
+    /// Each repo's `milestones`, for the one read that seeds the store's
+    /// `milestones` table (`Store::seed_milestones`).
     pub fn milestones(&self) -> crate::store::Milestones {
         self.repos
             .iter()
@@ -3140,12 +3176,6 @@ impl Config {
             return Err(serde::de::Error::custom(refused.join("\n")));
         }
         for (name, repo) in &config.repos {
-            let mut listed = BTreeSet::new();
-            if let Some(twice) = repo.milestones.iter().find(|m| !listed.insert(*m)) {
-                return Err(serde::de::Error::custom(format!(
-                    "[repos.{name:?}] milestones lists {twice:?} twice"
-                )));
-            }
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
@@ -3454,6 +3484,14 @@ impl Config {
                 return Err(serde::de::Error::custom(format!(
                     "[console] quota_warn_pct is {}: it is 1 to 100",
                     console.quota_warn_pct
+                )));
+            }
+            if !SILENT_MINUTES.contains(&console.silent_minutes) {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] silent_minutes is {}: it is {} to {}",
+                    console.silent_minutes,
+                    SILENT_MINUTES.start(),
+                    SILENT_MINUTES.end()
                 )));
             }
         }
@@ -4072,7 +4110,7 @@ type = "merge"
     }
 
     #[test]
-    fn milestones_are_read_and_a_name_listed_twice_fails_the_load() {
+    fn milestones_still_load_and_a_name_listed_twice_no_longer_fails() {
         let text = testing::text("yard.db");
         let config = Config::parse(&text, Path::new("")).unwrap();
         assert!(config.repos["example/widgets"].milestones.is_empty());
@@ -4080,23 +4118,11 @@ type = "merge"
         let line = "ci_start_minutes = 15\n";
         let listed = text.replacen(
             line,
-            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
-            1,
-        );
-        let config = Config::parse(&listed, Path::new("")).unwrap();
-        assert_eq!(config.repos["example/widgets"].milestones, ["v1", "v2"]);
-        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2"]);
-
-        let twice = text.replacen(
-            line,
             "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\", \"v1\"]\n",
             1,
         );
-        let error = Config::parse(&twice, Path::new("")).unwrap_err();
-        assert!(
-            error.to_string().contains("milestones lists \"v1\" twice"),
-            "{error}"
-        );
+        let config = Config::parse(&listed, Path::new("")).unwrap();
+        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2", "v1"]);
     }
 
     /// Order O7: `release_hold` loads with its defaults, and each bad form
@@ -5524,6 +5550,64 @@ type = "merge"
             assert!(error.contains("[console] quota_warn_pct is"), "{error}");
             assert!(error.contains("1 to 100"), "{error}");
         }
+    }
+
+    #[test]
+    fn silent_minutes_defaults_to_120_and_is_set_from_10_to_1440() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new(""))
+                .unwrap()
+                .silent_minutes(),
+            120
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .silent_minutes(),
+            120
+        );
+        for minutes in [10, 45, 1440] {
+            let set = console(&format!("silent_minutes = {minutes}\n"));
+            assert_eq!(
+                Config::parse(&set, Path::new("")).unwrap().silent_minutes(),
+                minutes
+            );
+        }
+        for minutes in [0, 9, 1441] {
+            let error = Config::parse(
+                &console(&format!("silent_minutes = {minutes}\n")),
+                Path::new(""),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("[console] silent_minutes is"), "{error}");
+            assert!(error.contains("10 to 1440"), "{error}");
+        }
+    }
+
+    #[test]
+    fn start_command_is_kept_from_the_file_and_none_by_default() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new("")).unwrap().start_command(),
+            None
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .start_command(),
+            None
+        );
+        let set = console("start_command = \"systemctl --user start yardd\"\n");
+        assert_eq!(
+            Config::parse(&set, Path::new("")).unwrap().start_command(),
+            Some("systemctl --user start yardd")
+        );
     }
 
     #[test]

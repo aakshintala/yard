@@ -1319,9 +1319,8 @@ mod tests {
     /// in force.
     #[test]
     fn a_store_opened_routes_alerts_by_the_set_value() {
-        let dir = std::env::temp_dir().join(format!("yard-settings-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        crate::testing::remove_at_exit(&dir);
+        let dir = crate::testing::TempDir::new("settings", "alerts");
+        let dir = dir.to_path_buf();
         std::fs::create_dir_all(dir.join("backups")).unwrap();
         let text = crate::config::testing::text("yard.db");
         let file = Config::parse(&text, &dir).unwrap();

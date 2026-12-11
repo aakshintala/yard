@@ -29,6 +29,7 @@ mod github_calls;
 mod guard;
 mod handoffs;
 mod helpers;
+mod host_workers;
 mod import;
 mod improve;
 pub mod reviewer_forms;
@@ -40,6 +41,8 @@ mod major;
 mod marks;
 mod merge_holds;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
+mod milestones;
+pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
@@ -137,6 +140,7 @@ pub use handoffs::{
     reviewer_claims, validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper};
+pub use host_workers::HostWorker;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 #[cfg(test)]
@@ -170,7 +174,7 @@ pub use pictures::{
 };
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
-    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Topic, Unstarted,
+    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Silent, Topic, Unstarted,
     check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
@@ -204,7 +208,7 @@ pub use tickets::{
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
-pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting};
+pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting, YarddRun};
 pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work, WorkKind};
 
@@ -213,6 +217,15 @@ pub use works::{NewWork, Work, WorkKind};
 /// names have run. Add a file named `<YYYYMMDDHHMM>_<slug>.sql` (UTC); never
 /// edit one that has merged.
 const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
+
+/// The part of a migration SQL cannot say, run in its transaction right
+/// after its SQL: by the migration's name.
+fn data_step(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
+    match name {
+        "202612112000_milestones" => milestones::area_labels(tx),
+        _ => Ok(()),
+    }
+}
 
 /// `user_version` once a store records migrations by name. A binary from
 /// before that counted migrations in `user_version`, so this refuses it.
@@ -421,6 +434,9 @@ pub enum StoreError {
     /// (roles.md, section 10, Looking things up).
     #[error("{0}")]
     Lookup(String),
+    /// `yard milestone rank` refused (console-api.md, Amendment 25).
+    #[error("{0}")]
+    Milestone(String),
     /// The session log's readers (harness.md section 3) refused the call.
     #[error("{0}")]
     SessionRefused(String),
@@ -583,6 +599,7 @@ impl Store {
             );
         store.route_backfilled()?;
         store.alert_old_records()?;
+        store.seed_milestones(&config.milestones())?;
         Ok(store)
     }
 
@@ -669,6 +686,7 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
+                data_step(&tx, name)?;
                 if *name == blocks::MIGRATION {
                     self.backfill_blocks()?;
                 }
@@ -799,6 +817,16 @@ impl Store {
     /// Milliseconds the store's clock's time zone is ahead of UTC at `at`.
     pub fn utc_offset_ms(&self, at: Timestamp) -> i64 {
         self.clock.utc_offset_ms(at)
+    }
+
+    /// The database's size in bytes, its pages times their size: `db_bytes`
+    /// on `GET /api/system`.
+    pub fn db_bytes(&self) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |row| row.get(0),
+        )?)
     }
 }
 
