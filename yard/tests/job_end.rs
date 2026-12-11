@@ -1731,6 +1731,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         models,
         check: "true".to_string(),
         check_tests: None,
+        format: None,
         base_branch: "main".to_string(),
         clones: root.join("clones"),
         worktrees: root.join("worktrees"),
