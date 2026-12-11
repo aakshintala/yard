@@ -321,7 +321,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` 
 | `waiting[].since` | ms | When the park was written, or when the ticket was filed for a blocker | the park's run of stops, tickets.created_at |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
-| `mains[].note` | string or null | "main is red, so merges are held" while main is red; `null` while it is green | memory (red-main state) |
+| `mains[].note` | string or null | "main is red, so merges are held" while main is red; "the release run is red, so merges are held" while the repo's release run is red (order.md, Amendment 2026-12-09); "main is red and the release run is red, so merges are held" while both are; `null` while neither is | memory (red-main and release state) |
 | `conditions[].name` | string | An open wait condition (parks.md section 1): `github`, `github:<repo>`, `host:<name>`, `host:<name>:disk`, `host:<name>:memory`, `main:<repo>`, `ci:<repo>` or `ci-queued:<repo>` | conditions |
 | `conditions[].role` | string | The role its alert goes to | conditions.role |
 | `conditions[].since` | ms | When it opened | conditions.opened_at |
