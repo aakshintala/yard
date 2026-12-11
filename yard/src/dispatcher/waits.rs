@@ -293,7 +293,9 @@ pub fn placed_word(placed: bool) -> &'static str {
 }
 
 /// Where a ticket that needs a lane stands for one (worker.md section 6a):
-/// the order is `(level, not_fix, fixes_main_at, unplaced, resumed, at)`;
+/// the order is `(tier, not_fix, fixes_main_at, milestone, level, unplaced,
+/// resumed, at)`, where `tier` puts `urgent` first and `milestone` counts
+/// for the tickets that are not `urgent` (order.md section 3);
 /// `urgent_at`, `milestone` and `id` are the parts of `at`, the ready
 /// list's order, that name why one went first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,21 +311,40 @@ pub struct LaneKey {
     pub id: TicketId,
 }
 
+type LaneOrder = (
+    u8,
+    bool,
+    Option<Timestamp>,
+    usize,
+    Option<Priority>,
+    bool,
+    Option<Timestamp>,
+    usize,
+);
+
 impl LaneKey {
-    pub fn order(
-        &self,
-    ) -> (
-        Option<Priority>,
-        bool,
-        Option<Timestamp>,
-        bool,
-        Option<Timestamp>,
-        usize,
-    ) {
+    /// 0 for no level, 1 for `urgent`, 2 for the rest.
+    fn tier(&self) -> u8 {
+        match self.level {
+            None => 0,
+            Some(Priority::Urgent) => 1,
+            Some(_) => 2,
+        }
+    }
+
+    /// The milestone rank when it orders this ticket: an `urgent` ticket
+    /// goes by the time `urgent` was set, whatever its milestone.
+    fn ranked(&self) -> usize {
+        if self.tier() == 2 { self.milestone } else { 0 }
+    }
+
+    pub fn order(&self) -> LaneOrder {
         (
-            self.level,
+            self.tier(),
             self.not_fix,
             self.fixes_main_at,
+            self.ranked(),
+            self.level,
             self.unplaced,
             self.resumed,
             self.at,
@@ -333,10 +354,14 @@ impl LaneKey {
     /// The first key on which `self`, given a lane first, went before
     /// `behind`.
     pub fn ahead_on(&self, behind: &LaneKey) -> &'static str {
-        if self.level != behind.level {
+        if self.tier() != behind.tier() {
             "priority"
         } else if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
             "main_fix"
+        } else if self.ranked() != behind.ranked() {
+            "milestone"
+        } else if self.level != behind.level {
+            "priority"
         } else if self.unplaced != behind.unplaced {
             "placed"
         } else if self.resumed != behind.resumed {

@@ -144,6 +144,16 @@ impl Store {
             return Ok(());
         }
         let tx = self.transaction()?;
+        // Another open may have read the list while this one waited for the
+        // lock, and a `yard milestone rank` since then must not be undone.
+        let still: Option<i64> = tx
+            .query_row("SELECT pending FROM milestones_config_pending", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if still.is_none() {
+            return Ok(());
+        }
         let order = self.milestone_order()?;
         for (repo, listed) in lists.iter().filter(|(_, listed)| !listed.is_empty()) {
             let mut names: Vec<&String> = Vec::new();

@@ -1731,6 +1731,30 @@ fn with_one_lane_the_ticket_in_the_earlier_milestone_starts_whatever_the_ids() {
     );
 }
 
+/// D-451-1: with one lane, a `low` ticket in an earlier milestone starts
+/// before a `normal` one in a later (milestone rank comes before priority).
+#[test]
+fn with_one_lane_a_low_ticket_in_an_earlier_milestone_starts_before_a_normal_one_in_a_later() {
+    let mut world = World::with("milestone-low", |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1)
+    });
+    world.pending_ci();
+    let normal_later = world.ticket("normal later", TicketKind::Task);
+    let low_earlier = world.ticket("low earlier", TicketKind::Task);
+    // v1 is named first, so it ranks first.
+    world.store.set_milestone(low_earlier, Some("v1")).unwrap();
+    world.store.set_milestone(normal_later, Some("v2")).unwrap();
+    set_priority(&world, low_earlier, "low", None);
+    assert_eq!(world.tick(), [low_earlier]);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&normal_later)
+    );
+}
+
 /// D-451-1: an urgent ticket in a later milestone starts before a normal
 /// one in an earlier; a new rank is read at the next tick and stops no
 /// running ticket.

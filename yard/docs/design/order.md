@@ -43,7 +43,7 @@ The dispatcher takes the ready tickets of each repo in this order (D-451-1, DECI
 3. Effective priority `normal`, then `low`.
 4. Id, lowest first.
 
-No label orders anything. A lane given to a ticket that waits for one (worker.md section 6a) still goes by priority first, so a `normal` ticket in a later milestone takes a lane before a `low` one in an earlier; a `low` ticket starts only when no other ticket of its repo is ready (section 2).
+No label orders anything. A lane given to a ticket that waits for one (worker.md section 6a) goes in this order too: a `low` ticket in an earlier milestone takes a lane before a `normal` one in a later.
 
 The effective priority of a ticket is the highest of its own and that of every open ticket it blocks, through any number of edges. The effective milestone is the earliest-ranked in the same set. Both are computed when the ready list is read and stored nowhere, so closing the urgent ticket, or removing the edge, lowers its blockers at the next tick, and adding the edge again raises them.
 

@@ -57,6 +57,11 @@ fn shown(topics: Vec<Topic>) -> Vec<Topic> {
     topics.into_iter().map(without_events).collect()
 }
 
+/// Where the topic of root `root` is placed (see `Thread::place`).
+pub(super) fn place_of(store: &Store, root: i64) -> Result<String, StoreError> {
+    Ok(Thread::read(store, store.topic(root)?)?.place())
+}
+
 fn without_events(mut topic: Topic) -> Topic {
     topic.replies.retain(|post| post.kind != PostKind::Event);
     topic
@@ -509,6 +514,20 @@ impl Thread {
             triage_note: store.is_triage_note(root)?,
             topic: without_events(topic),
         })
+    }
+
+    /// Where the thread is placed: `#<slug>` for a channel, the role's name
+    /// when it is Direct with one, else `General`.
+    fn place(&self) -> String {
+        if let Some(work) = &self.work {
+            return format!("#{}", work.slug);
+        }
+        self.topic
+            .members
+            .iter()
+            .find(|role| *role != OWNER && self.direct_with(role))
+            .cloned()
+            .unwrap_or_else(|| "General".to_string())
     }
 
     fn member(&self, name: &str) -> bool {

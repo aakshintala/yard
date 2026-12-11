@@ -146,6 +146,43 @@ fn the_config_list_seeds_the_order_once_then_first_use_follows() {
     assert_eq!(ranks(&store)[0], (W.to_string(), "v2".to_string(), 1));
 }
 
+/// Two opens both see the mark; the first seeds, and a rank command lands
+/// before the second takes the lock. The second must not seed again.
+#[test]
+fn an_open_that_waited_for_the_lock_does_not_seed_again() {
+    use crate::ports::clock::SystemClock;
+    use std::sync::Arc;
+    let path = std::env::temp_dir().join(format!("yard-milestones-seed-{}.db", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let first = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    in_repo(&first, W, "a", "v1");
+    in_repo(&first, W, "b", "v2");
+    let second = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    // The first open holds the write lock, seeds and commits after the
+    // second has read the mark and is waiting on the lock.
+    first.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let config = Milestones::from([(W.to_string(), vec!["v2".to_string(), "v1".to_string()])]);
+    let waiting = std::thread::spawn(move || {
+        second.seed_milestones(&config).unwrap();
+        second
+    });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    // Seeded, then the owner's rank left v1 first.
+    first
+        .conn
+        .execute("DELETE FROM milestones_config_pending", [])
+        .unwrap();
+    first.conn.execute_batch("COMMIT").unwrap();
+    let second = waiting.join().unwrap();
+    assert_eq!(ranks(&second), owned(&[(W, "v1", 1), (W, "v2", 2)]));
+    drop((first, second));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
 #[test]
 fn a_milestone_named_later_is_ranked_last() {
     let (store, _) = store();

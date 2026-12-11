@@ -2539,6 +2539,39 @@ fn a_ticket_read_lists_the_threads_that_name_it() {
     );
 }
 
+/// A General thread the owner tagged to the triage role has two members but
+/// is not Direct, so a ticket read places it in General as the topic
+/// endpoints do.
+#[test]
+fn a_ticket_read_places_a_triage_tagged_general_thread_in_general() {
+    let (world, phone) = enrolled_with("ticket-threads-tag", false);
+    let ticket = super::tickets::ticket_n(&world, 45, "example/yard", "A ticket", "", None);
+    let tagged = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Surveyor, about t-45?", "work": null, "to": null, "tags": ["surveyor"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let direct = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Hi, t-45", "to": "surveyor", "tags": ["surveyor"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let read = json_of(&world, &format!("/api/tickets/{ticket}"));
+    assert_eq!(
+        read["threads"],
+        json!([
+            {"topic": tagged, "title": "Surveyor, about t-45?", "place": "General"},
+            {"topic": direct, "title": "Hi, t-45", "place": "surveyor"},
+        ])
+    );
+}
+
 /// t-439: a General thread whose one tag is the triage role adds no member,
 /// since the triage role is already its addressee; the root's tag still keeps
 /// it in General and out of Direct.
