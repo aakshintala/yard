@@ -449,7 +449,6 @@ pub enum Message {
         /// The worker's roots, which may differ from `yard.toml`'s.
         clones: PathBuf,
         worktrees: PathBuf,
-        jobs: Vec<JobEntry>,
         /// Whether the host keeps tools versions (`tools` in worker.toml),
         /// and the one its `current` names, if any.
         #[serde(default)]
@@ -460,6 +459,11 @@ pub enum Message {
         /// runs review, behaviour and verify jobs and no lane's work.
         #[serde(default)]
         scope: Scope,
+        /// Every job dir under the worker's jobs root. Last, so that a line
+        /// too long for yardd to read before the token is proven still
+        /// carries everything else in its first `MAX_REGISTER` bytes
+        /// (`service::workers`).
+        jobs: Vec<JobEntry>,
     },
     /// yardd: the worker is accepted.
     Registered {

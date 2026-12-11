@@ -33,7 +33,7 @@ One long-lived TCP connection per worker, opened by the worker to `yardd`'s addr
 
 Until its token is proven the peer is anyone who can reach the address, so `yardd` limits what it accepts from it (#116):
 
-- The first line is at most 64 KiB and must arrive whole within 5 s of connecting; otherwise the connection is closed unanswered. At most 16 connections that have not registered are open at once; one over the cap is closed unanswered.
+- The first line must arrive whole within 5 s of connecting; otherwise the connection is closed unanswered. `yardd` reads at most 64 KiB of it before the token is proven. A `register` lists every job dir the worker holds and puts `jobs` last, so a longer line still carries its token in those 64 KiB: once they prove it, `yardd` reads the rest, at most 16 MiB in all (t-538). A first line that is too long without a proven head, or malformed, is answered `refused` and the reason, with the line's size and the limit, goes to `yardd`'s log; the worker logs that the reason is there. At most 16 connections that have not registered are open at once; one over the cap is closed unanswered.
 - A refusal before the token is proven (not `register`, unknown host, no or unusable token file, wrong token) says only `refused`; the detail goes to `yardd`'s log. A refusal after it (version, roots, a host already connected) names the reason.
 - A token file whose trimmed content is shorter than 32 bytes accepts no token, and `yardd` refuses to start with one.
 - After `registered`, each line is at most 16 MiB (a `fetch` reply carries 4 MiB as base64), and a worker silent for 45 s is dropped.

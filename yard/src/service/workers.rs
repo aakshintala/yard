@@ -2,14 +2,15 @@
 //! `[service] worker_listen`, checks its `register` and then routes the
 //! worker's lines to its [`Connection`]. See `docs/design/worker.md`.
 //!
-//! Until `register` proves a token the peer is anyone on the network: its
-//! line is at most [`MAX_REGISTER`] bytes and must arrive within
+//! Until `register` proves a token the peer is anyone on the network: yardd
+//! reads at most [`MAX_REGISTER`] bytes of its line before the token is
+//! proven, the line must arrive within
 //! [`REGISTER_TIMEOUT`], at most [`MAX_UNREGISTERED`] such connections are
 //! open at once, and a refusal says only `refused`. A registered worker's
 //! lines are at most [`MAX_LINE`] bytes, and one silent for [`SILENCE`] is
 //! dropped.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,8 +35,11 @@ use crate::worker::{key_kind, key_ticket};
 /// How long a failed reservation waits before it tries again.
 const RESERVE_RETRY: Duration = Duration::from_secs(2);
 
-/// The longest first line, before its token is checked. A `register` lists
-/// the worker's job dirs; 64 KiB holds over a thousand.
+/// The most yardd reads of the first line before its token is checked. A
+/// `register` lists every job dir the worker holds, so a busy host's line
+/// passes this (t-538): `jobs` comes last, and when the line is longer its
+/// first `MAX_REGISTER` bytes must hold everything before `jobs` and prove
+/// the token. Only then is the rest read, at most [`MAX_LINE`] in all.
 pub const MAX_REGISTER: u64 = 64 * 1024;
 
 /// The longest line from a registered worker. A `fetch` reply carries up to
@@ -295,7 +299,7 @@ impl Listener {
         // The place is held until the token is proven or the peer is
         // refused and closed.
         let (host, proof, jobs, pinned, tools, version) =
-            match read_message(&mut reader, MAX_REGISTER) {
+            match self.read_register(&mut reader) {
                 Ok(Some(message)) => match self.check(&message) {
                     Ok((host, proof)) => match message {
                         Message::Register {
@@ -319,7 +323,20 @@ impl Listener {
                         return;
                     }
                 },
-                _ => return,
+                Ok(None) => return,
+                Err(Unread::Quiet(detail)) => {
+                    eprintln!("yardd: a worker's register was not read: {detail}");
+                    return;
+                }
+                Err(Unread::Refused(detail)) => {
+                    eprintln!("yardd: refused a worker: {detail}");
+                    let connection = Connection::new("", writer);
+                    let _ = connection.send(&Message::Refused {
+                        reason: REFUSED.to_string(),
+                    });
+                    connection.close();
+                    return;
+                }
             };
         place.registered();
         reader.get_mut().until = None;
@@ -725,6 +742,57 @@ impl Listener {
     /// table; while the store holds no row of that identity, the token in
     /// the file `[hosts.<name>] worker_token` names is taken instead
     /// (identities.md, amendment 2026-12-06).
+    /// The first line, which should be a `register`; `None` at the end of
+    /// the stream. A line over [`MAX_REGISTER`] is read whole only once the
+    /// part before its `jobs` proves the token, and [`check`](Self::check)
+    /// then checks the whole line as it does a short one.
+    fn read_register(&self, reader: &mut impl BufRead) -> Result<Option<Message>, Unread> {
+        let quiet = |error: std::io::Error| Unread::Quiet(error.to_string());
+        let mut line = Vec::new();
+        reader.by_ref()
+            .take(MAX_REGISTER)
+            .read_until(b'\n', &mut line)
+            .map_err(quiet)?;
+        if line.is_empty() {
+            return Ok(None);
+        }
+        if !line.ends_with(b"\n") && line.len() as u64 >= MAX_REGISTER {
+            let too_long = |reader: &mut dyn BufRead, why: &str| {
+                let size = match drain_line(reader) {
+                    Ok(more) => format!("{} bytes", MAX_REGISTER + more),
+                    Err(_) => format!("over {MAX_REGISTER} bytes, how far over unknown"),
+                };
+                Unread::Refused(format!(
+                    "register line too long: {size}, the limit before its token is proven \
+                     is {MAX_REGISTER}, and {why}"
+                ))
+            };
+            let Some(head) = register_head(&line) else {
+                return Err(too_long(reader, "its first part is not a register's head"));
+            };
+            if let Err(refusal) = self.check(&head) {
+                return Err(too_long(
+                    reader,
+                    &format!("its head is refused: {}", refusal.detail),
+                ));
+            }
+            let mut rest = Vec::new();
+            reader.by_ref()
+                .take(MAX_LINE - MAX_REGISTER)
+                .read_until(b'\n', &mut rest)
+                .map_err(quiet)?;
+            line.extend_from_slice(&rest);
+            if !line.ends_with(b"\n") && line.len() as u64 >= MAX_LINE {
+                return Err(Unread::Refused(format!(
+                    "register line too long: over the limit of {MAX_LINE} bytes"
+                )));
+            }
+        }
+        serde_json::from_slice(&line)
+            .map(Some)
+            .map_err(|error| Unread::Refused(format!("malformed register: {error}")))
+    }
+
     fn check(&self, message: &Message) -> Result<(String, Proof), Refusal> {
         let Message::Register {
             host,
@@ -949,6 +1017,54 @@ fn token_live(
     }))
 }
 
+/// Why a first line was not taken: `Quiet` closes the connection unanswered
+/// (the peer sent nothing whole in time), `Refused` answers `refused`. Each
+/// detail goes to yardd's log.
+enum Unread {
+    Quiet(String),
+    Refused(String),
+}
+
+/// What a `register` line cut short in its `jobs` says before them: the
+/// `register` with no jobs, or `None` when `prefix` is not that. `jobs` is
+/// the last field a worker writes, and `,"jobs":[` cannot occur inside a
+/// JSON string, whose quotes are escaped.
+fn register_head(prefix: &[u8]) -> Option<Message> {
+    const JOBS: &[u8] = b",\"jobs\":[";
+    let at = prefix.windows(JOBS.len()).position(|w| w == JOBS)?;
+    let mut head = prefix[..at].to_vec();
+    head.extend_from_slice(b",\"jobs\":[]}");
+    match serde_json::from_slice(&head).ok()? {
+        message @ Message::Register { .. } => Some(message),
+        _ => None,
+    }
+}
+
+/// Read and drop the rest of a line, by the reader's deadline and at most
+/// to [`MAX_LINE`] in all, so the size can be logged: how many bytes it
+/// held, its newline included. A rest longer than that is an error.
+fn drain_line(reader: &mut dyn BufRead) -> std::io::Result<u64> {
+    let mut count = 0u64;
+    loop {
+        if count > MAX_LINE - MAX_REGISTER {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(count);
+        }
+        let (used, done) = match buf.iter().position(|&b| b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (buf.len(), false),
+        };
+        reader.consume(used);
+        count += used as u64;
+        if done {
+            return Ok(count);
+        }
+    }
+}
+
 /// Read one message of at most `max` bytes; `None` at the end of the
 /// stream.
 fn read_message(reader: &mut impl BufRead, max: u64) -> std::io::Result<Option<Message>> {
@@ -1077,6 +1193,109 @@ mod tests {
         };
         stream.write_all(message.line().as_bytes()).unwrap();
         reply(&mut BufReader::new(stream), "answer to the register")
+    }
+
+    /// A worker holding many finished job dirs still registers: its register
+    /// line passes `MAX_REGISTER`.
+    #[test]
+    fn a_register_over_the_line_limit_still_registers() {
+        let (dir, addr) = listening("long-register", TOKEN);
+        let message = Message::Register {
+            host: "lane-host".to_string(),
+            token: TOKEN.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            jobs: (0..2000)
+                .map(|n| JobEntry {
+                    key: format!("job-directory-key-{n:08}"),
+                    state: JobDirState::Ended,
+                    tools: None,
+                })
+                .collect(),
+            pinned: false,
+            tools: None,
+            scope: Default::default(),
+        };
+        let line = message.line();
+        assert!(line.len() as u64 > MAX_REGISTER, "{}", line.len());
+        let mut stream = connect(&addr);
+        stream.write_all(line.as_bytes()).unwrap();
+        let answer = reply(&mut BufReader::new(stream), "answer to the long register");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(answer.contains("registered"), "{answer}");
+    }
+
+    /// A register of `jobs` ended job dirs signed with `token`.
+    fn long_register(token: &str, jobs: usize) -> String {
+        Message::Register {
+            host: "lane-host".to_string(),
+            token: token.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            jobs: (0..jobs)
+                .map(|n| JobEntry {
+                    key: format!("job-directory-key-{n:08}"),
+                    state: JobDirState::Ended,
+                    tools: None,
+                })
+                .collect(),
+            pinned: false,
+            tools: None,
+            scope: Default::default(),
+        }
+        .line()
+    }
+
+    /// A line over `MAX_REGISTER` whose head does not prove the token is
+    /// answered `refused`, not closed in silence, and its rest is not
+    /// kept.
+    #[test]
+    fn a_long_register_with_a_wrong_token_is_refused() {
+        let (dir, addr) = listening("long-wrong-token", TOKEN);
+        let line = long_register("not-the-worker-token-of-32-bytes", 2000);
+        assert!(line.len() as u64 > MAX_REGISTER, "{}", line.len());
+        let mut stream = connect(&addr);
+        stream.write_all(line.as_bytes()).unwrap();
+        refused_and_closed(&mut BufReader::new(stream), "refusal of the long register");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A line over `MAX_REGISTER` that is no register at all is refused.
+    #[test]
+    fn a_long_line_that_is_not_a_register_is_refused() {
+        let (dir, addr) = listening("long-garbage", TOKEN);
+        let mut line = "x".repeat(MAX_REGISTER as usize * 2);
+        line.push('\n');
+        let mut stream = connect(&addr);
+        stream.write_all(line.as_bytes()).unwrap();
+        refused_and_closed(&mut BufReader::new(stream), "refusal of the long line");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A first line that is not JSON is refused.
+    #[test]
+    fn a_malformed_register_is_refused() {
+        let (dir, addr) = listening("malformed", TOKEN);
+        let mut stream = connect(&addr);
+        stream.write_all(b"{not json\n").unwrap();
+        refused_and_closed(&mut BufReader::new(stream), "refusal of the malformed line");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_register_head_is_what_comes_before_its_jobs() {
+        let line = long_register(TOKEN, 3);
+        let cut = line.find("job-directory-key-00000001").unwrap();
+        let Some(Message::Register { token, jobs, .. }) = register_head(line[..cut].as_bytes())
+        else {
+            panic!("no head in {line}");
+        };
+        assert_eq!(token, TOKEN);
+        assert!(jobs.is_empty());
+        assert!(register_head(b"{\"type\":\"heartbeat\",\"jobs\":[").is_none());
+        assert!(register_head(b"xxxx").is_none());
     }
 
     /// A register that lists `keys` as running jobs: the keys the answer
