@@ -2704,12 +2704,11 @@ pub fn pass(
                 ..
             })
     );
-    if !never_ran {
-        if let Err(error) =
+    if !never_ran
+        && let Err(error) =
             Store::open_configured(config, clock.clone()).and_then(|s| s.end_merge(id))
-        {
-            eprintln!("yardd: ending {id}'s merge record: {error}");
-        }
+    {
+        eprintln!("yardd: ending {id}'s merge record: {error}");
     }
     let stored = match &result {
         Err(error) if uncounted(error) => None,
@@ -3675,10 +3674,7 @@ mod tests {
             Err(ConductorError::PassRunning(_))
         ));
         assert!(refused(), "an error refusal cleared the fence");
-        assert!(matches!(
-            pass(&WaitingOnPass, &shared, &clock, &config, id),
-            Ok(_)
-        ));
+        assert!(pass(&WaitingOnPass, &shared, &clock, &config, id).is_ok());
         assert!(refused(), "a wait refusal cleared the fence");
 
         // A pass that ran still ends the fence when it ends.
