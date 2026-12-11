@@ -33,6 +33,11 @@ check = "cargo test"
 # libtest names to cargo and console names back to that script:
 #   check_tests = "bash yard/scripts/check-tests.sh"
 check_tests = "cargo test -- --exact"
+# Optional: a shell command that writes the repo's formatting. A build or fix
+# job runs it in its worktree as it ends, before its change is committed, so
+# the check's own format check passes on it. A run that fails leaves one line
+# in the job's log and fails nothing. Unset, nothing runs. Yard's own repo:
+#   format = "cargo fmt --manifest-path yard/Cargo.toml && cargo fmt --manifest-path app/Cargo.toml"
 # Optional: this repo's own check settings, each falling back to the global value in the jobs table below.
 # check_timeout_secs = 5400
 # The base run's timeout; unset, this repo's check_timeout_secs.
@@ -284,6 +289,15 @@ family = "family-b"
 model = "model-b"
 effort = "high"
 family = "family-b"
+
+# Optional: model entries a `yard set` model list may name
+# (docs/design/settings.md, "The pool"). A set list names models only, and
+# each takes its whole entry from its row here, else from the one entry the
+# lists above give it; a name with differing entries needs a row here.
+# [[models.pool]]
+# model = "model-b"
+# effort = "high"
+# family = "family-b"
 
 # The role sent the note about a ticket that does not say what goes wrong
 # today or what changes after it, when the ticket's filer is not a configured

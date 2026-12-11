@@ -482,11 +482,17 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("set a host's caps"),
         },
-        // settings.md, `yard set`: every role and admin; no lane, no worker.
+        // Every role and admin; no lane and no worker (settings.md). That a
+        // value admin set is admin's is the store's rule.
+        Command::Set(_) => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("set an operating setting"),
+        },
         Command::Settings => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("read the settings"),
+            _ => refuse("read the operating settings"),
         },
         Command::Work {
             command: WorkCommand::List,
@@ -858,6 +864,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }
+            | Command::Set(_)
             | Command::Settings
             | Command::Decision { .. }
             | Command::Answer(crate::cli::AnswerArgs {
@@ -1329,6 +1336,27 @@ mod tests {
             &facts,
             "-yyyy----",
         );
+        // settings.md: every role and admin; a lane and a worker never,
+        // whatever `enforce`.
+        row(
+            &["set", "waits.ci_minutes", "90", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["set", "waits.ci_minutes", "--clear", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["settings"], &facts, "-yyyy----");
+        assert!(always_applied(&command(&[
+            "set",
+            "models.fix",
+            "[\"a\"]",
+            "--why",
+            "W"
+        ])));
+        assert!(always_applied(&command(&["settings"])));
         row(&["job", "stop", "t-1", "--why", "W"], &facts, "-yyyy----");
         row(&["job", "cancel", "t-1", "--why", "W"], &facts, "-yyyy----");
         // A lane may not move its own job to other tools.

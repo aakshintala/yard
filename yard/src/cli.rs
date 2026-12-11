@@ -377,9 +377,14 @@ pub enum Command {
         #[arg(long)]
         jobs: Option<u32>,
     },
-    /// Print what each host runs with: for a connected worker, its version
-    /// and ceilings as it registered them; for every host, its
-    /// `test_threads` (`docs/design/settings.md`, "Worker files").
+    /// Set an operating setting while yardd runs, over the config file's
+    /// value (docs/design/settings.md): the next use takes it. `yard
+    /// settings` lists the keys. A value admin set is changed only by admin.
+    Set(SetArgs),
+    /// Every operating setting: the value in force, the file's, and who set
+    /// it, when and why; then what each host runs with: for a connected
+    /// worker, its version and ceilings as it registered them, and every
+    /// host's `test_threads` (`docs/design/settings.md`, "Worker files").
     Settings,
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
@@ -1722,6 +1727,24 @@ pub struct HoldArgs {
     /// Default: the caller.
     #[arg(long)]
     pub by: Option<String>,
+}
+
+/// `yard set`'s arguments, in their own struct so the subcommands' parser
+/// keeps its stack frame (a debug build's is near a test thread's stack).
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct SetArgs {
+    /// The key, such as `models.fix` or `waits.ci_minutes`.
+    pub key: String,
+    /// The value, as TOML: `3`, `"x"`, `["model-a", "model-b"]`. A model
+    /// list names models only; each entry is the file's.
+    #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+    pub value: Option<String>,
+    /// Put the file's value back.
+    #[arg(long)]
+    pub clear: bool,
+    /// Why, at most 200 bytes. Required.
+    #[arg(long)]
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
@@ -3445,6 +3468,7 @@ pub fn live_ports(
         base_branch: "main".to_string(),
         check: "false".to_string(),
         check_tests: None,
+        format: None,
         check_timeout_secs: None,
         base_timeout_secs: None,
         check_env: None,
@@ -3498,6 +3522,7 @@ pub fn live_ports(
         check_env: config.repo_check_env(&repo),
         check: repo.check.clone(),
         check_tests: repo.check_tests.clone(),
+        format: repo.format.clone(),
         check_tmp: config.jobs.check_tmp.clone(),
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
@@ -3564,7 +3589,9 @@ pub fn live_github(
 }
 
 /// The list of each model job kind at each ticket tier.
-fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), Vec<live_jobs::Model>> {
+pub(crate) fn models(
+    models: &crate::config::Models,
+) -> HashMap<(JobKind, Tier), Vec<live_jobs::Model>> {
     let model = |model: &crate::config::Model| live_jobs::Model {
         model: model.model.clone(),
         effort: model.effort.clone(),
@@ -3868,6 +3895,9 @@ pub fn execute_store_on(
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),
         Command::Caps { .. } => Err(CliError::NeedsService("caps")),
+        Command::Set(_) | Command::Settings => {
+            settings_command(command, store, config, crate::store::ADMIN)
+        }
         Command::Status {
             role: Some(role),
             doing,
@@ -3883,7 +3913,6 @@ pub fn execute_store_on(
             Output::new(status, text)
         }
         Command::Status { .. } => Err(CliError::NeedsService("status")),
-        Command::Settings => Err(CliError::NeedsService("settings")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Push { .. } => Err(CliError::NeedsService("push")),
@@ -5570,6 +5599,41 @@ pub fn stop_jobs(
     let mut output = Output::new(stopped, lines.join("\n"))?;
     output.notes.extend(warning);
     Ok(output)
+}
+
+/// `yard set` and `yard settings`, as `by` (`docs/design/settings.md`).
+/// yardd's own config is the file's: the value in force is read from the
+/// store at each use.
+pub fn settings_command(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    by: &str,
+) -> Result<Output, CliError> {
+    match command {
+        Command::Set(SetArgs {
+            key,
+            value,
+            clear,
+            why,
+        }) => {
+            let value = (!clear).then_some(value.as_deref()).flatten();
+            let event = crate::settings::set(config, store, key, value, by, why)?;
+            let text = match value {
+                Some(_) => format!(
+                    "{key} = {}: the next use takes it",
+                    event.payload["to"].as_str().unwrap_or_default()
+                ),
+                None => format!("{key}: the file's value is back in force"),
+            };
+            Output::new(&event.payload, text)
+        }
+        _ => {
+            let rows = crate::settings::view(config, store)?;
+            let text = crate::settings::text(&rows, store.now());
+            Output::new(&rows, text)
+        }
+    }
 }
 
 /// Set the `by` a command's record carries to `name`: where the caller gave
