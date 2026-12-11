@@ -204,6 +204,12 @@ fn watch(store: &Store, jobs: &dyn JobRunner, job: &SummaryJob) -> Result<(), St
             .map_err(|error| error.to_string())?;
         if let Some(used) = used.filter(|used| *used >= job.reserve) {
             jobs.stop(&key).map_err(|error| error.to_string())?;
+            // A turn can report between the snapshot and the stop taking
+            // effect: the day is charged the total once stopped.
+            let used = jobs
+                .reported_tokens(&handle)
+                .map_err(|error| error.to_string())?
+                .map_or(used, |after| after.max(used));
             let why = format!(
                 "stopped: it used {used} tokens, reaching its reserve of {}",
                 job.reserve

@@ -174,6 +174,24 @@ fn a_job_that_reaches_its_reserve_is_stopped_and_two_spend_at_most_two_reserves(
 }
 
 #[test]
+fn a_job_stopped_at_its_reserve_is_charged_what_it_reported_by_the_time_it_stopped() {
+    let h = Harness::new();
+    let topic = h.note("One thread");
+    h.press(topic);
+    h.jobs.hold(true);
+    h.tick();
+    // 1000 at the poll, 1200 once its supervisor stopped.
+    h.jobs.use_tokens(Some(LIMITS.reserve));
+    h.jobs.use_tokens_after_stop(Some(LIMITS.reserve + 200));
+    h.tick();
+    assert_eq!(h.jobs.stopped().len(), 1);
+    assert_eq!(
+        h.store.summary_tokens_today().unwrap(),
+        LIMITS.reserve + 200
+    );
+}
+
+#[test]
 fn a_job_that_overran_its_reserve_between_polls_is_charged_what_it_used() {
     let h = Harness::new();
     let topic = h.note("One thread");

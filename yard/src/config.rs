@@ -2311,7 +2311,7 @@ impl Models {
     }
 
     /// Every step, by its key.
-    fn steps(&self) -> [(&'static str, &Step); 7] {
+    fn steps(&self) -> [(&'static str, &Step); 8] {
         [
             ("diagnose", &self.diagnose),
             ("build", &self.build),
@@ -2320,6 +2320,7 @@ impl Models {
             ("questions", &self.questions),
             ("fix", &self.fix),
             ("verify", &self.verify),
+            ("summarise", self.summarise()),
         ]
     }
 
@@ -4373,6 +4374,38 @@ mod tests {
         assert!(error.contains("model \"model-a\""), "{error}");
         assert!(error.contains("[harness.claude]"), "{error}");
         assert!(error.contains("[harness.fiber]"), "{error}");
+    }
+
+    /// The `summarise` list is checked like every other: a model no harness
+    /// serves, or two serve, fails the load.
+    #[test]
+    fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
+        let with = |model: &str| {
+            testing::text("yard.db")
+                + &format!(
+                    "\n[models.summarise]\nsmall = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
+                     normal = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
+                     deep = [{{ model = \"{model}\", family = \"family-a\" }}]\n"
+                )
+        };
+        let error = Config::parse(&with("nobody-serves-this"), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "[models] summarise: model \"nobody-serves-this\" is served by no harness"
+            ),
+            "{error}"
+        );
+        let both = with("model-a").replacen(
+            "models = [\"fiber/\"]",
+            "models = [\"fiber/\", \"model-\"]",
+            1,
+        );
+        let error = Config::parse(&both, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("model \"model-a\""), "{error}");
+        assert!(error.contains("[harness.fiber]"), "{error}");
+        Config::parse(&with("model-a"), Path::new("")).unwrap();
     }
 
     /// A harness is one yard drives: any other name fails the load, and

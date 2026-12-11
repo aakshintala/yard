@@ -687,14 +687,11 @@ test("a thread draws each kind of post: whole text, events, a quote, tags and co
   assert.match(html, /<a href="#w\/fiber-cutover\/topic\/50" data-post="50">#50<\/a>/);
 });
 
-test("a thread draws no Summarise until yardd has its route (t-120), open or archived, in the header and in More", async () => {
+test("an open and an archived thread's actions sheet offers Summarise", async () => {
   for (const id of ["10", "80"]) {
     const page = await at(`#needs/topic/${id}`);
-    const html = page.el("#thread").innerHTML;
-    assert.match(html, /<header class="one">/, id);
-    assert.doesNotMatch(html, /data-sum=|Summarise/, id);
     await page.click({ dataset: { more: id } });
-    assert.doesNotMatch(page.el("#sheet-body").innerHTML, /data-sum=|Summarise/, id);
+    assert.match(page.el("#sheet-body").innerHTML, new RegExp(`data-sum="${id}">Summarise</button>`), id);
   }
 });
 
@@ -1185,7 +1182,7 @@ test("a done thread has a box that reopens it; it and the one continuing it link
   assert.match(html, /Continued in <a href="#w\/identities\/topic\/85">Sign-in page, second pass<\/a>/);
   assert.match(html, /<textarea[^>]*aria-label="Write in this thread, which reopens it"/);
   await page.click({ dataset: { more: "80" } });
-  assert.deepEqual([...page.el("#sheet-body").innerHTML.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").trim()), ["Continue in a new thread", "Your picture", "Cancel"]);
+  assert.deepEqual([...page.el("#sheet-body").innerHTML.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").trim()), ["Summarise", "Continue in a new thread", "Your picture", "Cancel"]);
   page.el("#sheet").close();
   typeIn(page, boxNow(page, 80), "One more thing");
   await page.click({ dataset: { send: "80" }, disabled: false });
@@ -3207,7 +3204,7 @@ test("⋯ opens Rename, Move, Mute and Done at 390px and 1280px, and each works;
   const more = async () => { await page.click({ dataset: { more: "10" } }); assert.equal(page.el("#sheet").open, true); return page.el("#sheet-body").innerHTML; };
   const sheet = await more();
   const actions = [...sheet.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").replace("✓", "").trim());
-  assert.deepEqual(actions, ["Rename", "Move", "Mute", "Done", "Your picture", "Cancel"]);   // no Summarise until t-120 builds its route   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
+  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Mute", "Done", "Your picture", "Cancel"]);   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
   if (wide) assert.match(sheet, /^<h3 id="sheet-title">/, "from 900px the bar names the place and the members");
   else assert.match(sheet, /^<p class="where sheetplace"><a class="place" href="#w\/identities" data-place>Identities<\/a><\/p><p class="where">You, Surveyor, Design, Switchyard, Flywheel and Coordinator<\/p><h3 id="sheet-title">/, "under 900px the sheet's first lines are the place, as a link, and the members");
   if (!wide) { await page.click({ dataset: { place: "" } }); assert.equal(page.el("#sheet").open, false, "the place's link closes the sheet on its way"); }
@@ -3230,6 +3227,14 @@ test("⋯ opens Rename, Move, Mute and Done at 390px and 1280px, and each works;
   page.el('input[name="pick"]:checked').value = "eval";
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   assert.deepEqual(posts.splice(0), [["api/topics/10/place", { work: "eval" }, false]]);
+  // Summarise: one press sends the write and shows the summary; the sheet closes and now offers to hide it.
+  await more();
+  await page.click({ dataset: { sum: "10" } });
+  assert.equal(page.el("#sheet").open, false);
+  assert.deepEqual(posts.splice(0), [["api/topics/10/summary", {}, false]]);
+  assert.match(await more(), /data-sum="10">Hide summary<\/button>/);
+  await page.click({ dataset: { sum: "10" } });
+  assert.deepEqual(posts.splice(0), [], "hiding sends nothing");
   // Mute and Done: one press each, and the sheet closes.
   for (const [ds, want] of [[{ mute: "10", muted: "false" }, ["api/topics/10/mute", { muted: true }, false]], [{ done: "10" }, ["api/topics/10/close", {}, false]]]) {
     await more();
