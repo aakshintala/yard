@@ -1484,6 +1484,24 @@ pub struct Repo {
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
     pub receipt_days: u32,
+    /// Where a build a job runs through `yard slot run` keeps its output
+    /// (repos.md section 3): `slot`, the slot's directory through
+    /// `check_env`; `worktree`, the lane's worktree, taking only the slot.
+    #[serde(default)]
+    pub job_build_dir: JobBuildDir,
+    /// The most a slot directory (`{slot_dir}`) may hold, in GB: one over it
+    /// is removed before the next build in it. Unset: no cap.
+    #[serde(default)]
+    pub cache_max_gb: Option<u64>,
+}
+
+/// `[repos.<name>] job_build_dir`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobBuildDir {
+    #[default]
+    Slot,
+    Worktree,
 }
 
 fn default_receipt_days() -> u32 {
@@ -3981,6 +3999,8 @@ mod tests {
             build_mem_gb: 0,
             build_free_gb: 0,
             receipt_days: 3,
+            job_build_dir: JobBuildDir::Slot,
+            cache_max_gb: None,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

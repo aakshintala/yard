@@ -54,6 +54,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        cache_max_gb: None,
         running_test_pattern: None,
         job_timeout: None,
         harness: Harnesses {
