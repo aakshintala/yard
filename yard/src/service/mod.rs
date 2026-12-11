@@ -44,7 +44,7 @@ use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
-use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
+use crate::ports::job_runner::{FreshJobs, JobHandle, JobRunner, Usage};
 use crate::store::{EventRow, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
@@ -142,6 +142,11 @@ pub struct State {
     pub paused_since: Option<crate::types::Timestamp>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
+    /// What the release run of each repo with a `release_hold` reads
+    /// (order.md, Amendment 2026-12-09): rebuilt from GitHub, memory only. A
+    /// repo `yardd` has not read yet since it started is `Unread`.
+    #[serde(skip)]
+    pub release: BTreeMap<String, hold::Release>,
     /// The PRs whose merge waited on each red main, counted when it turns
     /// green. Memory only, and not in the status payload.
     #[serde(skip)]
@@ -215,6 +220,23 @@ impl State {
         self.paused = true;
         self.pause_reason = reason;
         self.paused_by = Some(by);
+    }
+
+    /// Whether `repo`'s merges are held by its release run: it is red, or
+    /// not read yet since `yardd` started.
+    pub fn release_held(&self, repo: &str) -> bool {
+        matches!(
+            self.release.get(repo),
+            Some(hold::Release::Unread | hold::Release::Red(_))
+        )
+    }
+
+    /// The run that holds `repo`'s merges, while its release run is red.
+    pub fn release_red(&self, repo: &str) -> Option<&hold::RedRun> {
+        match self.release.get(repo) {
+            Some(hold::Release::Red(run)) => Some(run),
+            _ => None,
+        }
     }
 
     /// Resume launching, forgetting who paused, why and when.
@@ -377,6 +399,33 @@ pub trait Lanes: Send + Sync {
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
         Ok(Vec::new())
+    }
+
+    /// The newest runs of `workflow` on `branch`, for the release hold
+    /// (order.md, Amendment 2026-12-09). Lanes with no GitHub cannot read
+    /// them.
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        _workflow: &str,
+        _branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_runs",
+        }))
+    }
+
+    /// The jobs of one attempt of a run, for the release hold.
+    fn run_jobs(
+        &self,
+        _repo: &str,
+        _run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "run_jobs",
+        }))
     }
 
     /// Sync the repo's issues and tickets (`docs/design/move.md`, section
@@ -710,6 +759,7 @@ pub fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            merge_lock_lease: config.merge_lock_lease(),
             check_timeout: config.repos.get(&repo).map_or_else(
                 || config.check_timeout(),
                 |repo| config.repo_check_timeout(repo),
@@ -1003,54 +1053,33 @@ impl Lanes for LiveLanes {
         // say now which hosts take only marked tickets.
         let store = self.pass_store(shared)?;
         let repo = store.ticket(ticket)?.repo;
-        let mut live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
-        let host = &shared.host_of(ticket, &self.config);
-        known(&self.config, host)?;
-        live.jobs = live
-            .jobs
-            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host))
-            .with_test_threads(crate::config::Host::test_threads_of(&self.config, host));
-        // A ticket `yard host forget` took from its host runs here, on the
-        // box's own clone, where its worktree is not.
-        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
-        let remote = self.config.remote(host) && !forgotten;
+        // The values in force now: this pass's first jobs start on them. A
+        // `yard set` meanwhile is the next job's: each launch reads them
+        // again, and a job already running keeps what it started with
+        // (`docs/design/settings.md`).
+        let config = &crate::settings::in_force(&self.config, &store)?;
+        let live = live_ports(config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = &shared.host_of(ticket, config);
+        known(config, host)?;
         let github = live.github;
-        let (remote_jobs, remote_git);
-        let (jobs, git): (&dyn JobRunner, &dyn Git) = match remote {
-            true => {
-                remote_git = RemoteGit {
-                    workers: self.workers.clone(),
-                    host: host.clone(),
-                    main: live.git.main.clone(),
-                    lane_token: self.lane_token(),
-                };
-                remote_jobs = RemoteJobRunner {
-                    workers: self.workers.clone(),
-                    host: host.clone(),
-                    lane_token: self.lane_token(),
-                    policy: live.jobs,
-                    review: None,
-                    send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
-                };
-                (&remote_jobs, &remote_git)
-            }
-            false => (&live.jobs, &live.git),
-        };
-        // Routed by the store at each launch, so a `trust-on` during the
-        // pass takes effect without ending it.
-        let routed = ReviewRouter {
-            lanes: jobs,
-            review: self.review_jobs(&repo)?,
-            store: &store,
-        };
-        let jobs = &routed as &dyn JobRunner;
-        let ports = Ports {
-            store: &store,
-            github: &github,
-            jobs,
-            git,
-        };
-        run_pass(ports, &self.config, shared, host, ticket)
+        let git = self.pass_git(&store, config, host, ticket, live.git)?;
+        self.routed_jobs(&store, shared, ticket, &repo, config, |held| {
+            let fresh = crate::settings::fresh(&self.config, &store, |now, launch| {
+                self.routed_jobs(&store, shared, ticket, &repo, now, |runner| launch(runner))
+                    .is_ok()
+            });
+            let jobs = FreshJobs {
+                held,
+                fresh: &fresh,
+            };
+            let ports = Ports {
+                store: &store,
+                github: &github,
+                jobs: &jobs,
+                git: &*git,
+            };
+            run_pass(ports, config, shared, host, ticket)
+        })?
     }
 
     fn stop_jobs(
@@ -1087,6 +1116,25 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
+    }
+
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.workflow_runs(repo, workflow, branch)?)
+    }
+
+    fn run_jobs(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.run_jobs(repo, run)?)
     }
 
     fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
@@ -1364,6 +1412,86 @@ fn live_ports(
 }
 
 impl LiveLanes {
+    /// The ticket's git: its host's worker's when the ticket runs there,
+    /// else `live`'s, in this process. A ticket `yard host forget` took from
+    /// its host runs here, on the box's own clone, where its worktree is not.
+    fn pass_git(
+        &self,
+        store: &Store,
+        config: &Config,
+        host: &str,
+        ticket: TicketId,
+        live: LiveGit,
+    ) -> Result<Box<dyn Git>, ConductorError> {
+        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        Ok(match config.remote(host) && !forgotten {
+            true => Box::new(RemoteGit {
+                workers: self.workers.clone(),
+                host: host.to_string(),
+                main: live.main.clone(),
+                lane_token: self.lane_token(),
+            }),
+            false => Box::new(live),
+        })
+    }
+
+    /// `f` with the jobs of `ticket`'s pass as `config` sets them: its
+    /// host's runner, or its worker's, behind the review router. Built
+    /// again for each launch, so the models and timeouts are the ones in
+    /// force then.
+    fn routed_jobs<R>(
+        &self,
+        store: &Store,
+        shared: &Shared,
+        ticket: TicketId,
+        repo: &str,
+        config: &Config,
+        f: impl FnOnce(&dyn JobRunner) -> R,
+    ) -> Result<R, ConductorError> {
+        let mut live = live_ports(config, &self.yard, Some(repo), &self.tokens)?;
+        let host = &shared.host_of(ticket, config);
+        known(config, host)?;
+        live.jobs = live
+            .jobs
+            .with_send_mid_run(crate::config::Host::sends_mid_run(config, host))
+            .with_test_threads(crate::config::Host::test_threads_of(config, host));
+        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        let remote = config.remote(host) && !forgotten;
+        let review = RemoteJobRunner {
+            workers: self.workers.clone(),
+            host: crate::store::REVIEW_WORKER.to_string(),
+            lane_token: crate::ports::job_runner::remote::no_lane_token(),
+            policy: live_ports(config, &self.yard, Some(repo), &self.tokens)?.jobs,
+            review: Some(repo.to_string()),
+            send_mid_run: true,
+        };
+        let remote_jobs;
+        let lanes: &dyn JobRunner = match remote {
+            true => {
+                remote_jobs = RemoteJobRunner {
+                    workers: self.workers.clone(),
+                    host: host.clone(),
+                    lane_token: self.lane_token(),
+                    policy: live.jobs,
+                    review: None,
+                    send_mid_run: crate::config::Host::sends_mid_run(config, host),
+                };
+                &remote_jobs
+            }
+            false => &live.jobs,
+        };
+        // Routed by the store at each launch, so a `trust-on` during the
+        // pass takes effect without ending it.
+        let routed = ReviewRouter {
+            lanes,
+            review,
+            store,
+        };
+        Ok(f(&routed))
+    }
+}
+
+impl LiveLanes {
     /// The pick on `host`'s own job runner, or through the router the passes
     /// launch by when `by_trust`: a review the review worker serves is then
     /// judged on its list. Fit is the host's alone (models.md M6).
@@ -1378,7 +1506,10 @@ impl LiveLanes {
     ) -> Option<crate::ports::job_runner::Pick> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock)).ok()?;
         let ticket = store.ticket(ticket).ok()?;
-        let live = live_ports(&self.config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
+        // The lists in force, stored values over the file: a `yard set`
+        // that frees a host-fit or quota wait is seen by this pick.
+        let config = crate::settings::in_force(&self.config, &store).ok()?;
+        let live = live_ports(&config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
         let jobs = self.jobs(host, live.jobs).ok()?;
         let routed = match by_trust {
             true => Some(ReviewRouter {
@@ -1742,6 +1873,7 @@ pub fn started(
 /// Run `yardd` until it is killed: bind the socket, start the dispatcher
 /// and serve the CLI. Work in flight survives a kill, since each pass
 /// derives its position afresh.
+#[allow(clippy::large_stack_frames)] // the stored-settings read grew the frame past the lint; it runs once on a big thread stack
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
@@ -1762,15 +1894,18 @@ pub fn main() -> Result<(), ServiceError> {
     unsafe { std::env::set_var("PATH", &config.jobs.path) };
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
-    workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
+    workers::check_tokens(&config, &store).map_err(ServiceError::WorkerToken)?;
     if store.review_trusted()?
         && let Some(why) = config.review_trust_refusal()
     {
         return Err(ServiceError::ReviewTrust(why));
     }
+    // A stored value the file no longer allows is ignored, and yardd starts
+    // (`docs/design/settings.md`); the file alone was checked by its load.
+    crate::settings::at_start(&config, &store)?;
     let shared = started(&config, &store, keys)?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.
@@ -1781,23 +1916,7 @@ pub fn main() -> Result<(), ServiceError> {
     drop(store);
     let workers = shared.workers.clone();
     if config.tools.is_some() {
-        workers.set_pinning(true);
-        let (read_config, read_yard, read_tokens) =
-            (config.clone(), yard.clone(), shared.tokens.clone());
-        let deployer = tools::Deployer::new(config.clone(), workers.clone()).with_pr_text(
-            Box::new(move |repo, pr, sha| {
-                let live = live_ports(&read_config, &read_yard, Some(repo), &read_tokens).ok()?;
-                let text = crate::ports::github::GitHub::merged_pr(
-                    &live.github,
-                    repo,
-                    &crate::types::CommitSha(sha.to_string()),
-                    pr.map(crate::types::PrNumber),
-                )
-                .ok()??;
-                Some((text.title, text.body))
-            }),
-        );
-        std::thread::spawn(move || deployer.run());
+        start_deployer(&config, &yard, &shared);
     }
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
         config: config.clone(),
@@ -1810,12 +1929,87 @@ pub fn main() -> Result<(), ServiceError> {
         &config.service.socket,
         config.service.socket_group.as_deref(),
     )?;
+    start_listeners(&config, &yard, &clock, &shared, &lanes)?;
+    // Decisions, notes and subject posts reach running sessions
+    // (`docs/design/harness.md` section 2).
+    let deliverer = crate::sends::Deliverer {
+        config: config.clone(),
+        clock: clock.clone(),
+        lanes: lanes.clone(),
+        busy: Default::default(),
+    };
+    std::thread::spawn(move || deliverer.run());
+    start_pusher(&config, &clock, &shared)?;
+    let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
+    std::thread::spawn(move || dispatcher.run());
+    let server = server::Server {
+        config,
+        clock,
+        lanes,
+        shared,
+        request_timeout: server::REQUEST_TIMEOUT,
+        response_timeout: server::RESPONSE_TIMEOUT,
+    };
+    server.serve(listener);
+    Ok(())
+}
+
+/// Start the sender of notifications to the owner's devices, on a thread of
+/// its own so a push service that never answers delays nothing else: its own
+/// function so `main`'s frame stays small (t-470).
+fn start_pusher(
+    config: &Config,
+    clock: &Arc<dyn Clock>,
+    shared: &Arc<Shared>,
+) -> Result<(), ServiceError> {
+    let pusher = crate::push::Pusher::new(
+        config.clone(),
+        clock.clone(),
+        shared.push.clone(),
+        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT)),
+        &Store::open_configured(config, clock.clone())?,
+    )?;
+    std::thread::spawn(move || pusher.run());
+    Ok(())
+}
+
+/// Start the deployer, which pins worker builds and deploys tools: its own
+/// function so `main`'s frame stays small (t-470).
+fn start_deployer(config: &Config, yard: &Path, shared: &Arc<Shared>) {
+    shared.workers.set_pinning(true);
+    let (read_config, read_yard, read_tokens) =
+        (config.clone(), yard.to_path_buf(), shared.tokens.clone());
+    let deployer = tools::Deployer::new(config.clone(), shared.workers.clone()).with_pr_text(
+        Box::new(move |repo, pr, sha| {
+            let live = live_ports(&read_config, &read_yard, Some(repo), &read_tokens).ok()?;
+            let text = crate::ports::github::GitHub::merged_pr(
+                &live.github,
+                repo,
+                &crate::types::CommitSha(sha.to_string()),
+                pr.map(crate::types::PrNumber),
+            )
+            .ok()??;
+            Some((text.title, text.body))
+        }),
+    );
+    std::thread::spawn(move || deployer.run());
+}
+
+/// Start the worker listener and the console, when the config asks for
+/// them: their own function so `main`'s frame stays small (t-470).
+fn start_listeners(
+    config: &Config,
+    yard: &Path,
+    clock: &Arc<dyn Clock>,
+    shared: &Arc<Shared>,
+    lanes: &Arc<dyn Lanes>,
+) -> Result<(), ServiceError> {
     if let Some(addr) = config.service.worker_listen {
         let tcp = std::net::TcpListener::bind(addr)
             .map_err(|source| ServiceError::WorkerListen { addr, source })?;
         let workers = workers::Listener {
             config: config.clone(),
-            yard,
+            yard: yard.to_path_buf(),
             shared: shared.clone(),
 
             silence: workers::SILENCE,
@@ -1835,36 +2029,6 @@ pub fn main() -> Result<(), ServiceError> {
         };
         std::thread::spawn(move || console.serve(tcp));
     }
-    // Decisions, notes and subject posts reach running sessions
-    // (`docs/design/harness.md` section 2).
-    let deliverer = crate::sends::Deliverer {
-        config: config.clone(),
-        clock: clock.clone(),
-        lanes: lanes.clone(),
-        busy: Default::default(),
-    };
-    std::thread::spawn(move || deliverer.run());
-    // Notifications to the owner's devices, on a thread of their own so a
-    // push service that never answers delays nothing else.
-    let pusher = crate::push::Pusher::new(
-        config.clone(),
-        clock.clone(),
-        shared.push.clone(),
-        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT)),
-        &Store::open_configured(&config, clock.clone())?,
-    )?;
-    std::thread::spawn(move || pusher.run());
-    let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
-    std::thread::spawn(move || dispatcher.run());
-    let server = server::Server {
-        config,
-        clock,
-        lanes,
-        shared,
-        request_timeout: server::REQUEST_TIMEOUT,
-        response_timeout: server::RESPONSE_TIMEOUT,
-    };
-    server.serve(listener);
     Ok(())
 }
 

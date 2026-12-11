@@ -841,9 +841,7 @@ mod tests {
 
     #[test]
     fn cache_clear_is_refused_while_a_build_of_the_repo_runs_and_removes_the_cache_after() {
-        let root = crate::testing::temp_path("yard-cache-clear");
-        let _ = std::fs::remove_dir_all(&root);
-        crate::testing::remove_at_exit(&root);
+        let root = crate::testing::TempDir::new("slot", "cache-clear");
         let config = config(&root);
         let (store, _) = store();
         let shared = Shared::new(1);

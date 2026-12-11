@@ -91,7 +91,7 @@ fn end_if_over(
         // ended `failed`, but the limit is what ended it.
         (false, Some(JobState::Failed), Some(handle)) => {
             let read = read(jobs, handle)?;
-            let timed_out = read.log.as_deref().is_some_and(log_timed_out);
+            let timed_out = read.0.log.as_deref().is_some_and(log_timed_out);
             ended = Some(read);
             match timed_out {
                 true => Exit::Timeout,
@@ -112,18 +112,38 @@ fn end_if_over(
                 Ok(None) => {}
                 Err(error) => eprintln!("yardd: usage of activation A-{}: {error}", row.id),
             }
-            return Ok(());
+            // A compaction a later turn followed that `restore` did not
+            // record: the session works on without its state, so it stops
+            // now and not at its end (section 10).
+            let seen = jobs
+                .compactions_confirmed(handle, false)
+                .unwrap_or_else(|error| {
+                    eprintln!("yardd: compactions of activation A-{}: {error}", row.id);
+                    None
+                });
+            if !unrestored(store, row.id, seen)? {
+                return Ok(());
+            }
+            Exit::Compacted
         }
     };
     // A start that crashed has no job to find: stop its key, so a launch
     // still on its way starts nothing, before the row ends.
-    if matches!(exit, Exit::Stopped | Exit::Timeout) || handle.is_none() {
+    if matches!(exit, Exit::Stopped | Exit::Timeout | Exit::Compacted) || handle.is_none() {
         jobs.stop(&key).map_err(|error| error.to_string())?;
     }
-    let ended = match (ended, &handle) {
+    let (ended, seen) = match (ended, &handle) {
         (Some(ended), _) => ended,
         (None, Some(handle)) => read(jobs, handle)?,
-        (None, None) => Ended::default(),
+        (None, None) => (Ended::default(), None),
+    };
+    // A compaction that `restore` did not record, whatever else ended the
+    // activation: the session ran on without its state put back. A `stopped`
+    // one stays so: the owner's stop restarts nothing, and a stopped session
+    // is never resumed (section 3, 10).
+    let exit = match exit {
+        Exit::Job { .. } | Exit::Timeout if unrestored(store, row.id, seen)? => Exit::Compacted,
+        exit => exit,
     };
     // Its helper jobs end with it (harness.md section 1), before its row
     // does, so its delegated sums are whole when it ends.
@@ -131,12 +151,22 @@ fn end_if_over(
         Exit::Stopped => "stopped",
         Exit::Timeout => "timeout",
         Exit::Job { .. } => "its session exited",
+        Exit::Compacted => "compacted",
     };
     cancel_helpers(store, jobs, row.id, why)?;
     store
         .end_activation(row.id, exit, &ended)
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// Whether the job showed more compactions than `restore` recorded for
+/// activation `id`.
+fn unrestored(store: &Store, id: i64, seen: Option<u32>) -> Result<bool, String> {
+    let recorded = store
+        .compactions_recorded(id)
+        .map_err(|error| error.to_string())?;
+    Ok(seen.is_some_and(|seen| u64::from(seen) > recorded))
 }
 
 /// Whether the job log at `path` ends with the note of a job cancelled at
@@ -153,10 +183,20 @@ fn handle(jobs: &dyn JobRunner, row: &Activation) -> Result<Option<JobHandle>, S
     }
 }
 
-/// What the job reported: its log, its total and its usage.
-fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<Ended, String> {
+/// What the job reported: its log, its total and its usage; and the
+/// compactions its session showed, from the harness's own transcript or
+/// stream, else from the count in its record.
+fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>), String> {
     let result = jobs.result(handle).map_err(|error| error.to_string())?;
-    Ok(Ended {
+    let seen = match jobs.compactions_confirmed(handle, true) {
+        Ok(Some(seen)) => Some(seen),
+        Ok(None) => result.usage.compactions,
+        Err(error) => {
+            eprintln!("yardd: compactions of {}: {error}", handle.0);
+            result.usage.compactions
+        }
+    };
+    let ended = Ended {
         log: Some(result.log),
         tokens: result.tokens,
         tokens_in: result.usage.input_tokens,
@@ -166,7 +206,170 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<Ended, String> {
         wall_ms: result.usage.duration_ms,
         cost_usd: result.usage.cost_usd,
         cost_per_session: result.usage.cost_per_session,
-    })
+        last_context: result.usage.last_context,
+    };
+    Ok((ended, seen))
+}
+
+/// The brief `name` gets for `subject` from the store as it is now.
+fn brief_of(
+    store: &Store,
+    config: &Config,
+    name: &str,
+    charter_path: &Path,
+    subject: Subject,
+) -> Result<crate::brief::Brief, String> {
+    let role = config.role(name);
+    let read = |path: &Path| {
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let charter = read(charter_path)?;
+    match subject.kind {
+        // The self-improvement run has its own brief (section 4).
+        SubjectKind::Improve => {
+            let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+            crate::improve::build(store, name, &role, &preamble, &charter)
+        }
+        _ => {
+            let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+            let triage = crate::brief::triage_for(store, config, name, subject)?;
+            crate::brief::build(store, name, &role, subject, &preamble, &charter, &triage)
+                .map_err(|error| error.to_string())
+        }
+    }
+}
+
+/// [`brief_of`] for `row`'s activation: a stand-up activation ends on the
+/// stand-up's text and ask (section 4), at a start and after a compaction.
+fn activation_brief(
+    store: &Store,
+    config: &Config,
+    row: &Activation,
+    charter_path: &Path,
+    subject: Subject,
+) -> Result<crate::brief::Brief, String> {
+    let mut brief = brief_of(store, config, &row.role, charter_path, subject)?;
+    if let Some(standup) = row.standup
+        && subject.kind == SubjectKind::Topic
+    {
+        let text = std::fs::read_to_string(config.jobs.briefs.join(crate::standup::BRIEF_FILE))
+            .map_err(|error| error.to_string())?;
+        let chair = row.role == store.standup_chair();
+        let part = crate::standup::part(&text, standup, subject.id.unwrap_or_default(), chair)?;
+        crate::standup::into_brief(&mut brief, part);
+    }
+    Ok(brief)
+}
+
+/// What `yard activation restore` prints for activation `id` after a
+/// compaction (section 10): the brief as built now, with the subject header
+/// in place of part 6, the sequence number the store was read at and the
+/// hash of the brief's fixed part the text carries. It records nothing: the caller records the compaction with [`restored`]
+/// once the text has been printed, so a restore that never reached the
+/// harness is not counted as one that did.
+pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, String), String> {
+    let row = store.activation(id).map_err(|error| error.to_string())?;
+    let role = config.role(&row.role);
+    let charter_path = role
+        .charter
+        .as_ref()
+        .ok_or_else(|| format!("[roles.{}] names no charter", row.role))?;
+    let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
+    // Taken before the brief reads the store, as at a start.
+    let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
+    let brief = activation_brief(store, config, &row, charter_path, subject)?;
+    let text =
+        crate::brief::restore(store, &role, &brief, subject).map_err(|error| error.to_string())?;
+    Ok((text, shown_seq, brief.stable_hash()))
+}
+
+/// Record the compaction of activation `id` that [`restore`]'s text put
+/// state back after, with the context size before and after it from `hook`,
+/// the hook's input as [`compaction_of`] reads it. True when it added the
+/// record.
+pub fn restored(
+    store: &Store,
+    id: i64,
+    hook: &serde_json::Value,
+    shown_seq: i64,
+    fixed_hash: Option<&str>,
+) -> Result<bool, String> {
+    let (before, after, mark) = compaction_of(hook);
+    store
+        .record_compaction(&crate::store::Compaction {
+            activation: id,
+            before,
+            after,
+            mark,
+            shown_seq,
+            fixed_hash: fixed_hash.map(str::to_string),
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// The context size before and after a compaction, and the harness's id
+/// for it, from the `SessionStart` hook's input: its `before`, `after` and
+/// `mark` when the caller has read them already, or else the last
+/// `compact_boundary` line of the transcript at `transcript_path`
+/// (`compactMetadata.preTokens` and `postTokens`), when no turn of the model
+/// follows it. The mark is `turns:<n>`, the model's turns in the transcript:
+/// the hook runs before the session's next turn, so every run for one
+/// compaction sees the same count whether or not its boundary line is
+/// written yet, and a later compaction, which needs a turn between, a
+/// larger one. A hook input that leads to no transcript gives no mark, and
+/// [`restored`] records no compaction for it.
+pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Option<String>) {
+    let read = |value: &serde_json::Value| {
+        (
+            value["before"].as_u64(),
+            value["after"].as_u64(),
+            value["mark"].as_str().map(str::to_string),
+        )
+    };
+    if hook.get("before").is_some() || hook.get("mark").is_some() {
+        return read(hook);
+    }
+    let Some(path) = hook["transcript_path"].as_str() else {
+        return (None, None, None);
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (None, None, None);
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let turns = lines
+        .iter()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|line| line["type"] == "assistant")
+        .count();
+    let mark = Some(format!("turns:{turns}"));
+    // The last boundary line, which is this compaction's only if no turn of
+    // the model follows it: the hook runs before the session's next turn,
+    // and when this compaction's own boundary is not written yet the last
+    // one is an earlier compaction's, whose id and sizes are not this
+    // one's.
+    let boundary = lines.iter().enumerate().rev().find_map(|(at, line)| {
+        line.contains("\"compact_boundary\"").then_some(())?;
+        serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .map(|value| (at, value))
+    });
+    let current = boundary.filter(|(at, _)| {
+        !lines[at + 1..]
+            .iter()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|line| line["type"] == "assistant")
+    });
+    match current {
+        Some((_, line)) => {
+            let meta = &line["compactMetadata"];
+            (
+                meta["preTokens"].as_u64(),
+                meta["postTokens"].as_u64(),
+                mark,
+            )
+        }
+        None => (None, None, mark),
+    }
 }
 
 /// Build `row`'s brief, record it with the row running, and start its job.
@@ -186,10 +389,6 @@ fn start(
         .as_ref()
         .and_then(|step| step.get(Tier::Normal).first())
         .ok_or_else(|| format!("[roles.{}] names no model", row.role))?;
-    let read = |path: &Path| {
-        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
-    };
-    let charter = read(charter_path)?;
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
     // The sequence number the prompt reads the store at, taken before it
     // reads anything: a write made while it is built, or while the
@@ -199,31 +398,9 @@ fn start(
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
-    let mut brief = match subject.kind {
-        // The self-improvement run has its own brief (section 4).
-        SubjectKind::Improve => {
-            let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
-            crate::improve::build(store, &row.role, &role, &preamble, &charter)?
-        }
-        _ => {
-            let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
-            let triage = crate::brief::triage_for(store, config, &row.role, subject)?;
-            crate::brief::build(
-                store, &row.role, &role, subject, &preamble, &charter, &triage,
-            )
-            .map_err(|error| error.to_string())?
-        }
-    };
-    // A stand-up activation ends on the stand-up's text and ask (section 4).
-    if let Some(standup) = row.standup
-        && subject.kind == SubjectKind::Topic
-    {
-        let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
-        let chair = row.role == store.standup_chair();
-        let part = crate::standup::part(&text, standup, subject.id.unwrap_or_default(), chair)?;
-        crate::standup::into_brief(&mut brief, part);
-    }
-    let text = brief.text();
+    let brief = activation_brief(store, config, row, charter_path, subject)?;
+    // The fixed part between its two lines, as after every compaction.
+    let text = brief.framed();
     let name = model.recorded();
     let key = row.job_key();
     // The session this one belongs to and the activation of it this one
@@ -241,7 +418,18 @@ fn start(
     let before = store
         .session_before(row)
         .map_err(|error| error.to_string())?;
-    let resume = before.as_ref().and_then(|before| {
+    // Without the hooks that put state back, a session is never compacted
+    // on purpose: one whose last turn read more than half the window starts
+    // fresh, and so does one whose last turn's size is not known, since a
+    // job's record does not always give it (section 10).
+    let past_half = match (&before, role.compaction_hooks) {
+        (Some(before), false) => store
+            .activation_last_context(before.id)
+            .map_err(|error| error.to_string())?
+            .is_none_or(|context| context > role.compact_window_tokens / 2),
+        _ => false,
+    };
+    let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = session.as_ref().filter(|session| session.job.is_some())?;
         let ended_well = matches!(
             before.end_reason,
@@ -287,6 +475,10 @@ fn start(
             expires,
         )
         .map_err(|error| error.to_string())?;
+    let worktree = activation_dir(charter_path, &row.role, &config.jobs.state);
+    std::fs::create_dir_all(&worktree)
+        .map_err(|error| format!("{}: {error}", worktree.display()))?;
+    hook_settings(&worktree, role.compaction_hooks)?;
     let spec = JobSpec {
         command: None,
         quota: Default::default(),
@@ -297,9 +489,7 @@ fn start(
         ticket: TicketId(0),
         ticket_kind: TicketKind::Task,
         kind: JobKind::Activation,
-        worktree: charter_path
-            .parent()
-            .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
+        worktree,
         brief: text,
         // An activation's brief is not a ticket's text: nothing to pin.
         revision: 0,
@@ -322,6 +512,7 @@ fn start(
             // supervisor's limit, a minute later, holds while yardd is down.
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
+            compact_window_tokens: role.compact_window_tokens,
             permission_wait_secs: Some(config.owner.permission_wait_secs),
         }),
         slot: None,
@@ -392,6 +583,102 @@ fn start(
     store
         .pick_up(&row.role, &shown)
         .map_err(|error| error.to_string())
+}
+
+/// The settings file in an activation's directory that holds the hooks.
+pub const HOOK_SETTINGS: &str = ".claude/settings.json";
+/// The hook commands `yardd` writes, each found again by this start.
+const HOOK_COMMANDS: [(&str, Option<&str>, &str); 2] = [
+    ("PreCompact", None, "yard activation compact-note"),
+    ("SessionStart", Some("compact"), "yard activation restore"),
+];
+
+/// Write the harness's hook settings into `dir`, the directory a role's
+/// activations run in, so `yard activation compact-note` runs before a
+/// compaction and `yard activation restore` after one (section 10). With
+/// `on` false they are taken out. Every other setting and hook in the file
+/// is kept, and a file that already holds them is not written. No setting
+/// of the role's account is touched.
+pub fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
+    use serde_json::{Map, Value, json};
+    let path = dir.join(HOOK_SETTINGS);
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let read = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(serde_json::from_str::<Value>(&text).map_err(|e| failed(&e))?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(failed(&error)),
+    };
+    if read.is_none() && !on {
+        return Ok(());
+    }
+    let mut settings = read.clone().unwrap_or_else(|| json!({}));
+    let Some(object) = settings.as_object_mut() else {
+        return Err(failed(&"not a JSON object"));
+    };
+    let hooks = object
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(hooks) = hooks.as_object_mut() else {
+        return Err(failed(&"its hooks are not a JSON object"));
+    };
+    let ours = |hook: &Value| {
+        HOOK_COMMANDS
+            .iter()
+            .any(|(_, _, command)| hook["command"] == *command)
+    };
+    for (event, matcher, command) in HOOK_COMMANDS {
+        let list = hooks
+            .entry(event)
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Some(list) = list.as_array_mut() else {
+            return Err(failed(&format!("its {event} hooks are not a list")));
+        };
+        // Only yard's own commands come out: another command in the same
+        // entry, and the entry's matcher, stay.
+        for entry in list.iter_mut() {
+            if let Some(commands) = entry["hooks"].as_array_mut() {
+                commands.retain(|hook| !ours(hook));
+            }
+        }
+        list.retain(|entry| {
+            entry["hooks"]
+                .as_array()
+                .is_none_or(|hooks| !hooks.is_empty())
+        });
+        if on {
+            let mut entry = json!({"hooks": [{"type": "command", "command": command}]});
+            if let Some(matcher) = matcher {
+                entry["matcher"] = json!(matcher);
+            }
+            list.push(entry);
+        }
+        if list.is_empty() {
+            hooks.remove(event);
+        }
+    }
+    if read.as_ref() == Some(&settings) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| failed(&e))?;
+    }
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| failed(&e))? + "\n";
+    // Renamed into place, so a job starting beside this one never reads half
+    // a file.
+    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&temp, text).map_err(|e| failed(&e))?;
+    std::fs::rename(&temp, &path).map_err(|e| failed(&e))
+}
+
+/// The directory `yardd` owns for `role`'s activations, where the hook
+/// settings sit (section 10): one per role, so a role with the hooks off
+/// never takes them from another, and never the charters' own directory.
+pub fn activation_dir(charter: &Path, role: &str, state: &Path) -> std::path::PathBuf {
+    charter
+        .parent()
+        .map_or_else(|| state.to_path_buf(), Path::to_path_buf)
+        .join(".activations")
+        .join(role)
 }
 
 /// Start a helper job (`docs/design/harness.md`, section 1) for the
@@ -471,6 +758,8 @@ pub fn run_helper(
             timeout_ms: u64::try_from(left.max(60_000)).unwrap_or(60_000),
             // A helper holds no token.
             token: String::new(),
+            // Nor does it compact: its environment carries no window.
+            compact_window_tokens: 0,
             permission_wait_secs: None,
         }),
     };
@@ -1327,7 +1616,7 @@ mod tests {
         assert_eq!(row.subject, "improve");
         let brief = h.jobs.started().last().unwrap().brief.clone();
         assert!(
-            brief.starts_with("## How a self-improvement run works"),
+            brief.starts_with("<yard-fixed>\n## How a self-improvement run works"),
             "{brief}"
         );
         assert!(
@@ -1930,6 +2219,118 @@ mod tests {
         assert!(h.row(next).lessons_applied.contains(&lesson));
     }
 
+    #[test]
+    fn a_restore_records_the_fixed_part_it_delivered_so_a_return_to_the_old_one_is_sent() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        // The charter changes from A to B while the session runs, and a
+        // compaction puts B back.
+        let charter = h.config.role(ROLE).charter.unwrap();
+        let a = std::fs::read_to_string(&charter).unwrap();
+        std::fs::write(&charter, "# Flywheel\n\nLand tickets, newest rule first.\n").unwrap();
+        let restored = h.restore(first, "m1");
+        assert!(restored.contains("newest rule first"), "{restored}");
+        // It changes back to A before the session's next activation: the
+        // session holds B, so A is sent again.
+        std::fs::write(&charter, &a).unwrap();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        h.clock.advance(Duration::from_secs(3600));
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(prompt.contains("replaces the earlier one"), "{prompt}");
+        assert!(!prompt.contains("newest rule first"), "{prompt}");
+    }
+
+    #[test]
+    fn a_compaction_whose_transcript_has_no_boundary_yet_is_counted_once() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let path = h._dir.join("transcript.jsonl");
+        std::fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
+        let hook = json!({"transcript_path": path});
+        let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+        // The hook runs twice for the one compaction.
+        for _ in 0..2 {
+            restored(&h.store, id, &hook, shown_seq, Some(&hash)).unwrap();
+        }
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 1);
+        // The session went on and compacted again: the transcript is longer.
+        std::fs::write(&path, "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n").unwrap();
+        restored(&h.store, id, &hook, shown_seq, Some(&hash)).unwrap();
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_compaction_whose_boundary_is_not_written_yet_is_not_read_as_the_earlier_one() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let path = h._dir.join("transcript.jsonl");
+        let boundary = |uuid: &str| {
+            format!(
+                "{{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"{uuid}\",\
+                 \"compactMetadata\":{{\"preTokens\":9,\"postTokens\":3}}}}\n"
+            )
+        };
+        let hook = json!({"transcript_path": path});
+        let restore_now = || {
+            let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+            restored(&h.store, id, &hook, shown_seq, Some(&hash)).unwrap()
+        };
+        // The first compaction's boundary is the last line: its id is the mark.
+        let first = format!("{{\"type\":\"assistant\"}}\n{}", boundary("b1"));
+        std::fs::write(&path, &first).unwrap();
+        assert_eq!(
+            compaction_of(&hook),
+            (Some(9), Some(3), Some("turns:1".into()))
+        );
+        assert!(restore_now());
+        // The session went on, and compacted again: a turn follows the old
+        // boundary and the new one is not written yet.
+        std::fs::write(&path, format!("{first}{{\"type\":\"assistant\"}}\n")).unwrap();
+        let (before, after, mark) = compaction_of(&hook);
+        assert_eq!((before, after), (None, None));
+        assert_eq!(mark.as_deref(), Some("turns:2"));
+        assert!(restore_now());
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 2);
+    }
+
+    #[test]
+    fn restores_straddling_one_boundarys_append_count_once_and_a_later_compaction_is_still_seen() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let path = h._dir.join("transcript.jsonl");
+        let boundary = "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"b1\",\
+                        \"compactMetadata\":{\"preTokens\":9,\"postTokens\":3}}\n";
+        let hook = json!({"transcript_path": path});
+        let restore_now = || {
+            let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+            restored(&h.store, id, &hook, shown_seq, Some(&hash)).unwrap()
+        };
+        // One compaction: a restore before its boundary is written, another
+        // after it is, and no turn of the model between them.
+        std::fs::write(&path, "{\"type\":\"assistant\"}\n").unwrap();
+        assert!(restore_now());
+        std::fs::write(&path, format!("{{\"type\":\"assistant\"}}\n{boundary}")).unwrap();
+        assert!(!restore_now());
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 1);
+        // A second compaction that no restore follows: seen is 2, recorded 1.
+        assert!(unrestored(&h.store, id, Some(2)).unwrap());
+    }
+
     /// Drive a park activation on a fresh ticket to `end`, then start the
     /// role's next activation on that ticket: both ids. The runner can
     /// resume any job, so only the end decides.
@@ -1987,6 +2388,17 @@ mod tests {
                 h.clock.advance(Duration::from_secs(10 * 60));
                 [next] = h.tick().try_into().unwrap();
             }
+            EndReason::Compacted => {
+                script(JobState::Succeeded);
+                h.park(t1);
+                [first] = h.tick().try_into().unwrap();
+                h.jobs.use_usage(Usage {
+                    compactions: Some(1),
+                    ..Usage::default()
+                });
+                [next] = h.tick().try_into().unwrap();
+                h.jobs.use_usage(Usage::default());
+            }
             EndReason::Stopped => {
                 script(JobState::Succeeded);
                 h.park(t1);
@@ -2012,12 +2424,13 @@ mod tests {
     }
 
     #[test]
-    fn the_next_activation_starts_fresh_after_unsettled_timeout_failed_or_stopped() {
+    fn the_next_activation_starts_fresh_after_unsettled_timeout_failed_stopped_or_compacted() {
         for end in [
             EndReason::Unsettled,
             EndReason::Timeout,
             EndReason::Failed,
             EndReason::Stopped,
+            EndReason::Compacted,
         ] {
             let (h, first, next) = next_after(end);
             assert!(h.jobs.resumed().is_empty(), "{end:?}");
@@ -4205,6 +4618,862 @@ mod tests {
         assert!(section(&prompt, crate::brief::HEADLINES).contains("writes left out"));
     }
 
+    // R16: compaction with state put back (roles.md section 10).
+
+    impl Harness {
+        /// The alerts `yardd` wrote to the role, body and detail.
+        fn role_alerts(&self) -> Vec<String> {
+            let filter = PostFilter {
+                addressee: ROLE,
+                after: 0,
+                kind: Some(PostKind::Alert),
+                open_questions: false,
+            };
+            self.store
+                .read_posts(&filter)
+                .unwrap()
+                .into_iter()
+                .filter(|post| post.sender == "yardd" && post.addressee == ROLE)
+                .map(|post| format!("{}\n\n{}", post.body, post.detail.unwrap_or_default()))
+                .collect()
+        }
+
+        /// `yard activation restore` for `id`, recording `mark`.
+        fn restore(&self, id: i64, mark: &str) -> String {
+            let hook = json!({"before": 160000, "after": 20000, "mark": mark});
+            let (text, shown_seq, hash) = restore(&self.store, &self.config, id).unwrap();
+            restored(&self.store, id, &hook, shown_seq, Some(&hash)).unwrap();
+            text
+        }
+
+        /// The brief `id` would get from the store as it is now.
+        fn fresh(&self, id: i64) -> crate::brief::Brief {
+            let row = self.row(id);
+            let charter = self.config.role(ROLE).charter.unwrap();
+            let subject = Subject::parse(&row.subject).unwrap();
+            brief_of(&self.store, &self.config, ROLE, &charter, subject).unwrap()
+        }
+    }
+
+    /// The text up to and including the fixed part's closing line.
+    fn fixed(text: &str) -> &str {
+        let end = text.find(crate::brief::FIXED_CLOSE).unwrap() + crate::brief::FIXED_CLOSE.len();
+        &text[..end]
+    }
+
+    #[test]
+    fn restore_is_a_fresh_brief_with_the_subject_header_and_the_first_briefs_fixed_part() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        let first = h.jobs.started().last().unwrap().brief.clone();
+        // A commitment made after the session started.
+        h.store
+            .add_commitment(
+                ROLE,
+                &format!("ticket:{t1}:merged"),
+                "file the follow-up",
+                30,
+            )
+            .unwrap();
+        let restored = h.restore(id, "m1");
+        assert_eq!(fixed(&restored), fixed(&first));
+        assert!(restored.contains("file the follow-up"), "{restored}");
+        // Every part but the subject is the brief built now, byte for byte.
+        let fresh = h.fresh(id).framed();
+        let subject = section(&fresh, "Subject");
+        let header = section(&restored, "Subject");
+        assert!(!subject.is_empty() && !header.is_empty());
+        assert_eq!(restored, fresh.replacen(subject, header, 1));
+        assert!(header.starts_with(&format!("Ticket {t1} (")), "{header}");
+        assert!(
+            header.contains(&format!("`yard ticket show {t1}`")),
+            "{header}"
+        );
+        assert!(
+            header.contains("### The newest posts on the subject\n"),
+            "{header}"
+        );
+    }
+
+    #[test]
+    fn a_compaction_restore_recorded_is_counted_once_and_does_not_stop_the_activation() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        h.restore(id, "m1");
+        h.restore(id, "m1");
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 1);
+        let session = h.row(id).session_id.unwrap();
+        assert_eq!(h.store.role_session(session).unwrap().compactions, 1);
+        h.jobs.use_usage(Usage {
+            compactions: Some(1),
+            ..Usage::default()
+        });
+        h.jobs.hold(false);
+        h.tick();
+        h.jobs.use_usage(Usage::default());
+        assert_ne!(h.row(id).end_reason, Some(EndReason::Compacted));
+        assert!(h.role_alerts().is_empty());
+        let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!((day.compactions, day.sessions), (1, 1));
+    }
+
+    #[test]
+    fn a_compacted_end_restarts_once_and_a_second_gives_one_alert_with_the_writes() {
+        let mut h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.writing(Some(first));
+        let wrote = h.post(ROLE, "surveyor", PostKind::Note, None);
+        // A write that is no row of `writes`: a miss it marked.
+        let miss = h
+            .store
+            .add_miss(wrote, "context", ROLE, "asked again")
+            .unwrap()
+            .id;
+        h.writing(None);
+        h.jobs.use_usage(Usage {
+            compactions: Some(1),
+            ..Usage::default()
+        });
+        // The restart, and the role's activation on the alert it was sent.
+        let started = h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Compacted));
+        let [second] = started
+            .iter()
+            .copied()
+            .filter(|id| h.row(*id).retry_of == Some(first))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        // The session was reset: the restart is fresh.
+        assert!(h.jobs.resumed().is_empty());
+        // The restart only marks a miss: the combined alert lists it.
+        h.writing(Some(second));
+        let miss_two = h
+            .store
+            .add_miss(wrote, "commitment", ROLE, "dropped it")
+            .unwrap()
+            .id;
+        h.writing(None);
+        let [alert] = h.role_alerts().try_into().unwrap();
+        assert!(alert.contains("was compacted"), "{alert}");
+        assert!(
+            alert.contains(&format!(
+                "A-{first} wrote: post P-{wrote}, miss marked M-{miss}"
+            )),
+            "{alert}"
+        );
+        assert!(h.alerts().is_empty());
+        // The second compacted end in the chain starts nothing and gives
+        // one alert, carrying the failure and the writes.
+        h.tick();
+        h.jobs.use_usage(Usage::default());
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Compacted));
+        assert!(h.rows().iter().all(|row| row.retry_of != Some(second)));
+        let of_second = |alerts: Vec<String>| -> Vec<String> {
+            let name = format!("A-{second}");
+            alerts
+                .into_iter()
+                .filter(|alert| alert.contains(&name))
+                .collect()
+        };
+        assert!(of_second(h.role_alerts()).is_empty());
+        let [failed] = of_second(h.alerts()).try_into().unwrap();
+        assert!(failed.contains("twice"), "{failed}");
+        assert!(
+            failed.contains(&format!("A-{second} wrote: miss marked M-{miss_two}")),
+            "{failed}"
+        );
+    }
+
+    #[test]
+    fn with_compaction_hooks_off_a_session_past_half_the_window_is_not_resumed() {
+        for (context, resumed) in [(60_000, false), (40_000, true)] {
+            let h = harness("compaction_hooks = false\ncompact_window_tokens = 100000");
+            h.jobs.resumable();
+            let t1 = ticket(&h.store, "one", &[]).id;
+            h.jobs.use_usage(Usage {
+                last_context: Some(context),
+                ..Usage::default()
+            });
+            h.settled_park(t1);
+            h.jobs.use_usage(Usage::default());
+            h.park(t1);
+            h.jobs.hold(true);
+            h.tick();
+            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context}");
+        }
+    }
+
+    #[test]
+    fn the_activation_directory_gets_the_hooks_merged_and_no_other_setting_changed() {
+        let dir = crate::testing::TempDir::new("activation-hooks", "merge");
+        let path = dir.join(HOOK_SETTINGS);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let theirs = json!({"model": "m", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}});
+        std::fs::write(&path, theirs.to_string()).unwrap();
+        hook_settings(&dir, true).unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+        };
+        let on = read();
+        assert_eq!(on["model"], "m");
+        assert_eq!(on["hooks"]["Stop"], theirs["hooks"]["Stop"]);
+        assert_eq!(
+            on["hooks"]["PreCompact"][0]["hooks"][0]["command"],
+            "yard activation compact-note"
+        );
+        assert_eq!(on["hooks"]["SessionStart"][0]["matcher"], "compact");
+        assert_eq!(
+            on["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            "yard activation restore"
+        );
+        hook_settings(&dir, true).unwrap();
+        assert_eq!(read(), on);
+        hook_settings(&dir, false).unwrap();
+        assert_eq!(read(), theirs);
+    }
+
+    #[test]
+    fn a_start_writes_the_hooks_and_the_window_into_the_job() {
+        let h = harness("compact_window_tokens = 120000");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        h.tick();
+        let spec = h.jobs.started().last().unwrap().clone();
+        let settings = std::fs::read_to_string(spec.worktree.join(HOOK_SETTINGS)).unwrap();
+        assert!(settings.contains("yard activation restore"), "{settings}");
+        let job = spec.activation.unwrap();
+        assert_eq!(job.compact_window_tokens, 120_000);
+    }
+
+    #[test]
+    fn the_hooks_input_names_the_compaction_by_the_transcripts_last_boundary() {
+        let dir = crate::testing::TempDir::new("activation-hooks", "transcript");
+        let transcript = dir.join("t.jsonl");
+        let lines = [
+            json!({"type": "user"}),
+            json!({"type": "system", "subtype": "compact_boundary", "uuid": "a",
+                   "compactMetadata": {"preTokens": 1}}),
+            json!({"type": "system", "subtype": "compact_boundary", "uuid": "b",
+                   "compactMetadata": {"preTokens": 155000, "postTokens": 21000}}),
+            json!({"type": "user", "isCompactSummary": true}),
+        ];
+        let text: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+        std::fs::write(&transcript, text.join("\n")).unwrap();
+        let hook = json!({"hook_event_name": "SessionStart", "source": "compact",
+                          "transcript_path": transcript.display().to_string()});
+        assert_eq!(
+            compaction_of(&hook),
+            (Some(155_000), Some(21_000), Some("turns:0".to_string()))
+        );
+        let read = json!({"before": 9, "after": null, "mark": "c"});
+        assert_eq!(compaction_of(&read), (Some(9), None, Some("c".to_string())));
+        assert_eq!(compaction_of(&json!({})), (None, None, None));
+    }
+
+    #[test]
+    fn the_cost_table_gives_compactions_per_session_and_counts_a_session_on_the_day_it_compacted() {
+        let h = harness("activation_max_minutes = 2000");
+        // One session compacts twice, another once, on one day.
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [one] = h.tick().try_into().unwrap();
+        h.restore(one, "m1");
+        h.restore(one, "m2");
+        // It ends the next day: its compactions still count on the first.
+        h.clock.advance(DAY);
+        h.jobs.hold(false);
+        h.tick();
+        // The self-improvement run that day is another session.
+        let [two] = h
+            .rows()
+            .iter()
+            .filter(|row| row.subject == "improve" && row.state == ActivationState::Running)
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        h.restore(two, "m3");
+        let (s1, s2) = (h.row(one).session_id, h.row(two).session_id);
+        assert_ne!(s1, s2);
+        let days = h.store.cost_days(&[ROLE], 2).unwrap();
+        let [today, yesterday] = days.try_into().unwrap();
+        assert_eq!(yesterday.compactions, 2);
+        assert_eq!(yesterday.sessions, 1);
+        assert_eq!(
+            yesterday.compactions_by_session,
+            vec![crate::store::SessionCompactions {
+                session: s1,
+                compactions: 2
+            }]
+        );
+        assert_eq!(today.compactions, 1);
+        assert_eq!(today.sessions, 2);
+        let line = crate::cli::cost_line(&today);
+        assert!(
+            line.contains(&format!(
+                "compactions 1 in 2 sessions (session {}: 1)",
+                s2.unwrap()
+            )),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_park_answered_with_yard_answer_counts_in_the_median_wait() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        h.clock.advance(Duration::from_secs(120));
+        // What `yard answer` writes: the answer, then `unparked` by the role.
+        h.store
+            .append_event(t1, "questions.answered", &json!({"by": ROLE}))
+            .unwrap();
+        h.store
+            .append_event(t1, "unparked", &json!({"by": ROLE}))
+            .unwrap();
+        let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(day.park_answer_median_ms, Some(120_000.0));
+    }
+
+    /// F-1807: an `unparked` that a settle, a diagnose again, an adoption or
+    /// a filed capture wrote is no answer, so its time is not in the median.
+    #[test]
+    fn an_unpark_a_settle_or_a_diagnose_again_wrote_is_not_in_the_median_wait() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        h.clock.advance(Duration::from_secs(60));
+        h.store
+            .append_event(t1, "unparked", &json!({"by": ROLE}))
+            .unwrap();
+        for record in [
+            "findings.settled",
+            "diagnose.again",
+            "head.adopted",
+            "capture.filed",
+        ] {
+            h.park(t1);
+            h.clock.advance(Duration::from_secs(3600));
+            h.store
+                .append_event(t1, record, &json!({"by": ROLE}))
+                .unwrap();
+            h.store
+                .append_event(t1, "unparked", &json!({"by": ROLE}))
+                .unwrap();
+        }
+        let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(day.park_answer_median_ms, Some(60_000.0));
+    }
+
+    #[test]
+    fn the_cost_table_lists_a_wake_after_the_cache_lifetime_and_the_park_to_answer_time() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.settled_park(t1);
+        h.clock.advance(Duration::from_secs(2 * 60 * 60));
+        h.jobs.use_usage(Usage {
+            cache_write_tokens: Some(30_000),
+            cost_usd: Some(2.0),
+            ..Usage::default()
+        });
+        let late = h.settled_park(t1);
+        h.jobs.use_usage(Usage::default());
+        assert!(h.row(late).resumed);
+        h.park(t1);
+        h.clock.advance(Duration::from_secs(90));
+        h.store
+            .append_event(t1, "unparked", &json!({"by": ROLE}))
+            .unwrap();
+        let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(
+            day.late_wakes,
+            vec![crate::store::LateWake {
+                activation: late,
+                cache_write: Some(30_000)
+            }]
+        );
+        assert_eq!(day.park_answer_median_ms, Some(90_000.0));
+        // The priced figure of section 6, summed per kind of session.
+        assert_eq!(day.cost_by_kind.get("ticket"), Some(&2.0));
+    }
+
+    // Findings on R16: an unrestored compaction is stopped while it runs.
+
+    #[test]
+    fn a_compaction_nothing_recorded_stops_the_activation_while_it_runs() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        // Still running while no compaction is shown.
+        h.tick();
+        assert_eq!(h.row(id).state, ActivationState::Running);
+        // One a later turn followed, with no restore behind it: stopped now,
+        // the job still held.
+        h.jobs.use_compactions_confirmed(Some(1));
+        let started = h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Compacted));
+        assert_eq!(h.jobs.stopped(), vec![h.row(id).job_key()]);
+        assert!(started.iter().any(|next| h.row(*next).retry_of == Some(id)));
+        assert_eq!(h.role_alerts().len(), 1);
+    }
+
+    #[test]
+    fn a_compaction_no_turn_followed_before_the_job_ended_is_stopped_at_its_end() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        // While it runs, a hook may still be on its way.
+        h.jobs.use_compactions_pending(1);
+        h.tick();
+        assert_eq!(h.row(id).state, ActivationState::Running);
+        // The job ended right after the compaction, with nothing recorded.
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Compacted));
+        assert_eq!(h.role_alerts().len(), 1);
+    }
+
+    /// D-207-4: a restore that has no mark for its compaction adds no
+    /// countable row, so a repeat of it adds nothing and a later compaction
+    /// no restore ran for is still detected.
+    #[test]
+    fn a_restore_that_cannot_read_the_boundary_records_no_compaction() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        // The hook's input leads to no mark, and it runs twice for one
+        // compaction.
+        let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+        for _ in 0..2 {
+            assert!(!restored(&h.store, id, &json!({}), shown_seq, Some(&hash)).unwrap());
+        }
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 0);
+        // A second compaction with no restore behind it.
+        h.jobs.use_compactions_confirmed(Some(2));
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Compacted));
+    }
+
+    /// F-1811: two distinct compactions that both gave no mark are not
+    /// one recorded compaction.
+    #[test]
+    fn two_compactions_with_no_marks_are_not_counted_as_one_restored() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+        restored(&h.store, id, &json!({"before": 9}), shown_seq, Some(&hash)).unwrap();
+        restored(&h.store, id, &json!({"before": 8}), shown_seq, Some(&hash)).unwrap();
+        // Never one shared row for both.
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_compaction_restore_recorded_does_not_stop_a_running_activation() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        h.restore(id, "m1");
+        h.jobs.use_compactions_confirmed(Some(1));
+        h.tick();
+        assert_eq!(h.row(id).state, ActivationState::Running);
+        // A second one it did not record is stopped.
+        h.jobs.use_compactions_confirmed(Some(2));
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Compacted));
+    }
+
+    #[test]
+    fn an_unrestored_compaction_ends_a_timed_out_activation_compacted_but_not_a_stopped_one() {
+        let h = harness("activation_max_minutes = 10");
+        h.jobs.hold(true);
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.jobs.use_compactions_confirmed(Some(1));
+        h.clock.advance(Duration::from_secs(10 * 60));
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Compacted));
+        assert_eq!(h.role_alerts().len(), 1);
+        // The owner's stop is kept as it was asked: nothing restarts.
+        let h = harness("");
+        h.jobs.hold(true);
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        h.jobs.use_compactions_confirmed(Some(1));
+        h.store.stop_activation(id).unwrap();
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
+    }
+
+    #[test]
+    fn with_compaction_hooks_off_a_session_whose_last_context_is_unknown_is_not_resumed() {
+        let h = harness("compaction_hooks = false\ncompact_window_tokens = 100000");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.settled_park(t1);
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert!(h.jobs.resumed().is_empty());
+    }
+
+    #[test]
+    fn restore_of_a_self_improvement_run_puts_its_own_brief_back() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.tick();
+        h.tick();
+        h.jobs.hold(true);
+        h.clock.advance(DAY);
+        let [run] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(run).subject, "improve");
+        let (text, ..) = restore(&h.store, &h.config, run).unwrap();
+        assert!(
+            text.starts_with("<yard-fixed>\n## How a self-improvement run works"),
+            "{text}"
+        );
+        assert_eq!(text, h.fresh(run).framed());
+        // The run's token may run both hooks' commands.
+        for command in ["compact-note", "restore", "restored --shown-seq 3"] {
+            let words: Vec<&str> = ["yard", "activation"]
+                .into_iter()
+                .chain(command.split(' '))
+                .collect();
+            let cli = <crate::cli::Cli as clap::Parser>::parse_from(words);
+            assert_eq!(crate::improve::refusal(&h.store, ROLE, &cli.command), None);
+        }
+    }
+
+    #[test]
+    fn roles_sharing_a_charter_directory_never_share_hook_settings() {
+        let state = Path::new("/state");
+        let a = activation_dir(Path::new("/c/roles/a.md"), "a", state);
+        let b = activation_dir(Path::new("/c/roles/b.md"), "b", state);
+        assert_ne!(a, b);
+        assert!(a != Path::new("/c/roles") && b != Path::new("/c/roles"));
+        // And a start puts them in the role's own directory, not the charter's.
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        h.tick();
+        let spec = h.jobs.started().last().unwrap().clone();
+        let charter = h.config.role(ROLE).charter.unwrap();
+        assert_ne!(Some(spec.worktree.as_path()), charter.parent());
+        assert!(spec.worktree.ends_with(ROLE), "{:?}", spec.worktree);
+    }
+
+    #[test]
+    fn taking_the_hooks_out_keeps_another_command_in_the_same_entry() {
+        let dir = crate::testing::TempDir::new("activation-hooks", "shared-entry");
+        let path = dir.join(HOOK_SETTINGS);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let theirs = json!({"hooks": {"SessionStart": [{"matcher": "compact", "hooks": [
+            {"type": "command", "command": "yard activation restore"},
+            {"type": "command", "command": "their-own-hook"}]}]}});
+        std::fs::write(&path, theirs.to_string()).unwrap();
+        for on in [true, false] {
+            hook_settings(&dir, on).unwrap();
+            let read: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let all = read["hooks"]["SessionStart"].to_string();
+            assert!(all.contains("their-own-hook"), "{on}: {all}");
+            assert_eq!(all.contains("yard activation restore"), on, "{all}");
+        }
+        let read: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(read["hooks"]["SessionStart"][0]["matcher"], "compact");
+    }
+
+    #[test]
+    fn a_ticket_an_activation_filed_is_among_the_writes_the_compacted_alert_lists() {
+        let mut h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.writing(Some(first));
+        let filed = ticket(&h.store, "filed by the activation", &[]).id;
+        h.writing(None);
+        crate::store::testing::execute(
+            &h.store,
+            "UPDATE tickets SET activation = ?1 WHERE id = ?2",
+            [first, filed.0],
+        );
+        assert_eq!(
+            h.store.activation_writes(first).unwrap(),
+            vec![format!("ticket filed {filed}")]
+        );
+        h.jobs.use_usage(Usage {
+            compactions: Some(1),
+            ..Usage::default()
+        });
+        h.tick();
+        let [alert] = h.role_alerts().try_into().unwrap();
+        assert!(
+            alert.contains(&format!("A-{first} wrote: ticket filed {filed}")),
+            "{alert}"
+        );
+    }
+
+    /// F-1805, F-1814: an action on an existing ticket is a write the
+    /// compacted alert lists.
+    #[test]
+    fn a_ticket_action_is_among_the_writes_the_compacted_alert_lists() {
+        use crate::store::TicketEdit;
+        let mut h = harness("");
+        let existing = ticket(&h.store, "was there already", &[]);
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.writing(Some(first));
+        let id = existing.id;
+        h.store
+            .set_priority(id, crate::types::Priority::Low, ROLE, None)
+            .unwrap();
+        h.store
+            .edit_ticket(
+                id,
+                &TicketEdit {
+                    at: Some(existing.revision),
+                    title: Some("a new title"),
+                    body: None,
+                    by: ROLE,
+                    running: false,
+                },
+            )
+            .unwrap();
+        h.store.label(id, "urgent-ish", false).unwrap();
+        h.store
+            .append_event(id, "unparked", &json!({"by": ROLE}))
+            .unwrap();
+        h.store
+            .append_event(id, "close.requested", &json!({"by": ROLE}))
+            .unwrap();
+        h.writing(None);
+        // Another actor's action on it is not this activation's.
+        h.store
+            .set_priority(id, crate::types::Priority::Normal, "owner", None)
+            .unwrap();
+        let writes = h.store.activation_writes(first).unwrap();
+        for action in [
+            "priority",
+            "edit",
+            "label urgent-ish added",
+            "unparked",
+            "close.requested",
+        ] {
+            assert!(
+                writes
+                    .iter()
+                    .any(|write| write.starts_with(&format!("ticket {id} "))
+                        && write.contains(action)),
+                "{action}: {writes:?}"
+            );
+        }
+        assert_eq!(writes.len(), 5, "{writes:?}");
+        h.jobs.use_usage(Usage {
+            compactions: Some(1),
+            ..Usage::default()
+        });
+        h.tick();
+        let [alert] = h.role_alerts().try_into().unwrap();
+        assert!(!alert.contains("wrote nothing"), "{alert}");
+        assert!(alert.contains(&format!("ticket {id} unparked")), "{alert}");
+    }
+
+    /// F-1815: the writes of an activation with more than the card's text
+    /// holds are all under the detail.
+    #[test]
+    fn a_long_list_of_writes_is_whole_under_the_alerts_detail() {
+        let mut h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.writing(Some(first));
+        for _ in 0..3500 {
+            h.post(ROLE, "surveyor", PostKind::Note, None);
+        }
+        h.writing(None);
+        h.jobs.use_usage(Usage {
+            compactions: Some(1),
+            ..Usage::default()
+        });
+        h.tick();
+        let filter = PostFilter {
+            addressee: ROLE,
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        };
+        let posts = h.store.read_posts(&filter).unwrap();
+        let alert = posts
+            .iter()
+            .find(|post| post.sender == "yardd" && post.addressee == ROLE)
+            .unwrap();
+        let detail = alert.detail.clone().unwrap_or_default();
+        let writes = h.store.activation_writes(first).unwrap();
+        assert_eq!(writes.len(), 3500);
+        assert!(writes.join(", ").len() > crate::store::cards::BODY_MAX_BYTES);
+        for write in &writes {
+            assert!(
+                detail.lines().any(|line| line == write),
+                "{write} not in the detail"
+            );
+        }
+        assert!(
+            alert.body.len() <= crate::store::cards::BODY_MAX_BYTES,
+            "{}",
+            alert.body.len()
+        );
+        let shown = alert.body.matches("post P-").count();
+        assert!(
+            alert
+                .body
+                .ends_with(&format!(", and {} more", 3500 - shown)),
+            "{}",
+            alert.body
+        );
+    }
+
+    #[test]
+    fn restore_keeps_a_post_whole_or_leaves_it_out_with_the_lookup() {
+        let h = harness("restore_posts_max_bytes = 1000");
+        let big = "x".repeat(3000) + " and then the qualification at the end.";
+        let new = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: big,
+        };
+        let root = h
+            .store
+            .new_post_headed(&new, &[], &[], Some("A big note"))
+            .unwrap()
+            .id;
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        // The root is the header; a large reply is the newest post.
+        let reply = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body: "y".repeat(2000) + " the words being answered.",
+        };
+        let newest = h
+            .store
+            .new_post_headed(&reply, &[], &[], Some("A big reply"))
+            .unwrap()
+            .id;
+        let (text, ..) = restore(&h.store, &h.config, id).unwrap();
+        // Never a piece of it, so never one that ends before its last words.
+        assert!(!text.contains("[cut]\n\nThe newest") && !text.contains(&"y".repeat(100)));
+        assert!(
+            text.contains(&format!(
+                "The newest post, P-{newest}, is larger than the budget and is left out; \
+                 `yard read --id {newest}`"
+            )),
+            "{text}"
+        );
+    }
+
+    /// F-2413: an oversized newest post is passed over, and the smaller older
+    /// post that fits is still put back.
+    #[test]
+    fn restore_keeps_a_smaller_older_post_when_the_newest_is_over_the_budget() {
+        let h = harness("restore_posts_max_bytes = 1000");
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let reply = |body: String| NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body,
+        };
+        h.store
+            .new_post_headed(
+                &reply("a short older reply".to_string()),
+                &[],
+                &[],
+                Some("Short"),
+            )
+            .unwrap();
+        let newest = h
+            .store
+            .new_post_headed(&reply("y".repeat(2000)), &[], &[], Some("Big"))
+            .unwrap()
+            .id;
+        let (text, ..) = restore(&h.store, &h.config, id).unwrap();
+        assert!(text.contains("a short older reply"), "{text}");
+        assert!(!text.contains(&"y".repeat(100)), "{text}");
+        assert!(
+            text.contains(&format!(
+                "The newest post, P-{newest}, is larger than the budget"
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn restore_keeps_a_newest_post_that_fits_the_budget_without_the_omission_note() {
+        let h = harness("restore_posts_max_bytes = 1000");
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        // Larger than the budget less the note that would say it was left
+        // out, and smaller than the budget less the heading.
+        let reply = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body: "y".repeat(880),
+        };
+        let newest = h
+            .store
+            .new_post_headed(&reply, &[], &[], Some("A fitting reply"))
+            .unwrap()
+            .id;
+        let (text, ..) = restore(&h.store, &h.config, id).unwrap();
+        assert!(text.contains(&"y".repeat(880)), "{text}");
+        assert!(!text.contains(&format!("P-{newest}, is larger")), "{text}");
+    }
+
+    #[test]
+    fn compactions_are_counted_on_the_day_each_happened_not_the_day_its_activation_ended() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        // The store's day begins at 1970-01-01T00:00:01Z: restore at 23:59.
+        h.clock
+            .advance(Duration::from_secs(23 * 3600 + 59 * 60 - 1));
+        let [id] = h.tick().try_into().unwrap();
+        h.restore(id, "m1");
+        h.clock.advance(Duration::from_secs(120));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).state, ActivationState::Ended);
+        let days = h.store.cost_days(&[ROLE], 2).unwrap();
+        let by = |day: &str| days.iter().find(|d| d.day == day).unwrap().compactions;
+        assert_eq!((by("1970-01-01"), by("1970-01-02")), (1, 0));
+    }
+
     /// A role's helper jobs (`docs/design/harness.md`, section 1, H9).
     mod helpers {
         use super::*;
@@ -4418,6 +5687,39 @@ mod tests {
                 }
             );
             assert_eq!(h.row(id).delegated.words(), "1 job, unknown tokens");
+        }
+
+        /// F-2407: a helper's own cost counts in its activation's kind of
+        /// session, beside the activation's own.
+        #[test]
+        fn a_helpers_cost_counts_under_its_activations_kind_of_session() {
+            let (h, id) = running();
+            let helper = h.store.new_helper("model-a").unwrap();
+            h.store
+                .finish_helper(
+                    helper.id,
+                    JobState::Succeeded,
+                    "",
+                    (
+                        Some(10),
+                        &Usage {
+                            cost_usd: Some(5.0),
+                            ..Usage::default()
+                        },
+                    ),
+                    None,
+                )
+                .unwrap();
+            h.jobs.use_usage(Usage {
+                cost_usd: Some(1.0),
+                ..Usage::default()
+            });
+            h.jobs.hold(false);
+            h.tick();
+            assert!(h.row(id).ended_at.is_some());
+            let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+            assert_eq!(day.cost_by_kind.values().sum::<f64>(), 6.0);
+            assert_eq!(day.cost_by_kind.len(), 1, "{:?}", day.cost_by_kind);
         }
 
         #[test]

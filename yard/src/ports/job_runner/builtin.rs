@@ -200,6 +200,15 @@ pub fn run(
     // so its usage is kept, but it does not end as a success, since a
     // resume would find no session or an account short of turns.
     let mut unwritten: Option<io::Error> = None;
+    // The compactions the stream showed, and the context the newest turn
+    // read: `yardd` stops a compaction `restore` did not record, and does
+    // not resume a session past half its window when no hooks run
+    // (`docs/design/roles.md`, section 10). The event of a repeated message
+    // carries only what grew, so the context is the last turn's whole count
+    // from the finished run; one a compaction followed is the context
+    // after it.
+    let mut compactions = 0u32;
+    let mut after_compaction: Option<u64> = None;
     // A session that does not get the job's environment is told in its
     // prompt how to end the job; the token stays in a file it is pointed at.
     let token = dir.join(TOKEN_FILE);
@@ -212,6 +221,12 @@ pub fn run(
             spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
         }
     }
+    // Where the worktree was before the session: a head that moved is a
+    // commit the job made, which the format run amends.
+    let started = order
+        .format
+        .as_ref()
+        .and_then(|_| super::format::head(&order.worktree));
     let restore = order.restore.as_deref().map(restored);
     let finished = harness::run(&spec, &handle, &mut |event| {
         // After a compaction the brief is put back: what a summary may not
@@ -220,13 +235,19 @@ pub fn run(
         if let (Event::Compacted { .. }, Some(restore)) = (event, &restore) {
             drop(handle.post(restore));
         }
-        if let Event::Said(text) = event {
-            *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone();
-        }
-        if let Event::Session(id) = event
-            && let Err(error) = supervise::write_atomic(&session, id)
-        {
-            unwritten.get_or_insert(error);
+        match event {
+            Event::Said(text) => *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone(),
+            Event::Session(id) => {
+                if let Err(error) = supervise::write_atomic(&session, id) {
+                    unwritten.get_or_insert(error);
+                }
+            }
+            Event::Usage(_) => after_compaction = None,
+            Event::Compacted { after, .. } => {
+                compactions += 1;
+                after_compaction = Some(*after);
+            }
+            _ => {}
         }
         if let Some(line) = log.line(event, now_ms())
             && let Err(error) = writeln!(events, "{line}")
@@ -234,6 +255,9 @@ pub fn run(
             unwritten.get_or_insert(error);
         }
     });
+    let turn = &finished.last.last_turn;
+    let turn = turn.input + turn.cache_read + turn.cache_write;
+    let last_context = after_compaction.or((turn > 0).then_some(turn));
     let _ = fs::remove_file(dir.join(CTL));
     let _ = fs::remove_file(dir.join(permission::ASK));
     // A token left on disk is noted in stderr. A job dir with an `exit` and
@@ -270,6 +294,21 @@ pub fn run(
     if let Some(note) = &note {
         errors.push_str(note);
     }
+    // A session that ran to its end has its change formatted before yard
+    // commits it; a failed run leaves one line in the job's log.
+    if let (Some(command), Ended::Exited) = (&order.format, finished.last.ended)
+        && let Some(line) = super::format::run(
+            command,
+            &order.worktree,
+            started.as_deref(),
+            super::format::FORMAT_TIMEOUT,
+        )
+    {
+        errors.push_str(&format!("\n{line}\n"));
+        if let Err(error) = super::format::keep_note(dir, &line) {
+            unwritten.get_or_insert(error);
+        }
+    }
     if let Some(error) = &kept {
         errors.push_str(&format!(
             "\nyard: could not remove {}: {error}\n",
@@ -279,7 +318,14 @@ pub fn run(
     supervise::append(&dir.join("stderr"), &errors)?;
     supervise::write_atomic(
         &dir.join(RECORD),
-        &record(&finished, &picked.name, refused.load(Ordering::SeqCst)).to_string(),
+        &record(
+            &finished,
+            &picked.name,
+            refused.load(Ordering::SeqCst),
+            compactions,
+            last_context,
+        )
+        .to_string(),
     )?;
     let outcome = json!({"status": finished.status, "ended": ended_name(finished.last.ended),
         "limit": finished.last.limit, "retries": finished.retries});
@@ -496,7 +542,13 @@ fn ended_name(ended: Ended) -> &'static str {
 
 /// The result as `record.json` keeps it. Its text is the final text
 /// alone: the harness's error message is never in it.
-fn record(finished: &Finished, harness: &str, sends_refused: u32) -> Value {
+fn record(
+    finished: &Finished,
+    harness: &str,
+    sends_refused: u32,
+    compactions: u32,
+    last_context: Option<u64>,
+) -> Value {
     let usage = &finished.usage;
     json!({
         "status": finished.status,
@@ -519,6 +571,8 @@ fn record(finished: &Finished, harness: &str, sends_refused: u32) -> Value {
             "modelReported": finished.last.model,
             "retries": finished.retries,
             "sendsRefused": sends_refused,
+            "compactions": compactions,
+            "lastContext": last_context,
         },
     })
 }

@@ -44,6 +44,7 @@ echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
 printf '%s' "${YARD_DELEGATED-unset}" > "$dir/run-$n.delegated"
 printf '%s' "${YARD_JOB-unset}" > "$dir/run-$n.job"
 printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
+printf '%s' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" > "$dir/run-$n.window"
 printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
 printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
 printf '%s' "${RUST_TEST_THREADS-unset}" > "$dir/run-$n.threads"
@@ -130,6 +131,7 @@ impl Setup {
             models,
             check: "true".to_string(),
             check_tests: None,
+            format: None,
             base_branch: "main".to_string(),
             clones: self.root.join("clones"),
             worktrees: self.root.join("worktrees"),
@@ -560,6 +562,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 120_000,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
@@ -584,6 +587,9 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     assert_eq!(activation, "9\n");
     let token = fs::read_to_string(setup.bin("run-1.token")).unwrap();
     assert_eq!(token, "role-token-for-9");
+    // The harness compacts at the role's window (roles.md section 10).
+    let window = fs::read_to_string(setup.bin("run-1.window")).unwrap();
+    assert_eq!(window, "120000");
 }
 
 /// A helper job (`docs/design/harness.md`, section 1) runs its prompt on
@@ -606,6 +612,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
             model: "example/reader".to_string(),
             timeout_ms: 60_000,
             token: String::new(),
+            compact_window_tokens: 0,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Helper)
@@ -4523,6 +4530,7 @@ fn in_process_jobs_under_a_yard_config() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 150_000,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
@@ -4572,6 +4580,7 @@ fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 150_000,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
@@ -4744,6 +4753,7 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 150_000,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
@@ -4958,6 +4968,9 @@ fn a_builtin_job_is_held_by_the_supervisor() {
             model_reported: Some("claude-haiku-5-5".to_string()),
             retries: Some(0),
             sends_refused: Some(0),
+            // No compaction; the last turn's input, cache read and write.
+            compactions: Some(0),
+            last_context: Some(30_094),
             ..Usage::default()
         }
     );
@@ -5842,6 +5855,7 @@ fn an_activation_puts_its_permission_prompts_to_the_owner() {
             model: "example/role".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 0,
             permission_wait_secs: Some(600),
         }),
         ..setup.spec(JobKind::Activation)
@@ -5942,6 +5956,7 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
             model: "example/role".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 0,
             permission_wait_secs: Some(600),
         }),
         ..setup.spec(JobKind::Activation)
@@ -5999,6 +6014,7 @@ fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
             model: "example/role".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 0,
             permission_wait_secs: Some(600),
         }),
         ..setup.spec(JobKind::Activation)
@@ -6328,4 +6344,164 @@ fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
     ] {
         assert!(brief.contains(part), "{part}");
     }
+}
+
+/// A stand-in formatter for the format tests: every run of spaces in
+/// `lib.rs` becomes one. Its check mode, the check's guard, fails while any
+/// run is left.
+const STAND_IN_FORMAT: &str = "sed -i 's/  */ /g' lib.rs";
+const STAND_IN_FORMAT_CHECK: &str = "! grep -q '  ' lib.rs";
+
+/// The lane for a format test, with a git identity of its own so a job's
+/// commit and its amend can be made, and a `claude.pre` that leaves `lib.rs`
+/// badly formatted, then runs `then` in the worktree.
+fn format_lane(setup: &Setup, then: &str) -> PathBuf {
+    let lane = setup.repo();
+    run_git(&lane, &["config", "user.name", "yard test"]);
+    run_git(
+        &lane,
+        &["config", "user.email", "yard-test@example.invalid"],
+    );
+    fs::write(
+        setup.bin("claude.pre"),
+        format!("printf 'pub fn   widget()   -> u8 {{ 3 }}\\n' > lib.rs\n{then}\n"),
+    )
+    .unwrap();
+    fs::write(setup.bin("claude.text"), "\"built\"").unwrap();
+    lane
+}
+
+/// t-540: a build job whose change is badly formatted ends with the repo's
+/// `format` run in its worktree, so the commit yard makes of its work holds
+/// the formatting and the check's formatter check passes on it.
+#[test]
+fn a_build_jobs_change_is_formatted_before_yard_commits_it() {
+    let setup = Setup::new("format-uncommitted");
+    let lane = format_lane(&setup, "");
+    let mut live = setup.config();
+    live.format = Some(STAND_IN_FORMAT.to_string());
+    live.check = STAND_IN_FORMAT_CHECK.to_string();
+    let runner = LiveJobRunner::new(live);
+    let spec = JobSpec {
+        worktree: lane.clone(),
+        ..setup.spec(JobKind::Build)
+    };
+    let order = runner.prepare(&spec).unwrap();
+    assert_eq!(order.format.as_deref(), Some(STAND_IN_FORMAT));
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    let state = runner.wait(&job).unwrap();
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert_eq!(state, JobState::Succeeded, "{log}");
+    assert_eq!(
+        log.trim(),
+        "built",
+        "a format run that went well says nothing"
+    );
+
+    // As the conductor does after a build: commit what the job left.
+    let git = LiveGit::new(setup.root.join("clones"), setup.root.join("worktrees"));
+    let worktree = crate::ports::git::Git::worktree(&git, "example/widgets", TicketId(3)).unwrap();
+    crate::ports::git::Git::commit(&git, &worktree, "t-3: Add the widget").unwrap();
+    assert_eq!(
+        run_git(&lane, &["show", "HEAD:lib.rs"]),
+        "pub fn widget() -> u8 { 3 }"
+    );
+
+    let check = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &check).unwrap();
+    let state = runner.wait(&job).unwrap();
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert_eq!(state, JobState::Succeeded, "{log}");
+}
+
+/// D-540-1: a job that committed its badly formatted change itself has the
+/// formatting amended into that commit, so its change stays one commit and
+/// nothing is left for yard to commit.
+#[test]
+fn a_jobs_own_commit_is_amended_with_the_formatting() {
+    let setup = Setup::new("format-committed");
+    let lane = format_lane(
+        &setup,
+        "git add lib.rs && git commit --quiet -m 'the widget'",
+    );
+    let base = run_git(&lane, &["rev-parse", "HEAD"]);
+    let mut live = setup.config();
+    live.format = Some(STAND_IN_FORMAT.to_string());
+    let runner = LiveJobRunner::new(live);
+    let spec = JobSpec {
+        worktree: lane.clone(),
+        ..setup.spec(JobKind::Build)
+    };
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    let state = runner.wait(&job).unwrap();
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert_eq!(state, JobState::Succeeded, "{log}");
+    assert_eq!(run_git(&lane, &["status", "--porcelain"]), "");
+    assert_eq!(run_git(&lane, &["rev-parse", "HEAD~1"]), base);
+    assert_eq!(run_git(&lane, &["log", "-1", "--format=%s"]), "the widget");
+    assert_eq!(
+        run_git(&lane, &["show", "HEAD:lib.rs"]),
+        "pub fn widget() -> u8 { 3 }"
+    );
+}
+
+/// D-540-1: a format command that fails leaves one line in the job's log
+/// and the change as the job left it; the job still succeeds.
+#[test]
+fn a_failed_format_is_one_line_in_the_jobs_log_and_fails_nothing() {
+    let setup = Setup::new("format-failed");
+    let lane = format_lane(&setup, "");
+    let mut live = setup.config();
+    live.format = Some("echo 'error: expected item' >&2; exit 1".to_string());
+    let runner = LiveJobRunner::new(live);
+    let spec = JobSpec {
+        worktree: lane.clone(),
+        ..setup.spec(JobKind::Build)
+    };
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    let state = runner.wait(&job).unwrap();
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert_eq!(state, JobState::Succeeded, "{log}");
+    let last = log.trim_end().lines().next_back().unwrap();
+    assert!(
+        last.starts_with("yard: the repo's format command")
+            && last.ends_with("exit 1: error: expected item"),
+        "{log}"
+    );
+    assert_eq!(
+        fs::read_to_string(lane.join("lib.rs")).unwrap(),
+        "pub fn   widget()   -> u8 { 3 }\n"
+    );
+}
+
+/// Only the author's jobs format: a review's order, and a merge repair's,
+/// carry no `format`.
+#[test]
+fn only_build_and_fix_jobs_are_ordered_to_format() {
+    let setup = Setup::new("format-kinds");
+    let mut live = setup.config();
+    live.format = Some(STAND_IN_FORMAT.to_string());
+    live.models.insert(
+        (JobKind::Fix, Tier::Normal),
+        live.models[&(JobKind::Build, Tier::Normal)].clone(),
+    );
+    let runner = LiveJobRunner::new(live);
+    let ordered = |spec: JobSpec| runner.prepare(&spec).unwrap().format;
+    assert_eq!(
+        ordered(setup.spec(JobKind::Fix)).as_deref(),
+        Some(STAND_IN_FORMAT)
+    );
+    assert_eq!(ordered(setup.spec(JobKind::Review)), None);
+    assert_eq!(ordered(setup.spec(JobKind::Check)), None);
+    let merge = JobSpec {
+        conflict: Some(super::super::MergeConflict {
+            main: CommitSha("abc".to_string()),
+            files: vec!["lib.rs".to_string()],
+        }),
+        ..setup.spec(JobKind::Fix)
+    };
+    assert_eq!(ordered(merge), None);
 }

@@ -32,9 +32,32 @@ pub(super) fn land(st: &mut State, owed: &[Owed], nav: &Nav) {
     }
 }
 
+/// Answers a role recorded in the owner's name wait on System, where the confirm card is
+/// (D-300-1 (3)): the page's line, which opens it. None while none waits.
+pub(super) fn recorded(nav: &Nav, k: &Kit) -> Option<El> {
+    let line = match nav.pending_answers {
+        0 => return None,
+        1 => "An answer a role recorded in your name waits for you to confirm.".to_owned(),
+        n => format!("{n} answers roles recorded in your name wait for you to confirm."),
+    };
+    Some(
+        home::press_row("needs-recorded".into(), line.clone(), super::system::open).child(
+            text(line)
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        ),
+    )
+}
+
 fn list(owed: &[Owed], nav: &Nav, k: &Kit) -> El {
     let mut rows = col().w_full().pb(16.0);
-    if owed.is_empty() {
+    if let Some(line) = recorded(nav, k) {
+        rows = rows.child(line);
+    }
+    if owed.is_empty() && nav.pending_answers == 0 {
         rows = rows.child(
             text("Nothing needs you")
                 .font(k.ty.ui)

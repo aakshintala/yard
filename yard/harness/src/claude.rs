@@ -326,6 +326,11 @@ impl Parser {
             version: self.version,
             model: self.model,
             usage: turns,
+            last_turn: self
+                .turns
+                .last()
+                .map(|(_, usage)| *usage)
+                .unwrap_or_default(),
             clean_exit,
             ..Outcome::default()
         };
@@ -487,6 +492,22 @@ mod tests {
         let out = p.finish(false, String::new(), None);
         assert_eq!(out.usage.output, 9);
         assert_eq!(out.error.as_deref(), Some(NO_RESULT));
+    }
+
+    #[test]
+    fn the_last_turn_is_kept_whole_though_its_repeat_adds_only_the_growth() {
+        let mut p = Parser::new(false);
+        let turn = |out: u64, read: u64| {
+            format!(
+                r#"{{"type":"assistant","message":{{"id":"m1","usage":{{"input_tokens":3,"cache_read_input_tokens":{read},"output_tokens":{out}}}}}}}"#
+            )
+        };
+        p.line(&turn(1, 90_000));
+        // The repeat's event holds only what grew, a context count of nil.
+        let repeat = p.line(&turn(9, 90_000));
+        assert!(matches!(&repeat[..], [Event::Usage(u)] if u.cache_read == 0 && u.output == 8));
+        let out = p.finish(false, String::new(), None);
+        assert_eq!((out.last_turn.input, out.last_turn.cache_read), (3, 90_000));
     }
 
     #[test]

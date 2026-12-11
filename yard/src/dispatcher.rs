@@ -50,6 +50,7 @@ use crate::store::{
 use crate::types::{TicketId, Timestamp};
 
 pub mod builds;
+pub mod release;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
 
@@ -76,7 +77,7 @@ pub const PLACED: &str = "placed";
 /// section 3, "Moving a placed ticket").
 pub const PLACEMENT_MOVED: &str = "placement.moved";
 /// The spend brake stops a ticket past this many times the median.
-pub const SPEND_FACTOR: i64 = 3;
+pub const SPEND_FACTOR: i64 = 8;
 /// The brake needs this many merged tickets before a median means anything.
 pub const MIN_MERGED: usize = 3;
 /// A ticket parks with `pass_failed` after this many passes in a row end in
@@ -87,7 +88,11 @@ pub const MAX_ERRORS: u32 = 3;
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct Dispatcher {
+    /// The config in force: `file` with the set values, read again at each
+    /// tick (`docs/design/settings.md`).
     config: Config,
+    /// The config file as loaded.
+    file: Config,
     store: Store,
     clock: Arc<dyn Clock>,
     lanes: Arc<dyn Lanes>,
@@ -99,6 +104,8 @@ pub struct Dispatcher {
     last_span_delete: Option<Duration>,
     /// When each repo's issues were last polled, on the same clock.
     last_poll: HashMap<String, Duration>,
+    /// The release hold's reads (order.md, Amendment 2026-12-09).
+    releases: release::Reads,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
@@ -126,8 +133,9 @@ impl Dispatcher {
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
-        Ok(Dispatcher {
-            config,
+        let dispatcher = Dispatcher {
+            config: crate::settings::in_force(&config, &store)?,
+            file: config,
             store,
             clock,
             lanes,
@@ -136,8 +144,11 @@ impl Dispatcher {
             last_backup: None,
             last_span_delete: None,
             last_poll: HashMap::new(),
+            releases: release::Reads::default(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
-        })
+        };
+        dispatcher.start_releases();
+        Ok(dispatcher)
     }
 
     /// Send the "placed nowhere" lines to `sink` instead of stderr.
@@ -169,6 +180,21 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         self.passes.retain(|pass| !pass.is_finished());
+        // A value `yard set` stored since the last tick is in force from
+        // this one; a pass started before keeps its own.
+        // A store that cannot be read leaves the values of the last tick in
+        // force, and the tick says so.
+        match crate::settings::in_force(&self.file, &self.store) {
+            Ok(config) => {
+                if let Err(error) = self.store.set_routing(config.park_routing()) {
+                    eprintln!("yardd: taking the set alert routing: {error}");
+                }
+                self.config = config;
+            }
+            Err(error) => {
+                eprintln!("yardd: reading the set values: {error}; the last tick's are in force")
+            }
+        }
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config
@@ -212,6 +238,7 @@ impl Dispatcher {
             eprintln!("yardd: reading the host_fit parks: {error}");
         }
         self.read_main();
+        self.read_releases();
         self.sync_issues();
         self.read_hosts();
         // A harness wait on a host whose worker is not connected cannot be
@@ -593,7 +620,9 @@ impl Dispatcher {
         for open in self.store.open_conditions()? {
             for id in open.tickets {
                 let ticket = self.store.ticket(id)?;
-                let main = open.name.starts_with("main:");
+                // A red release run holds as a red main does (order.md,
+                // Amendment 2026-12-09).
+                let main = open.name.starts_with("main:") || open.name.starts_with("release:");
                 // A harness wait is the marked host's: a ticket no longer
                 // marked for it waits on it no more (D-164-1).
                 let unmarked = crate::store::harness_host(&open.name)
@@ -2293,7 +2322,10 @@ fn may_pass_cap(
     lanes: u32,
 ) -> bool {
     let fix = ticket.fixes_main
-        && shared.lock().red.contains(&ticket.repo)
+        && {
+            let state = shared.lock();
+            state.red.contains(&ticket.repo) || state.release_red(&ticket.repo).is_some()
+        }
         && !in_flight.iter().any(|(_, other)| {
             other.id != ticket.id && other.repo == ticket.repo && other.fixes_main
         });

@@ -10,9 +10,13 @@
 -- so the table is rebuilt, keeping every id. `activations.session_id`
 -- refers to it: it is set aside and cleared first, so dropping the old table
 -- breaks no reference, and put back once the new one has the rows.
+-- `compactions.session_id` refers to it too and is set aside the same way.
 CREATE TABLE lane_sessions_refs AS
     SELECT id, session_id FROM activations WHERE session_id IS NOT NULL;
 UPDATE activations SET session_id = NULL WHERE session_id IS NOT NULL;
+CREATE TABLE lane_sessions_compactions AS
+    SELECT id, session_id FROM compactions WHERE session_id IS NOT NULL;
+UPDATE compactions SET session_id = NULL WHERE session_id IS NOT NULL;
 CREATE TABLE sessions_new (
     id            INTEGER PRIMARY KEY,
     role          TEXT,
@@ -48,4 +52,8 @@ UPDATE activations
 SET session_id = (SELECT r.session_id FROM lane_sessions_refs AS r WHERE r.id = activations.id)
 WHERE id IN (SELECT id FROM lane_sessions_refs);
 DROP TABLE lane_sessions_refs;
+UPDATE compactions
+SET session_id = (SELECT r.session_id FROM lane_sessions_compactions AS r WHERE r.id = compactions.id)
+WHERE id IN (SELECT id FROM lane_sessions_compactions);
+DROP TABLE lane_sessions_compactions;
 CREATE UNIQUE INDEX sessions_lane ON sessions (key) WHERE kind = 'lane';

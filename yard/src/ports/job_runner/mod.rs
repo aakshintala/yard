@@ -2,7 +2,9 @@
 //! job's harness through `yard supervise` and the `harness` crate.
 
 pub mod builtin;
+pub mod compactions;
 pub mod fake;
+pub mod format;
 pub mod live;
 pub mod permission;
 pub mod reading;
@@ -66,6 +68,9 @@ pub struct ActivationJob {
     /// as `YARD_TOKEN`: valid while the activation runs (roles.md
     /// section 7). Empty for a helper job, which runs with no token.
     pub token: String,
+    /// The role's `compact_window_tokens`, set in the job's environment as
+    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
+    pub compact_window_tokens: u64,
     /// `[owner] permission_wait_secs`: the session gets yard's permission
     /// prompt tool, and a prompt waits this long for the owner (harness.md,
     /// H12). `None`: no prompt tool.
@@ -80,6 +85,7 @@ impl fmt::Debug for ActivationJob {
             .field("model", &self.model)
             .field("timeout_ms", &self.timeout_ms)
             .field("token", &"<redacted>")
+            .field("compact_window_tokens", &self.compact_window_tokens)
             .finish()
     }
 }
@@ -409,6 +415,13 @@ pub struct Usage {
     /// The job's wall time as its record gives it.
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// How many times the harness compacted the session in this run, and
+    /// the context in tokens its newest turn read (`docs/design/roles.md`,
+    /// section 10). Set for a `builtin` harness only.
+    #[serde(default)]
+    pub compactions: Option<u32>,
+    #[serde(default)]
+    pub last_context: Option<u64>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -663,6 +676,127 @@ impl CheckEnd {
     }
 }
 
+/// Runs a closure with a runner built from the values in force now.
+pub type FreshBuilder<'a> = dyn Fn(&mut dyn FnMut(&dyn JobRunner)) -> bool + 'a;
+
+/// A pass's jobs, with each launch built again from the values in force
+/// then: a model list or timeout `yard set` stored while the pass runs is
+/// the next job's, and a job already started keeps the one it started with
+/// (`docs/design/settings.md`). Every other call goes to `held`, the runner
+/// the pass began with, which finds, waits on and stops the jobs it started.
+pub struct FreshJobs<'a> {
+    pub held: &'a dyn JobRunner,
+    /// Runs the closure it is given with a runner built from the values in
+    /// force now; `false`, with the closure not run, when they cannot be
+    /// read or the runner cannot be built: the launch then goes to `held`.
+    pub fresh: &'a FreshBuilder<'a>,
+}
+
+impl FreshJobs<'_> {
+    fn launching<R>(&self, call: impl FnOnce(&dyn JobRunner) -> R) -> R {
+        let mut call = Some(call);
+        let mut out = None;
+        let ran = (self.fresh)(&mut |runner| {
+            if let Some(call) = call.take() {
+                out = Some(call(runner));
+            }
+        });
+        match (ran, out, call) {
+            (_, Some(out), _) => out,
+            (_, None, Some(call)) => call(self.held),
+            (_, None, None) => unreachable!("a launch ran twice"),
+        }
+    }
+}
+
+impl JobRunner for FreshJobs<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.launching(|runner| runner.pick(spec))
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.start(key, spec))
+    }
+
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.start_routed(key, spec, review))
+    }
+
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.resume(key, from, spec, prompt))
+    }
+
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.resume_routed(key, from, spec, prompt, review))
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.held.find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.held.stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.held.wait(job)
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.held.wait_for(job, timeout)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.held.result(job)
+    }
+
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.held.reported_tokens(job)
+    }
+
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        self.held.send(job, text)
+    }
+
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.held.tools(job)
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.held.check_command()
+    }
+
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.held.ends_through_tool(kind)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.held.can_resume(job)
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.held.recorded_by(kind)
+    }
+}
+
 pub trait JobRunner {
     /// The entry a job for `spec` starts on, picked from its step's list at
     /// the ticket's tier by the family rules, recorded on the job's row
@@ -705,6 +839,20 @@ pub trait JobRunner {
     /// counts it before the job ends (roles.md section 3).
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
+        Ok(None)
+    }
+
+    /// How many times the harness has compacted the session of `job`, with a
+    /// later turn showing it ran on: the transcript is read, not the job's
+    /// record. When `ended`, the job runs no more, so a compaction it ended
+    /// right after counts too. `None` when its runner cannot tell (roles.md
+    /// section 10).
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let _ = (job, ended);
         Ok(None)
     }
 
