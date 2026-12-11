@@ -244,6 +244,9 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         checks.push(files_check(&config.database));
     }
     for (name, repo) in &config.repos {
+        if !repo.milestones.is_empty() {
+            checks.push(milestones_check(name));
+        }
         let clone = git.check_clone(name).map_err(|error| error.to_string());
         checks.push(Check::new(format!("clone {name}"), clone));
         let mut commands = vec![("check", &repo.check)];
@@ -260,6 +263,19 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         }
     }
     checks
+}
+
+/// `[repos.<repo>] milestones` is set: it is no longer read. The store's
+/// `milestones` table took it once and orders work now.
+fn milestones_check(repo: &str) -> Check {
+    Check {
+        note: Some(
+            "no longer read: the store's milestones table orders work \
+             (`yard milestone list`, `yard milestone rank`); remove the key"
+                .to_string(),
+        ),
+        ..Check::new(format!("[repos.{repo:?}] milestones"), Ok(()))
+    }
 }
 
 /// A harness's program on the jobs' `PATH` and the version it reports. It
