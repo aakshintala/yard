@@ -43,7 +43,7 @@ What does not change: the conductor, parks, the job runner's port, the worker an
 | The watchdogs: no output from the model for `idle_secs`, no output while a tool runs for `tool_idle_secs`, process-group stop with a grace period | Copied. `[jobs]` gains `idle_secs` (default 300) and `tool_idle_secs` (default 1800), beside `job_timeout_secs`. What counts as a sign of life is each harness's own rule and comes with its parser: on one harness raw output does not count, and on three the token count stays 0 until the end |
 | The retry of a passing failure: on a provider's 5xx, or one 401, the session is resumed, at most twice, and usage adds up across the attempts | Copied. The job row gains `retries`. Without it a job fails where the same job through `delegate` finishes |
 | The status instruction added to every prompt, and the reading of the final `STATUS:` line into the job's status | Copied as it is. Yard's conductor reads that status today |
-| Cost for a harness that reports none, worked out from token counts and a price per model | Copied as data in the `harness` crate, with the cost marked an estimate as today. A model with no price leaves the cost empty, and models.md section 4's rule for a job with no cost applies |
+| Cost for a harness that reports none, worked out from token counts and a price per model | Copied as data in the `harness` crate, with the cost marked an estimate as today. A model with no price leaves the cost empty, and so does a run that reported no usage (zero counts are not priced into an estimate of $0); models.md section 4's rule for a job with no cost applies |
 | Steering code for the harnesses that have a long-lived mode | Copied with that harness's ticket, as its mid-run channel (section 2) |
 | Job records, the cost ledger, `watch`, `status`, `list`, `ack` | Not copied. Yard's jobs table and job directory are the record |
 | The gate, and the capture of the git head and changed files | Not copied. Yard runs the check and owns git |
@@ -101,7 +101,7 @@ The parser also reports a compaction when the stream shows one. roles.md reads t
 
 Each harness moved to the layer by a `via` value on its `[harness.<name>]`, `"delegate"` for today's path and `"builtin"` for the layer, one ticket at a time. H10 removed the value and the `delegate` path with it: every harness yard drives runs through the layer, and a `[harness.<name>]` that names a harness yard has no driver for, or still sets `via`, fails config load. `[jobs] delegate`, `worker.toml`'s `delegate`, the `doctor` check for it and the `delegate` part of a tools version (worker.md section 9) went with it.
 
-`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn by H9 (below). R11 uses them until then (D-196-4).
+`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn by H9 (below), and R11 is built on H9's helper jobs, not on them.
 
 ### A role's helper jobs
 
@@ -352,7 +352,9 @@ A deployment whose review lists name the harness of H3 has no H2: one harness is
 
 - [ ] `yard job run` and `yard job wait` from an activation; kind `helper`, `parent` set; the environment of section 1; refused for a harness with `carries_env = false`, for a lane's token and outside an activation.
 - [ ] `delegated_jobs` and `delegated_tokens` are sums over helper rows; ending the activation cancels them.
-- [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built first on `DELEGATE_TAG` (D-196-4), and this ticket moves its jobs to helper jobs and retires the tag.
+- [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built to this ticket and not to `DELEGATE_TAG`.
+
+As built (D-223-1): `yard job run` prints the job's id. `yard job wait <id>`, for the role whose activation started it, prints a helper that ended done's final text and exits 0, or with no text prints nothing and says "the helper ended with no text" on stderr; one that failed or was cancelled prints nothing, exits 1 and says `failed: <reason>` or `cancelled: <why>` on stderr. A helper's row has `run_id` NULL, `parent` set and `reason` saying why it did not end done. A helper that reported no usage adds 0 to the day cap and is counted apart in the activation's delegated sums, which show `at least <n> tokens (<k> of them unknown)` or `unknown tokens`, never 0. `briefs/activation.md`'s budget rose from 6,000 to 6,500 bytes to hold the two commands.
 
 ### H10. The last of `delegate` in yard (after every harness in a configured list is `builtin`)
 

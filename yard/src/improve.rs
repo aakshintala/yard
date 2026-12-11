@@ -318,7 +318,6 @@ mod tests {
     }
 
     fn refused(args: &[&str]) -> Option<String> {
-        use clap::Parser;
         let (store, _) = crate::store::testing::store();
         let args = ["yard", "--config", "unused.toml"]
             .into_iter()

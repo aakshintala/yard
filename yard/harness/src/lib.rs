@@ -421,8 +421,11 @@ pub fn run_with_clock(
         break out;
     };
     handle.inbox.close();
+    // A run that reported no usage has no cost to estimate: pricing its zero
+    // counts would record $0 as an estimate.
     let (cost_usd, cost_estimated) = match reported {
         Some(c) => (Some(c), estimated),
+        None if usage == Usage::default() => (None, false),
         None => (pricing::cost(&spec.model, &usage), true),
     };
     let status = if last.ended == Ended::Exited {

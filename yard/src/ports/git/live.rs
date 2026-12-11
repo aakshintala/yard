@@ -2207,6 +2207,19 @@ impl Git for LiveGit {
         })
     }
 
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
+        // Intent-to-add puts each untracked file in the index with no
+        // content, so the diff shows it as a new file; ignored files stay
+        // out.
+        self.git(&worktree.path, &["add", "--intent-to-add", "--", "."])?;
+        let args = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        Ok(output.stdout)
+    }
+
     fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         // The branch's work whether or not it was committed: the diff runs
@@ -5525,6 +5538,40 @@ mod tests {
         fs::create_dir_all(clone.parent().unwrap()).unwrap();
         sandbox.clone_to(&clone);
         git
+    }
+
+    /// review-rounds.md section 2e: the worktree's diff against its head
+    /// holds a change to a tracked file and a new untracked file whole, and
+    /// is empty with nothing changed. Reading it leaves the head and the
+    /// files where they were.
+    #[test]
+    fn the_worktree_diff_holds_an_untracked_new_file() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "lib.rs", "fn one() {}\n");
+        let head = sandbox.git.commit(&worktree, "t-7: lib").unwrap();
+        assert_eq!(sandbox.git.worktree_diff(&worktree).unwrap(), "");
+
+        sandbox.write(&worktree.path, "tests/drops.rs", "#[test]\nfn drops() {}\n");
+        let diff = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(diff.contains("new file mode"), "{diff}");
+        assert!(diff.contains("+++ b/tests/drops.rs"), "{diff}");
+        assert!(diff.contains("+fn drops() {}"), "{diff}");
+        assert!(diff.ends_with('\n'), "{diff:?}");
+
+        sandbox.write(&worktree.path, "lib.rs", "fn one() {}\nfn two() {}\n");
+        let diff = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(diff.contains("+fn two() {}"), "{diff}");
+        assert!(diff.contains("+++ b/tests/drops.rs"), "{diff}");
+        assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
+        // A save after the read holds the new file.
+        let saved = sandbox.git.save_wip(&worktree).unwrap();
+        let file = format!("{}:tests/drops.rs", saved.0);
+        assert!(
+            sandbox
+                .run(&worktree.path, &["show", &file])
+                .contains("fn drops()")
+        );
     }
 
     /// parks.md section 3: a clean worktree's save pushes its head to the
