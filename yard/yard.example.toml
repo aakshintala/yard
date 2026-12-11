@@ -285,6 +285,15 @@ model = "model-b"
 effort = "high"
 family = "family-b"
 
+# Optional: model entries a `yard set` model list may name
+# (docs/design/settings.md, "The pool"). A set list names models only, and
+# each takes its whole entry from its row here, else from the one entry the
+# lists above give it; a name with differing entries needs a row here.
+# [[models.pool]]
+# model = "model-b"
+# effort = "high"
+# family = "family-b"
+
 # The role sent the note about a ticket that does not say what goes wrong
 # today or what changes after it, when the ticket's filer is not a configured
 # role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a

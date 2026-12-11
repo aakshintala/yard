@@ -117,6 +117,12 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+    /// The file's text and the directory its relative paths are read
+    /// against, as parsed: what a set value is applied to and checked with
+    /// (`docs/design/settings.md`).
+    /// One pointer, so a config held by value stays its old size.
+    #[serde(skip)]
+    pub file: std::sync::Arc<(String, PathBuf)>,
 }
 
 /// `[tools]` (`docs/design/worker.md`, section 9).
@@ -2336,6 +2342,11 @@ pub struct Models {
     pub questions: Step,
     pub fix: Step,
     pub verify: Step,
+    /// `[[models.pool]]`: model entries a set list may name, each taken
+    /// whole by its name (`docs/design/settings.md`, "The pool"). Kept:
+    /// only the file adds one.
+    #[serde(default)]
+    pub pool: Vec<Model>,
 }
 
 impl Models {
@@ -2655,11 +2666,10 @@ impl Default for Standup {
     }
 }
 
-/// Take `[roles] standup_chair` and `standup_wait_minutes` out of `text`'s
-/// `[roles]` table: `None` when it has neither, so the text deserializes as
-/// written; else the table without them and their values.
-fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml::de::Error> {
-    let mut table: toml::Table = toml::from_str(text)?;
+/// Take `[roles] standup_chair` and `standup_wait_minutes` out of the
+/// file's `[roles]` table: `None` when it has neither, so the text
+/// deserializes as written; else their values.
+fn standup_keys(table: &mut toml::Table) -> Result<Option<(Standup, bool)>, toml::de::Error> {
     let Some(toml::Value::Table(roles)) = table.get_mut("roles") else {
         return Ok(None);
     };
@@ -2688,7 +2698,27 @@ fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml
         }
         None => {}
     }
-    Ok(Some((table, standup, given)))
+    Ok(Some((standup, given)))
+}
+
+/// Put `value` at `path` in `table`, making the tables on the way. A step
+/// that is there and is not a table is refused.
+fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(), String> {
+    let Some((last, ways)) = path.split_last() else {
+        return Err("an empty key".to_string());
+    };
+    let mut at = table;
+    for (n, step) in ways.iter().enumerate() {
+        let next = at
+            .entry(step.clone())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        at = match next {
+            toml::Value::Table(table) => table,
+            _ => return Err(format!("{} is not a table", path[..=n].join("."))),
+        };
+    }
+    at.insert(last.clone(), value);
+    Ok(())
 }
 
 /// The role names of a config with no `[roles]` table.
@@ -3021,15 +3051,35 @@ impl Config {
 
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
+        Config::parse_with(text, base, &[])
+    }
+
+    /// Parse config text with `sets` applied over it, each a key's path and
+    /// the TOML value put there, and check the whole as a load does
+    /// (`docs/design/settings.md`).
+    pub fn parse_with(
+        text: &str,
+        base: &Path,
+        sets: &[(Vec<String>, toml::Value)],
+    ) -> Result<Config, toml::de::Error> {
+        let mut table: toml::Table = toml::from_str(text)?;
+        for (path, value) in sets {
+            put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
+        }
         // `[roles]` holds two settings beside the roles' tables: read them
         // out first, so the rest deserializes as the role tables it is.
-        let (mut config, standup, chair_given): (Config, Standup, bool) = match standup_keys(text)?
-        {
-            None => (toml::from_str(text)?, Standup::default(), false),
-            Some((table, standup, given)) => {
-                (toml::Value::Table(table).try_into()?, standup, given)
-            }
-        };
+        let (mut config, standup, chair_given): (Config, Standup, bool) =
+            match standup_keys(&mut table)? {
+                // As written, so an error names its line.
+                None if sets.is_empty() => (toml::from_str(text)?, Standup::default(), false),
+                None => (
+                    toml::Value::Table(table).try_into()?,
+                    Standup::default(),
+                    false,
+                ),
+                Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
+            };
+        config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
         if config.jobs.path.is_empty() {
             return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
@@ -3185,6 +3235,18 @@ impl Config {
             .models
             .check_families()
             .map_err(serde::de::Error::custom)?;
+        let mut pooled = BTreeSet::new();
+        if let Some(twice) = config
+            .models
+            .pool
+            .iter()
+            .find(|entry| !pooled.insert(entry.model.as_str()))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[[models.pool]] lists model {:?} twice: a pool row is a model's one entry",
+                twice.model
+            )));
+        }
         config.quota.check().map_err(serde::de::Error::custom)?;
         for pattern in &config.session_log.remove {
             regex::Regex::new(pattern).map_err(|error| {
