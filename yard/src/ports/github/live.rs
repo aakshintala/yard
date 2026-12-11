@@ -1095,41 +1095,13 @@ impl LiveGitHub {
     /// One request. The status and rate limit are kept even when the body
     /// cannot be read, so the call log shows the answer that came.
     ///
-    /// While a merge call holds a lock's keeper flag, the request runs on a
-    /// thread of its own and is given up the moment the keeper sets the flag:
-    /// a request pending past the lease must not be waited for (D-473-3).
-    /// The request itself cannot be taken back; it ends at the 30 second
-    /// timeout, and the caller, told the lock was lost, takes its turn again.
+    /// A merge call is never given up while its request is on the wire,
+    /// even when the merge lock's keeper sets its flag meanwhile: the
+    /// request cannot be taken back, and the lock is held until it ends so
+    /// no other merge lands before it. The request ends at the 30 second
+    /// timeout, which the lease outlasts (`config::MIN_MERGE_LOCK_LEASE_SECS`).
     fn send_once(&self, bearer: &str, method: &str, url: &str, body: Option<&Value>) -> Attempt {
-        let Some(lost) = self.lost.borrow().clone() else {
-            return attempt(&self.http, &*self.clock, bearer, method, url, body);
-        };
-        let (http, clock) = (self.http.clone(), self.clock.clone());
-        let (bearer, method, url, body) = (
-            bearer.to_string(),
-            method.to_string(),
-            url.to_string(),
-            body.cloned(),
-        );
-        let (done, answered) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let sent = attempt(&http, &*clock, &bearer, &method, &url, body.as_ref());
-            let _ = done.send(sent);
-        });
-        loop {
-            match answered.recv_timeout(Duration::from_millis(25)) {
-                Ok(sent) => return sent,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !lost.load(Ordering::SeqCst) => {
-                }
-                Err(_) => {
-                    return Attempt {
-                        status: None,
-                        remaining: None,
-                        result: Err(PortError::LockLost { port: "github" }),
-                    };
-                }
-            }
-        }
+        attempt(&self.http, &*self.clock, bearer, method, url, body)
     }
 }
 

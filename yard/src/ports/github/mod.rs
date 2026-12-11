@@ -400,9 +400,10 @@ pub trait GitHub {
     /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
     /// `lost` is that keeper's flag. The call is not sent once it is set, nor
     /// is a retry after a wait, and the answer is [`PortError::LockLost`]. A
-    /// request in flight is not waited for once the flag is set: the call
-    /// returns `LockLost` at once, though the request itself cannot be taken
-    /// back. The default checks once, before the call.
+    /// request already in flight when the flag is set is waited for and its
+    /// answer returned: it cannot be taken back, and the caller holds the
+    /// lock until it ends (the lease outlasts the request's timeout). The
+    /// default checks once, before the call.
     fn merge_unless_lost(
         &self,
         repo: &str,

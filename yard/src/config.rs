@@ -28,7 +28,9 @@ pub struct Config {
     pub lease_secs: u64,
     /// How long a repo's merge lock lasts without renewal (contracts.md,
     /// the merge step; t-473). Its holder renews it at a third of this, so
-    /// a dead holder frees the repo within one lease. From 15 to 600.
+    /// a dead holder frees the repo within one lease. From 60 to 600: a merge
+    /// request, bounded at 30 seconds, must end inside the lease left when
+    /// the keeper first fails (`MIN_MERGE_LOCK_LEASE_SECS`).
     #[serde(default = "default_merge_lock_lease_secs")]
     pub merge_lock_lease_secs: u64,
     /// Root of the clones, one per repo at `<clones>/owner/name`, each with
@@ -2418,6 +2420,13 @@ fn default_lease_secs() -> u64 {
     2 * 60 * 60
 }
 
+/// The shortest merge lock lease. The keeper renews at a third of it, and
+/// can fail for up to its 5 second busy wait after that tick, so a request
+/// sent just before it reports failure has two thirds of the lease less 5
+/// seconds left: more than the merge request's 30 second timeout only from
+/// 60 seconds.
+pub const MIN_MERGE_LOCK_LEASE_SECS: u64 = 60;
+
 fn default_merge_lock_lease_secs() -> u64 {
     60
 }
@@ -3029,9 +3038,9 @@ impl Config {
                 serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
             })?;
         }
-        if !(15..=600).contains(&config.merge_lock_lease_secs) {
+        if !(MIN_MERGE_LOCK_LEASE_SECS..=600).contains(&config.merge_lock_lease_secs) {
             return Err(serde::de::Error::custom(format!(
-                "merge_lock_lease_secs is {}: it is from 15 to 600",
+                "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
                 config.merge_lock_lease_secs
             )));
         }
@@ -4657,11 +4666,11 @@ mod tests {
     }
 
     #[test]
-    fn merge_lock_lease_secs_defaults_to_60_and_takes_15_to_600() {
+    fn merge_lock_lease_secs_defaults_to_60_and_takes_60_to_600() {
         let full = testing::text("yard.db");
         let config = Config::parse(&full, Path::new("")).unwrap();
         assert_eq!(config.merge_lock_lease(), Duration::from_secs(60));
-        for (secs, ok) in [(14, false), (15, true), (600, true), (601, false)] {
+        for (secs, ok) in [(15, false), (59, false), (60, true), (600, true), (601, false)] {
             let text = full.replace(
                 "merge_lock_lease_secs = 60",
                 &format!("merge_lock_lease_secs = {secs}"),
