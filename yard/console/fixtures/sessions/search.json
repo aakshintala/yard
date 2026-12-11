@@ -1,0 +1,34 @@
+{
+  "hits": [
+    {
+      "run": 14,
+      "n": 1,
+      "kind": "said",
+      "ticket": "t-49",
+      "title": "Renamed panes",
+      "role": null,
+      "at": 1765380610000,
+      "snippet": "The [parser] fix holds; checking the empty-input test."
+    },
+    {
+      "run": 12,
+      "n": 2,
+      "kind": "tool",
+      "ticket": "t-49",
+      "title": "Renamed panes",
+      "role": null,
+      "at": 1765380030000,
+      "snippet": "{\"command\":\"cargo test [parser]\"}"
+    },
+    {
+      "run": 9,
+      "n": 40,
+      "kind": "said",
+      "ticket": null,
+      "title": null,
+      "role": "surveyor",
+      "at": 1765376400000,
+      "snippet": "\u2026the [parser] ticket goes after the store's\u2026"
+    }
+  ]
+}
