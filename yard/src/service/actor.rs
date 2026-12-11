@@ -28,7 +28,7 @@ impl Actor {
     /// The name records carry: a role's is its bare name.
     pub fn name(&self) -> String {
         match self {
-            Actor::Owner => "owner".to_string(),
+            Actor::Owner => crate::store::OWNER.to_string(),
             Actor::Admin => "admin".to_string(),
             Actor::Identity(name) => role_of(name).unwrap_or(name).to_string(),
             Actor::Uid(uid) => format!("uid:{uid}"),
@@ -134,10 +134,13 @@ pub fn resolve_bearer(
     let Some(row) = store.token_by_hash(&hash(token))? else {
         return Ok(None);
     };
-    // A lane's, a worker's, or a running activation's, which is what an
-    // activation's job on `yardd`'s own host reaches it with.
-    let job = matches!(Kind::of(&row.identity), Some(Kind::Lane | Kind::Worker))
-        || row.activation_id.is_some();
+    // A lane's, a worker's, a reviewer job's, or a running activation's,
+    // which is what an activation's job on `yardd`'s own host reaches it
+    // with.
+    let job = matches!(
+        Kind::of(&row.identity),
+        Some(Kind::Lane | Kind::Worker | Kind::Reviewer)
+    ) || row.activation_id.is_some();
     let network = job && row.bind_uid.is_none() && row.live(store.now());
     if !network
         || !claim_holds(store, &row)?
@@ -153,13 +156,24 @@ pub fn resolve_bearer(
 
 /// Whether a lane token's claim still stands: a lane token lives as long as
 /// the claim it was issued under, so a ticket with no live claim, or a newer
-/// one, kills it (identities.md, section 2). Any other token has no claim.
+/// one, kills it (identities.md, section 2). A reviewer job's token is bound
+/// the same way, and dies too when the job its scope names has ended
+/// (`docs/design/pipeline.md`, section 2). Any other token has no claim.
 /// Both transports check it, so a token is refused alike on each.
 fn claim_holds(store: &Store, row: &Token) -> Result<bool, StoreError> {
     match (Kind::of(&row.identity), row.ticket, row.claim_gen) {
         (Some(Kind::Lane), Some(ticket), Some(generation)) => {
             Ok(store.live_claim_gen(ticket)? == Some(generation))
         }
+        (Some(Kind::Reviewer), Some(ticket), Some(generation)) => {
+            let job = row.scope.get("job").and_then(|job| job.as_str());
+            Ok(store.live_claim_gen(ticket)? == Some(generation)
+                && match job {
+                    Some(job) => store.job_running(job)?,
+                    None => false,
+                })
+        }
+        (Some(Kind::Reviewer), _, _) => Ok(false),
         _ => Ok(true),
     }
 }
@@ -217,6 +231,8 @@ pub enum Kind {
     Role,
     Worker,
     Lane,
+    /// A reviewer job's: `job end` on its own job and nothing else.
+    Reviewer,
 }
 
 impl Kind {
@@ -225,6 +241,7 @@ impl Kind {
             Kind::Role => "role",
             Kind::Worker => "worker",
             Kind::Lane => "lane",
+            Kind::Reviewer => "reviewer",
         }
     }
 
@@ -234,6 +251,7 @@ impl Kind {
             _ if role_of(identity).is_some_and(role_name) => Some(Kind::Role),
             _ if identity.strip_prefix("worker:").is_some_and(host_name) => Some(Kind::Worker),
             _ if identity.starts_with("lane:") => Some(Kind::Lane),
+            _ if identity.starts_with("reviewer:") => Some(Kind::Reviewer),
             _ => None,
         }
     }

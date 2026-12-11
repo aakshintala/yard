@@ -461,7 +461,7 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 
 ### An activation delegates
 
-An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `delegate run` until harness.md H9 lands and with `yard job run` (harness.md section 1) after it, or subagents of its own harness.
+An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: helper jobs, started with `yard job run` and read with `yard job wait` (harness.md section 1, H9), or subagents of its own harness.
 
 - A job an activation starts does not delegate further. Its brief says so, as a sub-orchestrator's lane brief does today. How deep delegation may go is the roles' to decide as a team: it is a line of `briefs/activation.md`, changed by a pull request, and `yardd` enforces no depth. Whatever the depth, every job in the tree carries the activation's id, counts against the role's day and is stopped when the activation ends.
 - It reads and computes, and the activation makes every write to the store itself. The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`. With `YARD_DELEGATED` set, the `yard` CLI refuses every write before it looks for a token, so it does not fall back to the role user's token file (identities.md section 2); reads still work.
@@ -469,12 +469,9 @@ An activation starts with no file read, and a ruling can need the PR's diff, two
 - A delegated job runs plain commands (a build, a test run, `gh`, a read). It never runs a command that starts jobs of its own or drives a ticket's fix round: that is the lane's work.
 - A delegated job runs on the control host. A test that needs another host, such as a suite that only builds on a Mac, is not delegated: the activation asks for it in its `unpark` note or `answer`, and the ticket's own job runs it on a host that can.
 - When the activation ends, `yardd` stops any of its jobs still running. Their time is inside `activation_max_minutes`.
-- Their tokens count against the role's `max_tokens_per_day`. `activations` gains `delegated_jobs` (a count) and `delegated_tokens`, filled at the end from the `delegate` job records that carry the activation's id. A harness subagent's tokens are already in the activation's own usage.
+- Their tokens count against the role's `max_tokens_per_day`. An activation's `delegated_jobs` (a count) and `delegated_tokens` are sums over its helper rows: jobs of kind `helper` whose `parent` is the activation. A helper with no reported usage adds 0 to the day cap and leaves `delegated_tokens` marked unknown: the known rows add up, and the total says how many were not, never a silent 0 (D-223-1). With no helpers both are 0. A harness subagent's tokens are already in the activation's own usage.
 
-Until harness.md H9 lands, R11 is built on `delegate` and these two changes in its own repo hold (D-196-4). H9 then makes a helper job a yard job with the activation as its parent and withdraws them:
-
-- A job record keeps no environment and no parent today. `delegate` gains a tag: `DELEGATE_TAG` in the caller's environment is stored on the job record, copied to a resumed job, and `delegate list --tag <tag>` prints the ids that carry it. The activation's job runs with `DELEGATE_TAG=activation:<id>`; `yardd` lists by that tag to sum tokens and to cancel, one id at a time. `yardd` puts a `delegate` shim first on the activation's `PATH`, which runs the real binary (its path from config) with `YARD_TOKEN` removed and `YARD_DELEGATED=1` set, so a job started through it holds no token and its writes are refused. The shim stops a forgotten prefix, not a hostile activation: one that calls the real binary by its full path gives its job the token and no `YARD_DELEGATED`, and that job could write as the role. This is accepted, as the third point above accepts a job unsetting the variable: the job is trusted as far as the activation that started it, and its writes are recorded under the role's name. A delegated job whose record has no `result.usage` adds 0 to the day cap and makes `delegated_tokens` NULL, shown as "unknown", as an activation's own unreported usage is; with no delegated jobs both counts are 0 (D-196-4).
-- The environment reaches a job on every route but `fiber/*`, whose jobs run in a hub that does not get it. There `YARD_DELEGATED` would not arrive and the write refusal would not hold. `delegate` knows nothing of yard, so the switch is its own: with `DELEGATE_NO_FIBER=1` in the environment, `delegate run` and `delegate resume` refuse a `fiber/*` route with exit 2, naming the reason. `yardd` sets it beside `DELEGATE_TAG` on every activation, until Fiber carries an environment per turn.
+R11 was first to be built on two changes in `delegate`'s repo, a job tag (`DELEGATE_TAG`) and a switch refusing a harness whose jobs run in a daemon (`DELEGATE_NO_FIBER`) (D-196-4). Harness.md H9 withdrew both: a helper is a yard job with the activation as its parent, listed and summed by that parent, and `yard job run` refuses a model whose harness has `carries_env = false`, since `YARD_DELEGATED` would not reach it.
 
 Rejected: no delegation, as the first brief text said. One context then reads everything, which is the cost this design removes, and thirty minutes is not enough for a wide read. Rejected: a delegated job writing to the store under the role's token. A ruling would then be made by a job nobody asked.
 
@@ -601,9 +598,9 @@ The reviews are separate and the discussion is shared. Each role reviews its own
 - An action may be a ticket in the repo whose text lanes read, such as a tool's own documents, where a lesson would not reach them. Any role files it from the stand-up, and it is in the ledger.
 - The summary is one `report` post to `owner`, at most 600 bytes: what changed, what was objected to, what the ledger showed. It asks nothing, so it is unread on the console and never waiting. A keep-list matter is a question of its own.
 - A `standup` activation's token, once identities enforcement is on, permits a reply in the stand-up's topic and nothing else; the chair's also permits `yard ledger`, the summary and the close.
-- With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends.
+- With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends. With two or more, the chair is one of them: config load fails when `standup_chair`, named or the default, is not a moved role.
 
-The ledger is how the roles learn whether a change helped. `yardd` adds a row to `ledger` when a stand-up opens, for each proposed change, each charter edit applied since the last one and each ticket an `improve` run or a stand-up filed: `id`, `standup`, `change` (what, with its id), `by`, `evidence`, `state` (`proposed`, `applied`, `dropped`), `measure`, `value_then`, `check_after` (default 7 days), `outcome` (`helped`, `no_change`, `worse`, `too_few` or NULL), `outcome_at`, `note`. The row exists before the close, so the chair can set its measure in the same stand-up; the close sets `state`, and a dropped row is never due.
+The ledger is how the roles learn whether a change helped. `yardd` adds a row to `ledger` when a stand-up opens, for each proposed change, each charter edit applied since the last one (an apply by `yard role charter apply`, its `charter.changed` event, and not a ratification: a ratified diff nobody applied is not listed, and one applied after a stand-up opened is listed by the next) and each ticket an `improve` run or a stand-up filed: `id`, `standup`, `change` (what, with its id), `by`, `evidence`, `state` (`proposed`, `applied`, `dropped`), `measure`, `value_then`, `check_after` (default 7 days), `outcome` (`helped`, `no_change`, `worse`, `too_few` or NULL), `outcome_at`, `note`. The row exists before the close, so the chair can set its measure in the same stand-up; the close sets `state`, and a dropped row is never due.
 
 - `yard ledger measure <id> --figure <name> [--check-after <n>d]` names the figure the change should move; `yardd` stores its value then. Only the chair runs it. A figure is any that `yard activation cost` or its `--quality` form prints, or one of three per repo: the median review rounds of a merged ticket, the median time from claim to merge, and parks per day by reason.
 - An entry past `check_after` is in the next stand-up's root with the figure then and now. The chair records `yard ledger outcome <id> --helped|--no-change|--worse|--too-few --text <s>`. One that did not help is put to the role that made the change, to reverse or keep with a reason. When the figure counted fewer than 5 events in the period the chair records `--too-few`, and the entry comes due again after another `check_after`: a week is enough for what happens daily and not for a rare failure.
@@ -652,7 +649,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 6,000, fixed | 1,500 | Yes | Fixed text; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 6,500, fixed | 1,600 | Yes | Fixed text; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
@@ -664,7 +661,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. The `improve` brief has none: its inputs (section 4) already list the period's writes |
 | 7b | The role's journal | 4,000 (`journal_max_bytes`) and 2,000 (`journal_session_max_bytes`) | 1,500 | No | Section 10, The journal. The `improve` brief has none: the period's lines are one of its inputs |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
-| | Total | 96,000, within `brief_max_bytes` 98,304 | 24,000 | | |
+| | Total | 96,500, within `brief_max_bytes` 98,304 | 24,100 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn, of every subject at once. A full brief is at most about 24k tokens. A subject takes a median of 1 wake or 3 turns, so most sessions stay near their brief; one that runs long grows to `compact_window_tokens` and is compacted with its state put back (section 10). The budgets are defaults sized to what a first prompt needs, not limits on what a session may read: every part ends with the command that prints the rest.
 
@@ -1112,14 +1109,13 @@ Done when:
 
 ### R11. An activation delegates
 
-Depends on: R5, R6.
+Depends on: R5, R6, harness.md H9. Built on H9's helper jobs, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`, which are withdrawn.
 
 Done when:
-- [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs; a delegated job does not delegate (the one line that sets the depth) and does not write to the store; every write is the activation's own.
-- [ ] A job an activation starts has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
-- [ ] `activations` gains `delegated_jobs` and `delegated_tokens`, filled at the end from the job records carrying the activation's id; `max_tokens_per_day` counts them. The `delegate` tag and `delegate list --tag` land first.
-- [ ] `yardd` starts every activation with `DELEGATE_TAG=activation:<id>` and `DELEGATE_NO_FIBER=1`; `delegate` refusing a `fiber/*` route under that switch lands first, in its own repo.
-- [ ] At an activation's end `yardd` stops its jobs still running; a test on the fake runner shows it.
+- [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs with `yard job run` and `yard job wait`; a delegated job does not delegate (the one line that sets the depth) and does not write to the store; every write is the activation's own.
+- [ ] A helper job has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN` (H9 sets them). With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
+- [ ] `delegated_jobs` and `delegated_tokens` are sums over the activation's helper rows, and `max_tokens_per_day` counts them (H9).
+- [ ] At an activation's end `yardd` stops its helper jobs still running (H9); a test on the fake runner shows it.
 - [ ] `yard activation cost` reports delegated tokens beside the activation's own.
 
 ### R12. The `park:<reason>` scope, and a role's decisions by command
@@ -1235,3 +1231,114 @@ Done when:
 - [ ] Tests: an objected lesson is in no brief after the close and an unobjected one is; a withdrawn objection lets the change apply; a role that writes nothing ends `settled`; a missing role's changes are in the next stand-up.
 
 Depends on: R8, R19, issue #66 (topics).
+
+## Amendment 2026-12-09: adding and removing a role
+
+Adding a role today is an edit to `yard.toml`, a charter file placed beside it and a restart of `yardd`. Removing one is the same in reverse, with the role's tokens revoked by hand. Two commands do each in one step. They need `yard config reload` (settings.md ticket 3).
+
+### Where an added role lives
+
+| Thing | Rule |
+|---|---|
+| The directory | `roles.d`, beside `yard.toml`, owned as `yard.toml` is |
+| A role's table | `roles.d/<name>.toml` holds the keys of one `[roles.<name>]` table (section 1, Config), with no table header. The file's name is the role's name |
+| A role's charter | `roles.d/<name>.md`. The file's `charter` key names it |
+| Load | Config load reads `yard.toml`, then each `roles.d/*.toml` in name order. A role is the same to every reader whichever place holds it |
+| A name in both places | Fails the load, naming the role and both paths |
+| Kind of setting | Kept, in the sense of settings.md: the files only, written by admin, in force at a reload |
+
+`roles.d` is the one place a role's table lives. `[roles]` itself, with `standup_chair`, `authority` and the other keys that are no role's, stays in `yard.toml`.
+
+### The roles already in `yard.toml` move
+
+The move is a hand edit, done once per role at the deploy of ticket R21. No command does it: it happens five times and never again.
+
+| Step | Rule |
+|---|---|
+| Until the move | A `[roles.<name>]` table in `yard.toml` still loads, so a `yardd` that reads `roles.d` can be deployed first. Each such table prints one warning at load, naming the role and the path it moves to |
+| The move | Admin cuts the table's lines from `yard.toml` into `roles.d/<name>.toml`, without the header, moves the charter to `roles.d/<name>.md` and sets `charter` to it. Then `yard config reload`, which checks the whole config first and changes nothing when it fails |
+| The role | The same role: its name, tokens, memory and sessions are untouched. The reload's `config.reloaded` is the record |
+| The end of the old form | A later release refuses a `[roles.<name>]` table in `yard.toml`. Not in R21 |
+
+`yard.example.toml` and `deploy/INSTALL.md` show roles in `roles.d` only, and INSTALL.md gives the move's steps.
+
+### `yard role add`
+
+```
+yard role add <name> --charter <file> --model <name> --max-tokens-per-day <n>
+```
+
+Admin only. A role, a lane and the owner's console are refused.
+
+| Step | Rule |
+|---|---|
+| The name | 1 to 32 bytes of `a-z`, `0-9` and `-`, starting with a letter. Refused: a configured role's name, and `owner`, `admin`, `yardd`, `all`, `lane`, `worker` and `review` |
+| The charter | Copied to `roles.d/<name>.md`. It is checked as any charter is: its size against `charter_max_bytes`, and its `## May decide` section |
+| The model | A model name the file's `[models]` lists or pool hold. It becomes the role's `model` |
+| The cap | `max_tokens_per_day`, required: a role that starts by itself has a limit from its first day |
+| Every other key | Left out of the file, so it takes its default: `activations` on, `parks` and `wake_on` empty |
+| The check | The whole config is loaded with the new files. A failure removes both files, changes nothing and prints the load error |
+| The reload | As `yard config reload`. The role is in force when the command returns |
+| The record | `role.added` {`name`, `by`} |
+
+No token is issued. An activation gets its own, bound to it, as every role's does (identities.md). A long session for the role needs `yard token issue`, unchanged.
+
+From the reload the role can be addressed and tagged, a post to it starts an activation, and the console lists it under Direct with a derived mark (console-api.md Amendment 23). It takes no park and gets no alert until a config edit says so.
+
+### `yard role remove`
+
+```
+yard role remove <name>
+```
+
+Admin only.
+
+| Step | Rule |
+|---|---|
+| Which roles | One whose table is in `roles.d`. A role still in `yard.toml` is refused, with a line saying to move its table to `roles.d` first |
+| Refused while | The role has a running activation, is the taker of an open park, or holds an open commitment. The refusal lists them |
+| The check | The config is loaded without the role's files. A failure (a stand-up chair, an alert or a report owner that names the role) changes nothing and prints the load error |
+| The files | Both move to `roles.d/removed/`, named `<name>-<ms>.toml` and `<name>-<ms>.md`. Nothing is deleted |
+| Tokens | Every live token of the role is revoked |
+| Open topics | Each open topic addressed to the role is closed by `yardd`, with a `closed` post saying the role was removed |
+| The reload | As `yard config reload` |
+| The record | `role.removed` {`name`, `by`, `tokens_revoked`, `topics_closed`} |
+
+The role's posts, decisions, lessons and journal stay in the store under its name. A post to the name is refused as one to any name that is not a role. The console drops its Direct row; its threads stay in search.
+
+A role added again under a removed name is the same role to the store: its lessons and journal are in its briefs again.
+
+### Rejected
+
+- Leaving the first roles in `yard.toml`. Two homes for one kind of thing means two ways to remove a role and a rule for which applies.
+- A command for the move. It would run five times, and it would either rewrite `yard.toml` or leave half the move to a hand edit anyway.
+- Rewriting `yard.toml` by program. The file is edited by hand and carries comments that say why a value is what it is. A program that rewrites it loses them or needs an editing parser yard does not have.
+- Roles in the store, added by a write. A role's rights are kept settings so that no role can grant itself one (settings.md); a store row any role's command can reach is the wrong place for them.
+- A role adding a role. The charter's `## May decide` is the owner's text (section 1), and a new role is a new one.
+- Issuing a standing token at `add`. An activation does not use one, and a token nobody holds is a credential with no owner.
+- A default for `max_tokens_per_day`. Any figure is a guess at spend for a role nobody has run yet.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| contracts.md Configuration | `roles.d/<name>.toml` and `roles.d/<name>.md`; the load order; the refusal of a name in both places |
+| contracts.md commands | `yard role add`, `yard role remove`, their refusals |
+| contracts.md events | `role.added`, `role.removed` |
+| settings.md | `roles.d` is a kept setting |
+
+### R21. `yard role add` and `yard role remove`
+
+Depends on: settings.md ticket 3 (`yard config reload`).
+
+Done when:
+- [ ] Config load reads `roles.d/*.toml` after `yard.toml`; a role there behaves as one in the file (test: a brief, an activation start and the console's Direct list each see it). A name in both places fails the load, naming both paths.
+- [ ] `yard role add` writes the two files, checks the whole config, reloads and appends `role.added`. A failed check leaves no file. Tests: each refused name; a charter with no `## May decide`; an unknown model; a missing cap; a caller that is not admin.
+- [ ] After `add`, with no restart: a post to the role is accepted and starts an activation, a tag of it is accepted, and `GET /api/home` lists it under Direct (test).
+- [ ] `yard role add` issues no token (test: the tokens table is unchanged).
+- [ ] `yard role remove` moves the files, revokes the role's tokens, closes its open topics, reloads and appends `role.removed`. Tests: each refusal with its list; a role in `yard.toml`; a config that names the role elsewhere; a revoked token is refused on its next use; a post to the removed name is refused.
+- [ ] A role added again under a removed name has its earlier lessons in its next brief (test).
+- [ ] A `[roles.<name>]` table in `yard.toml` loads with one warning naming the role and `roles.d/<name>.toml` (test).
+- [ ] A role's table moved by hand from `yard.toml` to `roles.d`, then reloaded, loads to the same role config, and the role's tokens, lessons and open sessions are as they were (test).
+- [ ] `yard.example.toml` holds no `[roles.<name>]` table, and `deploy/INSTALL.md` shows a role in `roles.d` and the steps of the move.
+- [ ] contracts.md and settings.md carry the table's rows.

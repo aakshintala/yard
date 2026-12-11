@@ -59,6 +59,9 @@ pub struct Activating {
     pub max_tokens_per_day: Option<u64>,
     /// The self-improvement run's period in hours; 0 for none (section 4).
     pub improve_every_hours: u64,
+    /// `lessons_always_max_bytes`: a lesson change applied at a stand-up's
+    /// close is held to it as `yard lesson add` is (section 4).
+    pub always_max_bytes: usize,
 }
 
 /// A `wake_on` trigger (section 3): a commitment trigger form, or one with
@@ -195,6 +198,17 @@ pub struct Activation {
     pub uncapped: bool,
     pub started_by: String,
     pub stop_requested_at: Option<Timestamp>,
+    /// Its helper jobs, summed: `delegated_jobs` and `delegated_tokens`
+    /// (`docs/design/harness.md`, section 1).
+    pub delegated: super::Delegated,
+    /// The stand-up it belongs to (section 4): an `improve` run of its
+    /// round, or one of its `standup` activations, whose subject is the
+    /// stand-up's topic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standup: Option<i64>,
+    /// Permission requests refused at once because too many were waiting
+    /// for the owner (harness.md, Amendment 2026-12-05; D-283-1, 2).
+    pub permissions_refused: i64,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -218,7 +232,12 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
      model, family, brief_bytes, stable_bytes, stable_hash, lessons_applied, lessons_left_out, \
      queued_at, started_at, ended_at, tokens, usage_unknown, log, retry_of, again, uncapped, \
      started_by, stop_requested_at, resumes, resumed, tokens_in, cache_read, cache_write, \
-     tokens_out, wall_ms, cost_usd, cost_per_session, session_id";
+     tokens_out, wall_ms, cost_usd, cost_per_session, session_id, standup, permissions_refused, \
+     (SELECT COUNT(*) FROM jobs WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
+     (SELECT SUM(jobs.tokens) FROM jobs \
+       WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
+     (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
+       WHERE jobs.parent = activations.id AND jobs.kind = 'helper')";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -280,6 +299,19 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         cost_usd: row.get(34)?,
         cost_per_session: row.get(35)?,
         session_id: row.get(36)?,
+        standup: row.get(37)?,
+        permissions_refused: row.get(38)?,
+        delegated: {
+            let jobs: i64 = row.get(39)?;
+            super::Delegated {
+                jobs,
+                tokens: match jobs {
+                    0 => Some(0),
+                    _ => row.get(40)?,
+                },
+                unknown: row.get(41)?,
+            }
+        },
     })
 }
 
@@ -390,7 +422,7 @@ impl Store {
             .map(Some)
     }
 
-    fn insert_activation(
+    pub(super) fn insert_activation(
         &self,
         role: &str,
         subject: Subject,
@@ -435,6 +467,14 @@ impl Store {
                 post.kind,
                 PostKind::Event | PostKind::Action | PostKind::Due | PostKind::Park
             ) && post.topic.is_none()
+        {
+            return Ok(());
+        }
+        // A stand-up's topic starts only what the stand-up starts (section
+        // 4): its roles once each, then the chair, and an objection's one
+        // exchange.
+        if let Some(root) = post.topic
+            && self.standup_of_topic(root)?.is_some()
         {
             return Ok(());
         }
@@ -818,7 +858,9 @@ impl Store {
     /// The tokens `role`'s activations have used this UTC day: each one that
     /// ended today, by its reported total, and each running one, by its last
     /// reported figure ([`Store::record_running_tokens`]), whenever it
-    /// started.
+    /// started; and each of their helper jobs that ended today, by its
+    /// reported total, a helper that reported none counting 0
+    /// (`docs/design/harness.md`, section 1).
     pub fn activation_tokens_today(&self, role: &str) -> Result<u64, StoreError> {
         let day = self.now().0 - self.now().0.rem_euclid(DAY_MS);
         let used: i64 = self.conn.query_row(
@@ -827,7 +869,8 @@ impl Store {
             params![role, day],
             |row| row.get(0),
         )?;
-        Ok(used.max(0) as u64)
+        let helpers = self.helper_tokens_since(role, day)?;
+        Ok(used.saturating_add(helpers).max(0) as u64)
     }
 
     /// The queued activations that may start now, in `queued_at` order
@@ -1150,6 +1193,12 @@ impl Store {
         ended: &Ended,
     ) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
+        // A post still on its way when the session ended was not read in
+        // it: it starts the activation again as it would have
+        // (`docs/design/harness.md` section 2).
+        if self.activation(id)?.state != ActivationState::Ended {
+            self.end_pending_sends(id)?;
+        }
         let row = self.activation(id)?;
         if row.state == ActivationState::Ended {
             return Err(StoreError::Activation(format!("A-{id} has already ended")));
@@ -1184,6 +1233,9 @@ impl Store {
             ],
         )?;
         self.revoke_activation_tokens(id)?;
+        // A request its session put to the owner can no longer be answered
+        // (D-283-1, 1).
+        self.expire_permissions(Some(id), super::ExpiredWhy::SessionEnded)?;
         self.session_ended(row.session_id, now)?;
         let subject = row.subject()?;
         // While a live session is attached to its thread, nothing starts
@@ -1231,7 +1283,7 @@ impl Store {
                 }
                 false => {
                     if !attached {
-                        self.insert_activation(
+                        let retry = self.insert_activation(
                             &row.role,
                             subject,
                             row.ticket,
@@ -1239,6 +1291,10 @@ impl Store {
                             YARDD,
                             Some(id),
                         )?;
+                        // A restart is of the same stand-up (section 4).
+                        if let Some(standup) = row.standup {
+                            self.set_standup(retry, standup)?;
+                        }
                     }
                     // The restart reads the new event too.
                     follow_up = false;
@@ -1246,8 +1302,15 @@ impl Store {
             }
         }
         if follow_up && !attached {
-            self.insert_activation(&row.role, subject, row.ticket, false, YARDD, None)?;
+            let next =
+                self.insert_activation(&row.role, subject, row.ticket, false, YARDD, None)?;
+            if let Some(standup) = row.standup {
+                self.set_standup(next, standup)?;
+            }
         }
+        // A run's lesson changes with no stand-up, and an objection's
+        // exchange (section 4).
+        self.standup_activation_ended(&row)?;
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
@@ -1259,6 +1322,15 @@ impl Store {
         // A repeating commitment stays open through its fires: a clean exit
         // settles the fire, any other ends it `failed` (section 3).
         if subject.kind == SubjectKind::Due && subject.wake == Some(Wake::Fire) {
+            return Ok(match succeeded {
+                true => EndReason::Settled,
+                false => EndReason::Failed,
+            });
+        }
+        // A stand-up activation replies only when it has something: ending
+        // with no write is the usual end, so a clean exit settles it
+        // (section 4).
+        if row.standup.is_some() && subject.kind == SubjectKind::Topic {
             return Ok(match succeeded {
                 true => EndReason::Settled,
                 false => EndReason::Failed,

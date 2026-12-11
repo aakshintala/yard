@@ -21,7 +21,8 @@
 //!
 //! Added here: [`attempt`], which runs one turn through the hub under the
 //! idle, tool idle and deadline windows and a stop, and gives the result as
-//! an [`Outcome`]; the reading of `compaction_completed` and
+//! an [`Outcome`]; the host's `RUST_TEST_THREADS` as a line of the prompt
+//! ([`with_test_threads`]); the reading of `compaction_completed` and
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
 //! a lost hub leaves; and `cost: null` read as an unknown cost.
 
@@ -84,6 +85,19 @@ pub struct ProgressSnapshotRaw {
     pub session_id: Option<String>,
     /// The context size before each completed compaction, in order.
     pub compactions: Vec<u64>,
+    /// The tokens `usage_recorded` showed so far, summed over generations.
+    pub usage: Usage,
+}
+
+impl From<Tokens> for Usage {
+    fn from(t: Tokens) -> Usage {
+        Usage {
+            input: t.input_tokens as u64,
+            output: t.output_tokens as u64,
+            cache_read: t.cache_read_tokens as u64,
+            cache_write: t.cache_write_tokens as u64,
+        }
+    }
 }
 
 /// Signals from a running session. `Activity` fires on every line folded.
@@ -137,6 +151,28 @@ pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
         None => hub::fiber_home(),
     }?;
     hub::hub_socket_path(&home)
+}
+
+/// The prompt, with the host's `RUST_TEST_THREADS` when the job's
+/// environment sets one. The hub builds every session's environment itself
+/// and has no way to take a job's, so the limit reaches the agent as an
+/// instruction it follows on its own command line.
+fn with_test_threads(spec: &Spec) -> String {
+    let given = spec
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "RUST_TEST_THREADS")
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty());
+    match given {
+        Some(n) => format!(
+            "{}\n\nThis host limits one test run to {n} threads: run every `cargo test` as \
+             `RUST_TEST_THREADS={n} cargo test ...`.",
+            spec.prompt.trim_end()
+        ),
+        None => spec.prompt.clone(),
+    }
 }
 
 /// The steers of one attempt: each id with its text until the hub applies
@@ -196,7 +232,7 @@ pub(crate) fn attempt(
     let request = hub::HubRequest {
         cwd: spec.cwd.display().to_string(),
         model: spec.model.clone(),
-        prompt: spec.prompt.clone(),
+        prompt: with_test_threads(spec),
         bounds: hub::Bounds::default(),
         overrides: thinking_override(spec.effort.as_deref()),
         thinking: spec.effort.clone().filter(|e| !e.is_empty()),
@@ -209,6 +245,7 @@ pub(crate) fn attempt(
         in_tool: false,
         session: None,
         compactions: Vec::new(),
+        usage: Usage::default(),
         log: Vec::new(),
     }));
     // A message is sent to the running turn as a steer, and is given once
@@ -240,6 +277,7 @@ pub(crate) fn attempt(
     // What the driver thread saw: when a line last arrived, whether a tool
     // is running, and the session id once shown.
     let mut compacted = 0;
+    let mut given = Usage::default();
     let done = Arc::new(AtomicBool::new(false));
     let mut ended = Ended::Exited;
     let mut shown: Option<String> = None;
@@ -273,6 +311,7 @@ pub(crate) fn attempt(
                             s.session = p.session_id;
                         }
                         s.compactions = p.compactions;
+                        s.usage = p.usage;
                     }
                 }
             };
@@ -287,7 +326,7 @@ pub(crate) fn attempt(
                 let s = seen.lock().unwrap_or_else(|e| e.into_inner());
                 (s.last, s.in_tool)
             };
-            report(&seen, &mut shown, &mut compacted, on);
+            report(&seen, &mut shown, &mut compacted, &mut given, on);
             if stopped {
                 continue;
             }
@@ -311,15 +350,17 @@ pub(crate) fn attempt(
             .join()
             .unwrap_or_else(|_| crash(spec.resume.clone(), "the hub client panicked".to_string()))
     });
-    report(&seen, &mut shown, &mut compacted, on);
+    report(&seen, &mut shown, &mut compacted, &mut given, on);
     if shown.is_none()
         && let Some(id) = result.session_id.clone().or_else(|| spec.resume.clone())
     {
         on(&Event::Session(id));
     }
     let out = outcome(result, spec.resume.as_deref(), ended);
-    if out.usage != Usage::default() {
-        on(&Event::Usage(out.usage));
+    // What the hub's result adds to the usage already given as it arrived.
+    let rest = out.usage.minus(&given);
+    if rest != Usage::default() {
+        on(&Event::Usage(rest));
     }
     out
 }
@@ -329,6 +370,8 @@ struct Seen {
     in_tool: bool,
     session: Option<String>,
     compactions: Vec<u64>,
+    /// The usage the hub showed so far.
+    usage: Usage,
     /// Log events not given to `on` yet.
     log: Vec<Event>,
 }
@@ -344,20 +387,23 @@ fn told(inbox: &crate::inbox::Inbox, seen: &Mutex<Seen>, text: &str) {
     }
 }
 
-/// Give `on` the session the first time it is seen, and each compaction
-/// not given yet. Fiber reports no context size after a compaction, so
+/// Give `on` the session the first time it is seen, the usage the hub
+/// showed since the last call (so a run lost before its result still has
+/// the usage it incurred), and each compaction not given yet. Fiber reports no context size after a compaction, so
 /// `after` is 0.
 fn report(
     seen: &Mutex<Seen>,
     shown: &mut Option<String>,
     compacted: &mut usize,
+    given: &mut Usage,
     on: &mut dyn FnMut(&Event),
 ) {
-    let (session, compactions, log) = {
+    let (session, compactions, usage, log) = {
         let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
         (
             s.session.clone(),
             s.compactions.clone(),
+            s.usage,
             std::mem::take(&mut s.log),
         )
     };
@@ -366,6 +412,11 @@ fn report(
     {
         on(&Event::Session(id.clone()));
         *shown = Some(id);
+    }
+    let more = usage.minus(given);
+    if more != Usage::default() {
+        given.add(&more);
+        on(&Event::Usage(more));
     }
     for before in compactions.iter().skip(*compacted) {
         on(&Event::Compacted {
@@ -388,18 +439,11 @@ fn crash(session_id: Option<String>, text: String) -> BackendResult {
     }
 }
 
-/// The hub's result as the crate's [`Outcome`]. The hub reports usage once,
-/// at the end, for this run's own turns.
+/// The hub's result as the crate's [`Outcome`]. The result's usage is for
+/// this run's own turns; the hub also reports each generation's as it ends,
+/// which [`attempt`] gives `on` as it arrives.
 pub fn outcome(r: BackendResult, resumed: Option<&str>, ended: Ended) -> Outcome {
-    let usage = r
-        .usage
-        .map(|t| Usage {
-            input: t.input_tokens as u64,
-            output: t.output_tokens as u64,
-            cache_read: t.cache_read_tokens as u64,
-            cache_write: t.cache_write_tokens as u64,
-        })
-        .unwrap_or_default();
+    let usage = r.usage.map(Usage::from).unwrap_or_default();
     let mut out = Outcome {
         is_error: r.is_error,
         api_error_status: r.provider_status,

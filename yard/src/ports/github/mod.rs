@@ -424,7 +424,9 @@ pub trait GitHub {
     /// so a caller that crashed after asking can ask again and nothing is
     /// rerun twice. Asks for nothing while a failed run has not completed.
     /// The tests named are those [`failed_tests`] reads in the first
-    /// attempt's failed jobs' logs; empty when no log names one.
+    /// attempt's failed jobs' logs (with the repo's `failed_test_pattern`
+    /// when it has one), and `job:<workflow>/<job>` for a failed job whose
+    /// log names none or could not be had.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError>;
 
     /// The reruns already made on `commit`, whoever asked for them. Asks for
@@ -825,27 +827,85 @@ fn push_name(names: &mut Vec<String>, name: &str) {
     }
 }
 
-/// A repo's `failed_test_pattern`: a regex whose first group is a failed
-/// test's name, matched against each line of a check's log.
+/// A repo's `failed_test_pattern`: one regex, or a list of them, whose
+/// first group is a failed test's name, as the config gives it. One is kept
+/// as a string on the wire, so a worker that predates lists still reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TestPatterns {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl TestPatterns {
+    /// The regexes, in the order given.
+    pub fn list(&self) -> &[String] {
+        match self {
+            TestPatterns::One(one) => std::slice::from_ref(one),
+            TestPatterns::Many(many) => many,
+        }
+    }
+
+    /// The patterns compiled, refused as [`FailedTestPattern::new`] refuses
+    /// one, and refused when the list is empty.
+    pub fn compile(&self) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::all(self.list())
+    }
+}
+
+/// A repo's `failed_test_pattern` or `running_test_pattern`: regexes whose
+/// first group is a test's name, each matched against each line of a check's
+/// log.
 #[derive(Debug, Clone)]
-pub struct FailedTestPattern(regex::Regex);
+pub struct FailedTestPattern(Vec<regex::Regex>);
+
+/// The default `running_test_pattern`: libtest's line for a test still
+/// running after 60 seconds.
+pub const RUNNING_TEST_PATTERN: &str = r"test (\S+) has been running for over 60 seconds";
 
 impl FailedTestPattern {
     /// The pattern, refused when it does not compile or has no group.
     pub fn new(pattern: &str) -> Result<FailedTestPattern, String> {
-        let regex =
-            regex::Regex::new(pattern).map_err(|error| format!("failed_test_pattern: {error}"))?;
-        if regex.captures_len() < 2 {
-            return Err(format!("failed_test_pattern {pattern:?} has no group"));
-        }
-        Ok(FailedTestPattern(regex))
+        FailedTestPattern::for_key("failed_test_pattern", pattern)
     }
 
-    /// The tests `log` names as failed, in order, each once.
+    /// The pattern of config key `key`, refused as [`FailedTestPattern::new`]
+    /// refuses one, with `key` named in the error.
+    pub fn for_key(key: &str, pattern: &str) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::keyed(key, std::slice::from_ref(&pattern.to_string()))
+    }
+
+    /// Every pattern of `patterns`, each refused as [`FailedTestPattern::new`]
+    /// refuses one; an empty list is refused too.
+    pub fn all(patterns: &[String]) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::keyed("failed_test_pattern", patterns)
+    }
+
+    fn keyed(key: &str, patterns: &[String]) -> Result<FailedTestPattern, String> {
+        if patterns.is_empty() {
+            return Err(format!("{key} is an empty list"));
+        }
+        let mut compiled = Vec::new();
+        for pattern in patterns {
+            let regex = regex::Regex::new(pattern).map_err(|error| format!("{key}: {error}"))?;
+            if regex.captures_len() < 2 {
+                return Err(format!("{key} {pattern:?} has no group"));
+            }
+            compiled.push(regex);
+        }
+        Ok(FailedTestPattern(compiled))
+    }
+
+    /// The tests `log` names as failed, in order, each once. A line is read
+    /// by the first pattern that matches it.
     pub fn failed_tests(&self, log: &str) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for line in log.lines() {
-            if let Some(name) = self.0.captures(line).and_then(|found| found.get(1)) {
+            let found = self
+                .0
+                .iter()
+                .find_map(|regex| regex.captures(line).and_then(|found| found.get(1)));
+            if let Some(name) = found {
                 push_name(&mut names, name.as_str());
             }
         }
@@ -911,6 +971,44 @@ mod tests {
                 "adds two numbers"
             ]
         );
+    }
+
+    /// One repo can read several runners: each line is read by the first
+    /// pattern that matches it. Yard's own console check is one.
+    #[test]
+    fn a_list_of_patterns_reads_each_runner() {
+        let patterns: TestPatterns = serde_json::from_value(serde_json::json!([
+            r"^test (\S+) \.\.\. FAILED$",
+            r"^app\.test\.js: FAIL (.+)$",
+            r"^FAIL (headless Chrome):",
+        ]))
+        .unwrap();
+        let log = "test store::a ... FAILED\n\
+                   app.test.js: FAIL the role sheet shows a day\n\
+                   \x20 expected 1\n\
+                   FAIL headless Chrome: timed out waiting for the bar\n";
+        assert_eq!(
+            patterns.compile().unwrap().failed_tests(log),
+            ["store::a", "the role sheet shows a day", "headless Chrome"]
+        );
+        let one: TestPatterns = serde_json::from_value(serde_json::json!("^FAIL (.+)$")).unwrap();
+        assert_eq!(serde_json::to_value(&one).unwrap(), "^FAIL (.+)$");
+        let empty = TestPatterns::Many(Vec::new());
+        assert!(empty.compile().is_err());
+        let bad = TestPatterns::Many(vec!["^ok (.+)$".to_string(), "FAIL .*".to_string()]);
+        assert!(bad.compile().unwrap_err().contains("no group"));
+    }
+
+    #[test]
+    fn the_default_running_pattern_names_libtests_slow_tests() {
+        let pattern =
+            FailedTestPattern::for_key("running_test_pattern", RUNNING_TEST_PATTERN).unwrap();
+        let log = "test worker::a has been running for over 60 seconds\n\
+                   test worker::b ... FAILED\n\
+                   test worker::c has been running for over 60 seconds\n";
+        assert_eq!(pattern.failed_tests(log), ["worker::a", "worker::c"]);
+        let error = FailedTestPattern::for_key("running_test_pattern", "x").unwrap_err();
+        assert!(error.starts_with("running_test_pattern"), "{error}");
     }
 
     #[test]

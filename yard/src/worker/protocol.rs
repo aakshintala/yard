@@ -116,12 +116,30 @@ impl CallError {
     }
 }
 
+/// One call on a lane host's repo caches (repos.md section 3), answered by
+/// the runner, which owns them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum CacheCall {
+    /// Remove `repo`'s whole `{cache}`; the reply is whether there was one.
+    Clear { repo: String },
+    /// Each slot directory and its size; the reply is a
+    /// `[SlotDirSize]`.
+    SlotDirs,
+}
+
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
 /// The worker replies with the method's return value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum GitCall {
     Worktree {
+        repo: String,
+    },
+    /// [`crate::ports::git::Git::fresh_worktree`]: as `worktree`, never
+    /// restoring the wip ref. A yardd before it refuses the call rather
+    /// than restore work given up.
+    FreshWorktree {
         repo: String,
     },
     /// [`crate::ports::git::Git::locate`]: whether the worktree the record
@@ -135,6 +153,10 @@ pub enum GitCall {
         /// branch's head, not the wip ref. Absent from a yardd before it.
         #[serde(default)]
         given_up: bool,
+        /// Where to start from, which `given_up` only approximates. Absent
+        /// from a yardd before it.
+        #[serde(default)]
+        start: Option<crate::ports::git::Start>,
     },
     WorktreeOn {
         repo: String,
@@ -215,6 +237,9 @@ pub enum GitCall {
     Uncommitted {
         worktree: Worktree,
     },
+    WorktreeDiff {
+        worktree: Worktree,
+    },
     OnMain {
         worktree: Worktree,
         paths: Vec<String>,
@@ -234,6 +259,11 @@ pub enum GitCall {
         descendant: CommitSha,
     },
     RemoveWorktree {
+        repo: String,
+    },
+    /// Delete the build output in the ticket's worktree; the reply is the
+    /// bytes freed ([`crate::ports::git::Git::clear_build`]).
+    ClearBuild {
         repo: String,
     },
     DeleteBranch {
@@ -293,14 +323,17 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::Uncommitted { worktree }
+            | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
+            | GitCall::FreshWorktree { .. }
             | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
+            | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
             | GitCall::SaveClosed { .. }
@@ -324,7 +357,8 @@ impl GitCall {
     }
 
     /// Whether the call is one of those a closed ticket still takes: the
-    /// removals, deleting its saved ref 30 days on, and the save a close
+    /// removals, clearing its build output, deleting its saved ref 30 days
+    /// on, and the save a close
     /// retries. A close that died after the worktree went but before it
     /// recorded that retries the save, which finds no worktree and does
     /// nothing; it never makes one.
@@ -332,6 +366,7 @@ impl GitCall {
         matches!(
             self,
             GitCall::RemoveWorktree { .. }
+                | GitCall::ClearBuild { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
                 | GitCall::ClosedWorkflows { .. }
@@ -400,6 +435,9 @@ pub struct Scope {
     pub review: bool,
 }
 
+/// One lives per line read or written, briefly, so the size of `Launch`
+/// costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
@@ -450,6 +488,10 @@ pub enum Message {
         /// check receipt's command (pipeline.md section 5).
         #[serde(default)]
         check_env: Vec<String>,
+        /// The `RUST_TEST_THREADS` each model job on the host gets
+        /// (worker.md section 6c), 0 for none; absent from an older worker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_threads: Option<u32>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -459,7 +501,7 @@ pub enum Message {
     Launch {
         id: u64,
         key: String,
-        order: Order,
+        order: Box<Order>,
         /// The lane's token, which the job gets as `YARD_TOKEN` and the
         /// worker never writes to disk. Absent until yardd issues lane
         /// tokens (identities.md, ticket 3).
@@ -538,6 +580,12 @@ pub enum Message {
         /// never the worker's own. Absent as for `launch`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+    },
+    /// yardd: one call on the host's repo caches.
+    Cache {
+        id: u64,
+        #[serde(flatten)]
+        call: CacheCall,
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
@@ -691,6 +739,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
             | Message::Jobs { id }
@@ -716,6 +765,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
             | Message::Jobs { id }
@@ -762,6 +812,9 @@ mod tests {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
                 exit: "exit 1".to_string(),
+                flaky: Vec::new(),
+                running: Vec::new(),
+                base_timed_out: false,
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),
@@ -876,6 +929,7 @@ mod tests {
             prompt: None,
             model: None,
             check: Some(CheckOrder {
+                builds: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),
@@ -883,12 +937,15 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                cache_max_gb: None,
+                running_test_pattern: None,
             }),
             job_timeout_ms: None,
             resume: None,
             env: Vec::new(),
             start_within_secs: Some(60),
             harness: None,
+            permission: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
@@ -898,6 +955,8 @@ mod tests {
             }),
             pin_tools: true,
             review: None,
+            slot: None,
+            head: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());
@@ -905,7 +964,7 @@ mod tests {
             Message::Launch {
                 id: 1,
                 key,
-                order,
+                order: Box::new(order),
                 token,
             },
             "launch",
@@ -1040,6 +1099,22 @@ mod tests {
     fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
         round_trip(Message::Jobs { id: 3 }, "jobs");
         round_trip(Message::Repos { id: 4 }, "repos");
+        round_trip(
+            Message::Cache {
+                id: 5,
+                call: CacheCall::Clear {
+                    repo: "o/r".to_string(),
+                },
+            },
+            "cache",
+        );
+        round_trip(
+            Message::Cache {
+                id: 6,
+                call: CacheCall::SlotDirs,
+            },
+            "cache",
+        );
         let key = "t-1-check-1-1".to_string();
         let message = Message::Ended {
             key,
@@ -1067,6 +1142,7 @@ mod tests {
             recorded,
             branch: None,
             given_up: false,
+            start: Some(crate::ports::git::Start::Commit(CommitSha("abc".into()))),
         };
         let message = Message::Git {
             id: 5,
@@ -1104,6 +1180,7 @@ mod tests {
             mem_pressure: Some(3),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            clear_below_gb: 0,
         };
         round_trip(
             Message::Heartbeat {
@@ -1125,6 +1202,7 @@ mod tests {
             only_marked: true,
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
+            test_threads: Some(4),
         };
         round_trip(message, "capacity");
     }

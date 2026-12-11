@@ -13,5 +13,4 @@ The last lines of the check's output:
 
 The full log is at `{{log}}`.
 
-If the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program), end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.
-If a permission guard refused a command you need, do not try another way to run it. End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.
+End through `yard job end` as the brief says, with the repair's form, which differs from the build's and the fix's: `done` gives `changed`, `check`, `left_out` and `weakened` for the branch as it now stands, and may give `traps` and `state`; it gives no `approach`, `rejected`, `claims` or `evidence`. A `question` and a `blocked` are as the brief says.

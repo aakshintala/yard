@@ -11,6 +11,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 - `yard ticket new ...`: file a defect or follow-up.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: come back later.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact for later.
+- `yard job run --model <m> --prompt-file <f>`: a helper that reads or tests for you, writes nothing, starts no job; prints its id. `yard job wait <id>`: its answer, or exit 1 if it failed.
 
 ## What you post
 
@@ -27,7 +28,7 @@ You post no status.
 
 ## Headlines
 
-Every post carries a headline: one line, 140 bytes at most, saying what the post changes for its reader; a question's is its `title`.
+Every post carries a headline: one line, 140 bytes at most, saying what the post changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 
@@ -42,6 +43,8 @@ A reply that is not quiet starts the role it goes to, so it asks one question wh
 A reply that gives what someone asked for is never quiet: a ruling, a ratification, a fix someone waits on, or "done" or "blocked" on work you were handed.
 
 A reply that asks the owner anything carries `--tag owner`.
+
+Add `--quote <id>` only when the post you answer is not the latest in a long thread.
 
 ## Deciding as a team
 
@@ -65,7 +68,7 @@ A decision's first line is `Read at <sha>.`, the first 12 hex characters of the 
 
 ## Questions to the owner
 
-One question per post, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it at full strength, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
+One question per post, plainly, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it at full strength: what it gains and what it costs, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
 
 ```
 yard post --from switchyard --to owner --kind question --text-file question.json
@@ -87,7 +90,6 @@ A line (400 bytes max) wakes nobody; your later briefs show it. Write one when y
 
 ## Looking things up
 
-Three layers:
 - The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"` (`--schema` lists tables).
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session show <id>`.

@@ -10,7 +10,8 @@
    leave one way: by the top window's address, a link, or its frame's address. A blocked navigation can leave the
    frame on an error page, so each way has a file of its own. Nothing here waits a fixed time for an escape: a file
    sends `attempted.js` to the listed host right after it made its attempt, and the run goes on only when that arrived
-   and, for a `frame` file, the browser logged its block; a file that never gets there fails the run. This prints one JSON line:
+   and, for a `frame` file, the browser logged the viewer's frame-src refusing its navigation to far.example; a file that never gets there
+   fails the run. This prints one JSON line:
    {"reports": [<what each file saw>], "far": [<what reached far.example>], "bare": [<connections that carried nothing>]}. */
 const fs = require("node:fs");
 const http = require("node:http");
@@ -57,10 +58,8 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
   const finish = code => { browser.kill("SIGKILL"); farServer.close(); listed.close(); process.exit(code); };
   setTimeout(() => { console.error("files_browser.js: timed out"); finish(1); }, 90000);
 
-  let port = null;
-  for (let i = 0; i < 200 && !port; i++) {
-    try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { await sleep(100); }
-  }
+  // ready_file.js sits beside this script: the Rust test writes both.
+  const port = await require(path.join(__dirname, "ready_file.js")).devtoolsPort(profile);
   const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const ws = new WebSocket(pages.find(p => p.type === "page").webSocketDebuggerUrl);
   await new Promise(r => ws.addEventListener("open", r));
@@ -79,11 +78,15 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
     };
     listeners.push(listener);
   });
-  // The browser's own refusals of a frame's navigation, per phase, and any navigation it starts toward far.example.
+  // The browser's own refusals of a frame's navigation to far.example by the viewer's frame-src, per phase: the one
+  // message that says this navigation was stopped, not one of the file's other blocked loads; and any frame that lands
+  // on far.example. A started navigation is not a reach: chrome-headless-shell reports one before the viewer's frame-src refuses it, and the frame
+  // then lands on an error page. Full Chrome runs the sandboxed frame in a process of its own, so this page's session
+  // sees none of its events; there the far.example server's record alone shows whether the frame got out.
   const framesBlocked = [];
   listeners.push(m => {
-    if (m.method === "Log.entryAdded" && /violates the following Content Security Policy/.test(m.params.entry.text)) framesBlocked.push(phase);
-    if (m.method === "Page.frameStartedNavigating" && m.params.url.includes("far.example")) far.push(phase + " navigating " + m.params.url);
+    if (m.method === "Log.entryAdded" && /^Framing 'http:\/\/far\.example\/[^']*' violates the following Content Security Policy directive: "frame-src/.test(m.params.entry.text)) framesBlocked.push(phase);
+    if (m.method === "Page.frameNavigated" && m.params.frame.url.includes("far.example")) far.push(phase + " landed " + m.params.frame.url);
   });
   // Wait for `done()` to be true, as the browser makes it so; a run that never gets there fails.
   const until = async (what, done) => {
@@ -117,6 +120,9 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
     await until(`file ${n} never finished its attempts`, () => attempted.includes(phase));
     if (way === "frame") await until(`the browser never blocked file ${n}'s frame`, () => framesBlocked.includes(phase));
   }
+  // Killing the browser drops the reports it has not sent yet, so stay up until the Rust test has read them
+  // (it writes `release` then), or for a minute at most.
+  for (let i = 0; i < 600 && !fs.existsSync(path.join(work, "release")); i++) await sleep(100);
   process.stdout.write(JSON.stringify({ reports, far, bare }) + "\n");
   finish(0);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -49,8 +49,10 @@ pub(crate) fn attempt(
     let mut parser = Parser::new(spec.resume.is_some());
     let spawned = Command::new(&spec.program)
         .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
+        .args(spec.prompt_tool.iter().flat_map(|tool| tool.args()))
         .current_dir(&spec.cwd)
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
+        .envs(spec.prompt_tool.iter().map(|tool| tool.env()))
         // The prompt goes in on stdin: a brief can be longer than the
         // operating system lets one argument be.
         .stdin(Stdio::piped())
@@ -190,6 +192,10 @@ pub(crate) fn attempt(
         let now = clock.now();
         if exited {
             continue;
+        }
+        // A call waiting on the owner is not idleness.
+        if handle.held() {
+            last = now;
         }
         match killed {
             None => {

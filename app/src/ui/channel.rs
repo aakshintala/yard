@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
+use serde::{Deserialize, Serialize};
 
+use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::stub::Stub;
 use super::{Device, Screen, State, home, mark, settings};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
@@ -42,6 +43,11 @@ impl Place {
         }
     }
 
+    /// Where a send of its box that got no answer is kept until a read says whether it went.
+    fn unsure_key(&self) -> String {
+        format!("unsure:{}", self.key())
+    }
+
     /// What its box starts with: the channel's `#<slug>`, or the role's `@<role>`.
     fn start(&self) -> Named {
         match self {
@@ -59,9 +65,10 @@ pub enum Read {
 }
 
 /// Whether a send that got no answer went through, as the read after it says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Check {
     /// No read has ended yet.
+    #[default]
     Reading,
     /// The last read failed; the next refresh reads again.
     Failed,
@@ -70,14 +77,21 @@ enum Check {
 }
 
 /// A send that got no answer: what was sent, when it started, and what the read after it found
-/// (D-298-1).
-#[derive(Clone)]
+/// (D-298-1). It is kept with the app's settings too, so that leaving the channel while a send
+/// is out does not turn it back into a draft that Send offers again before a read has said
+/// whether it went through.
+#[derive(Clone, Serialize, Deserialize)]
 struct Unsure {
     text: String,
+    /// The files the send carried: they leave the draft if it went.
+    #[serde(default)]
+    files: Vec<u64>,
     /// When the send started, in milliseconds since 1970 UTC.
     since: i64,
     /// The read of the list that is out to check it.
+    #[serde(skip)]
     read: Option<u64>,
+    #[serde(skip)]
     check: Check,
 }
 
@@ -145,6 +159,8 @@ pub struct Channel {
     nav: Option<Nav>,
     names: Names,
     pub draft: Draft,
+    /// The files attached to the draft.
+    pub files: Vec<Attached>,
     pub sending: bool,
     /// Why the last send failed.
     pub line: Option<String>,
@@ -180,6 +196,7 @@ impl Channel {
             nav,
             names,
             draft,
+            files: Vec::new(),
             sending: false,
             line: None,
             unsure: None,
@@ -240,8 +257,25 @@ fn find(st: &mut State) -> Option<&mut Channel> {
 pub fn open(st: &mut State, place: Place) {
     let nav = home::nav(st).cloned();
     let saved = st.prefs.get::<Saved>(&place.key());
-    super::open_place(st, Screen::Channel(Channel::new(place, nav, saved)));
+    let mut c = Channel::new(place, nav, saved);
+    c.files = attach::restored(st, &c.place.key());
+    c.unsure = st.prefs.get::<Unsure>(&c.place.unsure_key());
+    super::open_place(st, Screen::Channel(c));
     load(st, None);
+}
+
+/// The files of the open channel's draft, and where they are kept.
+pub(super) fn files(st: &mut State) -> Option<(String, &mut Vec<Attached>)> {
+    find(st).map(|c| (attach::key(&c.place.key()), &mut c.files))
+}
+
+/// Whether the open channel's box is sending.
+pub(super) fn busy(st: &mut State) -> bool {
+    find(st).is_some_and(|c| c.sending)
+}
+
+fn paste(st: &mut State, content: &rune::ClipboardContent, tx: &mut Tx) -> bool {
+    attach::paste(st, Target::NewThread, content, tx)
 }
 
 /// Reads the newest page again on the page's schedule, unless a read of it is out. Returns
@@ -353,6 +387,10 @@ fn landed(
             c.draft = Draft::picked(c.place.start());
         }
         keep(st);
+        attach::sent(st, Target::NewThread, &u.files);
+    }
+    if find(st).is_some_and(|c| !c.checking()) {
+        let _ = st.prefs.remove(&asked.unsure_key());
     }
     let Some(c) = find(st).filter(|c| c.place == *asked) else {
         return;
@@ -467,11 +505,14 @@ fn pick(st: &mut State, named: Named) {
     keep(st);
 }
 
-/// Sends the box: starts the thread its picks give, then reads the list again.
-fn send(st: &mut State) {
+/// Sends the box: uploads each file attached, then starts the thread its picks give with them
+/// once every upload has gone, then reads the list again. A failed upload leaves it unsent.
+pub(super) fn send(st: &mut State) {
     let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
         return;
     };
+    let wake = attach::waker(Some(handle.clone()));
+    let dir = st.attached.clone();
     let Some(c) = find(st) else {
         return;
     };
@@ -480,24 +521,38 @@ fn send(st: &mut State) {
     if c.sending || c.draft.blank() || c.checking() {
         return;
     }
-    let new = c.draft.new_thread();
+    let mut new = c.draft.new_thread();
     c.sending = true;
     c.line = None;
     c.unsure = None;
     c.draft.panel = None;
     let place = c.place.clone();
+    let files = c.files.clone();
+    let _ = st.prefs.remove(&place.unsure_key());
     let since = now_ms();
     let fetch = Arc::clone(&st.fetch);
     let text = new.text.clone();
     let spawned = rune::task::spawn("new-thread", move || {
-        let sent = topics::start(&*fetch, &origin, &new);
-        handle.update(move |st, _| sent_landed(st, &place, text, since, sent));
+        let up = attach::upload(&*fetch, &origin, dir.as_deref(), &files, since, &wake);
+        let sent = match &up.failed {
+            None => {
+                new.files = up.all();
+                Some(topics::start(&*fetch, &origin, &new))
+            }
+            Some(_) => None,
+        };
+        handle.update(move |st, _| sent_landed(st, &place, text, since, up, sent));
     });
     if spawned.is_err() {
         // The box is read-only while it sends, so it still holds what was to be sent.
         let held = find(st).map(|c| (c.place.clone(), c.draft.new_thread().text));
         if let Some((place, text)) = held {
-            sent_landed(st, &place, text, since, Err(WriteError::NoAnswer));
+            let none = attach::Uploads {
+                at: since,
+                ids: Vec::new(),
+                failed: None,
+            };
+            sent_landed(st, &place, text, since, none, Some(Err(WriteError::NoAnswer)));
         }
     }
 }
@@ -507,29 +562,83 @@ fn sent_landed(
     place: &Place,
     text: String,
     since: i64,
-    sent: Result<(), WriteError>,
+    up: attach::Uploads,
+    sent: Option<Result<(), WriteError>>,
 ) {
     let Some(c) = find(st).filter(|c| c.place == *place) else {
-        return;
+        return left(st, place, text, since, up, sent);
     };
     c.sending = false;
+    attach::uploaded(st, Target::NewThread, &up);
+    let Some(c) = find(st) else {
+        return;
+    };
     match sent {
-        Ok(()) => {
+        // An upload failed: its chip says why and offers Retry.
+        None => {}
+        Some(Ok(())) => {
             c.draft = Draft::picked(place.start());
             keep(st);
+            attach::sent(st, Target::NewThread, &up.all());
             load(st, None);
         }
         // Nothing answered: the thread may be stored. Read the list to see (D-298-1).
-        Err(WriteError::NoAnswer) => {
-            c.unsure = Some(Unsure {
+        Some(Err(WriteError::NoAnswer)) => {
+            let unsure = Unsure {
                 text,
+                files: up.all(),
                 since,
                 read: None,
                 check: Check::Reading,
-            });
+            };
+            c.unsure = Some(unsure.clone());
+            let _ = st.prefs.set(&place.unsure_key(), &unsure);
             load(st, None);
         }
-        Err(e) => c.line = Some(e.line()),
+        Some(Err(e)) => {
+            c.line = Some(e.line());
+            attach::forget_ids(st, Target::NewThread);
+        }
+    }
+}
+
+/// A send landed after its channel was left: what it gave is recorded against the draft kept for
+/// the box, so that opening the channel again neither sends it twice nor loses what an unanswered
+/// send must read back.
+fn left(
+    st: &mut State,
+    place: &Place,
+    text: String,
+    since: i64,
+    up: attach::Uploads,
+    sent: Option<Result<(), WriteError>>,
+) {
+    let draft = place.key();
+    attach::uploaded_closed(st, &draft, &up);
+    match sent {
+        None => {}
+        Some(Ok(())) => {
+            // The draft is done with, unless it was edited since.
+            let same = st
+                .prefs
+                .get::<Saved>(&draft)
+                .is_none_or(|saved| Draft::restored(saved).new_thread().text == text);
+            if same {
+                let _ = st.prefs.remove(&draft);
+            }
+            attach::sent_closed(st, &draft, &up.all());
+        }
+        Some(Err(WriteError::NoAnswer)) => {
+            let unsure = Unsure {
+                text,
+                files: up.all(),
+                since,
+                read: None,
+                check: Check::Reading,
+            };
+            let _ = st.prefs.set(&place.unsure_key(), &unsure);
+        }
+        Some(Err(_)) => attach::forget_ids_closed(st, &draft),
     }
 }
 
@@ -664,7 +773,9 @@ fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
         .role("button")
         .label(r.title.clone())
         .on_press(move |st: &mut State| {
-            super::open_thread(st, Screen::Stub(Stub::thread(id, title.clone())))
+            if let Some(origin) = st.kept() {
+                super::thread::open(st, origin, id, title.clone())
+            }
         })
         .on_layout(move |st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
@@ -776,9 +887,18 @@ fn list(c: &Channel, k: &Kit) -> El {
 }
 
 /// The foot: the button for threads with new replies off screen, why a send failed, the open
-/// panel, and the box.
-fn foot(c: &Channel, k: &Kit) -> El {
-    let mut out = col().w_full().px(12.0).pt(4.0).pb(12.0).gap(6.0);
+/// panel, the files attached, and the box. A drop on it attaches to the box.
+fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
+    let mut out = col()
+        .key("compose-foot")
+        .w_full()
+        .px(12.0)
+        .pt(4.0)
+        .pb(12.0)
+        .gap(6.0)
+        .on_drop_files(|st: &mut State, paths, tx| {
+            attach::dropped(st, Some(Target::NewThread), paths, tx)
+        });
     let unseen = c.unseen().len();
     if unseen > 0 {
         let words = match unseen {
@@ -807,19 +927,28 @@ fn foot(c: &Channel, k: &Kit) -> El {
     if let Some(panel) = compose::panel(&c.draft, &c.names, pick, k) {
         out = out.child(panel);
     }
-    out.child(compose::view(
-        &c.draft,
-        c.sending,
-        c.checking(),
+    if let Some(chips) = attach::chips(&c.files, Target::NewThread, c.sending, k) {
+        out = out.child(chips);
+    }
+    let hooks = compose::Hooks {
         edit,
         changed,
         key,
         send,
+        paste,
+    };
+    let buttons = attach::buttons(Target::NewThread, phone, c.sending, k);
+    out.child(compose::view(
+        &c.draft,
+        c.sending,
+        c.checking(),
+        buttons,
+        hooks,
         k,
     ))
 }
 
-pub fn view(c: &Channel, k: &Kit, back: bool, _device: &Device) -> El {
+pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
     col()
         .key("channel")
         .w_full()
@@ -827,7 +956,7 @@ pub fn view(c: &Channel, k: &Kit, back: bool, _device: &Device) -> El {
         .child(settings::head(&c.place.title(), back, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
         .child(list(c, k))
-        .child(foot(c, k))
+        .child(foot(c, k, device.phone))
 }
 
 #[cfg(test)]
@@ -978,7 +1107,7 @@ mod tests {
         rt.click("entry-75");
         rt.frame(1.0 / 60.0);
         let thread = read(&mut rt, |st| match st.top() {
-            Screen::Stub(s) => s.thread,
+            Screen::Thread(t) => Some(t.id),
             _ => None,
         });
         assert_eq!(thread, Some(75));
@@ -1012,6 +1141,7 @@ mod tests {
                 "to": null,
                 "tags": ["surveyor"],
                 "cc": [],
+                "files": [],
             })]
         );
     }
@@ -1034,6 +1164,7 @@ mod tests {
                 "to": "surveyor",
                 "tags": [],
                 "cc": [],
+                "files": [],
             })]
         );
     }
@@ -1329,6 +1460,7 @@ mod tests {
             json!({
                 "text": "#identities @surveyor cc @flywheel look",
                 "work": "identities", "to": null, "tags": ["surveyor"], "cc": ["flywheel"],
+                "files": [],
             })
         );
     }
@@ -1340,7 +1472,7 @@ mod tests {
             body,
             json!({
                 "text": "#general cc @flywheel look",
-                "work": null, "to": null, "tags": [], "cc": ["flywheel"],
+                "work": null, "to": null, "tags": [], "cc": ["flywheel"], "files": [],
             })
         );
     }
@@ -1352,7 +1484,7 @@ mod tests {
             body,
             json!({
                 "text": "#general @surveyor look",
-                "work": null, "to": "surveyor", "tags": [], "cc": [],
+                "work": null, "to": "surveyor", "tags": [], "cc": [], "files": [],
             })
         );
     }
@@ -1364,7 +1496,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor cc @flywheel look",
-                "work": null, "to": "surveyor", "tags": [], "cc": ["flywheel"],
+                "work": null, "to": "surveyor", "tags": [], "cc": ["flywheel"], "files": [],
             })
         );
     }
@@ -1379,7 +1511,7 @@ mod tests {
             body,
             json!({
                 "text": "#general @surveyor @flywheel look",
-                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "cc": [],
+                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "cc": [], "files": [],
             })
         );
     }
@@ -1485,6 +1617,11 @@ mod tests {
 
     // A send that got no answer (D-298-1).
 
+    /// The stamp of a stored row that must count as made by the send: year 2096, later than any
+    /// `since` the app takes. A constant, not the clock plus a margin, so how long the test
+    /// takes, or the clock moving, cannot put the row before the send.
+    const AFTER_THE_SEND: i64 = 4_000_000_000_000;
+
     /// Sends "hi" from the eval page with the answer to the write lost.
     fn lost_send(stored: bool, list: Vec<Value>) -> (Arc<Fake>, Runtime<State>) {
         let fake = Arc::new(Fake::console());
@@ -1508,8 +1645,7 @@ mod tests {
 
     #[test]
     fn a_send_lost_after_yardd_stored_it_clears_the_draft_and_shows_one_post() {
-        let at = now_ms() + 60_000;
-        let (fake, mut rt) = lost_send(true, vec![started(500, "#eval hi", at)]);
+        let (fake, mut rt) = lost_send(true, vec![started(500, "#eval hi", AFTER_THE_SEND)]);
         until(&mut rt, |st| {
             settled(st)
                 && st.screens.iter().any(|(_, s)| {
@@ -1553,7 +1689,7 @@ mod tests {
         let mut rt = eval_page(&fake);
         fake.lose_writes(true);
         let full = format!("#eval {long}");
-        let mut row = started(500, &full, now_ms() + 60_000);
+        let mut row = started(500, &full, AFTER_THE_SEND);
         row["root_text"] = full[..600].into();
         row["root_more"] = true.into();
         let body = json!({ "topics": [row] }).to_string();
@@ -1611,5 +1747,228 @@ mod tests {
         assert!(texts(&rt).contains(&"Send".to_owned()));
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
         assert!(sent(&fake).is_empty(), "nothing is sent without a press");
+    }
+
+    // Files on a new thread, and where a drop goes (ticket 21; Amendment D-320-1).
+
+    fn png() -> Vec<u8> {
+        crate::pictures::tests::picture(4, 4, false, ::image::ImageFormat::Png)
+    }
+
+    /// A file of 100 bytes on disk, in a folder of its own.
+    fn on_disk(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yard-drop-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.txt");
+        std::fs::write(&path, [7_u8; 100]).unwrap();
+        path
+    }
+
+    fn centre(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+        let [x, y, w, h] = crate::ui_tests::rect(rt, key);
+        (x + w / 2.0, y + h / 2.0)
+    }
+
+    /// Drops `path` on the middle of the element keyed `key`.
+    fn drop_on(rt: &mut Runtime<State>, path: &std::path::Path, key: &str) {
+        let at = centre(rt, key);
+        drop_at(rt, path, at);
+    }
+
+    fn drop_at(rt: &mut Runtime<State>, path: &std::path::Path, at: (f32, f32)) {
+        rt.drop_files(vec![path.to_owned()], Some(at));
+        // A drop lands on the frame after the one that aims it.
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// How many files the channel's box and thread 10's reply box hold.
+    fn held(rt: &mut Runtime<State>) -> (usize, usize) {
+        let mut out = (0, 0);
+        rt.update(|st, _| {
+            out.0 = files(st).map_or(0, |(_, l)| l.len());
+            out.1 = super::super::thread::files(st, 10).map_or(0, |(_, l)| l.len());
+        });
+        out
+    }
+
+    fn open_thread_10(rt: &mut Runtime<State>) {
+        rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+        until(rt, |st| matches!(st.top(), Screen::Thread(_)));
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn a_new_thread_with_a_pasted_image_uploads_it_on_send_then_starts_with_its_id() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        let image = rune::ClipboardImage::from_png(png()).unwrap();
+        rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"pasted-1.png".to_owned()));
+        assert!(fake.uploads().is_empty(), "nothing goes until Send");
+        typed(&mut rt, "look");
+        rt.click("compose-send");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending));
+        assert_eq!(fake.uploads().len(), 1);
+        assert_eq!(fake.uploads()[0].1, "pasted-1.png");
+        let all = sent(&fake);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0]["files"], json!([101]));
+        assert_eq!(held(&mut rt), (0, 0), "the file leaves the draft once sent");
+    }
+
+    #[test]
+    fn the_phone_mounts_the_system_paste_control_over_the_new_thread_box_too() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        rt.frame(1.0 / 60.0);
+        assert!(crate::platform::placed().is_some(), "the control is over the box");
+        crate::platform::press_paste(Ok(vec![png()]));
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"pasted-1.png".to_owned()));
+        assert!(fake.uploads().is_empty(), "nothing goes until Send");
+    }
+
+    #[test]
+    fn a_drop_goes_to_the_box_under_it_else_the_open_thread_s_else_the_channel_s() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, WIDE, "channel-identities");
+        let path = on_disk("wide");
+        // Only the channel's box is on screen: a drop anywhere goes to it.
+        drop_on(&mut rt, &path, "home");
+        assert_eq!(held(&mut rt), (1, 0));
+        // With a thread open beside it, a drop on no box goes to the thread's, even with the
+        // channel's box focused.
+        open_thread_10(&mut rt);
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        drop_on(&mut rt, &path, "home");
+        assert_eq!(held(&mut rt), (1, 1));
+        // On a box, it goes to that box.
+        drop_on(&mut rt, &path, "compose-foot");
+        assert_eq!(held(&mut rt), (2, 1));
+        drop_on(&mut rt, &path, "reply-box");
+        assert_eq!(held(&mut rt), (2, 2));
+        assert!(fake.uploads().is_empty(), "nothing goes until Send");
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn on_the_phone_a_drop_goes_to_the_screen_on_top() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        let path = on_disk("phone");
+        open_thread_10(&mut rt);
+        drop_at(&mut rt, &path, (195.0, 300.0));
+        assert_eq!(held(&mut rt), (0, 1));
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_drop_with_no_box_on_screen_attaches_nothing_and_says_so_for_four_seconds() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        let path = on_disk("home");
+        drop_at(&mut rt, &path, (195.0, 300.0));
+        assert!(texts(&rt).contains(&attach::NO_BOX.to_owned()));
+        rt.frame(3.9);
+        assert!(has(&rt, "notice"));
+        rt.frame(0.2);
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "notice"));
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+
+    #[test]
+    fn pasted_files_attach_up_to_ten_and_the_rest_are_refused_with_a_notice() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        let dir = on_disk("paste").parent().unwrap().to_owned();
+        let paths: Vec<_> = (1..=12)
+            .map(|i| {
+                let p = dir.join(format!("f{i}.txt"));
+                std::fs::write(&p, b"x").unwrap();
+                p
+            })
+            .collect();
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        rt.paste_content(rune::ClipboardContent::new("").with_files(paths));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(held(&mut rt), (10, 0));
+        assert!(texts(&rt).contains(&"At most 10 files go on a post.".to_owned()));
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#identities ", "no path is typed");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A new thread "hi" with a pasted image, sent from the eval page while the upload is held
+    /// half sent, and the channel left before the upload ends.
+    fn left_while_sending(fake: &Arc<Fake>) -> Runtime<State> {
+        let mut rt = eval_page(fake);
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::End);
+        let image = rune::ClipboardImage::from_png(png()).unwrap();
+        rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "hi");
+        fake.hold_uploads();
+        rt.click("compose-send");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))
+            })
+        });
+        rt.click("back");
+        until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
+        rt
+    }
+
+    #[test]
+    fn a_thread_that_went_while_its_channel_was_closed_leaves_no_draft_to_send_again() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = left_while_sending(&fake);
+        fake.release_uploads();
+        until(&mut rt, |st| st.prefs.get::<Value>(&attach::key("draft:work:eval")).is_none());
+        assert_eq!(sent(&fake).len(), 1);
+        assert_eq!(read(&mut rt, |st| st.prefs.get::<Value>("draft:work:eval")), None);
+        rt.click("channel-eval");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        assert_eq!(held(&mut rt), (0, 0), "the file left with the post");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+    }
+
+    #[test]
+    fn a_thread_with_no_answer_while_its_channel_was_closed_is_read_back_when_it_opens() {
+        let fake = Arc::new(Fake::console());
+        let at = now_ms() + 60_000;
+        serve_eval(&fake, vec![]);
+        let body = json!({ "topics": [started(500, "#eval hi", at)] }).to_string();
+        fake.lose_writes(true);
+        fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let mut rt = left_while_sending(&fake);
+        fake.release_uploads();
+        until(&mut rt, |st| st.prefs.get::<Value>("unsure:draft:work:eval").is_some());
+        assert_eq!(
+            read(&mut rt, |st| st.prefs.get::<Value>(&attach::key("draft:work:eval")).unwrap()[0]["id"].clone()),
+            json!(101),
+            "the id of the upload is kept with its file"
+        );
+        rt.click("channel-eval");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, |st| {
+            ready(st) && settled(st) && st.prefs.get::<Value>("unsure:draft:work:eval").is_none()
+        });
+        assert_eq!(held(&mut rt), (0, 0), "it was there: the file left the draft");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(sent(&fake).len(), 1, "nothing is sent again");
     }
 }

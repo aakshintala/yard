@@ -1,6 +1,6 @@
 # Diagnose {{ticket}}
 
-You are diagnosing a bug in this worktree. Do not edit any file and do not commit. Do not delegate further.
+You are diagnosing a bug in this worktree. Do not commit. Edit no file, with one exception: when you found the cause and no existing test or command fails because of it, you may add one test that does, and change nothing else. Run it and see it fail before you report it. Name it in `reproduce.test`, and set `reproduce.written` to `true`. Do not delegate further.
 
 Find the cause of the bug below. Report the cause and the evidence for it: the code path, a failing command or test and its output. Leave the fix to the build job. If the cause is already fixed on this branch, say so and show the evidence.
 
@@ -9,19 +9,34 @@ Find the cause of the bug below. Report the cause and the evidence for it: the c
 
 {{brief}}
 
-End with exactly one block in one of these forms, then only the `STATUS: DONE` line. When you found the cause, give its file and line and a reproduction that fails on this branch now: a test name or a command, one of them `null`. Say whether it fails where the repo's local check runs; if it does not, name the CI job in this repo's workflow files that runs where it fails, or `null` when none does:
+## How to end
 
-```yard-diagnosis
-{"verdict": "CAUSE CONFIRMED", "file": "src/widget.rs", "line": 42, "test": "widget::drops_fourth_item", "command": null, "local": true, "ci_job": null}
+End by running `yard job end <outcome> --form <file>` once, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
+
+`done`, when you found the cause, or when you did not and can say what you ruled out:
+
+- `verdict`: `confirmed` or `not_found`.
+- `symptoms`: what goes wrong, as a user of it sees it.
+- With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `written` (`true` when you wrote the test; then `command` is `null`; leave it out otherwise), `local` (`true` when it fails where the repo's local check runs) and `ci_job` (when it does not, the CI job in this repo's workflow files that runs where it fails, or `null` when none does).
+- With `not_found`: `ruled_out`, a list: each thing you ruled out, and how.
+- Optional: `rejected` (causes you weighed and dropped, and why), `traps` (what misled you, for the build), `state`.
+
+If the cause is already fixed on this branch, say so in `cause` and show the evidence.
+
+`question`, when you cannot go on without an answer no doc gives: `question` (the question, with what you would do under each answer), `kind` (`design`, `process` or `tools`) and `checked` (what you read before asking).
+
+`blocked`, when you cannot go on and a question would not help: `blocked` is an object with `kind` and `details`.
+
+- `environment` when the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program). `details`: what failed, with the command and its last error line.
+- `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (the exact command), `cwd` (the directory it ran in) and `refused` (the refusal line, word for word).
+- `other` for anything else, with `details` saying what stops you.
+
+For example:
+
+```json
+{"verdict": "confirmed", "symptoms": "A full widget drops its fourth item.", "cause": "push ignores the capacity check's result.", "file": "src/widget.rs", "line": 42, "reproduce": {"test": "widget::drops_fourth_item", "command": null, "local": true, "ci_job": null}}
 ```
 
-When you did not, list what you ruled out and how:
-
-```yard-diagnosis
-{"verdict": "CAUSE NOT FOUND", "ruled_out": ["the parser: widget::parses_full_list passes on the reported input"]}
+```json
+{"verdict": "not_found", "symptoms": "A full widget drops its fourth item.", "ruled_out": ["the parser: widget::parses_full_list passes on the reported input"]}
 ```
-
-Write no other `yard-diagnosis` block. Use `STATUS: BLOCKED` only when you could not run at all.
-
-If the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program), end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.
-If a permission guard refused a command you need, do not try another way to run it. End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.

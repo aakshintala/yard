@@ -26,6 +26,8 @@
         "coordinator",
         "owner"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 1,
       "last_from": "coordinator",
@@ -66,6 +68,8 @@
         "flywheel",
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 18,
       "last_from": "design",
@@ -111,6 +115,8 @@
         "coordinator",
         "design"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 38,
       "last_from": "owner",
@@ -160,6 +166,8 @@
         "switchyard",
         "flywheel"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": 2,
       "last_id": 52,
       "last_from": "switchyard",
@@ -196,6 +204,8 @@
       "members": [
         "flywheel"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": 1,
       "last_id": 55,
       "last_from": "flywheel",
@@ -229,6 +239,8 @@
       "members": [
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": 2,
       "last_id": 58,
       "last_from": "coordinator",
@@ -267,6 +279,8 @@
         "surveyor",
         "flywheel"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 62,
       "last_from": "flywheel",
@@ -304,6 +318,10 @@
         "flywheel",
         "surveyor"
       ],
+      "root_tags": [
+        "flywheel"
+      ],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 71,
       "last_from": "flywheel",
@@ -340,6 +358,8 @@
         "owner",
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 77,
       "last_from": "owner",
@@ -376,6 +396,8 @@
         "owner",
         "design"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 82,
       "last_from": "owner",
@@ -414,12 +436,14 @@
         "owner",
         "design"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 85,
       "last_from": "owner",
       "closed_post": null,
-      "root_text": "The page on localhost still talks about passkeys that can't work there.",
-      "root_more": false,
+      "root_text": "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW",
+      "root_more": true,
       "repliers": [],
       "unread": false,
       "activity": [
@@ -454,6 +478,8 @@
         "owner",
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 91,
       "last_from": "coordinator",

@@ -82,6 +82,7 @@ pub fn brief_files() -> Vec<String> {
             crate::brief::PREAMBLE_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
+            crate::standup::BRIEF_FILE,
         ]
         .map(str::to_string),
     );
@@ -227,12 +228,9 @@ fn harness_check(name: &str, harness: &Harness, path: &OsString) -> Check {
     }
 }
 
-/// The `PATH` jobs run with: `[jobs] path`, else this process's own.
+/// The `PATH` jobs run with: `[jobs] path`, never this process's own.
 fn jobs_path(config: &Config) -> OsString {
-    match &config.jobs.path {
-        Some(path) => path.into(),
-        None => std::env::var_os("PATH").unwrap_or_default(),
-    }
+    OsString::from(&config.jobs.path)
 }
 
 /// A shell word with its quoting removed, and whether any of it was quoted

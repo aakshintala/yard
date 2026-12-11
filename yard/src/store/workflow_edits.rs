@@ -215,7 +215,7 @@ impl Store {
         );
         let post = self.new_post(&NewPost {
             sender: YARDD.to_string(),
-            addressee: Some("owner".to_string()),
+            addressee: Some(super::OWNER.to_string()),
             kind: PostKind::Question,
             ticket: Some(ticket),
             reply_to: None,
@@ -277,7 +277,9 @@ impl Store {
         let now = heads(&repo, branch)?.map(|head| head.0);
         if now.as_deref() == Some(commit) {
             if let Some(question) = held.payload["question"].as_i64()
-                && !self.owner_approved(question).map_err(|e| e.to_string())?
+                && !self
+                    .owner_approved(ticket, question)
+                    .map_err(|e| e.to_string())?
             {
                 return Err(format!(
                     "{ticket}'s push changes a workflow's `permissions:`: it waits for the \
@@ -329,13 +331,13 @@ impl Store {
         }
     }
 
-    /// Whether the owner's answer that holds on `question` picks the option
-    /// that approves, made where it counts as approval of a keep-list item
-    /// (`docs/design/identities.md`, sections 4 and 4a): on the console, or
-    /// recorded in a role's session as `owner_session` on the question. A
-    /// role's or team's decision, ratified or not, is no owner answer and
-    /// never counts.
-    fn owner_approved(&self, question: i64) -> Result<bool, StoreError> {
+    /// Whether the owner approved the push, where it counts as approval of
+    /// a keep-list item (`docs/design/identities.md`, sections 4 and 4a):
+    /// the console answer that holds on `question` picks the option that
+    /// approves, or a confirmed record in session on `ticket` that holds
+    /// approves `permissions` ([`Store::approves`]). A role's or team's
+    /// decision, ratified or not, is no owner answer and never counts.
+    fn owner_approved(&self, ticket: TicketId, question: i64) -> Result<bool, StoreError> {
         let approve = format!("{APPROVE}. ");
         let console = self.owner_answers(YARDD)?.iter().any(|answer| {
             answer.post.reply_to == Some(question)
@@ -346,15 +348,10 @@ impl Store {
         if console {
             return Ok(true);
         }
-        for decision in self.select_decisions(
-            "WHERE kind = 'owner_session' AND retracted_at IS NULL AND topic = ?1",
-            [question],
-        )? {
-            if decision.text.starts_with(&approve) && self.owner_answer_holds(&decision)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.approves(
+            super::AnswerSubject::Ticket(ticket),
+            super::KeepItem::Permissions,
+        )
     }
 }
 
@@ -380,8 +377,12 @@ pub struct ParkCommit {
 impl Store {
     /// The commit `yard park bundle` gives `caller` for `ticket`. Refused,
     /// naming why, when the ticket has no open park, its park is not
-    /// `workflow_edit`, or `caller` is not the park's taker. `admin` is the
-    /// owner over SSH, so it gets the commit of a park the owner takes.
+    /// `workflow_edit`, or `caller` is not the park's taker. `admin` gets
+    /// the commit of any `workflow_edit` park while roles run as `yardd`'s
+    /// own user (identities.md section 5, D-419-1): their sessions reach the
+    /// socket as `admin`. That ends per role, when the role has a live token
+    /// bound to its own uid; then `admin` is the owner over SSH and gets
+    /// only the owner's park.
     pub fn park_commit(
         &self,
         ticket: TicketId,
@@ -405,7 +406,12 @@ impl Store {
             )));
         }
         let taker = root.addressee;
-        if caller != taker && !(admin && taker == "owner") {
+        // Admin stands in for a role only while that role shares yardd's uid:
+        // a live token of the role bound to another uid ends it (D-419-1).
+        let admin_stands_in = admin
+            && (taker == super::OWNER
+                || !self.role_has_own_uid(&taker, crate::service::actor::own_uid())?);
+        if caller != taker && !admin_stands_in {
             return Err(refuse(format!(
                 "the park's taker is {taker}, not {caller}; only the taker gets its commit"
             )));
@@ -472,7 +478,8 @@ impl Store {
                 ),
             });
         }
-        let payload = json!({ "commit": commit, "ref": park.reference, "by": by });
+        let payload =
+            json!({ "commit": commit, "ref": park.reference, "by": by, "taker": park.taker });
         let row = self.append_event(ticket, PARK_BUNDLED, &payload)?;
         if let Some(tx) = tx {
             tx.commit()?;

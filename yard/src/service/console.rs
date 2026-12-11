@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use super::{Lanes, Shared};
 use crate::config::Config;
-use crate::dispatcher::{held_and_running, lanes_in_use};
+use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
 use crate::store::Store;
 use crate::types::{TicketId, Timestamp};
@@ -57,9 +57,8 @@ const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
 const APP_CSS: &str = include_str!("../../console/app.css");
 /// How far back `recorded_answers` on `GET /api/system` reaches, by when
-/// each answer was recorded, and how many it lists at most.
+/// each answer was recorded.
 const RECORDED_ANSWERS_DAYS: i64 = 30;
-const RECORDED_ANSWERS_MAX: i64 = 200;
 
 /// A running job that started longer ago than this counts as `stuck` on
 /// `GET /api/system`.
@@ -115,6 +114,10 @@ const MARKDOWN_JS: &str = include_str!("../../console/vendor/markdown-it.min.js"
 /// The typeface, served from here so the page loads nothing from another origin.
 const FONT_REGULAR: &[u8] =
     include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
+const FONT_MEDIUM: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Medium.woff2");
+const FONT_SEMIBOLD: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2");
 const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
@@ -295,7 +298,8 @@ impl Console {
             }
         };
         let origin = self.config.console.as_ref().and_then(|c| c.origin.clone());
-        let names = Arc::new(Names::new(listen, origin.as_deref()));
+        let rp_id = self.config.console.as_ref().and_then(|c| c.rp_id.clone());
+        let names = Arc::new(Names::new(listen, origin.as_deref(), rp_id.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
         let waits = Arc::new(AtomicUsize::new(0));
@@ -436,7 +440,15 @@ impl Console {
         // which guards a browser's cookie: a page on another site cannot
         // add this header without a preflight, which yardd never grants.
         let bearer = bearer(authorization.as_deref());
-        let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
+        // The app association file is public and read-only, and a device
+        // fetches it from the `rp_id` host on port 443, where the owner may
+        // forward it from (app.md, Server): that host is also taken for it.
+        let association = path == APP_SITE_ASSOCIATION
+            && (method == "GET" || method == "HEAD")
+            && host
+                .as_ref()
+                .is_some_and(|host| names.association.contains(host));
+        let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
         } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
         {
@@ -585,6 +597,12 @@ impl Console {
             }
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
                 Answer::asset("font/woff2", FONT_REGULAR)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-Medium.woff2" => {
+                Answer::asset("font/woff2", FONT_MEDIUM)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2" => {
+                Answer::asset("font/woff2", FONT_SEMIBOLD)
             }
             "/fonts/AtkinsonHyperlegibleNext-Bold.woff2" => Answer::asset("font/woff2", FONT_BOLD),
             "/api/system" => match self.system() {
@@ -845,7 +863,7 @@ impl Console {
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
-                    let owner = topics::OWNER;
+                    let owner = crate::store::OWNER;
                     let value = match method {
                         "POST" => {
                             let set = store.set_picture(owner, body, owner)?;
@@ -950,13 +968,17 @@ impl Console {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
         let mut hosts = Vec::new();
+        let mut running = Vec::new();
         for name in self.config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
-            let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
-            let lanes = lanes_in_use(&store, &held, &running, None)?;
+            let lanes = host_lanes(&store, &self.config, &self.shared, name)?;
+            // What runs: each ticket taking a lane here, parked ones left out.
+            for ticket in &lanes.taking {
+                running.push(tickets::running(&store, *ticket, name)?);
+            }
             hosts.push(json!({
                 "name": name,
                 "lanes": caps.lanes,
@@ -998,24 +1020,30 @@ impl Console {
             .collect();
         let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
         let recorded_answers: Vec<Value> = store
-            .recorded_answers(since, RECORDED_ANSWERS_MAX)?
+            .recorded_answers(since)?
             .into_iter()
-            .map(|(decision, recorded_at)| {
-                // A retracted answer counts for nothing, so it holds nowhere.
-                let holds =
-                    decision.retracted_at.is_none() && store.owner_answer_holds(&decision)?;
-                Ok(json!({
+            .map(|answer| {
+                let (decision, record) = (&answer.decision, &answer.record);
+                json!({
                     "decision": decision.name(),
                     "text": decision.text,
                     "role": decision.recorded_by,
                     "said_at": decision.said_at.map(|at| at.0),
-                    "recorded_at": recorded_at.0,
+                    "recorded_at": decision.at.0,
                     "topic": decision.topic,
                     "retracted": decision.retracted_at.is_some(),
-                    "holds": holds,
-                }))
+                    "holds": answer.state == crate::store::LifeState::Holds,
+                    "asked": record.asked,
+                    "covers": record.covers,
+                    "life": record.life.word(),
+                    "until": record.until.map(|at| at.0),
+                    "ends_when": record.ends_when,
+                    "keep_list": record.keep_list.map(|item| item.word()),
+                    "state": answer.state.word(),
+                    "for": record.for_roles,
+                })
             })
-            .collect::<Result<_, crate::store::StoreError>>()?;
+            .collect();
         let conditions: Vec<Value> = store
             .open_conditions()?
             .into_iter()
@@ -1078,6 +1106,11 @@ impl Console {
             "passkeys": passkeys,
             "recorded_answers": recorded_answers,
             "trouble": trouble,
+            "running": running,
+            "roles_running": topics::roles_running(&store)?,
+            "merged_today": tickets::merged_today(&store)?,
+            "quota_warn_pct": self.config.quota_warn_pct(),
+            "version": crate::worker::protocol::VERSION,
         }))
     }
 }
@@ -1159,21 +1192,32 @@ fn newest_backup(dir: &Path) -> Option<Timestamp> {
 }
 
 /// The names a request may give the console: `host[:port]` for `Host`, and
-/// `scheme://host[:port]` for `Origin`, all lower case.
+/// `scheme://host[:port]` for `Origin`, all lower case. `association` are
+/// the further `Host` values taken for the app association file alone: the
+/// `rp_id` host bare and on port 443.
 struct Names {
     hosts: Vec<String>,
     origins: Vec<String>,
+    association: Vec<String>,
 }
 
 impl Names {
-    fn new(listen: SocketAddr, origin: Option<&str>) -> Names {
+    fn new(listen: SocketAddr, origin: Option<&str>, rp_id: Option<&str>) -> Names {
         let mut hosts = vec![listen.to_string(), format!("localhost:{}", listen.port())];
         let mut origins: Vec<String> = hosts.iter().map(|host| format!("http://{host}")).collect();
         if let Some((origin, host)) = origin.and_then(crate::config::canonical_origin) {
             hosts.push(host);
             origins.push(origin);
         }
-        Names { hosts, origins }
+        let association = rp_id
+            .map(str::to_ascii_lowercase)
+            .map(|rp_id| vec![format!("{rp_id}:443"), rp_id])
+            .unwrap_or_default();
+        Names {
+            hosts,
+            origins,
+            association,
+        }
     }
 }
 

@@ -51,7 +51,9 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 | `check_timeout_secs` | `[jobs] check_timeout_secs` | The check's timeout for this repo |
 | `base_timeout_secs` | `check_timeout_secs` | The base run's own timeout (section 3) |
 | `check_env` | `[jobs] check_env` | Environment for this repo's checks; takes the placeholders of section 3 |
-| `failed_test_pattern` | The libtest line, `test <name> ... FAILED` | A regular expression with one capture group, the test's name, matched against each line of a failed check's log. A pattern that does not compile, or has no group, fails config load |
+| `merge_check` | none | A command run at the merge step, before the merge call, on the pushed head merged with the base branch as fetched then, as a check: under a build slot, with `check_env` and `check_timeout_secs`. A failure is a failed check on the merge with main (contracts.md, the merge step). Seconds long. Yard's repo sets it to `yard/scripts/merge-check.sh`, which fails when two migrations share a version (t-398) |
+| `failed_test_pattern` | The libtest line, `test <name> ... FAILED` | A regular expression with one capture group, the test's name, matched against each line of a failed check's log, or a list of them for a check that runs more than one test runner: each line is read with the first that matches. A pattern that does not compile or has no group, or an empty list, fails config load. The failed check's rerun, its base run, the flake record and the failed jobs' logs in CI read names with it (`docs/contracts.md`) |
+| `running_test_pattern` | libtest's line, `test <name> has been running for over 60 seconds` | A regular expression with one capture group, the test's name, matched against each line of the log of a check killed at `check_timeout_secs`: the tests still running at the kill. A runner that prints no such line names none. A pattern that does not compile, or has no group, fails config load |
 | `required_checks` | `[]` | Names of the checks a pushed head must have before CI counts as green (section 4) |
 | `main_checks` | `required_checks` | Names of the checks that decide whether main is red (section 4). When both lists are empty, any failed check makes main red, as today |
 | `lanes`, `builds` | none | This repo's ceiling on each host, under the host's own cap (section 5) |
@@ -78,28 +80,30 @@ A build tool may tie its cache to the path and the file times of the source it b
 |---|---|
 | The slot's checkout | `<worktrees>/.slots/<owner>/<name>/<slot>`, a worktree of the repo's clone that the worker makes once |
 | Before a check | The worker checks out the commit to be checked there, detached. Git rewrites only the files that differ from the last checkout, so paths never change and file times change only where content did |
-| Its source state | Before the checkout the worker runs `git reset --hard` and `git clean -fdx` there, so tracked files a check changed and files it made do not reach the next commit's check. The build directory is outside the checkout (`{cache}`), so the clean does not touch it. A repo whose build writes its cache inside the source tree must move it with `check_env`, or every check is cold. After the checkout the worker reads the head; when it is not the commit asked for, or any step failed, the pass ends as a failed pass and no check runs |
+| Its source state | Before the checkout the worker runs `git reset --hard` and `git clean -fdx` there, so tracked files a check changed and files it made do not reach the next commit's check. The build directory is outside the checkout (`{slot_dir}`, under `{cache}`), so the clean does not touch it. A repo whose build writes its cache inside the source tree must move it with `check_env`, or every check is cold. After the checkout the worker reads the head; when it is not the commit asked for, or any step failed, the pass ends as a failed pass and no check runs |
 | The check | Runs in that checkout, with `check_env` filled. It checks a commit, which is what the conductor's check already does: the worktree's head, read before the check (contracts.md) |
+| The rerun | A failed check's rerun of its failed tests runs in the same slot's checkout, made ready again at the commit the check tested, with `check_env` filled for that slot and what is left of `check_timeout_secs` |
 | The base run | After a failed check, the same slot checks out the base branch and runs the check again under `base_timeout_secs`, then is free. No separate base worktree (#184, D17) |
 
-`check_env` values take two placeholders, filled when the build starts:
+`check_env` values take three placeholders, filled when the build starts:
 
 | Placeholder | Value |
 |---|---|
 | `{slot}` | The number of the build slot held, from 1 |
 | `{cache}` | `<worktrees>/.cache/<owner>/<name>`, a directory the worker makes, on the lanes disk |
+| `{slot_dir}` | `{cache}/slot-{slot}`, the slot's own directory, which the worker makes |
 
-A Rust repo sets `check_env = ["CARGO_TARGET_DIR={cache}/target-{slot}", "CARGO_INCREMENTAL=0"]`. Yard knows nothing about cargo; any build tool with a cache directory uses the same two placeholders.
+A Rust repo sets `check_env = ["CARGO_TARGET_DIR={slot_dir}/target", "CARGO_INCREMENTAL=0"]`. Yard knows nothing about cargo; any build tool with a cache directory uses the same placeholders. `{slot_dir}` is the slot's build directory: the unit of `cache_max_gb`, of the size `yard status` shows (`slot_dir_gb`), and of `build_free_gb`'s "empty or just removed". Anything else a repo puts under `{cache}` is shared by its slots: kept, removed by `yard cache clear`, and outside the per-slot cap.
 
 ### Builds inside a job's session take a slot too
 
-A build or fix job runs the narrowest tests for its change, and a merge-repair job runs the full check, inside its own session. On the large repo those are most of the builds and most of the disk. Today they hold no slot.
+A build or fix job runs the narrowest tests for its change, and a merge-repair job runs the full check, inside its own session. On the large repo those are most of the builds and most of the disk. Until S3 these jobs held a slot for their whole session, idle while the model thought. A slot is a build, not a session: build and fix jobs take no build slot, and each `yard slot run` takes one for its command alone, with its own promise of `build_mem_gb` and `build_free_gb`.
 
 | Rule | Detail |
 |---|---|
-| The command | `yard slot run -- <command>`, on the job's PATH. It waits for a build slot on the job's host, runs the command in the job's worktree with the repo's `check_env` filled for that slot, and frees the slot when the command ends, when the caller dies, or after `check_timeout_secs`. The command runs in its own process group under the runner. Before the slot is freed in the last two cases, the runner kills the group, waits until no process of it is left, and only then releases the slot, so no build outlives its hold on the directory. The same holds for a conductor check that times out |
+| The command | `yard slot run -- <command>`, on the job's PATH. It waits for a build slot on the job's host, runs the command in the job's worktree with the repo's `check_env` filled for that slot, and frees the slot when the command ends, when the caller dies, or after `check_timeout_secs`. The command runs in its own process group under the runner. Before the slot is freed in the last two cases, the runner kills the group, waits until no process of it is left, and only then releases the slot, so no build outlives its hold on the directory. The same holds for a conductor check that times out. The command reads the caller's stdin. A slot is given only once its hold is stored: if the write fails, the take waits and tries again, and no command starts on a hold a restart could not find. The hold is stored with its claim deadline, so a restart of yardd keeps the slot, its number and its promises, and a slot no guard claimed within a minute is given back after the restart as before. The guard claims the slot before it makes or removes the slot's directory, so the hold is the guard's through that work. Past its end (the check timeout and ten minutes) a hold is dropped at a restart, except that on a host yardd runs, a hold whose guard process still runs is kept for ten minutes more; on a worker host it is dropped at its end. The guard records the command's process group with yardd as soon as the command runs, within thirty seconds; when yardd does not take it, the guard kills the group, frees the slot and fails the build, since a group no hold names could outlive a guard that dies. The guard frees the slot with the lane's token even after an owner's stop revoked it, retrying until yardd answers |
 | The briefs | Every brief that tells a job to build or test tells it to do so through `yard slot run`. A repo that already wraps its build tool to take a slot points the wrapper at `yard slot run` |
-| Its build directory | The repo's `job_build_dir`: `slot` (default) uses the slot's directory through `check_env`; `worktree` leaves the build in the lane's worktree and only takes the slot |
+| Its build directory | The repo's `job_build_dir`: `slot` (default) uses the slot's directory through `check_env`, every entry filled; `worktree` leaves the build in the lane's worktree and only takes the slot, setting every `check_env` entry that uses no placeholder and leaving out those that use `{slot}`, `{cache}` or `{slot_dir}`. A check always fills every entry |
 | Without it | A job that runs its build tool directly still works, in its worktree, outside the cap. `yard slot run` is the fast path, not a fence. Yard cannot see a build it did not start. What shows an ignored brief is indirect: `job_builds` near zero for a repo whose jobs must build, and lane worktrees that hold build output (`worktree_build_gb`, section 6) under `job_build_dir = "slot"` |
 
 A job's build runs from the lane's worktree, a different path each ticket, so with `slot` it may rebuild the workspace's own crates every time while keeping its dependencies warm. With `worktree` it is warm after the first build and costs a build directory per lane. Which is cheaper depends on the repo, so it is a key, and S0 measures it before the default is trusted.
@@ -108,9 +112,10 @@ A job's build runs from the lane's worktree, a different path each ticket, so wi
 
 | Rule | Detail |
 |---|---|
-| Size cap | `cache_max_gb` per repo (default none). Before a build, a slot directory over the cap is removed and that build is cold. A directory gathers what every branch built in it, so without a cap it only grows |
-| By hand | `yard cache clear --repo <r> [--host <h>]` removes them while no build of the repo runs on that host |
-| Shown | `yard status` reports free space on each guarded disk (section 5) and each slot directory's size |
+| Size cap | `cache_max_gb` per repo (default none). Before a build, a `{slot_dir}` over the cap is removed and that build is cold. A directory gathers what every branch built in it, so without a cap it only grows |
+| Idle worktrees | A ticket's worktree keeps its own `target/` between jobs. yardd deletes it, keeping the worktree and branch, when the ticket closes (a closed ticket whose worktree was kept, as a return keeps it, included), and 24 hours after it parks or is stopped. A close request that parked and was cancelled by an unpark is no close. The 24 hours is fixed, not a setting; an unpark within the day keeps the build. Only a directory named `target` that holds cargo's `CACHEDIR.TAG` is deleted, never while a job runs, and each clear is recorded as `build.cleared` (`bytes`, `why`) (t-435, D-435-1) |
+| By hand | `yard cache clear --repo <r> [--host <h>]` removes the repo's whole `{cache}` on that host, and is refused while a build of the repo runs there. On a worker host the worker's runner removes it, while yardd lets no build of the repo take a slot |
+| Shown | `yard status` reports free space on each guarded disk (section 5) and each `{slot_dir}`'s size, read from the worker's runner on a worker host |
 
 Rejected: one shared build directory per repo. Two builds at once would wait on its lock, which makes every extra slot worthless. Rejected: a build directory per lane, kept warm, as the only choice. With a dozen lanes it is a dozen copies of the largest thing on the disk.
 
@@ -150,6 +155,7 @@ Guards stop a full host from taking more work. The worker reports the numbers in
 | Guard | Config, in `worker.toml` | Effect past the limit |
 |---|---|---|
 | Free space on each disk a build writes to | `[[disks]]` entries of `path` and `min_free_gb`. Default: the lanes disk at 20. A host whose build tool keeps its registry, compiler cache or logs on another disk lists that disk too | The host is offered no new ticket and starts no build; running work goes on |
+| Free space before a launch | `clear_below_gb` (default 30), beside `min_free_gb`. Below it on the lanes disk, yardd clears `target/` of the host's worktrees with no job running before each build takes its slot: closed tickets first, then parked, then live lanes waiting on CI or review; within each, the earliest last job end first. It stops once free space is back above `clear_below_gb` (t-435, D-435-1) | The free-space guard then decides as before: below `min_free_gb` the host is held and `host:<name>:disk` alerts; otherwise the job launches. No new alert |
 | Available memory | `min_avail_mem_pct` (default 10): the memory the system says a new process can have, not free memory: `MemAvailable` on Linux; on macOS the free, inactive and speculative pages of `vm_stat` times the page size (D-180-1). A host that caches files shows no free memory while builds still fit | The same |
 | Memory pressure, Linux only | `max_mem_pressure` (default none): the 60-second `some` average from `/proc/pressure/memory`. It rises before available memory runs out | The same |
 
@@ -157,17 +163,17 @@ Each is a wait condition, `host:<name>:disk` or `host:<name>:memory` (parks.md s
 
 A worker sends its first reading as it connects, and yardd forgets the last one each time it registers. Until the first one arrives the host is offered no ticket and starts no build, and no condition opens (D-180-1).
 
-A host that runs in process has no worker: yardd reads its disks and memory itself each tick, with the same defaults (the lanes disk, `worktrees`, at 20 GB; 10% available memory). Such a host takes the same keys from `[hosts.<name>]`: `[[hosts.<name>.disks]]`, `min_avail_mem_pct` and `max_mem_pressure` (D-180-1).
+A host that runs in process has no worker: yardd reads its disks and memory itself each tick, with the same defaults (the lanes disk, `worktrees`, at 20 GB; 10% available memory). Such a host takes the same keys from `[hosts.<name>]`: `[[hosts.<name>.disks]]`, `min_avail_mem_pct`, `max_mem_pressure` and `clear_below_gb` (D-180-1).
 
 A floor read when a ticket is placed does not stop three link steps peaking together. So a build is admitted by what it needs, each time one starts:
 
 | Rule | Detail |
 |---|---|
 | Memory | Each running build holds a promise of `build_mem_gb`. A new build starts only while available memory, minus what the running builds may still grow by (each one's promise less the memory it uses now, never below zero), is at least its own `build_mem_gb` plus the floor. The read, the test and the new promise happen under one lock in yardd's build slots for the host, against the host's latest reading, so two builds cannot pass on one reading. Until S6 records a build's own memory, a running build's whole promise counts. The promise is dropped when the build ends. A build that does not fit waits for its slot as if none were free |
-| Disk | The same, with `build_free_gb` on the lanes disk, promised only to a build whose slot directory is empty or was just removed by the cap: a warm directory already holds its space |
+| Disk | The same, with `build_free_gb` on the lanes disk, promised only to a build whose `{slot_dir}` is empty or was just removed by the cap: a warm directory already holds its space |
 | Setting them | Section 6 reports each repo's peak memory per build and its build directory's size; the role that owns the host sets the two keys from those. Until they are set, `builds` alone bounds the host, as today |
 
-A build's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or its test runner's thread variable in `check_env`. Builds at once times threads per build should not pass the host's cores; `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` does. `worker.toml` gains `check_env`, appended after the repo's, so a small host can lower them for itself: an entry `NAME=value` sets the variable, and as it comes later it overrides the repo's.
+A check's thread count is its share of the host. With a `builds` cap set, the runner gives each check `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of the host's logical cores over its `builds` cap in effect as the check starts (the one placement uses), rounded down and at least 1, unless `check_env` names them: 24 cores over 5 builds gives 4. An entry naming the variable, a bare inherit entry included, wins over the computed value. `worker.toml` gains `check_env`, appended after the repo's, so a small host can set them for itself: an entry `NAME=value` sets the variable, and as it comes later it overrides the repo's. `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` passes the host's cores; a computed value cannot, so it never warns. This covers the conductor's checks only: `yard slot run` inside a job keeps the job's environment.
 
 ## 6. What to measure
 
@@ -219,7 +225,7 @@ Done when:
 Done when:
 - [ ] `[repos.<name>]` takes `check_timeout_secs`, `base_timeout_secs`, `check_env` and `failed_test_pattern` with the fallbacks of section 2; a bad pattern fails config load.
 - [ ] `{{base}}` is filled in every brief and both review briefs use it.
-- [ ] Tests: a repo with `check_timeout_secs = 5400` loads and its check gets that timeout; a review for a repo with `base_branch = "develop"` names `origin/develop`; a pattern for another runner's failure line names the failed test.
+- [ ] Tests: a repo with `check_timeout_secs = 5400` loads and its check gets that timeout; a review for a repo with `base_branch = "develop"` names `origin/develop`; a pattern for another runner's failure line names the failed test; a list of patterns reads each runner's line, and an empty list fails config load.
 
 ### S2. A ticket's repo must be configured
 
