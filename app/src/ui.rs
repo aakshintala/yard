@@ -49,10 +49,12 @@ screens! {
     Picture: picture,
     Settings: settings,
     Stub: stub,
+    System: system,
     Thread: thread,
 }
 
 pub mod attach;
+pub mod cards;
 pub mod compose;
 pub mod mark;
 pub mod signin;
@@ -364,6 +366,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             st.due = Some(now + home::EVERY);
             changed |= home::tick(st);
             changed |= channel::tick(st);
+            changed |= system::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
@@ -579,7 +582,7 @@ fn wide(
         (Some(s), Some(i)) => draw(s, k, i > 0, device),
         _ => needs::view_home(home, k),
     };
-    let system = matches!(place, Some(Screen::Stub(s)) if s.name == "System");
+    let system = matches!(place, Some(Screen::System(_)));
     let to = match (rail, place) {
         (Some(Screen::Thread(t)), _) if !system => Some(attach::Target::Reply(t.id)),
         (_, Some(Screen::Channel(_))) => Some(attach::Target::NewThread),

@@ -577,9 +577,10 @@ impl Console {
         if push::routed(path) {
             return self.push(request, by.as_ref());
         }
-        // `GET /api/topics` reads; `POST` to the same path starts a thread.
+        // `GET /api/topics` reads; `POST` to the same path starts a thread. `GET
+        // /api/permissions/{id}` reads the request `POST` to it answers.
         if let Some(write) = writes::Target::of(path)
-            && !(read && write == writes::Target::Open)
+            && !(read && matches!(write, writes::Target::Open | writes::Target::Permission(_)))
         {
             // `by` is there only for a write past the tiers.
             return match (&by, method) {
@@ -713,6 +714,13 @@ impl Console {
                     self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix(VIEWER) {
                     self.viewer(request, id)
+                } else if let Some(id) = path.strip_prefix("/api/permissions/") {
+                    match id.parse::<i64>() {
+                        Ok(id) => self.read("/api/permissions/{id}", |store| {
+                            topics::permission_input(store, id)
+                        }),
+                        Err(_) => Answer::error(404, true),
+                    }
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let roles = self.config.role_names();
                     match id.parse::<i64>() {
