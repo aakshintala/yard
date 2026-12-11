@@ -1406,6 +1406,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
         git: &git,
         config: Config {
             merge_check: None,
+            migrations: None,
             quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),

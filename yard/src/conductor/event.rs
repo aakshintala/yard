@@ -225,6 +225,18 @@ pub enum Event {
         #[serde(default)]
         full: Option<Full>,
     },
+    /// Yard renumbered the branch's migration `from` to `to`, both entry
+    /// names in the repo's `migrations` directory, in `commit`, the merge of
+    /// main recorded with it: `from` took a version main's newest migration
+    /// has or sorts after. `files` are the files whose references to it were
+    /// updated. The reviews before it still count: only the version changed.
+    #[serde(rename = "migration.renumbered")]
+    MigrationRenumbered {
+        commit: CommitSha,
+        from: String,
+        to: String,
+        files: Vec<String>,
+    },
     /// CI failed on the pushed head and main had commits the branch lacked,
     /// so main was merged before any rerun was asked, or a repair blocked by
     /// a red main (`check.main_red`) waited for main to be green and main

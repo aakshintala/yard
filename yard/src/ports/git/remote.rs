@@ -8,8 +8,8 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Resolution, Start, WorkflowFiles,
-    Worktree, WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Migrations, Renumbered, Resolution, Start,
+    WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -147,6 +147,18 @@ impl Git for RemoteGit {
 
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::MergeMain { worktree })
+    }
+
+    fn renumber_migrations(
+        &self,
+        worktree: &Worktree,
+        migrations: &Migrations,
+    ) -> Result<Option<Renumbered>, PortError> {
+        let migrations = migrations.clone();
+        self.in_worktree(worktree, |worktree| GitCall::RenumberMigrations {
+            worktree,
+            migrations,
+        })
     }
 
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {

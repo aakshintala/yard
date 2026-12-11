@@ -3512,6 +3512,7 @@ pub fn live_ports(
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
     let repo = repo.unwrap_or_else(|| crate::config::Repo {
         merge_check: None,
+        migrations: None,
         base_branch: "main".to_string(),
         check: "false".to_string(),
         check_tests: None,
@@ -6602,6 +6603,11 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            migrations: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.migrations.clone()),
             merge_lock_lease: env.config.merge_lock_lease(),
             check_timeout: env.config.repos.get(&repo).map_or_else(
                 || env.config.check_timeout(),

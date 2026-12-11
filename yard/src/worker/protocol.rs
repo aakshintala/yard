@@ -209,6 +209,10 @@ pub enum GitCall {
     AbortMerge {
         worktree: Worktree,
     },
+    RenumberMigrations {
+        worktree: Worktree,
+        migrations: crate::ports::git::Migrations,
+    },
     Reset {
         worktree: Worktree,
         to: CommitSha,
@@ -334,6 +338,7 @@ impl GitCall {
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
+            | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::Reset { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
