@@ -926,6 +926,7 @@ mod tests {
             start_within_secs: Some(60),
             harness: None,
             permission: None,
+            format: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
