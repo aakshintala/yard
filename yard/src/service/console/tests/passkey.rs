@@ -715,6 +715,7 @@ fn two_assertions_checked_against_one_stored_passkey_each_update_the_newest() {
                 session: Some(&phone.session),
                 fetch: (None, None),
                 file_name: None,
+                visible: None,
                 bearer: false,
                 body: b"{}",
             })
