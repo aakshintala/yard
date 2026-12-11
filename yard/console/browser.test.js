@@ -1360,7 +1360,7 @@ function olderPage(d) {
           if (!e.owed) assert.ok(e.long.cut && Math.abs(e.long.lines - 8) < 0.05, at + "a long root is cut at eight lines, not three or two" + show);
         }
       }
-      if (w >= 900 || hash === "needs") {
+      if (hash === "needs") {   // a channel beside a thread draws chat entries, checked above
         assert.ok(v.entries.length >= 3, at + "the list holds entries" + show);
         const lines = hash === "needs" && w === 700 ? 3 : 2;
         assert.ok(w !== 700 || v.listWidth >= 560, at + "the channel is 560px wide or more" + show);
