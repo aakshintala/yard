@@ -484,6 +484,10 @@ pub struct Order {
     /// start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessOrder>,
+    /// An activation's permission prompts (harness.md, H12). `None` for
+    /// every other job: a lane is never given a prompt tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<Box<super::permission::PermissionOrder>>,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -1588,6 +1592,7 @@ impl LiveJobRunner {
             pin_tools: false,
             review: None,
             harness: None,
+            permission: None,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -1618,6 +1623,12 @@ impl LiveJobRunner {
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
                 ("YARD_TOKEN".to_string(), job.token.clone()),
             ];
+            order.permission = job.permission_wait_secs.map(|wait_secs| {
+                Box::new(super::permission::PermissionOrder {
+                    wait_secs,
+                    ask: None,
+                })
+            });
             return Ok(order);
         }
         // A helper job's model and prompt are the activation's choice, and
