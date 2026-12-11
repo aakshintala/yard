@@ -1479,6 +1479,49 @@ mod tests {
         assert!(!connection.has_finished("t-1-check-1-2"));
     }
 
+    /// A connection that starts its registration while a revoke is between
+    /// its snapshot and its commit waits for the revoke, so it checks its
+    /// token after the commit: it is never left out of the revoke's gates
+    /// with a token the commit killed.
+    #[test]
+    fn a_registration_starting_during_a_revoke_waits_for_its_commit() {
+        let (connection, _worker, live) = pair();
+        let workers = Arc::new(crate::ports::job_runner::remote::Workers::default());
+        let (in_commit, committing) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let revoking = {
+            let (workers, live) = (workers.clone(), live.clone());
+            std::thread::spawn(move || {
+                workers.revoking(|| {
+                    in_commit.send(()).unwrap();
+                    released.recv().unwrap();
+                    live.store(false, Ordering::SeqCst);
+                })
+            })
+        };
+        committing.recv().unwrap();
+        let (joined, registered) = std::sync::mpsc::channel();
+        let registering = {
+            let (workers, connection) = (workers.clone(), connection.clone());
+            std::thread::spawn(move || {
+                let _pending = workers.register_pending(&connection);
+                joined.send(()).unwrap();
+            })
+        };
+        assert!(
+            registered
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "joined the registration while a revoke was between snapshot and commit"
+        );
+        release.send(()).unwrap();
+        revoking.join().unwrap();
+        registered.recv().unwrap();
+        registering.join().unwrap();
+        // It checks its token after the commit: the token is dead.
+        assert_eq!(connection.gated(|| ()), None);
+    }
+
     /// A revoke racing an order leaves the order written before the revoke
     /// returned, or no order: whichever won, the worker reads at most one
     /// order and then `refused`, and a later order is never written.

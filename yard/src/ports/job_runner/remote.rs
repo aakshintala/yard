@@ -574,11 +574,20 @@ impl Workers {
     /// and nothing starts until the dead connection is closed: the effect of
     /// a line precedes a revoke that returns, or is not made
     /// (identities.md, amendment 2026-12-06).
+    ///
+    /// The list of connections in their registration is held from the
+    /// snapshot to the close, so a registration cannot join between them:
+    /// one that starts meanwhile waits, then checks its token after the
+    /// commit, and one that started earlier is in the snapshot. Every
+    /// connection is in that list from before its token is checked to the
+    /// end of its registration, and the table is only inserted into from
+    /// there.
     pub fn revoking<T>(&self, commit: impl FnOnce() -> T) -> T {
+        let pending = self.lock_registering();
         let mut all = self.connections();
-        for pending in self.lock_registering().iter() {
-            if !all.iter().any(|c| Arc::ptr_eq(c, pending)) {
-                all.push(pending.clone());
+        for registering in pending.iter() {
+            if !all.iter().any(|c| Arc::ptr_eq(c, registering)) {
+                all.push(registering.clone());
             }
         }
         // One order for every revoke, so two never wait on each other.
@@ -589,6 +598,7 @@ impl Workers {
             connection.closed_if_dead();
         }
         drop(gates);
+        drop(pending);
         done
     }
 
