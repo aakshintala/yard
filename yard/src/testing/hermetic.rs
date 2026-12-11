@@ -21,6 +21,9 @@
 
 #![allow(dead_code)]
 
+#[path = "build_env_allow.rs"]
+mod build_env_allow;
+
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -99,10 +102,19 @@ pub(crate) fn opt_in(name: &str) -> Option<String> {
 
 /// Where `tool` is on the host's `PATH`, if it is.
 pub(crate) fn find_tool(tool: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+    find_in(&std::env::var_os("PATH")?, tool)
+}
+
+/// The first file named `tool` that can run, in the dirs of `path`: as a shell
+/// finds it, a file without an execute bit does not count.
+pub(crate) fn find_in(path: &OsStr, tool: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path)
         .map(|dir| dir.join(tool))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
 }
 
 /// This test process's own short scratch root, `/tmp/yard-<pid>`, private to
@@ -422,36 +434,25 @@ pub(crate) fn pinned() -> [(&'static str, Option<&'static str>); 9] {
     ]
 }
 
-/// Whether the build may read `name` from the host: the settings cargo and
-/// the toolchain take for compiling and linking (`CARGO_BUILD_*`,
-/// `CARGO_TARGET_*`, `CARGO_PROFILE_*`, `CARGO_ENCODED_*`, `RUSTUP_*`,
-/// `RUSTC*`, `RUSTFLAGS`, `RUSTDOCFLAGS`) and what a macOS linker needs to
-/// find the SDK. Not a pinned name, which comes from [`pinned`] alone, and not
-/// a registry or credential setting (`CARGO_REGISTRIES_*`,
-/// `CARGO_REGISTRY_*`, `CARGO_HTTP_*`, `CARGO_NET_*`): the build is offline
-/// work on a vendored or cached tree and runs build scripts, which would read a
-/// token.
+/// Whether the build may take `name` from the host, by the rule in
+/// `build_env_allow.rs`; a pinned name comes from [`pinned`] alone.
 pub(crate) fn build_env_allows(name: &str) -> bool {
-    if pinned().iter().any(|(pin, _)| *pin == name) {
-        return false;
-    }
-    let cargo = ["CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-        || [
-            "CARGO_TARGET_DIR",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "CARGO_ENCODED_RUSTDOCFLAGS",
-        ]
-        .contains(&name);
-    cargo
-        || ["RUSTUP_", "RUSTC", "RUSTFLAGS", "RUSTDOCFLAGS"]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-        || ["SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"].contains(&name)
+    !pinned().iter().any(|(pin, _)| *pin == name) && build_env_allow::passes(name)
 }
 
-/// The environment the build gets from `host`, a process's variables:
+/// The host's variables [`build_env_allows`] as they were when `cargo test`
+/// compiled this crate (the build script took them), never as they are now:
+/// like the pins, they cannot change under a test that sets one in-process.
+pub(crate) fn compiled_host() -> Vec<(OsString, OsString)> {
+    option_env!("YARD_BUILD_ENV")
+        .unwrap_or("")
+        .split('\x1f')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect()
+}
+
+/// The environment the build gets from `host`, the variables the host had:
 /// the compile-time pins, then each host variable [`build_env_allows`].
 /// Nothing else: a token or `TMPDIR` of the host never reaches cargo or a
 /// build script it runs.
@@ -470,15 +471,16 @@ pub(crate) fn build_env(
 }
 
 /// The build's command: cargo by the absolute path it had when this crate was
-/// compiled, in an environment cleared but for [`build_env`], so the settings
-/// the host gives cargo (a linker for a target, flags, a target dir) reach the
-/// build as they reached the tests, and nothing else of the host's does. This
+/// compiled, in an environment cleared but for [`build_env`] of
+/// [`compiled_host`], so the settings the host gave cargo when it built the
+/// tests (a linker for a target, flags, a target dir) reach the build as they
+/// reached them, and nothing else of the host's does, nor a value changed since. This
 /// is the one child here that does not start from [`command`]: cargo needs
 /// its own toolchain, caches and settings.
 pub(crate) fn build_command(cargo: &OsStr, yard: &Path) -> Command {
     let mut command = Command::new(cargo);
     command.args(build_args(yard)).env_clear();
-    command.envs(build_env(std::env::vars_os()));
+    command.envs(build_env(compiled_host()));
     command
 }
 

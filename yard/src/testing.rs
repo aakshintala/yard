@@ -241,6 +241,53 @@ mod tests {
         );
     }
 
+    /// A tool is the first file on the path that can run: a `git` without an
+    /// execute bit before the working one does not hide it.
+    #[test]
+    fn a_tool_without_an_execute_bit_is_not_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::new("find-tool", "exec");
+        let (dead, live) = (root.join("dead"), root.join("live"));
+        for dir in [&dead, &live] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("git"), "#!/bin/sh\n").unwrap();
+        }
+        let mode = |dir: &Path, mode| {
+            std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(mode))
+                .unwrap()
+        };
+        mode(&dead, 0o644);
+        mode(&live, 0o755);
+        let path = std::env::join_paths([&dead, &live]).unwrap();
+        assert_eq!(find_in(&path, "git"), Some(live.join("git")));
+        assert_eq!(
+            find_in(&std::env::join_paths([&dead]).unwrap(), "git"),
+            None
+        );
+    }
+
+    /// The build gets the cargo settings the tests were compiled under, not the
+    /// host's live ones: a variable set in the process later never reaches it.
+    #[test]
+    fn the_build_takes_no_setting_the_host_changed_after_compiling() {
+        let name = "CARGO_BUILD_YARD_LIVE_PROBE";
+        assert!(build_env_allows(name));
+        // SAFETY: a name no other test or program reads.
+        unsafe { std::env::set_var(name, "--live") };
+        let command = build_command(
+            std::ffi::OsStr::new(env!("CARGO")),
+            Path::new("/t/target/debug/yard"),
+        );
+        let reached = command.get_envs().any(|(n, _)| n == name);
+        unsafe { std::env::remove_var(name) };
+        assert!(!reached, "{name} reached the build");
+        for (name, _) in compiled_host() {
+            let name = name.to_str().unwrap();
+            let pin = pinned().iter().any(|(pin, _)| *pin == name);
+            assert!(pin || build_env_allows(name), "{name}");
+        }
+    }
+
     /// Scratch paths sit under one short root per process, short enough for a
     /// socket a few dirs down to fit the 104 bytes macOS allows, and two tests
     /// with one name get two paths.
@@ -334,20 +381,84 @@ mod tests {
     fn violations(text: &str, code: &str, regions: &[(usize, usize)]) -> Vec<(usize, String)> {
         let lines: Vec<&str> = text.lines().collect();
         let mut found = Vec::new();
+        // The names the file imports from `std::env` anywhere, production code
+        // included: a test reaches one as `super::var(..)` or by `use super::*`,
+        // and no `env::` spelling in the test shows it.
+        let aliases = env_aliases(code);
+        let alias_rules = (!aliases.is_empty()).then(|| {
+            let names = aliases.join("|");
+            [
+                regex::Regex::new(&format!(r"\b({names})\s*\(")).unwrap(),
+                regex::Regex::new(&format!(r"\buse\s[^;]*\b({names})\b")).unwrap(),
+            ]
+        });
         for &(start, end) in regions {
+            let mut hits: Vec<(usize, String)> = Vec::new();
             for (rule, why) in RULES {
                 let rule = regex::Regex::new(rule).unwrap();
                 for hit in rule.find_iter(&code[start..end]) {
-                    let line = code[..start + hit.start()].matches('\n').count();
-                    let excused = lines[line].contains("hermetic:")
-                        || (line > 0 && lines[line - 1].contains("hermetic:"));
-                    if !excused {
-                        found.push((line, format!("`{}`: {why}", hit.as_str())));
+                    hits.push((start + hit.start(), format!("`{}`: {why}", hit.as_str())));
+                }
+            }
+            for rule in alias_rules.iter().flatten() {
+                for hit in rule.find_iter(&code[start..end]) {
+                    let at = start + hit.start();
+                    let before = code[..at].trim_end();
+                    if before.ends_with('.') || before.ends_with("fn") {
+                        continue;
                     }
+                    hits.push((
+                        at,
+                        format!(
+                            "`{}`: a name imported from std::env outside this test code; \
+                             a test reads only variables it sets",
+                            hit.as_str().trim_end_matches('(').trim()
+                        ),
+                    ));
+                }
+            }
+            for (at, what) in hits {
+                let line = code[..at].matches('\n').count();
+                let excused = lines[line].contains("hermetic:")
+                    || (line > 0 && lines[line - 1].contains("hermetic:"));
+                if !excused {
+                    found.push((line, what));
                 }
             }
         }
         found
+    }
+
+    /// The names `code` imports from `std::env` that read the host, as each is
+    /// called here: `use std::env::var;` gives `var`, `env::{vars_os as vo}`
+    /// gives `vo`, a glob gives all of them.
+    fn env_aliases(code: &str) -> Vec<String> {
+        const READS: [&str; 5] = ["var", "var_os", "vars", "vars_os", "temp_dir"];
+        let statement = regex::Regex::new(r"\buse\b[^;]*;").unwrap();
+        let env = regex::Regex::new(r"\benv\b").unwrap();
+        let glob = regex::Regex::new(r"\benv\s*::\s*\*").unwrap();
+        let mut aliases: Vec<String> = Vec::new();
+        for hit in statement.find_iter(code) {
+            let text = hit.as_str();
+            if !env.is_match(text) {
+                continue;
+            }
+            for name in READS {
+                if glob.is_match(text) {
+                    aliases.push(name.to_string());
+                }
+                let named = regex::Regex::new(&format!(r"\b{name}\b(\s+as\s+(\w+))?")).unwrap();
+                for found in named.captures_iter(text) {
+                    let alias = found.get(2).map_or(name, |a| a.as_str());
+                    if alias != "_" {
+                        aliases.push(alias.to_string());
+                    }
+                }
+            }
+        }
+        aliases.sort();
+        aliases.dedup();
+        aliases
     }
 
     /// The whole check on one source file: where it breaks a rule in its test
@@ -361,7 +472,7 @@ mod tests {
             return violations(text, &code, &[(0, code.len())]);
         }
         let mut found = violations(text, &code, &test_regions(&code));
-        let modules = item_regions(&code, cfg_test_attributes(&code));
+        let modules = item_regions(&code, cfg_test_modules(&code));
         for at in test_fn_attributes(&code) {
             if !modules.iter().any(|&(start, end)| at >= start && at < end) {
                 let line = code[..at].matches('\n').count();
@@ -465,6 +576,8 @@ mod tests {
             "#[ test ]\nfn t() { helper(); }\nfn helper() { std::env::var(\"YARD_TOKEN\"); }\n",
             "#[tokio::test]\nasync fn t() { helper(); }\nfn helper() { std::env::var_os(\"X\"); }\n",
             "#[test]\nfn t() {}\n",
+            "#[cfg(test)]\n#[test]\nfn standalone() {}\n",
+            "#[cfg(test)]\nfn helper() {}\n#[test]\nfn standalone() {}\n",
         ];
         for source in sources {
             let found = scan(source, false);
@@ -502,6 +615,87 @@ mod tests {
         // An import that is not under a test attribute is production code's.
         let prod = "use std::env::var;\nfn prod() { var(\"X\"); }\n#[cfg(test)]\nmod m {}\n";
         assert!(scan(prod, false).is_empty());
+    }
+
+    /// A name production code imports from `std::env` is a host read when a
+    /// test calls it, or imports it, through `super`.
+    #[test]
+    fn the_lint_sees_a_host_read_through_a_production_import() {
+        let sources = [
+            "use std::env::var;\n#[cfg(test)]\nmod m { #[test] fn t() { super::var(\"YARD_TOKEN\"); } }\n",
+            "use std::env::var as read;\n#[cfg(test)]\nmod m { use super::*; #[test] fn t() { read(\"X\"); } }\n",
+            "use std::env::{self, vars_os};\n#[cfg(test)]\nmod m { use super::vars_os; }\n",
+            "use std::env::*;\n#[cfg(test)]\nmod m { #[test] fn t() { super::temp_dir(); } }\n",
+        ];
+        for source in sources {
+            let found = scan(source, false);
+            assert!(!found.is_empty(), "not seen: {source}");
+        }
+        // The production use, a method of that name and a test's own `fn var`
+        // are not host reads.
+        let fine = [
+            "use std::env::var;\nfn prod() { var(\"X\"); }\n#[cfg(test)]\nmod m {}\n",
+            "use std::env::var;\n#[cfg(test)]\nmod m { fn var() {} #[test] fn t() { x.var(); } }\n",
+            "use std::env::var;\n#[cfg(test)]\nmod m { #[test] fn t() {\n// hermetic: the test set it\nsuper::var(\"X\"); } }\n",
+        ];
+        for source in fine {
+            let found = scan(source, false);
+            assert!(found.is_empty(), "wrongly seen: {source}: {found:?}");
+        }
+    }
+
+    /// Test code is every module a test module declares, however the file is
+    /// found (a `#[path]`, a nested dir, another attribute in between), and
+    /// every file under `tests/`, a `fixtures` dir included.
+    #[test]
+    fn test_modules_are_followed_to_their_files() {
+        let root = TempDir::new("test-files", "follow");
+        let write = |name: &str, text: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let lib = write(
+            "src/lib.rs",
+            "mod prod;\n#[cfg(test)]\nmod unit;\n#[cfg(test)]\n#[path = \"support.rs\"]\nmod support;\n\
+             #[path = \"hooks.rs\"] #[cfg(all(test, unix))] mod hooks;\n",
+        );
+        let prod = write("src/prod.rs", "fn p() { std::env::var(\"X\"); }\n");
+        let unit = write(
+            "src/unit.rs",
+            "mod child;\n#[path = \"loose.rs\"] mod loose;\n",
+        );
+        let child = write("src/unit/child.rs", "mod grandchild;\n");
+        let grandchild = write("src/unit/child/grandchild.rs", "fn g() {}\n");
+        let loose = write("src/loose.rs", "fn l() {}\n");
+        let support = write("src/support.rs", "fn s() { std::env::var(\"X\"); }\n");
+        let hooks = write("src/hooks.rs", "fn h() {}\n");
+        let helper = write(
+            "tests/fixtures/helper.rs",
+            "fn h() { std::env::var(\"X\"); }\n",
+        );
+        let mut files = Vec::new();
+        rust_files(&root.join("src"), &mut files);
+        rust_files(&root.join("tests"), &mut files);
+        assert!(files.contains(&helper));
+        let whole = test_files(&files);
+        for file in [
+            &unit,
+            &child,
+            &grandchild,
+            &loose,
+            &support,
+            &hooks,
+            &helper,
+        ] {
+            assert!(whole.contains(file), "{} is test code", file.display());
+        }
+        for file in [&lib, &prod] {
+            assert!(!whole.contains(file), "{} is not", file.display());
+        }
+        // A helper-only module is scanned whole, so its host read is seen.
+        assert!(!scan(&std::fs::read_to_string(&support).unwrap(), true).is_empty());
     }
 
     /// Reading the host is caught however it is spelled: an import of the
@@ -542,9 +736,7 @@ mod tests {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
             if path.is_dir() {
-                if path.file_name() != Some("fixtures".as_ref()) {
-                    rust_files(&path, out);
-                }
+                rust_files(&path, out);
             } else if path.extension() == Some("rs".as_ref()) {
                 out.push(path);
             }
@@ -552,46 +744,157 @@ mod tests {
     }
 
     /// The source files that are test code whole: named `tests`, under a dir
-    /// so named, or a module another file declares under `#[cfg(test)]`, and
-    /// every file under such a module's dir.
+    /// so named, a module another file declares under `#[cfg(test)]` (by its
+    /// default path or a `#[path]`), every module a test-code file declares in
+    /// turn, and every file under a test module's dir.
     fn test_files(files: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
-        let mut dirs = Vec::new();
-        let mut whole = Vec::new();
-        for file in files {
-            let code = code_only(&std::fs::read_to_string(file).unwrap());
+        use std::path::PathBuf;
+        let read: Vec<(&PathBuf, String, String)> = files
+            .iter()
+            .map(|file| {
+                let text = std::fs::read_to_string(file).unwrap();
+                let code = code_only(&text);
+                (file, text, code)
+            })
+            .collect();
+        let own_dir = |file: &Path| {
             let stem = file.file_stem().unwrap().to_str().unwrap();
-            let own_dir = if ["mod", "lib", "main"].contains(&stem) {
+            if ["mod", "lib", "main"].contains(&stem) {
                 file.parent().unwrap().to_path_buf()
             } else {
                 file.with_extension("")
-            };
-            for at in cfg_test_attributes(&code) {
-                let rest = code[at..].trim_start_matches(|c: char| c != ']');
-                let rest = rest[1..].trim_start();
-                let rest = rest.strip_prefix("pub(crate) ").unwrap_or(rest);
-                let rest = rest.strip_prefix("pub ").unwrap_or(rest);
-                let Some(rest) = rest.strip_prefix("mod ") else {
-                    continue;
-                };
-                let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'));
-                let (name, tail) = rest.split_at(end.unwrap_or(rest.len()));
-                if tail.trim_start().starts_with(';') {
-                    whole.push(own_dir.join(format!("{name}.rs")));
-                    dirs.push(own_dir.join(name));
-                }
             }
+        };
+        // Each declared module as (declaring file, its file, under cfg(test)).
+        let mut edges: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+        let mut whole: Vec<PathBuf> = Vec::new();
+        for (file, text, code) in &read {
+            for decl in module_decls(text, code) {
+                let child = match decl.path {
+                    Some(path) => normalize(&file.parent().unwrap().join(path)),
+                    None => {
+                        let flat = own_dir(file).join(format!("{}.rs", decl.name));
+                        let nested = own_dir(file).join(&decl.name).join("mod.rs");
+                        if files.contains(&nested) && !files.contains(&flat) {
+                            nested
+                        } else {
+                            flat
+                        }
+                    }
+                };
+                edges.push((file.to_path_buf(), child, decl.test));
+            }
+            let stem = file.file_stem().unwrap().to_str().unwrap();
             if stem == "tests" || file.components().any(|c| c.as_os_str() == "tests") {
-                whole.push(file.clone());
+                whole.push((*file).clone());
             }
         }
-        // A file under a test module's own dir is part of that module.
-        whole.extend(
-            files
-                .iter()
-                .filter(|f| dirs.iter().any(|d| f.starts_with(d)))
-                .cloned(),
-        );
-        whole
+        loop {
+            let before = whole.len();
+            for (parent, child, test) in &edges {
+                if (*test || whole.contains(parent)) && !whole.contains(child) {
+                    whole.push(child.clone());
+                }
+            }
+            // A file under a test module's own dir is part of that module.
+            let dirs: Vec<PathBuf> = whole.iter().map(|file| own_dir(file)).collect();
+            for file in files {
+                if !whole.contains(file) && dirs.iter().any(|dir| file.starts_with(dir)) {
+                    whole.push(file.clone());
+                }
+            }
+            if whole.len() == before {
+                return whole;
+            }
+        }
+    }
+
+    /// A module `mod name;` a file declares: the `#[path]` it names, and
+    /// whether a `#[cfg(test)]` sits among its attributes.
+    struct ModuleDecl {
+        name: String,
+        path: Option<String>,
+        test: bool,
+    }
+
+    /// Every out-of-line module `text` declares, attributes in any order.
+    fn module_decls(text: &str, code: &str) -> Vec<ModuleDecl> {
+        let decl = regex::Regex::new(
+            r"((?:#\s*\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;",
+        )
+        .unwrap();
+        let path = regex::Regex::new(r#"#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]"#).unwrap();
+        decl.captures_iter(code)
+            .map(|found| {
+                let attrs = found.get(1).unwrap();
+                // The code has its string literals blanked; the text has the path.
+                let written = &text[attrs.range()];
+                ModuleDecl {
+                    name: found[2].to_string(),
+                    path: path.captures(written).map(|p| p[1].to_string()),
+                    test: !cfg_test_attributes(attrs.as_str()).is_empty(),
+                }
+            })
+            .collect()
+    }
+
+    /// `path` with its `.` and `..` components resolved, with no file access.
+    fn normalize(path: &Path) -> std::path::PathBuf {
+        let mut out = std::path::PathBuf::new();
+        for part in path.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                part => out.push(part),
+            }
+        }
+        out
+    }
+
+    /// Where the `#[cfg(test)]` attributes that sit on a `mod` item start: not
+    /// those on a `use`, a `fn` or an `impl`, which enclose no test module.
+    fn cfg_test_modules(code: &str) -> Vec<usize> {
+        let module = regex::Regex::new(r"^(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+\w+\s*[{;]").unwrap();
+        cfg_test_attributes(code)
+            .into_iter()
+            .filter(|&at| module.is_match(&code[skip_attributes(code, at)..]))
+            .collect()
+    }
+
+    /// The offset of the item the attribute at `at` sits on: past it and any
+    /// attribute that follows.
+    fn skip_attributes(code: &str, at: usize) -> usize {
+        let bytes = code.as_bytes();
+        let mut i = at;
+        loop {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if bytes.get(i) != Some(&b'#') {
+                return i;
+            }
+            let Some(open) = code[i..].find('[') else {
+                return i;
+            };
+            let mut depth = 0usize;
+            let mut end = bytes.len();
+            for (n, c) in code[i + open..].char_indices() {
+                match c {
+                    '[' => depth += 1,
+                    ']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i + open + n + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            i = end;
+        }
     }
 
     /// Where each `#[cfg(test)]` (or `#[cfg(all(test, ...))]`) attribute
