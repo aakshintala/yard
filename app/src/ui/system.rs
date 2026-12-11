@@ -120,9 +120,10 @@ fn landed(st: &mut State, seq: u64, answer: Option<client::System>) {
             s.read = Read::Ready(sys.recorded_answers);
         }
         None => {
-            if let Some(d) = checking {
-                s.error = Some((d, WriteError::NoAnswer.line()));
-            }
+            // The read that was to say whether the write was taken failed: it is still not
+            // known, so it keeps checking with the next read and says "Not sent" only when a
+            // read shows its card still waits.
+            s.checking = checking;
             if !matches!(s.read, Read::Ready(_)) {
                 s.read = Read::Failed;
             }
@@ -734,6 +735,27 @@ mod tests {
         });
         assert_eq!(error_under(&rt).as_deref(), Some("Not sent: Yard did not answer"));
         assert!(has(&rt, "confirm-D-131-1-yes") || has(&rt, "confirm-send-D-131-1"), "still pending");
+    }
+
+    #[test]
+    fn a_confirm_with_no_reply_stays_uncertain_while_the_read_that_checks_it_fails() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake);
+        click(&mut rt, "confirm-D-131-1-yes");
+        // The write got no reply and the read that checks it fails as well.
+        fake.fall_silent();
+        rt.update(|st, _| super::sent(st, "D-131-1".into(), true, Err(WriteError::NoAnswer), false));
+        until(&mut rt, |st| matches!(st.top(), Screen::System(s) if !s.reading));
+        let line = error_under(&rt).unwrap_or_default();
+        assert!(!line.contains("Not sent"), "not known not to have been taken: {line}");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::System(s) if s.checking.is_some())));
+        // The console had taken it: the next read shows it.
+        fake.come_back();
+        fake.serve("/api/system", system_with("used"));
+        rt.update(|st, _| st.due = Some(0.0));
+        until(&mut rt, |st| state_of(st, "D-131-1").as_deref() == Some("used") && settled(st));
+        assert!(error_under(&rt).is_none(), "{:?}", texts(&rt));
+        assert!(shows(&rt, "Confirmed"));
     }
 
     #[test]

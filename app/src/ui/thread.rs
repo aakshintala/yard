@@ -157,6 +157,24 @@ fn unsure_key(origin: &str, id: u64) -> String {
     format!("unsure:thread:{origin}:{id}")
 }
 
+/// Where the option answers of thread `id` that got no reply are kept until a read says whether
+/// they were taken.
+pub(super) fn unsure_answers_key(origin: &str, id: u64) -> String {
+    format!("unsure-answers:thread:{origin}:{id}")
+}
+
+/// Keeps the option answers of thread `id` that got no reply with the app's settings, or drops
+/// the copy when none is left.
+pub(super) fn keep_unsure_answers(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else { return };
+    let (key, kept) = (unsure_answers_key(&t.origin, id), t.cards.unsure_answers());
+    if kept.is_empty() {
+        let _ = st.prefs.remove(&key);
+    } else {
+        let _ = st.prefs.set(&key, &kept);
+    }
+}
+
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
@@ -187,6 +205,11 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
     );
     let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
     let files = attach::restored(st, &draft_key(&origin, id));
+    let cards = cards::Cards::restored(
+        st.prefs
+            .get::<Vec<(u64, cards::Submitted)>>(&unsure_answers_key(&origin, id))
+            .unwrap_or_default(),
+    );
     st.opened += 1;
     let thread = Thread {
         origin,
@@ -211,7 +234,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
-        cards: Default::default(),
+        cards,
     };
     super::open_thread(st, Screen::Thread(thread));
     refresh(st, id);
@@ -272,6 +295,7 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
     for sent in answered {
         taken(st, id, &sent.draft, &sent.files, tx);
     }
+    keep_unsure_answers(st, id);
     if find(st, id).is_some_and(|t| !t.checking()) {
         let _ = st.prefs.remove(&unsure_key(&origin, id));
     }
@@ -448,7 +472,9 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     t.unsure = None;
     if let Some((post, _)) = &pick {
         t.cards.begin(*post);
+        keep_unsure_answers(st, id);
     }
+    let Some(t) = find(st, id) else { return };
     let (uid, origin) = (t.uid, t.origin.clone());
     let files = t.files.clone();
     let _ = st.prefs.remove(&unsure_key(&origin, id));

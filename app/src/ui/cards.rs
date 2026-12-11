@@ -12,6 +12,7 @@ use rune_kit::{
     Button, ButtonVariant, Checkbox, Kit, Markdown, RadioGroup, RadioItem, Slider, TextArea,
     TextInput,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::thread::{Thread, find, find_uid, refresh};
@@ -58,7 +59,7 @@ enum Whole {
 
 /// What an option answer sent besides the option: the reply box's draft as it was, the note
 /// written from it, and the files uploaded for it.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Submitted {
     pub draft: String,
     pub note: String,
@@ -97,6 +98,20 @@ impl Cards {
 }
 
 impl Cards {
+    /// The answers that got no reply, to keep with the app's settings: leaving the thread or the
+    /// app must not forget what they sent before a read says whether they were taken.
+    pub fn unsure_answers(&self) -> Vec<(u64, Submitted)> {
+        self.unsure.iter().map(|(p, s)| (*p, s.clone())).collect()
+    }
+
+    /// Cards with the answers that got no reply when the thread was last open.
+    pub fn restored(unsure: Vec<(u64, Submitted)>) -> Self {
+        Cards {
+            unsure: unsure.into_iter().collect(),
+            ..Cards::default()
+        }
+    }
+
     /// An answer to `post` is about to go: what an earlier one left under it is stale.
     pub fn begin(&mut self, post: u64) {
         self.errors.remove(&post);
@@ -407,6 +422,7 @@ pub fn unsure(st: &mut State, id: u64, post: u64, sent: Submitted) {
             "Yard did not answer. Checking whether it took this".into(),
         );
     }
+    super::thread::keep_unsure_answers(st, id);
     refresh(st, id);
 }
 
@@ -2034,6 +2050,40 @@ mod tests {
         });
         let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
         assert_eq!(draft, "Only for approvals");
+    }
+
+    #[test]
+    fn an_option_answer_whose_reply_was_lost_is_still_known_after_leaving_the_thread() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        typed(&mut rt, "reply", "Only for approvals");
+        // The answer got no reply, and the read that checks it cannot be made either.
+        fake.fall_silent();
+        rt.update(|st, _| {
+            let sent = Submitted {
+                draft: "Only for approvals".into(),
+                note: "Only for approvals".into(),
+                files: Vec::new(),
+                at: 0,
+            };
+            unsure(st, 10, 18, sent);
+        });
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.reading));
+        rt.update(|st, _| crate::ui::back(st));
+        // The console had taken it. Reopened, the thread settles it and clears the reply box.
+        fake.come_back();
+        fake.serve("/api/topics/10", edited(10, answered_with_note));
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
+        });
+        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
+        assert_eq!(draft, "", "its note went with the answer");
+        assert!(read(&mut rt, |st| st
+            .prefs
+            .get::<Vec<(u64, Submitted)>>(&crate::ui::thread::unsure_answers_key(KEPT, 10))
+            .is_none()));
     }
 
     /// Each of `typed` in a form with `field` as its lanes field, pressed with Schedule it.
