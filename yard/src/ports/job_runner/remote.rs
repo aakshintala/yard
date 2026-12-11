@@ -942,7 +942,7 @@ impl JobRunner for RemoteJobRunner {
         self.started(connection.call(|id| Message::Launch {
             id,
             key,
-            order,
+            order: Box::new(order),
             token,
         })?)
     }
@@ -1002,7 +1002,7 @@ impl JobRunner for RemoteJobRunner {
         self.started(connection.call(|id| Message::Launch {
             id,
             key,
-            order,
+            order: Box::new(order),
             token,
         })?)
     }
