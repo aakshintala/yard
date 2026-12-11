@@ -199,10 +199,14 @@ fn running_step(position: Position) -> Option<Step> {
 }
 
 /// `waiting` on `GET /api/system`: each parked ticket with its taker, then
-/// each open ticket that is not parked and has an open blocker; the owner's
-/// first, then a role's, then the blocked, oldest first in each.
+/// each open ticket that is not parked and has an open blocker, then each
+/// ready ticket with no lane (kind `ready`, `on` the host its wait names);
+/// the owner's first, then a role's, then the blocked, then the ready,
+/// oldest first in each. Each carries `why`, its open row of `ticket_waits`
+/// as the ticket read's `waiting` gives it, null with none (console-api.md
+/// Amendment 23, D-489-1).
 pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let mut rows: Vec<(u8, Timestamp, TicketId, &str, String)> = Vec::new();
+    let mut rows: Vec<(u8, Timestamp, TicketId, &str, Option<String>)> = Vec::new();
     let mut parked = std::collections::BTreeSet::new();
     // The kind of a wait on the owner is the decision kind's word, not the
     // owner's name: the console compares it with its own constant for it.
@@ -216,7 +220,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
             OWNER => (0, owner_kind),
             _ => (1, "role"),
         };
-        rows.push((rank, park.since, park.ticket, kind, park.taker));
+        rows.push((rank, park.since, park.ticket, kind, Some(park.taker)));
     }
     for ticket in store.list_tickets()? {
         if ticket.state != TicketState::Open || parked.contains(&ticket.id) {
@@ -225,8 +229,28 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
         let blockers = store.open_blockers(ticket.id)?;
         if !blockers.is_empty() {
             let on: Vec<String> = blockers.iter().map(ToString::to_string).collect();
-            rows.push((2, ticket.created_at, ticket.id, "blocker", on.join(", ")));
+            rows.push((
+                2,
+                ticket.created_at,
+                ticket.id,
+                "blocker",
+                Some(on.join(", ")),
+            ));
         }
+    }
+    let waits: std::collections::BTreeMap<TicketId, crate::store::OpenWait> = store
+        .open_waits()?
+        .into_iter()
+        .map(|wait| (wait.ticket, wait))
+        .collect();
+    for ticket in store.ready_list()? {
+        if parked.contains(&ticket.id) {
+            continue;
+        }
+        let wait = waits.get(&ticket.id);
+        let since = wait.map_or(ticket.created_at, |wait| wait.since);
+        let on = wait.and_then(|wait| wait.host.clone());
+        rows.push((3, since, ticket.id, "ready", on));
     }
     rows.sort_by_key(|(rank, since, ticket, ..)| (*rank, *since, *ticket));
     rows.into_iter()
@@ -237,6 +261,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
                 "kind": kind,
                 "on": on,
                 "since": since.0,
+                "why": waits.get(&ticket).map_or(Value::Null, |wait| wait.json()),
             }))
         })
         .collect()
@@ -292,25 +317,6 @@ pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, Sto
         "host": host,
         "since": since.0,
     }))
-}
-
-/// `merged_today` on `GET /api/system`: how many tickets merged since 00:00,
-/// and the latest of them.
-pub fn merged_today(store: &Store) -> Result<Value, StoreError> {
-    let merged: Vec<EventRow> = store
-        .events_since(start_of_day(store))?
-        .into_iter()
-        .filter(|row| row.name == "merge.done")
-        .collect();
-    let latest = match merged.iter().max_by_key(|row| (row.at, row.seq)) {
-        Some(row) => json!({
-            "ticket": row.ticket.to_string(),
-            "title": store.ticket(row.ticket)?.title,
-            "at": row.at.0,
-        }),
-        None => Value::Null,
-    };
-    Ok(json!({ "count": merged.len(), "latest": latest }))
 }
 
 /// `GET /api/tickets/{id}`; `None` for a ticket the store does not have. Any
