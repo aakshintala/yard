@@ -1378,7 +1378,6 @@ fn a_bearer_signed_write_needs_an_assertion_bound_to_the_bearer_session() {
 
 #[test]
 fn a_role_or_worker_token_is_no_console_session_and_a_session_is_no_command_token() {
-    use clap::Parser;
     let (world, phone) = enrolled("bearer-kinds");
     let addr = world.addr;
     for (identity, value) in [

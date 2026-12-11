@@ -398,8 +398,9 @@ pub trait Lanes: Send + Sync {
 
     /// Whether `host` can run no harness entry of `ticket`'s `kind` job at
     /// `tier` under the ticket's `not-harness` marks now (D-164-1), read the
-    /// way a pick reads it. `None` where it cannot be read: lanes with no job
-    /// runner, or one that fails.
+    /// way a pick reads it. Lanes with no job runner refuse no harness, so
+    /// there is no gap; `None` is a read that failed, which no caller takes
+    /// for a fit.
     fn harness_gap(
         &self,
         _ticket: TicketId,
@@ -407,7 +408,21 @@ pub trait Lanes: Send + Sync {
         _kind: crate::ports::job_runner::JobKind,
         _tier: crate::types::Tier,
     ) -> Option<bool> {
-        None
+        Some(false)
+    }
+
+    /// [`Lanes::pick`] as placement reads it: on `host`'s own job runner,
+    /// whatever review routing sends the job elsewhere (models.md M6: fit is
+    /// the candidate host's refusals alone).
+    fn fit_pick(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.pick(ticket, host, kind, tier, quota)
     }
 
     /// The pick `host` makes for `ticket`'s `kind` job at `tier` with the
@@ -1204,7 +1219,7 @@ impl Lanes for LiveLanes {
         tier: crate::types::Tier,
     ) -> Option<bool> {
         // The gap reads the list, the host's refusals and the marks only.
-        self.pick(ticket, host, kind, tier, &Default::default())
+        self.pick_via(ticket, host, kind, tier, &Default::default(), false)
             .map(|pick| pick.harness_gap)
     }
 
@@ -1216,48 +1231,18 @@ impl Lanes for LiveLanes {
         tier: crate::types::Tier,
         quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
-        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock)).ok()?;
-        let ticket = store.ticket(ticket).ok()?;
-        let live = live_ports(
-            &self.config.get(),
-            &self.yard,
-            Some(&ticket.repo),
-            &self.tokens,
-        )
-        .ok()?;
-        let jobs = self.jobs(host, live.jobs).ok()?;
-        // Read through the router the passes launch by, so a review or
-        // verify the review worker serves is judged on its list.
-        let routed = ReviewRouter {
-            lanes: &*jobs,
-            review: self.review_jobs(&self.config.get(), &ticket.repo).ok()?,
-            store: &store,
-        };
-        let jobs = &routed as &dyn JobRunner;
-        let spec = crate::ports::job_runner::JobSpec {
-            command: None,
-            ticket: ticket.id,
-            ticket_kind: ticket.kind,
-            kind,
-            worktree: std::path::PathBuf::new(),
-            brief: String::new(),
-            revision: ticket.revision,
-            findings: Vec::new(),
-            authors: Vec::new(),
-            builder: None,
-            tier,
-            repair: None,
-            conflict: None,
-            merge_review: None,
-            activation: None,
-            docs: String::new(),
-            not_harness: ticket.not_harness,
-            quota: quota.clone(),
-            head: None,
-            builds: None,
-            token: None,
-        };
-        jobs.pick(&spec)
+        self.pick_via(ticket, host, kind, tier, quota, true)
+    }
+
+    fn fit_pick(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.pick_via(ticket, host, kind, tier, quota, false)
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
@@ -1435,6 +1420,61 @@ fn live_ports(
 }
 
 impl LiveLanes {
+    /// The pick on `host`'s own job runner, or through the router the passes
+    /// launch by when `by_trust`: a review the review worker serves is then
+    /// judged on its list. Fit is the host's alone (models.md M6).
+    fn pick_via(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+        by_trust: bool,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        let config = self.config.get();
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).ok()?;
+        let ticket = store.ticket(ticket).ok()?;
+        let live = live_ports(&config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
+        let jobs = self.jobs(host, live.jobs).ok()?;
+        let routed = match by_trust {
+            true => Some(ReviewRouter {
+                lanes: &*jobs,
+                review: self.review_jobs(&config, &ticket.repo).ok()?,
+                store: &store,
+            }),
+            false => None,
+        };
+        let jobs = match &routed {
+            Some(routed) => routed as &dyn JobRunner,
+            None => &*jobs,
+        };
+        let spec = crate::ports::job_runner::JobSpec {
+            command: None,
+            ticket: ticket.id,
+            ticket_kind: ticket.kind,
+            kind,
+            worktree: std::path::PathBuf::new(),
+            brief: String::new(),
+            revision: ticket.revision,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            not_harness: ticket.not_harness,
+            quota: quota.clone(),
+            head: None,
+            builds: None,
+            token: None,
+        };
+        jobs.pick(&spec)
+    }
+
     /// The store a pass writes through. An alert it raises (GitHub down, a
     /// check queued too long) is routed by whether the job runner on
     /// `[service] host` is connected, so it is told as the dispatcher's is.

@@ -889,7 +889,6 @@ pub fn always_applied(command: &Command) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
 
     use super::*;
     use crate::cli::Cli;
