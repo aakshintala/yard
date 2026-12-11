@@ -846,7 +846,7 @@ Depends on 14. Done when:
 Depends on 15. Done when:
 - [ ] The step, the table, the endpoint, the cached answer and the daily cap as above.
 - [ ] Two presses at once start one job and both answer with it; with the day's cap one reserve short, the second topic's press answers 429 while the first job runs (tests).
-- [ ] A summary job that reaches its reserve is stopped and fails; two jobs at once cannot spend more than two reserves (test).
+- [ ] A summary job found at or over its reserve at a tick is stopped and fails, and a job that ends at or over it fails and keeps the old row; the day is charged what the job spent, never clipped to the reserve (tests).
 - [ ] `summary.pending` is true while the job runs; a failed job leaves the old row and reports the failure in the reply.
 
 ### 18. Screen: columns, lists and the thread
