@@ -585,15 +585,26 @@ pub fn run_pass(
     host: &str,
     ticket: TicketId,
 ) -> Result<Report, ConductorError> {
+    run_pass_on(ports, config, None, shared, host, ticket)
+}
+
+/// [`run_pass`], with `live` the config in force: when given, each build
+/// admission and each step of the conductor reads it as it stands then, so
+/// a reload between two jobs of the pass is seen by the second. `config` is
+/// what the pass began with.
+pub fn run_pass_on(
+    ports: Ports<'_>,
+    config: &Config,
+    live: Option<&crate::config::Live>,
+    shared: &Shared,
+    host: &str,
+    ticket: TicketId,
+) -> Result<Report, ConductorError> {
     let host = &host.to_string();
     let held_by = holder(host);
     let slots = shared.slots(host);
     let review_slots = shared.slots(crate::store::REVIEW_WORKER);
-    let apply_caps = || {
-        dispatcher::apply_caps(ports.store, config, shared, host)?;
-        dispatcher::apply_review_job_cap(shared);
-        Ok(())
-    };
+    let apply_caps = || admit_caps(ports.store, live, config, shared, host);
     let store = ports.store;
     let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
     let redactor = Redactor::from_config(config, Box::new(issued));
@@ -608,7 +619,10 @@ pub fn run_pass(
         pass: Some((ports.store, ticket)),
     };
     let repo = ports.store.ticket(ticket)?.repo;
-    let need = |id: TicketId| gate::Need::of(config, &repo, id);
+    let need = |id: TicketId| {
+        let now = live.map(crate::config::Live::get);
+        gate::Need::of(now.as_deref().unwrap_or(config), &repo, id)
+    };
     let clear_one = |ticket: TicketId| {
         let repo = ports.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
         ports
@@ -639,62 +653,97 @@ pub fn run_pass(
         queue: config.lease() / 2,
         retry: Duration::from_secs(config.service.wait_secs),
     };
-    let main_checks = config
-        .repos
-        .get(&repo)
-        .map(|repo| repo.main_checks.clone())
-        .unwrap_or_default();
-    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
-        match config.repos.get(&repo) {
-            Some(repo) => (
-                repo.deep_paths.clone(),
-                repo.ci_start(),
-                repo.required_checks.clone(),
-                repo.environment_hints.clone(),
-                repo.docs.clone(),
-                repo.merge_measure(),
-            ),
-            None => (
-                Vec::new(),
-                crate::config::Repo::default_ci_start(),
-                Vec::new(),
-                Vec::new(),
-                crate::config::Docs::default(),
-                crate::config::MergeMeasure::default(),
-            ),
+    let of = |config: &Config| conductor_config(config, &repo, host, &held_by);
+    let cache: std::cell::RefCell<Option<(Arc<Config>, Rc<conductor::Config>)>> =
+        Default::default();
+    let fresh = || {
+        let Some(live) = live else {
+            return Rc::new(of(config));
         };
+        let now = live.get();
+        let mut cache = cache.borrow_mut();
+        match cache.as_ref() {
+            Some((seen, held)) if Arc::ptr_eq(seen, &now) => held.clone(),
+            _ => {
+                let made = Rc::new(of(&now));
+                *cache = Some((now, made.clone()));
+                made
+            }
+        }
+    };
     let conductor = Conductor {
         store: ports.store,
         github: &github,
         jobs: &jobs,
         git: ports.git,
-        config: conductor::Config {
-            holder: held_by.clone(),
-            host: host.clone(),
-            lease: config.lease(),
-            passes: config.jobs.state.join("passes"),
-            deep_paths,
-            ci_start,
-            required_checks,
-            main_checks,
-            waits: config.waits,
-            quota: config.quota.clone(),
-            environment_hints,
-            docs,
-            merge,
-            receipt_days: config.repos.get(&repo).map_or(0, |repo| repo.receipt_days),
-            merge_check: config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.merge_check.clone()),
-            check_timeout: config.repos.get(&repo).map_or_else(
-                || config.check_timeout(),
-                |repo| config.repo_check_timeout(repo),
-            ),
-            title_max: config.tickets.title_max,
-        },
+        config: of(config),
+        fresh: live.is_some().then_some(&fresh),
     };
     conductor.run(ticket)
+}
+
+/// What each admission of a pass does first: set `host`'s caps from the
+/// config in force now (`live`), or from `started` where there is none, so
+/// a reload that lowers a ceiling is not undone by a pass that began before
+/// it.
+fn admit_caps(
+    store: &Store,
+    live: Option<&crate::config::Live>,
+    started: &Config,
+    shared: &Shared,
+    host: &str,
+) -> Result<(), StoreError> {
+    let now = live.map(crate::config::Live::get);
+    dispatcher::apply_caps(store, now.as_deref().unwrap_or(started), shared, host)?;
+    dispatcher::apply_review_job_cap(shared);
+    Ok(())
+}
+
+/// What the conductor reads of `config` for `repo`'s pass on `host`.
+fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> conductor::Config {
+    let settings = config.repos.get(repo);
+    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) = match settings {
+        Some(repo) => (
+            repo.deep_paths.clone(),
+            repo.ci_start(),
+            repo.required_checks.clone(),
+            repo.environment_hints.clone(),
+            repo.docs.clone(),
+            repo.merge_measure(),
+        ),
+        None => (
+            Vec::new(),
+            crate::config::Repo::default_ci_start(),
+            Vec::new(),
+            Vec::new(),
+            crate::config::Docs::default(),
+            crate::config::MergeMeasure::default(),
+        ),
+    };
+    conductor::Config {
+        holder: held_by.to_string(),
+        host: host.to_string(),
+        lease: config.lease(),
+        passes: config.jobs.state.join("passes"),
+        deep_paths,
+        ci_start,
+        required_checks,
+        main_checks: settings
+            .map(|repo| repo.main_checks.clone())
+            .unwrap_or_default(),
+        waits: config.waits,
+        quota: config.quota.clone(),
+        environment_hints,
+        docs,
+        merge,
+        receipt_days: settings.map_or(0, |repo| repo.receipt_days),
+        merge_check: settings.and_then(|repo| repo.merge_check.clone()),
+        check_timeout: settings.map_or_else(
+            || config.check_timeout(),
+            |repo| config.repo_check_timeout(repo),
+        ),
+        title_max: config.tickets.title_max,
+    }
 }
 
 /// Hold a build slot for each build or check on `host` that the store shows
@@ -910,6 +959,13 @@ pub fn stop_jobs(
     Ok(())
 }
 
+fn failed(message: String) -> PortError {
+    PortError::Failed {
+        port: "yardd",
+        message,
+    }
+}
+
 /// A pass's job runner that is made again from the config in force when a
 /// job or check starts, so a reload between two of a pass's jobs is seen by
 /// the second. The runner a job started on goes on serving it.
@@ -936,17 +992,21 @@ impl<'a> FreshJobs<'a> {
     }
 
     /// The runner for what starts now: made again when a reload put in a
-    /// new config since the last start. One that cannot be made leaves the
-    /// last in place.
-    fn fresh(&self) -> Rc<dyn JobRunner> {
+    /// new config since the last start. One that cannot be made (the new
+    /// file no longer has the pass's repo or host) is an error: what starts
+    /// is never started on the settings the file no longer holds.
+    fn fresh(&self) -> Result<Rc<dyn JobRunner>, PortError> {
         let now = self.live.get();
         let mut current = self.current.borrow_mut();
-        if !Arc::ptr_eq(&current.0, &now)
-            && let Ok(runner) = (self.build)(&now)
-        {
+        if !Arc::ptr_eq(&current.0, &now) {
+            let runner = (self.build)(&now).map_err(|error| {
+                failed(format!(
+                    "the config now in force cannot run this pass's jobs: {error}"
+                ))
+            })?;
             *current = (now, Rc::from(runner));
         }
-        current.1.clone()
+        Ok(current.1.clone())
     }
 
     fn held(&self) -> Rc<dyn JobRunner> {
@@ -956,10 +1016,10 @@ impl<'a> FreshJobs<'a> {
 
 impl JobRunner for FreshJobs<'_> {
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
-        self.fresh().pick(spec)
+        self.fresh().ok()?.pick(spec)
     }
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.fresh().start(key, spec)
+        self.fresh()?.start(key, spec)
     }
     fn start_routed(
         &self,
@@ -967,7 +1027,7 @@ impl JobRunner for FreshJobs<'_> {
         spec: &JobSpec,
         review: Option<bool>,
     ) -> Result<JobHandle, PortError> {
-        self.fresh().start_routed(key, spec, review)
+        self.fresh()?.start_routed(key, spec, review)
     }
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         self.held().find(key)
@@ -994,7 +1054,7 @@ impl JobRunner for FreshJobs<'_> {
         self.held().tools(job)
     }
     fn check_command(&self) -> Option<Vec<String>> {
-        self.fresh().check_command()
+        self.fresh().ok()?.check_command()
     }
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.held().ends_through_tool(kind)
@@ -1012,7 +1072,7 @@ impl JobRunner for FreshJobs<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.fresh().resume(key, from, spec, prompt)
+        self.fresh()?.resume(key, from, spec, prompt)
     }
     fn resume_routed(
         &self,
@@ -1022,7 +1082,7 @@ impl JobRunner for FreshJobs<'_> {
         prompt: &str,
         review: Option<bool>,
     ) -> Result<JobHandle, PortError> {
-        self.fresh().resume_routed(key, from, spec, prompt, review)
+        self.fresh()?.resume_routed(key, from, spec, prompt, review)
     }
 }
 
@@ -1090,9 +1150,13 @@ impl Lanes for LiveLanes {
         let jobs: &dyn JobRunner = &fresh;
         // Routed by the store at each launch, so a `trust-on` during the
         // pass takes effect without ending it.
+        let build_review = |config: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
+            Ok(Box::new(self.review_jobs(config, &repo)?))
+        };
+        let review = FreshJobs::new(&self.config, &build_review, config.clone())?;
         let routed = ReviewRouter {
             lanes: jobs,
-            review: self.review_jobs(&config, &repo)?,
+            review,
             store: &store,
         };
         let jobs = &routed as &dyn JobRunner;
@@ -1102,7 +1166,7 @@ impl Lanes for LiveLanes {
             jobs,
             git,
         };
-        run_pass(ports, &config, shared, host, ticket)
+        run_pass_on(ports, &config, Some(&self.config), shared, host, ticket)
     }
 
     fn stop_jobs(

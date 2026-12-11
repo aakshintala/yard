@@ -5854,6 +5854,7 @@ fn run_pass(
         redactor: &redactor,
     };
     let conductor = Conductor {
+        fresh: None,
         store: env.store,
         github: &github,
         jobs: env.jobs,

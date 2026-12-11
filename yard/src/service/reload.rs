@@ -50,10 +50,11 @@ pub fn reload(
             fixed.join(", ")
         ));
     }
-    // debt: settings.md applies the stored `yard set` values here, after the
-    // file alone passed, ignoring with `setting.ignored` each one the new
-    // file no longer allows. No set value exists until settings.md ticket 1
-    // builds `yard set`; upgrade with it.
+    // The stored `yard set` values are checked alone against the new file:
+    // each one that names a model the file no longer holds is not used, and
+    // `setting.ignored` says so once. Putting the rest in force is
+    // settings.md ticket 1's (`yard set`).
+    ignore_dropped_models(store, &new)?;
     let changed = changed_keys(&live.file(), &file);
     store
         .record_config_reloaded(by, &changed)
@@ -63,6 +64,41 @@ pub fn reload(
     live.replace(new, file);
     shared.lock().keys = keys;
     Ok(changed)
+}
+
+/// Mark ignored each stored model list (`models.<step>` or
+/// `roles.<name>.model`, as TOML names) that names a model `config` does not
+/// hold.
+fn ignore_dropped_models(store: &Store, config: &Config) -> Result<(), String> {
+    let pool = config.model_pool();
+    let stored = store.stored_settings().map_err(|error| error.to_string())?;
+    for setting in stored {
+        let listed = setting.key.starts_with("models.")
+            || (setting.key.starts_with("roles.") && setting.key.ends_with(".model"));
+        if !listed {
+            continue;
+        }
+        let names = toml::from_str::<toml::Table>(&format!("v = {}", setting.value))
+            .ok()
+            .and_then(|table| table.get("v").cloned())
+            .map(|value| match value {
+                toml::Value::Array(items) => items,
+                one => vec![one],
+            })
+            .unwrap_or_default();
+        let missing: Vec<&str> = names
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .filter(|name| !pool.contains(*name))
+            .collect();
+        if !missing.is_empty() {
+            let reason = format!("the file no longer holds the model {}", missing.join(", "));
+            store
+                .ignore_setting(&setting.key, &reason)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 /// What a start checks of the file alone, after its load: its time zone,
@@ -75,6 +111,11 @@ fn checked(config: &Config, store: &Store) -> Result<Vec<String>, String> {
             .and_then(|console| console.time_zone.as_deref()),
     )?;
     super::check_install(config).map_err(|error| error.to_string())?;
+    // As a start checks the console's passkey relying party: a reload must
+    // not leave passkeys quietly off.
+    if let Some(console) = &config.console {
+        crate::service::console::relying_party(console)?;
+    }
     let keys = super::load_keys(config)?;
     super::workers::check_tokens(config)?;
     if store.review_trusted().map_err(|error| error.to_string())?
@@ -511,5 +552,273 @@ pub(crate) mod tests {
         dispatcher.tick().unwrap();
         assert_eq!(alerts(), 1);
         assert_eq!(check(), "make verify");
+    }
+
+    fn spec(
+        kind: crate::ports::job_runner::JobKind,
+        ticket: crate::types::TicketId,
+    ) -> crate::ports::job_runner::JobSpec {
+        crate::ports::job_runner::JobSpec {
+            command: None,
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            builds: None,
+            token: None,
+            ticket,
+            ticket_kind: crate::store::TicketKind::Task,
+            kind,
+            worktree: PathBuf::from("w"),
+            brief: String::new(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: crate::types::Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+        }
+    }
+
+    /// A runner whose check is the `check` of `repo` in the config it was
+    /// built from, and a record of each build.
+    fn built_from<'a>(
+        builds: &'a std::cell::RefCell<Vec<String>>,
+        repo: &'a str,
+    ) -> impl Fn(
+        &Config,
+    ) -> Result<
+        Box<dyn crate::ports::job_runner::JobRunner>,
+        crate::conductor::ConductorError,
+    > + 'a {
+        move |config: &Config| {
+            let check = config.repos[repo].check.clone();
+            builds.borrow_mut().push(check.clone());
+            let runner = crate::ports::job_runner::fake::FakeJobRunner::new();
+            runner.use_check_command(Some(&[check.as_str()]));
+            Ok(Box::new(runner))
+        }
+    }
+
+    /// settings.md ticket 3: a job started after a reload starts on the new
+    /// file's settings, the runner a job started on goes on serving it, and
+    /// settings the new file cannot give are an error, not the old ones.
+    #[test]
+    fn a_job_started_after_a_reload_runs_on_the_new_file_and_never_the_old_one() {
+        use crate::ports::job_runner::{JobKind, JobRunner};
+
+        let dir = TempDir::new("reload", "start");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let repo = "example/widgets";
+        let (store, _clock) = crate::store::testing::store();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, "lane-host").unwrap();
+        let builds = std::cell::RefCell::new(Vec::new());
+        let build = built_from(&builds, repo);
+        let pass = super::super::FreshJobs::new(&live, &build, live.get()).unwrap();
+        let before = store.new_job(run, id, JobKind::Fix).unwrap();
+        pass.start(&before.key, &spec(JobKind::Fix, id)).unwrap();
+        assert_eq!(*builds.borrow(), ["cargo test"]);
+
+        let shared = Shared::new(1);
+        write(&dir, |text| {
+            text.replacen("check = \"cargo test\"", "check = \"make verify\"", 1)
+        });
+        super::reload(&live, &store, &shared, "admin").unwrap();
+        let after = store.new_job(run, id, JobKind::Fix).unwrap();
+        pass.start(&after.key, &spec(JobKind::Fix, id)).unwrap();
+        assert_eq!(*builds.borrow(), ["cargo test", "make verify"]);
+        assert_eq!(pass.check_command().unwrap()[0], "make verify");
+        // The job started before the reload is still found where it runs.
+        assert!(pass.find(&before.key).is_ok());
+
+        // A new file the pass's runner cannot be made from is no leave to
+        // start on the old one.
+        let refusing =
+            |config: &Config| -> Result<Box<dyn JobRunner>, crate::conductor::ConductorError> {
+                match config.repos[repo].check == "make verify" {
+                    true => Ok(Box::new(
+                        crate::ports::job_runner::fake::FakeJobRunner::new(),
+                    )),
+                    false => Err(crate::conductor::ConductorError::Missing("the repo")),
+                }
+            };
+        let pass = super::super::FreshJobs::new(&live, &refusing, live.get()).unwrap();
+        write(&dir, |text| {
+            text.replacen("check = \"cargo test\"", "check = \"make other\"", 1)
+        });
+        super::reload(&live, &store, &shared, "admin").unwrap();
+        let last = store.new_job(run, id, JobKind::Fix).unwrap();
+        let error = pass.start(&last.key, &spec(JobKind::Fix, id)).unwrap_err();
+        assert!(
+            error.to_string().contains("cannot run this pass's jobs"),
+            "{error}"
+        );
+        assert_eq!(pass.check_command(), None);
+    }
+
+    /// A review launched after a reload, with trust on, is on the review
+    /// runner the new file gives.
+    #[test]
+    fn a_review_launched_after_a_reload_is_on_the_new_files_review_runner() {
+        use crate::ports::job_runner::remote::ReviewRouter;
+        use crate::ports::job_runner::{JobKind, JobRunner};
+
+        let dir = TempDir::new("reload", "review");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let repo = "example/widgets";
+        let (store, _clock) = crate::store::testing::store();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, "lane-host").unwrap();
+        store.trust_reviews("admin").unwrap();
+        let lanes = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let builds = std::cell::RefCell::new(Vec::new());
+        let build = built_from(&builds, repo);
+        let review = super::super::FreshJobs::new(&live, &build, live.get()).unwrap();
+        let router = ReviewRouter {
+            lanes: &lanes,
+            review,
+            store: &store,
+        };
+        let first = store.new_job(run, id, JobKind::Review).unwrap();
+        router
+            .start(&first.key, &spec(JobKind::Review, id))
+            .unwrap();
+        assert_eq!(*builds.borrow(), ["cargo test"]);
+
+        write(&dir, |text| {
+            text.replacen("check = \"cargo test\"", "check = \"make verify\"", 1)
+        });
+        // The trusting store is the router's; yardd's own host runs in
+        // process, which trust refuses, so the reload reads another.
+        let (other, _) = crate::store::testing::store();
+        super::reload(&live, &other, &Shared::new(1), "admin").unwrap();
+        let second = store.new_job(run, id, JobKind::Review).unwrap();
+        router
+            .start(&second.key, &spec(JobKind::Review, id))
+            .unwrap();
+        assert_eq!(*builds.borrow(), ["cargo test", "make verify"]);
+        assert!(lanes.started().is_empty());
+    }
+
+    /// A build admission of a running pass reads the host's ceiling as the
+    /// file holds it now.
+    #[test]
+    fn a_pass_admits_under_the_ceiling_a_reload_lowered() {
+        let dir = TempDir::new("reload", "caps");
+        let path = write(&dir, |text| {
+            text.replacen("\nbuilds = 1\n", "\nbuilds = 3\n", 1)
+        });
+        let live = live(&path);
+        let started = live.get();
+        let host = started.service.host.clone();
+        let (store, _clock) = crate::store::testing::store();
+        let shared = Shared::new(1);
+        super::super::admit_caps(&store, Some(&live), &started, &shared, &host).unwrap();
+        assert_eq!(shared.slots(&host).cap(), 3);
+        write(&dir, |text| text);
+        super::reload(&live, &store, &shared, "admin").unwrap();
+        // Applied by the dispatcher, then by the pass's next admission.
+        crate::dispatcher::apply_caps(&store, &live.get(), &shared, &host).unwrap();
+        assert_eq!(shared.slots(&host).cap(), 1);
+        super::super::admit_caps(&store, Some(&live), &started, &shared, &host).unwrap();
+        assert_eq!(shared.slots(&host).cap(), 1);
+    }
+
+    #[test]
+    fn a_reload_that_breaks_the_passkey_relying_party_is_refused_and_changes_nothing() {
+        let dir = TempDir::new("reload", "relying");
+        let console = |extra: &str| format!("\n[console]\nlisten = \"127.0.0.1:7878\"\n{extra}");
+        let path = write(&dir, |text| text + &console(""));
+        let live = live(&path);
+        let server = server(&live);
+        let before = live.get();
+        for extra in [
+            "rp_id = \"example.test\"\n",
+            "rp_id = \"other.test\"\norigin = \"https://example.test\"\n",
+            "rp_id = \"example.test\"\norigin = \"http://example.test\"\n",
+        ] {
+            write(&dir, |text| text + &console(extra));
+            match reload(&server) {
+                Response::Error(error) => assert!(error.contains("config reload: "), "{error}"),
+                Response::Ok(output) => panic!("reloaded {extra:?}: {}", output.text),
+            }
+            assert!(Arc::ptr_eq(&before, &live.get()), "{extra:?}");
+        }
+        assert!(reloads(&live).is_empty());
+    }
+
+    /// settings.md ticket 3: a stored model list naming a model the new file
+    /// drops is not used, `setting.ignored` says so once, and the reload
+    /// applies.
+    #[test]
+    fn a_reload_that_drops_a_model_a_set_value_names_ignores_that_value_and_applies() {
+        let dir = TempDir::new("reload", "ignored");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock))
+            .unwrap();
+        store
+            .store_setting(
+                "models.fix",
+                r#"["model-a-large", "model-a"]"#,
+                "admin",
+                "t",
+            )
+            .unwrap();
+        store
+            .store_setting("models.build", r#"["model-a"]"#, "admin", "t")
+            .unwrap();
+        // The file still holds both names: nothing is ignored.
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(store.settings_ignored().unwrap().is_empty());
+        // The new file has no `model-a-large`.
+        write(&dir, |text| {
+            text.replace("model-a-large", "model-a").replacen(
+                "alert_after_minutes = 30",
+                "alert_after_minutes = 7",
+                1,
+            )
+        });
+        for first in [true, false] {
+            match reload(&server) {
+                Response::Ok(output) => {
+                    let named = output.text.contains("waits.alert_after_minutes");
+                    assert_eq!(named, first, "{}", output.text);
+                }
+                Response::Error(error) => panic!("{error}"),
+            }
+        }
+        assert_eq!(live.get().waits.alert_after_minutes, 7);
+        let ignored = store.settings_ignored().unwrap();
+        assert_eq!(ignored.len(), 1, "{ignored:?}");
+        assert_eq!(ignored[0]["key"], "models.fix");
+        assert!(
+            ignored[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("model-a-large"),
+            "{ignored:?}"
+        );
+        let stored = store.stored_settings().unwrap();
+        assert!(
+            stored
+                .iter()
+                .any(|s| s.key == "models.fix" && s.ignored.is_some())
+        );
+        assert!(
+            stored
+                .iter()
+                .any(|s| s.key == "models.build" && s.ignored.is_none())
+        );
     }
 }

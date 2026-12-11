@@ -62,6 +62,7 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod settings;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;

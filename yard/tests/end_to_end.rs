@@ -102,6 +102,7 @@ impl World {
     /// A conductor whose jobs start through `jobs`.
     fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
         Conductor {
+            fresh: None,
             store: &self.store,
             github: &self.github,
             jobs,
@@ -1355,6 +1356,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         runs_down: Cell::new(false),
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1443,6 +1445,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         runs_down: Cell::new(false),
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1626,6 +1629,7 @@ fn outlasted(world: &World, ticket: TicketId, kind: JobKind) -> Result<Report, C
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1729,6 +1733,7 @@ fn a_pass_that_dies_with_a_job_running_does_not_start_that_job_twice() {
             ..jobs
         };
         let conductor = Conductor {
+            fresh: None,
             jobs: &jobs,
             ..world.conductor("lane-a")
         };
@@ -1976,6 +1981,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
         before_open: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -2019,6 +2025,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             before_open: &|| {},
         };
         let conductor = Conductor {
+            fresh: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -2063,6 +2070,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             before_open: &|| {},
         };
         let conductor = Conductor {
+            fresh: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -2117,6 +2125,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
         before_open: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -4949,6 +4958,7 @@ fn a_repair_that_changes_nothing_then_a_timeout_parks_naming_the_hang() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5112,6 +5122,7 @@ fn drive_receipts(world: &World, ticket: TicketId, at_start: &dyn Fn(JobKind)) -
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5173,6 +5184,7 @@ fn a_flaky_check_leaves_no_receipt_when_its_sighting_is_not_recorded() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5412,6 +5424,35 @@ fn a_receipt_on_this_host_answers_another_ticket_s_check_of_the_same_tree() {
     assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 0);
     assert_eq!(checks_done(&world, ticket)[0]["receipt"], job.0);
+}
+
+#[test]
+fn a_conductor_with_a_fresh_config_reads_it_and_not_the_one_the_pass_began_with() {
+    // settings.md ticket 3: a reload during a pass is seen by what the
+    // conductor does next, not only by the runner.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut now = world.conductor("lane-a").config.clone();
+    now.passes = world.passes.join("reloaded");
+    let now = std::rc::Rc::new(now);
+    let reads = Cell::new(0);
+    let fresh = || {
+        reads.set(reads.get() + 1);
+        now.clone()
+    };
+    let mut conductor = world.conductor("lane-a");
+    conductor.fresh = Some(&fresh);
+    let _ = conductor.run(ticket);
+    assert!(reads.get() > 0);
+    assert!(
+        world
+            .passes
+            .join("reloaded")
+            .join(format!("{ticket}.lock"))
+            .exists(),
+        "the pass lock is in the config in force now"
+    );
+    assert!(!world.passes.join(format!("{ticket}.lock")).exists());
 }
 
 #[test]
@@ -5801,6 +5842,7 @@ fn a_repair_that_changes_nothing_parks_when_the_check_run_again_fails() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5847,6 +5889,7 @@ fn a_repair_that_changes_nothing_goes_on_when_the_check_run_again_passes() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5899,6 +5942,7 @@ fn parked_after_a_check_failed(world: &World, state: JobState, output: JobOutput
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6169,6 +6213,7 @@ fn a_ruling_on_a_repair_that_changed_nothing_starts_the_check_repair_with_the_ru
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6234,6 +6279,7 @@ fn a_ruled_repair_that_changes_nothing_checks_again_and_goes_on_to_push() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6843,6 +6889,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6908,6 +6955,7 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -7447,6 +7495,7 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
         wait: &|| Ok(()),
     };
     let mut conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -7846,6 +7895,7 @@ fn a_mark_set_between_the_pick_and_the_start_keeps_the_job_off_that_harness() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -8657,6 +8707,7 @@ fn a_restart_while_the_retry_of_a_refused_merge_repair_runs_waits_on_the_retry()
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -8688,6 +8739,7 @@ fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_s
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -8963,6 +9015,7 @@ fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId, Report) {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9211,6 +9264,7 @@ fn try_run_with_deep_paths(
     deep_paths: &[&str],
 ) -> Result<Report, ConductorError> {
     let conductor = Conductor {
+        fresh: None,
         store: &world.store,
         github: &world.github,
         jobs: &world.jobs,
@@ -9400,6 +9454,7 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9507,6 +9562,7 @@ fn a_commit_made_while_the_check_runs_is_not_recorded_as_checked() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9786,6 +9842,7 @@ fn dies_once_the_retry_starts(world: &World, ticket: TicketId) {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -10020,6 +10077,7 @@ fn lose_claim_after(world: &World, ticket: TicketId, kind: JobKind) {
         fired: Cell::new(false),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -10679,6 +10737,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
         before_open: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -11626,6 +11685,7 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -11775,6 +11835,7 @@ fn repaired_to_done(
         wait: &|| Ok(()),
     };
     let mut conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12468,6 +12529,7 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12610,6 +12672,7 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12656,6 +12719,7 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
         before_open: &edit,
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -12705,6 +12769,7 @@ fn an_edit_before_a_check_starts_reaches_the_check_and_its_start_names_the_revis
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12758,6 +12823,7 @@ fn a_no_block_retry_after_an_edit_starts_fresh_on_the_new_text() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12797,6 +12863,7 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
         die_at_start: &die,
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -15040,6 +15107,7 @@ fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
 fn merge_checked(world: &World) -> Conductor<'_> {
     let conductor = world.conductor("lane-a");
     Conductor {
+        fresh: None,
         config: Config {
             merge_check: Some("scripts/merge-check.sh".to_string()),
             ..conductor.config.clone()

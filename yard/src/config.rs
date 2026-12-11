@@ -3162,6 +3162,25 @@ impl Config {
             .map(|(name, harness)| (name.as_str(), harness))
     }
 
+    /// The names of every model the file holds, in `[models]` and in the
+    /// roles' lists: the pool a stored model list may name from
+    /// (`docs/design/settings.md`, "`yard set`").
+    pub fn model_pool(&self) -> std::collections::BTreeSet<String> {
+        let roles = self
+            .roles
+            .iter()
+            .flatten()
+            .filter_map(|(_, role)| role.model.as_ref());
+        self.models
+            .steps()
+            .into_iter()
+            .map(|(_, step)| step)
+            .chain(roles)
+            .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
+            .map(|entry| entry.model.clone())
+            .collect()
+    }
+
     /// Every model of every list, `[models]` and the roles', is served by
     /// exactly one harness, and every harness is one yard can drive.
     fn check_harnesses(&self) -> Result<(), String> {
