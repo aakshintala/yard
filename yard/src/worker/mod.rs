@@ -354,6 +354,7 @@ impl WorkerConfig {
             models: Default::default(),
             check: "false".to_string(),
             check_tests: None,
+            format: None,
             base_branch: "main".to_string(),
             clones: self.clones.clone(),
             worktrees: self.worktrees.clone(),

@@ -1451,6 +1451,13 @@ pub struct Repo {
     /// a failed check gets no base run and names no test failing there.
     #[serde(default)]
     pub check_tests: Option<String>,
+    /// Optional: a shell command that writes the repo's formatting, such as
+    /// `cargo fmt`. A build or fix job runs it in its worktree as it ends,
+    /// before its change is committed, so the change is committed formatted
+    /// (pipeline.md section 1). A run that fails logs one line in the job's
+    /// log and fails nothing. Unset: nothing runs.
+    #[serde(default)]
+    pub format: Option<String>,
     /// This repo's check timeout. Unset: `[jobs] check_timeout_secs`.
     #[serde(default)]
     pub check_timeout_secs: Option<u64>,
@@ -4181,6 +4188,15 @@ mod tests {
             Some("sh yard/scripts/merge-check.sh")
         );
 
+        // `format` is unset unless a repo names one (t-540).
+        assert_eq!(config.repos["example/widgets"].format, None);
+        let set = with("format = \"cargo fmt --manifest-path yard/Cargo.toml\"");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].format.as_deref(),
+            Some("cargo fmt --manifest-path yard/Cargo.toml")
+        );
+
         for bad in [
             "failed_test_pattern = '('",
             "failed_test_pattern = 'FAIL .*'",
@@ -4213,6 +4229,7 @@ mod tests {
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,
+            format: None,
             check_timeout_secs: None,
             base_timeout_secs: None,
             check_env: None,

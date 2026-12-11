@@ -4,6 +4,7 @@
 pub mod builtin;
 pub mod compactions;
 pub mod fake;
+pub mod format;
 pub mod live;
 pub mod permission;
 pub mod reading;
