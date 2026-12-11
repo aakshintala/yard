@@ -218,7 +218,9 @@ pub fn replace(text: &str, stems: &[(&str, &str)]) -> (String, Vec<usize>) {
 /// a stem. A short number is read as one too: a stale reference is worse than
 /// a renumber left to the conflict path.
 pub fn names_version(text: &str, versions: &[&str]) -> bool {
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'));
+    let word = |c: Option<char>| {
+        c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'))
+    };
     versions.iter().any(|version| {
         text.match_indices(version).any(|(at, _)| {
             !word(text[..at].chars().next_back())
