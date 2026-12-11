@@ -100,7 +100,7 @@ impl Console {
         };
         let hash = crate::service::owner::sha256_hex(token.as_bytes());
         if store.session(&hash)?.is_some() {
-            return Ok(store.with_caller("owner"));
+            return Ok(store.with_caller(crate::store::OWNER));
         }
         if !request.bearer {
             return Err(sign_in("sign in with your passkey"));
@@ -172,6 +172,19 @@ impl Console {
                         ..RunFilter::default()
                     },
                 )?;
+                // A hit's row names its ticket by id and title (console-api.md, Amendment 26).
+                let hits = hits
+                    .into_iter()
+                    .map(|hit| {
+                        let title = hit
+                            .ticket
+                            .and_then(|ticket| store.ticket(ticket).ok())
+                            .map(|ticket| ticket.title);
+                        let mut value = json!(hit);
+                        value["title"] = json!(title);
+                        value
+                    })
+                    .collect::<Vec<Value>>();
                 Ok(json!({ "hits": hits }))
             }
         }
