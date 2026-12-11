@@ -315,3 +315,35 @@ The console sets no priority. A role sets it with `yard ticket priority`, after 
 
 - [ ] A bug filed by the conductor, from a review finding or a flake, in a repo with a `milestones` list and with no milestone after 24 hours, gets one post to the repo's triage role, naming the ticket and this amendment. Setting a milestone or closing the ticket ends it; the post is not repeated for the same ticket (tests).
 - [ ] `yard ticket ready` marks a bug with no milestone as "untriaged" (test).
+
+## Amendment 2026-12-10 (2): a started ticket goes before an unstarted one
+
+### Why
+
+A ticket rejoins the ready list after each step: build, check, review, fix. Its place in the list ignores the work already done, so a started ticket in a later milestone waits behind every fresh ticket in an earlier one. On 12-10, 20 of 34 open PRs were waiting this way, one for 5.8 days. A waiting branch falls behind main, costs more to rebase, and its review reads main's later changes as findings (t-506).
+
+### The rule
+
+A ticket is started once its build has finished: it has a `build.done` event. The ready list sorts by:
+
+1. Effective priority, as now.
+2. A fix for red main, as now.
+3. When `urgent` was set, as now.
+4. Started before unstarted.
+5. Effective milestone, as now.
+6. Ticket id.
+
+A started `later` ticket therefore goes before an unstarted chat ticket of the same priority. Priority and urgency still beat it. Within the started and the unstarted, milestone order holds.
+
+### Rejected
+
+Started first only within a milestone. Milestone order stays strict, but a started ticket in a later milestone still waits behind every ticket of the earlier ones, which is the delay this rule removes.
+
+### Tickets
+
+### O9. Started tickets lead the ready list
+
+`ready_ordered` in `yard/src/store/tickets.rs` adds "started" as key 4 above. `yard ticket ready` shows `started` on those rows. Done when:
+- [ ] A started ticket of a later milestone sorts before an unstarted ticket of an earlier one at the same priority (test).
+- [ ] An urgent unstarted ticket still sorts before a normal started one, and a fix for red main before both (tests).
+- [ ] Two started tickets keep milestone order, then id (test).
