@@ -41,6 +41,8 @@ mod major;
 mod marks;
 mod merge_holds;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
+mod milestones;
+pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
@@ -217,6 +219,15 @@ pub use works::{NewWork, Work, WorkKind};
 /// names have run. Add a file named `<YYYYMMDDHHMM>_<slug>.sql` (UTC); never
 /// edit one that has merged.
 const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
+
+/// The part of a migration SQL cannot say, run in its transaction right
+/// after its SQL: by the migration's name.
+fn data_step(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
+    match name {
+        "202612112000_milestones" => milestones::area_labels(tx),
+        _ => Ok(()),
+    }
+}
 
 /// `user_version` once a store records migrations by name. A binary from
 /// before that counted migrations in `user_version`, so this refuses it.
@@ -425,6 +436,9 @@ pub enum StoreError {
     /// (roles.md, section 10, Looking things up).
     #[error("{0}")]
     Lookup(String),
+    /// `yard milestone rank` refused (console-api.md, Amendment 25).
+    #[error("{0}")]
+    Milestone(String),
     /// The session log's readers (harness.md section 3) refused the call.
     #[error("{0}")]
     SessionRefused(String),
@@ -583,6 +597,7 @@ impl Store {
             );
         store.route_backfilled()?;
         store.alert_old_records()?;
+        store.seed_milestones(&config.milestones())?;
         Ok(store)
     }
 
@@ -668,6 +683,7 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
+                data_step(&tx, name)?;
                 if *name == blocks::MIGRATION {
                     self.backfill_blocks()?;
                 }
