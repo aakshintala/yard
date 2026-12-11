@@ -271,6 +271,19 @@ mod tests {
     }
 
     #[test]
+    fn a_closing_phrase_across_an_empty_inline_link_is_made_plain() {
+        let template = PrTemplate::parse("Fixes {link}{problem}\n").unwrap();
+        let body = template.fill(
+            |name| Part {
+                text: if name == "problem" { "#99" } else { "" }.to_string(),
+                headless: false,
+            },
+            unlink_closing,
+        );
+        assert_eq!(body, "Fixes `#99`");
+    }
+
+    #[test]
     fn the_parts_come_in_section_4s_order() {
         let parts = Parts {
             link: Some("Closes #4".to_string()),

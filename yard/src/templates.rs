@@ -176,6 +176,9 @@ impl PrTemplate {
                     let mut other = String::new();
                     for piece in line {
                         match piece {
+                            // An empty link separates nothing: the text on
+                            // both sides is one phrase.
+                            Piece::Part(LINK) if parts[LINK].text.is_empty() => {}
                             Piece::Part(LINK) => {
                                 text.push_str(&unlink(&std::mem::take(&mut other)));
                                 text.push_str(&parts[LINK].text);
@@ -356,6 +359,19 @@ mod tests {
             fill(template, &[("link", "Closes #3")]),
             "Closes #3\n\n## Notes\n\nSee below."
         );
+    }
+
+    #[test]
+    fn a_closing_phrase_across_an_empty_inline_link_is_made_plain() {
+        let template = PrTemplate::parse("Fixes {link}{problem}\n").unwrap();
+        let body = template.fill(
+            |name| Part {
+                text: if name == "problem" { "#99" } else { "" }.to_string(),
+                headless: false,
+            },
+            |text| text.replace("Fixes #99", "Fixes `#99`"),
+        );
+        assert_eq!(body, "Fixes `#99`");
     }
 
     #[test]
