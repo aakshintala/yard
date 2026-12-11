@@ -185,7 +185,7 @@ pub use sends::{
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
-pub use slots::Caps;
+pub use slots::{Caps, SlotHold};
 pub use tickets::{
     Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
     TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED,

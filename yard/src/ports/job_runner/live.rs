@@ -43,8 +43,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -53,6 +52,7 @@ use serde_json::Value;
 
 use super::builtin;
 use super::reading::host_reading;
+use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
@@ -292,6 +292,9 @@ pub struct LiveConfig {
     /// The repo's `failed_test_pattern`: regexes whose first group names a
     /// failed test in the check's log. `None`: the libtest line.
     pub failed_test_pattern: Option<TestPatterns>,
+    /// The repo's `cache_max_gb`: a slot directory over it is removed before
+    /// the next build in it. `None`: no cap.
+    pub cache_max_gb: Option<u64>,
     /// The repo's `running_test_pattern`: a regex whose first group names a
     /// test still running when a check was killed at its timeout. `None`:
     /// libtest's `has been running for over 60 seconds` line.
@@ -505,6 +508,15 @@ pub struct Order {
     /// start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessOrder>,
+    /// The build slot a check holds, from 1: it runs in that slot's
+    /// checkout with `check_env` filled for it (repos.md section 3). `None`
+    /// for every other job, and for a check started with no slot, which
+    /// runs in the lane's worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u32>,
+    /// The commit a check checks: its slot's checkout is checked out there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<crate::types::CommitSha>,
     /// An activation's permission prompts (harness.md, H12). `None` for
     /// every other job: a lane is never given a prompt tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -563,6 +575,10 @@ pub struct CheckOrder {
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
     pub failed_test_pattern: Option<TestPatterns>,
+    /// The repo's `cache_max_gb`: a slot directory over it is removed
+    /// before the next build in it. Absent: no cap.
+    #[serde(default)]
+    pub cache_max_gb: Option<u64>,
     /// The repo's `running_test_pattern`. Absent: libtest's line.
     #[serde(default)]
     pub running_test_pattern: Option<String>,
@@ -584,6 +600,7 @@ impl LiveConfig {
         self.base_timeout =
             Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
         self.failed_test_pattern = check.failed_test_pattern.clone();
+        self.cache_max_gb = check.cache_max_gb;
         self.running_test_pattern = check.running_test_pattern.clone();
         self.builds = check.builds;
         self
@@ -595,6 +612,121 @@ pub const ORDER: &str = "order.json";
 
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
+
+/// A base run's start on its own thread: git may wait on the clone lock, so
+/// a start can outlast the call that began it, and the stop of its check may
+/// come from another runner of the process.
+#[derive(Default)]
+struct Setup {
+    state: Mutex<SetupState>,
+    done: Condvar,
+}
+
+#[derive(Default)]
+struct SetupState {
+    finished: bool,
+    /// How many stops are waiting on this start: a stop that waits says so,
+    /// so a test knows it has reached the wait.
+    waiting: usize,
+    /// How many rerun starts of this directory are in flight: the setup is
+    /// finished when the last one ends, not the first. Unused by a base
+    /// run's start, which is one thread.
+    active: usize,
+    /// What the start returned, until the call that asked for it takes it.
+    result: Option<Result<(), PortError>>,
+}
+
+impl Setup {
+    fn finish(&self, result: Result<(), PortError>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.finished {
+            state.finished = true;
+            state.result = Some(result);
+            self.done.notify_all();
+        }
+    }
+}
+
+/// Finishes its setup as ended with no result if its thread dies first.
+struct Finishing(Arc<Setup>);
+
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        self.0.finish(Err(failed(
+            "the start of a base run ended with no result".to_string(),
+        )));
+    }
+}
+
+/// Registers a rerun's start in [`SETUPS`] until it is dropped, so the stop
+/// of its check waits out a start that is making the slot's checkout ready.
+/// Starts of one rerun may overlap (the worker's watcher and a result request
+/// both wait on the check): they share one entry, which finishes when the last
+/// of them ends, so a stop waits for every one of them.
+struct RerunStart {
+    dir: PathBuf,
+    setup: Arc<Setup>,
+}
+
+impl RerunStart {
+    fn register(dir: PathBuf) -> Self {
+        let mut setups = SETUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = setups
+            .get(&dir)
+            .filter(|setup| {
+                let state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+                !state.finished
+            })
+            .cloned();
+        let setup = live.unwrap_or_else(|| {
+            let setup = Arc::new(Setup::default());
+            setups.insert(dir.clone(), setup.clone());
+            setup
+        });
+        setup
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active += 1;
+        RerunStart { dir, setup }
+    }
+}
+
+impl Drop for RerunStart {
+    fn drop(&mut self) {
+        // The registry is held across the count, so a start registering at
+        // this moment either joins this entry before the count or makes its
+        // own after the entry is gone.
+        let mut setups = SETUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self
+            .setup
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        if state.active > 0 {
+            return;
+        }
+        if setups
+            .get(&self.dir)
+            .is_some_and(|setup| Arc::ptr_eq(setup, &self.setup))
+        {
+            setups.remove(&self.dir);
+        }
+        if !state.finished {
+            state.finished = true;
+            state.result = Some(Ok(()));
+            self.setup.done.notify_all();
+        }
+    }
+}
+
+/// The base runs and reruns being started in this process, by their job
+/// directory: one registry for every runner, since the call that stops a
+/// check is made on a runner of its own and must wait out the start another
+/// began, which may be changing the slot's checkout.
+static SETUPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Setup>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// An empty file in a check's job dir from its launch until the wait on it
 /// ends. That wait is what starts the check's base run, which runs through
@@ -608,9 +740,6 @@ pub struct LiveJobRunner {
     config: LiveConfig,
     /// Adds and removes the base run's worktrees under the clone's lock.
     git: LiveGit,
-    /// Base runs being started on their own thread, by base key. Git may wait
-    /// on the clone lock, so a start can outlast the call that began it.
-    setups: Mutex<HashMap<String, Receiver<Result<(), PortError>>>>,
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
@@ -729,7 +858,6 @@ impl LiveJobRunner {
         LiveJobRunner {
             config,
             git,
-            setups: Mutex::new(HashMap::new()),
             tokens: Tokens::default(),
             through_tool: false,
             send_mid_run: true,
@@ -1003,12 +1131,9 @@ impl LiveJobRunner {
         dir: &Path,
         cwd: &Path,
         shell: &[String],
-        builds: Option<u32>,
+        check: &CheckOrder,
     ) -> Result<Command, PortError> {
-        let mut order = CheckOrder {
-            builds,
-            ..self.check_order()
-        };
+        let mut order = check.clone();
         order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
         self.check_command_for(key, dir, cwd, shell, &order)
     }
@@ -1380,13 +1505,18 @@ impl LiveJobRunner {
             .unwrap_or_else(|| self.check_order()))
     }
 
-    /// Start a failed check's rerun, once, in its lane worktree on the head
-    /// it checked: its failed tests with the check's `check_tests`, or the
+    /// Start a failed check's rerun, once, in the checkout the check ran in
+    /// (its slot's, or its lane's worktree) on the head it checked: its failed tests with the check's `check_tests`, or the
     /// whole check ([`LiveJobRunner::rerun_names`]). It runs under the
     /// check's own limit: what is left of `check_timeout` after the check's
     /// run. With nothing left it is stopped before it starts, and the
     /// failure stands.
     fn start_rerun(&self, key: &str, rerun: &str) -> Result<(), PortError> {
+        // Registered before the lock is read: a stop that takes the lock
+        // after this read finds the start and waits for it, so the slot is
+        // not freed while the start resets and cleans its checkout; one that
+        // took it before is seen by the read, and nothing is touched.
+        let _start = RerunStart::register(self.dir(rerun));
         self.write_base_inputs(rerun)?;
         let dir = self.dir(rerun);
         if dir.join("lock").exists() {
@@ -1401,6 +1531,7 @@ impl LiveJobRunner {
         }
         // The check's settings are the ones its order recorded, as for the
         // run it reruns.
+        let recorded = self.recorded_order(key)?;
         let mut order = self.recorded_check_order(key)?;
         let names = self.rerun_names(key)?.unwrap_or_default();
         let limit = Duration::from_millis(order.check_timeout_ms);
@@ -1421,8 +1552,24 @@ impl LiveJobRunner {
             _ => vec!["-c".to_string(), order.check.clone()],
         };
         order.check_timeout_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
-        let lane = self.lane(key)?;
-        let mut command = self.check_command_for(rerun, &dir, &lane, &shell, &order)?;
+        // The rerun runs where the check ran: in its slot's checkout, made
+        // ready again for the commit it checked, with `check_env` filled for
+        // that slot (repos.md section 3). A check with no slot runs in its
+        // lane's worktree.
+        let (cwd, order) = match &recorded {
+            Some(recorded) => {
+                let rev = recorded.head.as_ref().map(|head| head.0.as_str());
+                self.ready_slot(key, recorded, &order, rev)?
+            }
+            None => {
+                let order = CheckOrder {
+                    check_env: slots::fill_check_env(&order.check_env, None),
+                    ..order
+                };
+                (self.lane(key)?, order)
+            }
+        };
+        let mut command = self.check_command_for(rerun, &dir, &cwd, &shell, &order)?;
         // The rerun uses its check's tools.
         self.tools_env(&mut command, &self.dir(key), &[]);
         let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
@@ -1467,38 +1614,45 @@ impl LiveJobRunner {
         if self.dir(base).join("lock").exists() {
             return Ok(true);
         }
-        let mut setups = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
-        let setup = match setups.remove(base) {
-            Some(setup) => setup,
-            None => self.spawn_base(key, base, names),
-        };
-        drop(setups);
-        match setup.recv_timeout(timeout) {
-            Ok(started) => started.map(|()| true),
-            Err(RecvTimeoutError::Timeout) => {
-                let mut setups = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
-                setups.insert(base.to_string(), setup);
-                Ok(false)
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(failed(format!("the start of {base} ended with no result")))
-            }
+        let dir = self.dir(base);
+        let setup = SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(dir.clone())
+            .or_insert_with(|| self.spawn_base(key, base, names))
+            .clone();
+        let state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut state, _) = setup
+            .done
+            .wait_timeout_while(state, timeout, |state| !state.finished)
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.finished {
+            return Ok(false);
+        }
+        let result = state.result.take();
+        drop(state);
+        SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&dir);
+        match result {
+            Some(started) => started.map(|()| true),
+            // Another call took the result: the start is over, and was
+            // either made or refused there.
+            None => Ok(true),
         }
     }
 
-    fn spawn_base(
-        &self,
-        key: &str,
-        base: &str,
-        names: &[String],
-    ) -> Receiver<Result<(), PortError>> {
-        let (sent, received) = mpsc::channel();
+    fn spawn_base(&self, key: &str, base: &str, names: &[String]) -> Arc<Setup> {
+        let setup = Arc::new(Setup::default());
         let runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
         let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
+        let finishing = Finishing(setup.clone());
         thread::spawn(move || {
-            let _ = sent.send(runner.start_base(&key, &base, &names));
+            let result = runner.start_base(&key, &base, &names);
+            finishing.0.finish(result);
         });
-        received
+        setup
     }
 
     /// Start the base run of a failed check: `names` run again with the repo's
@@ -1521,16 +1675,43 @@ impl LiveJobRunner {
                 "check {key} ran with a lane token this runner lost in a restart: its base run cannot run as the lane"
             )));
         }
-        let lane = self.lane(key)?;
         self.write_base_inputs(base)?;
         let dir = self.dir(base);
-        let checkout = dir.join("checkout");
-        // Always through the clone's lock, which tests for the checkout: a
-        // checkout that exists may be one another start is still writing.
-        self.git_for(key)
-            .add_base_worktree(&lane, &checkout, &self.config.base_branch)?;
-        // Read after the checkout: a stop that claimed the run before this read
-        // has locked it, and one that claims it later removes the checkout.
+        // A stop that claimed the run first has locked it: the slot's
+        // checkout is left as the check left it.
+        if dir.join("lock").exists() {
+            return Ok(());
+        }
+        // The same slot checks out the base branch, as last fetched, and
+        // runs the failed tests there (repos.md section 3).
+        let order = self
+            .recorded_order(key)?
+            .ok_or_else(|| failed(format!("check {key} recorded no order")))?;
+        let check = order.check.clone().unwrap_or_else(|| self.check_order());
+        let rev = format!("refs/remotes/origin/{}", self.config.base_branch);
+        let (checkout, check) = match order.slot {
+            Some(_) => self.ready_slot(key, &order, &check, Some(&rev))?,
+            // A check started with no slot, outside the gate, has its base
+            // run in a checkout of its own, removed when it ends. Always
+            // through the clone's lock, which tests for the checkout: one
+            // that exists may be one another start is still writing.
+            None => {
+                let checkout = dir.join("checkout");
+                self.git_for(key).add_base_worktree(
+                    &self.lane(key)?,
+                    &checkout,
+                    &self.config.base_branch,
+                )?;
+                let check = CheckOrder {
+                    check_env: slots::fill_check_env(&check.check_env, None),
+                    ..check
+                };
+                (checkout, check)
+            }
+        };
+        // Read after the checkout: a stop that claimed the run before this
+        // read has locked it, and one that claims it later removes the
+        // checkout, or, in a slot, waits for this start to end first.
         if read(&dir.join("lock"))?.is_some_and(|lock| lock.trim() == STOPPED) {
             return self.drop_base(key, base);
         }
@@ -1538,14 +1719,7 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            // The cap is the check's, recorded in its order: this runner's
-            // own config carries none on an in-process host.
-            let recorded = read(&self.dir(key).join(ORDER))?
-                .and_then(|text| serde_json::from_str::<Order>(&text).ok());
-            let builds = recorded
-                .and_then(|order| order.check)
-                .map_or(self.config.builds, |check| check.builds);
-            let mut command = self.base_command(base, &dir, &checkout, &shell, builds)?;
+            let mut command = self.base_command(base, &dir, &checkout, &shell, &check)?;
             // The base run uses its check's tools.
             self.tools_env(&mut command, &self.dir(key), &[]);
             let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
@@ -1565,6 +1739,50 @@ impl LiveJobRunner {
             .remove_base_worktree(&lane, &self.dir(base).join("checkout"))
     }
 
+    /// Where the check `order` runs, at `rev`, and its settings with
+    /// `check_env` filled (repos.md section 3). A check that holds a slot
+    /// runs in that slot's checkout, made ready for `rev` (the commit to
+    /// check, or the base branch for its base run), with `{slot}`,
+    /// `{cache}` and `{slot_dir}` filled and the slot's directory made, or
+    /// removed first when over `cache_max_gb`. Any failure is the start's:
+    /// no check runs. One with no slot, or no commit, runs in the lane's
+    /// worktree, and the entries that use a placeholder are left out.
+    fn ready_slot(
+        &self,
+        key: &str,
+        order: &Order,
+        check: &CheckOrder,
+        rev: Option<&str>,
+    ) -> Result<(PathBuf, CheckOrder), PortError> {
+        let mut check = check.clone();
+        let (Some(slot), Some(rev)) = (order.slot, rev) else {
+            check.check_env = slots::fill_check_env(&check.check_env, None);
+            return Ok((order.worktree.clone(), check));
+        };
+        let worktrees = &self.config.worktrees;
+        let repo = slots::repo_of(worktrees, &order.worktree).ok_or_else(|| {
+            failed(format!(
+                "{} is not a lane under {}",
+                order.worktree.display(),
+                worktrees.display()
+            ))
+        })?;
+        let paths = slots::SlotPaths::new(worktrees, &repo, slot);
+        self.git_for(key)
+            .ready_slot_checkout(&order.worktree, &paths.checkout, rev)?;
+        paths
+            .make(check.cache_max_gb)
+            .map_err(io_failed(&paths.slot_dir))?;
+        check.check_env = slots::fill_check_env(&check.check_env, Some(&paths));
+        Ok((paths.checkout, check))
+    }
+
+    /// The order recorded in the job dir `key`, if it can be read.
+    fn recorded_order(&self, key: &str) -> Result<Option<Order>, PortError> {
+        let text = read(&self.dir(key).join(ORDER))?;
+        Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
     /// The check settings this runner's config gives.
     pub(crate) fn check_order(&self) -> CheckOrder {
         let config = &self.config;
@@ -1578,6 +1796,7 @@ impl LiveJobRunner {
                 u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
             ),
             failed_test_pattern: config.failed_test_pattern.clone(),
+            cache_max_gb: config.cache_max_gb,
             running_test_pattern: config.running_test_pattern.clone(),
             builds: config.builds,
         }
@@ -1621,6 +1840,8 @@ impl LiveJobRunner {
             pin_tools: false,
             review: None,
             harness: None,
+            slot: None,
+            head: None,
             permission: None,
         };
         if spec.kind == JobKind::Check {
@@ -1636,6 +1857,8 @@ impl LiveJobRunner {
                 check.check_tests = None;
             }
             order.check = Some(check);
+            order.slot = spec.slot;
+            order.head = spec.head.clone();
             return Ok(order);
         }
         // An activation's model is its role's, and its prompt the brief
@@ -1749,8 +1972,9 @@ impl LiveJobRunner {
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let shell = ["-c".to_string(), check.check.clone()];
-                let mut command =
-                    self.check_command_for(key, &dir, &order.worktree, &shell, check)?;
+                let rev = order.head.as_ref().map(|head| head.0.clone());
+                let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
+                let mut command = self.check_command_for(key, &dir, &cwd, &shell, &check)?;
                 self.tools_env(&mut command, &dir, &[]);
                 command
             }
@@ -1837,11 +2061,15 @@ impl LiveJobRunner {
             let base = base_key(key);
             self.write_base_inputs(&base)?;
             self.stop_run(&base)?;
+            self.await_base_start(&base);
             self.drop_base(key, &base)?;
             // So does its rerun, claimed the same way.
             let rerun = rerun_key(key);
             self.write_base_inputs(&rerun)?;
             self.stop_run(&rerun)?;
+            // A start of it on another thread may be readying the slot's
+            // checkout: the slot is not freed until that has ended.
+            self.await_base_start(&rerun);
         }
         Ok(())
     }
@@ -1855,7 +2083,36 @@ impl LiveJobRunner {
             return Ok(());
         }
         self.stop_run(&base)?;
+        self.await_base_start(&base);
         self.drop_base(key, &base)
+    }
+
+    /// Wait for a start of the base run `base` still running on its own
+    /// thread: it may be checking out the slot's checkout, which must not
+    /// change once the slot is freed for the next build.
+    fn await_base_start(&self, base: &str) {
+        // `base` may be a rerun: both are registered in `SETUPS`.
+        let dir = self.dir(base);
+        let setup = SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&dir)
+            .cloned();
+        if let Some(setup) = setup {
+            let mut state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.waiting += 1;
+            setup.done.notify_all();
+            drop(
+                setup
+                    .done
+                    .wait_while(state, |state| !state.finished)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            SETUPS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&dir);
+        }
     }
 
     /// How long the model job `key` has left before its order's timeout,
