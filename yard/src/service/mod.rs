@@ -1505,7 +1505,10 @@ impl LiveLanes {
     ) -> Option<crate::ports::job_runner::Pick> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock)).ok()?;
         let ticket = store.ticket(ticket).ok()?;
-        let live = live_ports(&self.config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
+        // The lists in force, stored values over the file: a `yard set`
+        // that frees a host-fit or quota wait is seen by this pick.
+        let config = crate::settings::in_force(&self.config, &store).ok()?;
+        let live = live_ports(&config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
         let jobs = self.jobs(host, live.jobs).ok()?;
         let routed = match by_trust {
             true => Some(ReviewRouter {

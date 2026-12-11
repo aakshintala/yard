@@ -164,6 +164,20 @@ fn settings_config(dir: &std::path::Path, extra: &str) -> String {
         + extra
 }
 
+/// Whether `yard status` gets an answer from the daemon of `dir`.
+fn status_answers(dir: &std::path::Path) -> bool {
+    hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .arg("status")
+        .env_remove("YARD_URL")
+        .env_remove("YARD_TOKEN")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 /// settings.md: a value set while the file had a pool row, which the file
 /// has since dropped, is ignored at start with `setting.ignored`, and
 /// `yardd` starts on the file's value.
@@ -200,7 +214,8 @@ fn yardd_starts_ignoring_a_set_value_the_file_no_longer_allows() {
         let ignored = store.setting_events().unwrap().into_iter().any(|event| {
             event.name == "setting.ignored" && event.payload["key"] == "models.review"
         });
-        if ignored && config.service.socket.exists() {
+        // Serving is a request answered, not a socket file that exists.
+        if ignored && config.service.socket.exists() && status_answers(&dir) {
             break;
         }
         assert!(
@@ -210,8 +225,7 @@ fn yardd_starts_ignoring_a_set_value_the_file_no_longer_allows() {
         assert!(Instant::now() < deadline, "yardd never ignored the value");
         std::thread::sleep(Duration::from_millis(100));
     }
-    // Serving: the value did not stop it.
-    std::thread::sleep(Duration::from_millis(500));
+    // Serving: a request was answered, and the value did not stop it.
     assert!(daemon.0.try_wait().unwrap().is_none(), "yardd stopped");
     let row = &store.settings().unwrap()[0];
     assert!(row.ignored.as_deref().unwrap().contains("claude-x"));

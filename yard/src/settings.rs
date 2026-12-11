@@ -445,10 +445,23 @@ pub fn at_start(file: &Config, store: &Store) -> Result<Config, StoreError> {
     let rows = store.settings()?;
     let mut left: Vec<&SettingRow> = Vec::new();
     for row in &rows {
-        match merged(file, &[row]) {
+        // Only the bound and the pool here; the family and load checks
+        // need the other values and come once, whole, below.
+        match sets_of(file, &[row]) {
             Ok(_) => left.push(row),
             Err((_, why)) => ignore(store, &row.key, &why)?,
         }
+    }
+    if merged(file, &left).is_ok() {
+        for row in &left {
+            if row.ignored.is_some() {
+                store.use_setting(&row.key)?;
+            }
+        }
+        return Ok(match left.is_empty() {
+            true => file.clone(),
+            false => merged(file, &left).unwrap_or_else(|_| file.clone()),
+        });
     }
     let mut used: Vec<&SettingRow> = Vec::new();
     let mut tables: Vec<&str> = left.iter().map(|row| table_of(&row.key)).collect();
@@ -1342,6 +1355,81 @@ mod tests {
         kept.set_routing(in_force(&file, &store).unwrap().park_routing())
             .unwrap();
         assert_eq!(kept.routing().alerts.host, "switchyard");
+    }
+
+    /// Values that are valid together stay so across a restart: a build on
+    /// family-b is checked against the review lists stored with it, not the
+    /// file's alone.
+    #[test]
+    fn at_start_values_valid_together_are_all_kept() {
+        let (store, _) = store();
+        let file = file(POOL);
+        for key in ["models.review", "models.behaviour", "models.verify"] {
+            set(&file, &store, key, Some("[\"claude-x\"]"), "flywheel", "w").unwrap();
+        }
+        set(
+            &file,
+            &store,
+            "models.build",
+            Some("[\"model-b\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let config = at_start(&file, &store).unwrap();
+        assert_eq!(config.models.build.get(Tier::Normal)[0].model, "model-b");
+        assert_eq!(config.models.review.get(Tier::Normal)[0].model, "claude-x");
+        assert!(
+            store
+                .setting_events()
+                .unwrap()
+                .iter()
+                .all(|event| event.name != "setting.ignored")
+        );
+    }
+
+    #[test]
+    fn a_value_admin_set_locks_its_tier_keys_and_its_parent_key() {
+        let (first, _) = store();
+        let file = file(POOL);
+        set(
+            &file,
+            &first,
+            "models.build",
+            Some("[\"model-a\"]"),
+            ADMIN,
+            "owner",
+        )
+        .unwrap();
+        let why = refusal(set(
+            &file,
+            &first,
+            "models.build.normal",
+            Some("[\"model-a\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("admin"), "{why}");
+        let (other, _) = store();
+        set(
+            &file,
+            &other,
+            "models.build.normal",
+            Some("[\"model-a\"]"),
+            ADMIN,
+            "owner",
+        )
+        .unwrap();
+        let why = refusal(set(
+            &file,
+            &other,
+            "models.build",
+            Some("[\"model-a\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("admin"), "{why}");
+        refusal(set(&file, &other, "models.build", None, "flywheel", "w"));
     }
 
     #[test]

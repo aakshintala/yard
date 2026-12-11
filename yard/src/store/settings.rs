@@ -76,13 +76,30 @@ impl Store {
             let mut rows = self.settings()?;
             let before = rows.iter().position(|row| row.key == key);
             let from = before.map(|at| rows[at].clone());
-            if let Some(from) = &from
-                && from.by == ADMIN
-                && by != ADMIN
+            // An admin's value locks its key, the tier keys under it and
+            // the key above it: `models.build` and `models.build.normal`
+            // overlap, so neither is a way round the other.
+            let overlaps = |other: &str| {
+                other == key
+                    || other
+                        .strip_prefix(key)
+                        .is_some_and(|rest| rest.starts_with('.'))
+                    || key
+                        .strip_prefix(other)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            };
+            if by != ADMIN
+                && let Some(locked) = rows
+                    .iter()
+                    .find(|row| row.by == ADMIN && overlaps(&row.key))
             {
-                return Err(StoreError::SettingRefused(format!(
-                    "{key} was set by admin: only admin changes it; ask the owner"
-                )));
+                return Err(StoreError::SettingRefused(match locked.key == key {
+                    true => format!("{key} was set by admin: only admin changes it; ask the owner"),
+                    false => format!(
+                        "{key} overlaps {}, which admin set: only admin changes it; ask the owner",
+                        locked.key
+                    ),
+                }));
             }
             let now = self.now();
             if let Some(at) = before {
