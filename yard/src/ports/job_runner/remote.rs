@@ -597,7 +597,8 @@ impl Workers {
             .is_some_and(|held| Arc::ptr_eq(held, connection))
         {
             by_host.remove(&connection.host);
-            self.lock_down().insert(connection.host.clone(), self.stamp_now());
+            self.lock_down()
+                .insert(connection.host.clone(), self.stamp_now());
             return true;
         }
         false

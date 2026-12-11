@@ -761,7 +761,9 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     let workers = &world.shared.workers;
     let tick = Arc::new(std::sync::atomic::AtomicI64::new(1_700_000_000_000));
     let fake = tick.clone();
-    workers.set_clock(Arc::new(move || fake.load(std::sync::atomic::Ordering::SeqCst)));
+    workers.set_clock(Arc::new(move || {
+        fake.load(std::sync::atomic::Ordering::SeqCst)
+    }));
     assert!(workers.insert(connection.clone()));
     workers.note_version("mac", crate::worker::protocol::VERSION);
     workers.note_threads("mac", Some(3));
