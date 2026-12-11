@@ -83,6 +83,7 @@ fn spec(dir: &Path) -> Spec {
         tool_idle: Duration::from_secs(60),
         deadline: None,
         grace: Duration::from_secs(2),
+        prompt_tool: None,
     }
 }
 

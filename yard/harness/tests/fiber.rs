@@ -227,6 +227,7 @@ fn spec(hub: &Hub) -> Spec {
         tool_idle: Duration::from_secs(30),
         deadline: None,
         grace: Duration::from_secs(2),
+        prompt_tool: None,
     }
 }
 
@@ -719,6 +720,7 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
         tool_idle: Duration::from_secs(120),
         deadline: None,
         grace: Duration::from_secs(5),
+        prompt_tool: None,
     };
     let handle = Handle::default();
     let h = handle.clone();
