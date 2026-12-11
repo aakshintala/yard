@@ -107,7 +107,7 @@ pub use activations::{
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
-pub use claims::{Claim, Held};
+pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
     days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
@@ -295,8 +295,8 @@ pub enum StoreError {
     NotAParty { name: String, topic: i64 },
     #[error(
         "{name} may not close topic {topic}: its author closes it, in a topic of two names its \
-         recipient may too, the owner may close any, and one the owner started only the owner \
-         or idle close does"
+         recipient may too, the owner may close any, and one the owner started is closed by the \
+         owner, a member role once its work there is finished, or idle close"
     )]
     MayNotClose { name: String, topic: i64 },
     #[error("a post in topic {topic} by this sender goes to {derived}, not {given}")]

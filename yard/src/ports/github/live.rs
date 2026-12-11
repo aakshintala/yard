@@ -31,13 +31,17 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::store::{GithubCall, StoreError, stamp_before};
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
+use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timestamp};
 
 /// The commit status context the review status is posted under. The ruleset
 /// on `main` requires it, pinned to the reviewer App.
 pub const REVIEW_CONTEXT: &str = "yard/review";
 
 /// Retries after a rate-limit answer, on top of the first try.
+/// How long one request may take. A merge request is sent only with more than
+/// this left on the merge lock's lease (`GitHub::merge_unless_lost`).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 const RETRIES: u32 = 3;
 /// The longest the adapter sleeps for a rate limit. A longer wait is returned
 /// at once as [`PortError::RateLimited`]: the conductor holds a claim on the
@@ -206,6 +210,10 @@ pub struct LiveGitHub {
     sleep: Box<dyn Fn(Duration)>,
     /// The ticket calls are made for now, set by `ForTicket`.
     ticket: Cell<Option<TicketId>>,
+    /// The watch on the merge lock while a merge call holds it
+    /// (`merge_unless_lost`): `send` does not send, or send again, once the
+    /// lock is lost or its lease has no more than a request's timeout left.
+    watch: RefCell<Option<Arc<LockWatch>>>,
     /// Who the calls are made for, set by [`LiveGitHub::with_actor`].
     actor: Option<String>,
     cache: TokenCache,
@@ -285,7 +293,7 @@ impl LiveGitHub {
     pub fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
         let http = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
+            .timeout_global(Some(REQUEST_TIMEOUT))
             .user_agent("yard")
             .build()
             .into();
@@ -299,6 +307,7 @@ impl LiveGitHub {
             warn: Box::new(|message| eprintln!("{message}")),
             sleep: Box::new(std::thread::sleep),
             ticket: Cell::new(None),
+            watch: RefCell::new(None),
             actor: None,
             cache: TokenCache::default(),
             patterns: HashMap::new(),
@@ -1025,6 +1034,14 @@ impl LiveGitHub {
         // call cannot outlast the conductor's claim.
         let mut slept = Duration::ZERO;
         loop {
+            if self
+                .watch
+                .borrow()
+                .as_ref()
+                .is_some_and(|watch| !watch.holds_for(self.clock.now(), REQUEST_TIMEOUT))
+            {
+                return Err(PortError::LockLost { port: "github" });
+            }
             let sent = self.send_once(bearer, method, &url, body);
             self.log_call(GithubCall {
                 app: app.name().to_string(),
@@ -1081,103 +1098,120 @@ impl LiveGitHub {
 
     /// One request. The status and rate limit are kept even when the body
     /// cannot be read, so the call log shows the answer that came.
+    ///
+    /// A merge call is never given up while its request is on the wire,
+    /// even when the merge lock's keeper sets its flag meanwhile: the
+    /// request cannot be taken back, and the lock is held until it ends so
+    /// no other merge lands before it. The request ends at the timeout, and
+    /// `send` sent it only with more than the timeout left on the lease.
     fn send_once(&self, bearer: &str, method: &str, url: &str, body: Option<&Value>) -> Attempt {
-        let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
-        let mut response = match self.exchange(bearer, method, url, body) {
-            Ok(response) => response,
-            Err(error) => {
-                return Attempt {
-                    status: None,
-                    remaining: None,
-                    result: Err(error),
-                };
-            }
-        };
-        let status = response.status().as_u16();
-        let remaining = header(&response, "x-ratelimit-remaining");
-        let wait = self.rate_limit_wait(&response);
-        let result = match response.body_mut().read_to_string() {
-            Ok(body) => {
-                let answer = Answer { status, body };
-                let wait = wait.or_else(|| {
-                    let secondary = status == 403
-                        && answer
-                            .message()
-                            .to_lowercase()
-                            .contains("secondary rate limit");
-                    (status == 429 || secondary).then_some(DEFAULT_WAIT)
-                });
-                Ok((answer, wait))
-            }
-            // A 401 is retried whatever its body says, so an unreadable body
-            // still answers it. The read error stands in for the body.
-            Err(error) if status == 401 => Ok((
-                Answer {
-                    status,
-                    body: format!("the body cannot be read: {error}"),
-                },
-                None,
-            )),
-            Err(error) => Err(transport(error)),
-        };
-        Attempt {
-            status: Some(status),
-            remaining,
-            result,
-        }
+        attempt(&self.http, &*self.clock, bearer, method, url, body)
     }
+}
 
-    fn exchange(
-        &self,
-        bearer: &str,
-        method: &str,
-        url: &str,
-        body: Option<&Value>,
-    ) -> Result<Response<ureq::Body>, PortError> {
-        let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
-        let request = Request::builder()
-            .method(method)
-            .uri(url)
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
-            .header("authorization", format!("Bearer {bearer}"));
-        match body {
-            Some(body) => {
-                let request = request
-                    .header("content-type", "application/json")
-                    .body(body.to_string())
-                    .map_err(|error| failed(error.to_string()))?;
-                self.http.run(request).map_err(transport)
-            }
-            None => {
-                let request = request
-                    .body(())
-                    .map_err(|error| failed(error.to_string()))?;
-                self.http.run(request).map_err(transport)
-            }
+fn attempt(
+    http: &ureq::Agent,
+    clock: &dyn Clock,
+    bearer: &str,
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+) -> Attempt {
+    let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
+    let mut response = match exchange(http, bearer, method, url, body) {
+        Ok(response) => response,
+        Err(error) => {
+            return Attempt {
+                status: None,
+                remaining: None,
+                result: Err(error),
+            };
         }
+    };
+    let status = response.status().as_u16();
+    let remaining = header(&response, "x-ratelimit-remaining");
+    let wait = rate_limit_wait(clock, &response);
+    let result = match response.body_mut().read_to_string() {
+        Ok(body) => {
+            let answer = Answer { status, body };
+            let wait = wait.or_else(|| {
+                let secondary = status == 403
+                    && answer
+                        .message()
+                        .to_lowercase()
+                        .contains("secondary rate limit");
+                (status == 429 || secondary).then_some(DEFAULT_WAIT)
+            });
+            Ok((answer, wait))
+        }
+        // A 401 is retried whatever its body says, so an unreadable body
+        // still answers it. The read error stands in for the body.
+        Err(error) if status == 401 => Ok((
+            Answer {
+                status,
+                body: format!("the body cannot be read: {error}"),
+            },
+            None,
+        )),
+        Err(error) => Err(transport(error)),
+    };
+    Attempt {
+        status: Some(status),
+        remaining,
+        result,
     }
+}
 
-    /// The wait a 403 or 429 answer gives: `retry-after`, or the time to
-    /// `x-ratelimit-reset` when no requests are left. `None` for anything else,
-    /// so a 403 that is a missing permission is not retried.
-    fn rate_limit_wait(&self, response: &Response<ureq::Body>) -> Option<Duration> {
-        if !matches!(response.status().as_u16(), 403 | 429) {
-            return None;
+fn exchange(
+    http: &ureq::Agent,
+    bearer: &str,
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+) -> Result<Response<ureq::Body>, PortError> {
+    let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
+    let request = Request::builder()
+        .method(method)
+        .uri(url)
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .header("authorization", format!("Bearer {bearer}"));
+    match body {
+        Some(body) => {
+            let request = request
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .map_err(|error| failed(error.to_string()))?;
+            http.run(request).map_err(transport)
         }
-        if let Some(seconds) = header::<u64>(response, "retry-after") {
-            return Some(Duration::from_secs(seconds));
+        None => {
+            let request = request
+                .body(())
+                .map_err(|error| failed(error.to_string()))?;
+            http.run(request).map_err(transport)
         }
-        if header::<i64>(response, "x-ratelimit-remaining") == Some(0) {
-            let reset = header::<i64>(response, "x-ratelimit-reset")?;
-            let millis = reset.saturating_mul(1_000) - self.clock.now().0;
-            // One second past the reset, so the window has surely turned.
-            return Some(Duration::from_millis(
-                u64::try_from(millis).unwrap_or(0) + 1_000,
-            ));
-        }
-        None
     }
+}
+
+/// The wait a 403 or 429 answer gives: `retry-after`, or the time to
+/// `x-ratelimit-reset` when no requests are left. `None` for anything else,
+/// so a 403 that is a missing permission is not retried.
+fn rate_limit_wait(clock: &dyn Clock, response: &Response<ureq::Body>) -> Option<Duration> {
+    if !matches!(response.status().as_u16(), 403 | 429) {
+        return None;
+    }
+    if let Some(seconds) = header::<u64>(response, "retry-after") {
+        return Some(Duration::from_secs(seconds));
+    }
+    if header::<i64>(response, "x-ratelimit-remaining") == Some(0) {
+        let reset = header::<i64>(response, "x-ratelimit-reset")?;
+        let millis = reset.saturating_mul(1_000) - clock.now().0;
+        // One second past the reset, so the window has surely turned.
+        return Some(Duration::from_millis(
+            u64::try_from(millis).unwrap_or(0) + 1_000,
+        ));
+    }
+    None
 }
 
 /// `text` percent-encoded: every byte but the unreserved ones, so it is one
@@ -1623,6 +1657,19 @@ impl GitHub for LiveGitHub {
                 Ok(CommitSha(merged.sha))
             }
         }
+    }
+
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        watch: &Arc<LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        *self.watch.borrow_mut() = Some(watch.clone());
+        let merged = self.merge(repo, pr, head);
+        *self.watch.borrow_mut() = None;
+        merged
     }
 
     /// Reads the issue's comments, a page of 100 at a time, and posts only

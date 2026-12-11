@@ -26,6 +26,13 @@ pub struct Config {
     /// every step, so it must outlast the longest job.
     #[serde(default = "default_lease_secs")]
     pub lease_secs: u64,
+    /// How long a repo's merge lock lasts without renewal (contracts.md,
+    /// the merge step; t-473). Its holder renews it at a third of this, so
+    /// a dead holder frees the repo within one lease. From 60 to 600: a merge
+    /// request, bounded at 30 seconds, must end inside the lease left when
+    /// the keeper first fails (`MIN_MERGE_LOCK_LEASE_SECS`).
+    #[serde(default = "default_merge_lock_lease_secs")]
+    pub merge_lock_lease_secs: u64,
     /// Root of the clones, one per repo at `<clones>/owner/name`, each with
     /// an `origin` remote.
     pub clones: PathBuf,
@@ -2578,6 +2585,17 @@ fn default_lease_secs() -> u64 {
     2 * 60 * 60
 }
 
+/// The shortest merge lock lease. The keeper renews at a third of it, and
+/// can fail for up to its 5 second busy wait after that tick, so a request
+/// sent just before it reports failure has two thirds of the lease less 5
+/// seconds left: more than the merge request's 30 second timeout only from
+/// 60 seconds.
+pub const MIN_MERGE_LOCK_LEASE_SECS: u64 = 60;
+
+fn default_merge_lock_lease_secs() -> u64 {
+    60
+}
+
 /// Why a config with no `PATH` for its jobs does not load: `key` names
 /// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
 /// message gives this process's own `PATH` as a line to copy in, since
@@ -3205,6 +3223,12 @@ impl Config {
                 serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
             })?;
         }
+        if !(MIN_MERGE_LOCK_LEASE_SECS..=600).contains(&config.merge_lock_lease_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
+                config.merge_lock_lease_secs
+            )));
+        }
         if !(1..=90).contains(&config.store.wait_days) {
             return Err(serde::de::Error::custom(format!(
                 "[store] wait_days is {}: it is from 1 to 90",
@@ -3382,6 +3406,10 @@ impl Config {
 
     pub fn lease(&self) -> Duration {
         Duration::from_secs(self.lease_secs)
+    }
+
+    pub fn merge_lock_lease(&self) -> Duration {
+        Duration::from_secs(self.merge_lock_lease_secs)
     }
 
     /// The roles a tools deploy's note and alerts go to: `[tools] notify`,
@@ -4953,6 +4981,34 @@ mod tests {
         let zero = full.replace("absent_minutes = 30", "absent_minutes = 0");
         let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
         assert!(error.contains("absent_minutes"), "{error}");
+    }
+
+    #[test]
+    fn merge_lock_lease_secs_defaults_to_60_and_takes_60_to_600() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.merge_lock_lease(), Duration::from_secs(60));
+        for (secs, ok) in [
+            (15, false),
+            (59, false),
+            (60, true),
+            (600, true),
+            (601, false),
+        ] {
+            let text = full.replace(
+                "merge_lock_lease_secs = 60",
+                &format!("merge_lock_lease_secs = {secs}"),
+            );
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.merge_lock_lease_secs == secs, "{secs}"),
+                Err(error) => {
+                    assert!(
+                        !ok && error.to_string().contains("merge_lock_lease_secs"),
+                        "{secs}"
+                    )
+                }
+            }
+        }
     }
 
     #[test]
