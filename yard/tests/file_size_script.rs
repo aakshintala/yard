@@ -112,7 +112,10 @@ fn a_file_over_the_fail_line_with_no_ceiling_fails() {
     repo.file("app/src/new.js", 1501, true).ceilings("");
     let (ok, text) = repo.run();
     assert!(!ok, "{text}");
-    assert!(text.contains("FAIL app/src/new.js: 1501 lines, over 1500"), "{text}");
+    assert!(
+        text.contains("FAIL app/src/new.js: 1501 lines, over 1500"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -124,7 +127,10 @@ fn a_file_between_warn_and_fail_warns_and_may_grow_to_the_fail_line() {
         .ceilings("900 yard/docs/notes.md\n");
     let (ok, text) = repo.run();
     assert!(ok, "{text}");
-    assert!(text.contains("warn yard/docs/notes.md: 1500 lines, over 800"), "{text}");
+    assert!(
+        text.contains("warn yard/docs/notes.md: 1500 lines, over 800"),
+        "{text}"
+    );
     assert!(!text.contains("small.rs"), "{text}");
 }
 
@@ -140,7 +146,10 @@ fn untracked_fixtures_vendored_and_other_files_are_not_counted() {
         .ceilings("");
     let (ok, text) = repo.run();
     assert!(ok, "{text}");
-    assert!(text.contains("0 files counted") || text.contains("no files counted"), "{text}");
+    assert!(
+        text.contains("0 files counted") || text.contains("no files counted"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -156,7 +165,8 @@ fn a_ceiling_for_a_file_no_longer_counted_is_noted_not_failed() {
 #[test]
 fn a_malformed_ceiling_line_fails() {
     let repo = Repo::new("malformed");
-    repo.file("yard/src/a.rs", 10, true).ceilings("yard/src/a.rs\n");
+    repo.file("yard/src/a.rs", 10, true)
+        .ceilings("yard/src/a.rs\n");
     let (ok, text) = repo.run();
     assert!(!ok, "{text}");
     assert!(text.contains("not `<ceiling> <path>`"), "{text}");
