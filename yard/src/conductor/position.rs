@@ -4871,7 +4871,11 @@ mod tests {
     #[test]
     fn a_command_without_a_receipt_runs_again_when_reached_again_on_a_head_it_passed() {
         let mut pipeline = with_format();
-        let check = pipeline.nodes.iter_mut().find(|n| n.name == "check").unwrap();
+        let check = pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "check")
+            .unwrap();
         check.edges = vec![
             ("pass".to_string(), "publish".to_string()),
             ("fail".to_string(), "format".to_string()),

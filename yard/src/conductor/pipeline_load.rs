@@ -469,7 +469,7 @@ fn node(
             NodeType::Review(kind)
         }
         "check" => NodeType::Check,
-"command" => NodeType::Command,
+        "command" => NodeType::Command,
         "park" => NodeType::Park,
         "publish" => NodeType::Publish,
         "wait_ci" => NodeType::WaitCi,
@@ -523,9 +523,9 @@ fn node(
         match reason.as_deref() {
             None => faults.push(format!("{at}: a park node names its reason")),
             Some(word) => {
-                match serde_json::from_value::<ParkReason>(
-                    serde_json::Value::String(word.to_string()),
-                ) {
+                match serde_json::from_value::<ParkReason>(serde_json::Value::String(
+                    word.to_string(),
+                )) {
                     Ok(reason) => node.reason = Some(reason),
                     Err(_) => faults.push(format!(
                         "{at} reason {word:?}: not a park reason yard has (as `yard park` \
@@ -1117,7 +1117,10 @@ fail = "repair"
             "brief = \"build\"\nmodels = \"fix\"\ndone = \"check\"",
         );
         let pipeline = load(&text).unwrap().get("p").unwrap();
-        assert_eq!(pipeline.node("build").unwrap().models.as_deref(), Some("fix"));
+        assert_eq!(
+            pipeline.node("build").unwrap().models.as_deref(),
+            Some("fix")
+        );
         let odd = text.replace("models = \"fix\"", "models = \"nope\"");
         has(&refused(&odd), "not a [models] step");
     }
