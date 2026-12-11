@@ -2087,7 +2087,8 @@ mod tests {
     }
 
     #[test]
-    fn an_option_answer_whose_reply_was_lost_after_leaving_the_thread_clears_its_note_on_reopening() {
+    fn an_option_answer_whose_reply_was_lost_after_leaving_the_thread_clears_its_note_on_reopening()
+    {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
@@ -2104,7 +2105,10 @@ mod tests {
         until(&mut rt, |st| {
             st.prefs
                 .get::<Vec<(u64, Submitted)>>(&crate::ui::thread::unsure_answers_key(KEPT, 10))
-                .is_some_and(|k| k.iter().any(|(p, s)| *p == 18 && s.note == "Only for approvals"))
+                .is_some_and(|k| {
+                    k.iter()
+                        .any(|(p, s)| *p == 18 && s.note == "Only for approvals")
+                })
         });
         fake.come_back();
         rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
