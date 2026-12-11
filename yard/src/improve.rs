@@ -208,6 +208,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
         | Command::Status { .. }
         | Command::Wait { .. }
         | Command::Improve { .. }
+        // Its supervisor puts its permission prompts to the owner (harness.md).
         | Command::Ticket {
             command: TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::New(_),
         }
@@ -236,7 +237,8 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
                 ActivationCommand::List { .. }
                 | ActivationCommand::Show { .. }
                 | ActivationCommand::Brief { .. }
-                | ActivationCommand::Cost { .. },
+                | ActivationCommand::Cost { .. }
+                | ActivationCommand::Permission { .. },
         } => true,
         Command::Miss { post, .. } => {
             return match store.post(*post) {

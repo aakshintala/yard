@@ -291,7 +291,8 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 .question .picks { margin: 4px 0 6px; }
 .question .answered { margin: 4px 0 8px; font-size: 15px; }
 /* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
-.md { min-width: 0; max-width: 100%; }
+/* A word wider than its post wraps inside it; a code block and a table keep their own scroll (t-361). */
+.md { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 8px; }

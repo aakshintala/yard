@@ -1624,6 +1624,9 @@ pub fn started(
     shared.lock().restore_pause(store)?;
     // No wait of an earlier run is still open.
     store.waiters_reset()?;
+    // No session from before the start can take an owner's answer
+    // (D-283-1, 1).
+    store.expire_permissions(None, crate::store::ExpiredWhy::Restart)?;
     Ok(shared)
 }
 
