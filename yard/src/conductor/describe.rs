@@ -252,6 +252,25 @@ mod tests {
                           ## Done when\n\n- [ ] a test\n\n## Not in scope\n\nThe rest.\n";
 
     #[test]
+    fn a_closing_phrase_split_across_a_placeholder_is_made_plain() {
+        let template = PrTemplate::parse("{link}\n\nFixes {problem}\n\n{changed} #9\n").unwrap();
+        let body = template.fill(
+            |name| Part {
+                text: match name {
+                    "link" => "Closes #1",
+                    "problem" => "#99",
+                    "changed" => "fixes",
+                    _ => "",
+                }
+                .to_string(),
+                headless: false,
+            },
+            unlink_closing,
+        );
+        assert_eq!(body, "Closes #1\n\nFixes `#99`\n\nfixes `#9`");
+    }
+
+    #[test]
     fn the_parts_come_in_section_4s_order() {
         let parts = Parts {
             link: Some("Closes #4".to_string()),

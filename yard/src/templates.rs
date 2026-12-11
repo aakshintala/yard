@@ -62,7 +62,7 @@ pub struct Part {
 
 impl PrTemplate {
     /// Read `text` as a `pr.md`. A placeholder is `{name}`, `name` of
-    /// lowercase letters and `_`; any other `{` is text. Refused: an
+    /// letters, digits and `_`; any other `{` is text. Refused: an
     /// unknown name, or no `{link}`, the only line that closes an issue.
     pub fn parse(text: &str) -> Result<PrTemplate, String> {
         let mut lines = Vec::new();
@@ -74,7 +74,7 @@ impl PrTemplate {
                 literal.push_str(&rest[..at]);
                 let after = &rest[at + 1..];
                 let name_len = after
-                    .find(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                     .unwrap_or(after.len());
                 let name = &after[..name_len];
                 if name.is_empty() || !after[name_len..].starts_with('}') {
@@ -168,13 +168,25 @@ impl PrTemplate {
             }
             let text = match alone(line) {
                 Some(index) => text_of(index, &parts[index].text, &unlink),
-                None => line
-                    .iter()
-                    .map(|piece| match piece {
-                        Piece::Text(text) => unlink(text),
-                        Piece::Part(index) => text_of(*index, &parts[*index].text, &unlink),
-                    })
-                    .collect(),
+                None => {
+                    // Text outside `{link}` is made safe as one string, so
+                    // a keyword and its reference are seen together
+                    // wherever a placeholder joins them.
+                    let mut text = String::new();
+                    let mut other = String::new();
+                    for piece in line {
+                        match piece {
+                            Piece::Part(LINK) => {
+                                text.push_str(&unlink(&std::mem::take(&mut other)));
+                                text.push_str(&parts[LINK].text);
+                            }
+                            Piece::Part(index) => other.push_str(&parts[*index].text),
+                            Piece::Text(literal) => other.push_str(literal),
+                        }
+                    }
+                    text.push_str(&unlink(&other));
+                    text
+                }
             };
             out.push(text);
         }
@@ -220,9 +232,10 @@ impl Default for Templates {
 
 impl Templates {
     /// Read and check every template. `dir` is `[jobs] templates`; with
-    /// none named, `default_dir`'s files where they exist and the shipped
-    /// ones where not. `repos` gives each repo's own two paths. A file
-    /// named and missing, or a bad `pr.md`, is refused, naming the file.
+    /// none named, `default_dir`'s two files when that directory exists
+    /// and the shipped ones when it does not. `repos` gives each repo's
+    /// own two paths. A file missing from a directory in use, or a bad
+    /// `pr.md`, is refused, naming the file.
     pub fn load<'a>(
         dir: Option<&Path>,
         default_dir: &Path,
@@ -236,12 +249,8 @@ impl Templates {
             PrTemplate::parse(&read(path)?)
                 .map_err(|error| format!("template {}: {error}", path.display()))
         };
-        let file = |name: &str| -> Option<PathBuf> {
-            match dir {
-                Some(dir) => Some(dir.join(name)),
-                None => Some(default_dir.join(name)).filter(|path| path.exists()),
-            }
-        };
+        let dir = dir.or(default_dir.is_dir().then_some(default_dir));
+        let file = |name: &str| -> Option<PathBuf> { dir.map(|dir| dir.join(name)) };
         let mut templates = Templates::default();
         if let Some(path) = file("ticket.md") {
             templates.ticket = read(&path)?;
@@ -351,10 +360,10 @@ mod tests {
 
     #[test]
     fn a_brace_that_starts_no_name_is_text() {
-        let template = "{link}\n\n`{ \"a\": 1 }` and {} and {Upper}\n";
+        let template = "{link}\n\n`{ \"a\": 1 }` and {} and {a b} and {a";
         assert_eq!(
             fill(template, &[("link", "Closes #1")]),
-            "Closes #1\n\n`{ \"a\": 1 }` and {} and {Upper}"
+            "Closes #1\n\n`{ \"a\": 1 }` and {} and {a b} and {a"
         );
     }
 
@@ -364,6 +373,14 @@ mod tests {
         assert!(error.contains("unknown placeholder {summary}"), "{error}");
         let error = PrTemplate::parse("## Problem\n\n{problem}\n").unwrap_err();
         assert!(error.contains("no {link}"), "{error}");
+        // A misspelling with a digit or a capital is not text either.
+        for name in ["summary2", "Summary", "Changed"] {
+            let error = PrTemplate::parse(&format!("{{link}}\n{{{name}}}\n")).unwrap_err();
+            assert!(
+                error.contains(&format!("unknown placeholder {{{name}}}")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -413,6 +430,19 @@ mod tests {
     fn with_no_directory_named_the_shipped_files_stand_in() {
         let templates = Templates::load(None, Path::new("/nowhere"), []).unwrap();
         assert_eq!(templates, Templates::default());
+    }
+
+    #[test]
+    fn a_missing_file_in_the_default_directory_is_refused_naming_it() {
+        let dir = crate::testing::TempDir::new("templates", "default-dir");
+        std::fs::write(dir.join("ticket.md"), "## Why\n").unwrap();
+        let error = Templates::load(None, dir.path(), []).unwrap_err();
+        assert!(error.contains("pr.md"), "{error}");
+        std::fs::write(dir.join("pr.md"), "{link}\n").unwrap();
+        assert!(Templates::load(None, dir.path(), []).is_ok());
+        std::fs::remove_file(dir.join("ticket.md")).unwrap();
+        let error = Templates::load(None, dir.path(), []).unwrap_err();
+        assert!(error.contains("ticket.md"), "{error}");
     }
 
     #[test]
