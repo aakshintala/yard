@@ -6742,7 +6742,12 @@ mod tests {
         let parsed = std::thread::Builder::new()
             .name("cli parse stack budget".to_string())
             .stack_size(BUDGET)
-            .spawn(|| Cli::try_parse_from(["yard", "ticket", "show", "t-1"]).map(|cli| cli.command))
+            .spawn(|| {
+                // The trait method, not `Cli::try_parse_from`: that one hops to
+                // `on_parser_stack`'s own thread and would dodge the budget.
+                <Cli as clap::Parser>::try_parse_from(["yard", "ticket", "show", "t-1"])
+                    .map(|cli| cli.command)
+            })
             .unwrap()
             .join()
             .unwrap();
