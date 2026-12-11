@@ -33,7 +33,7 @@ Every post carries a headline: one line, 140 bytes at most, saying plainly what 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 
 ```
-yard post --from surveyor --kind reply --reply-to 41 --headline "Merge is safe: the failure is a known flake" --text-file reply.md
+yard post --from surveyor --kind reply --reply-to 41 --headline "Merge is safe: the check failed on a known flake" --text-file reply.md
 ```
 
 ## Replies
@@ -75,9 +75,9 @@ yard post --from switchyard --to owner --kind question --text-file question.json
 ```
 
 ```json
-{"topic":"yard","keep_list":true,"title":"Pay $4/month for lane disk?","context":["Builds fail"],
-"options":[{"key":"A","label":"Yes","recommended":true,"body":["Builds pass for $4/month."]},
-{"key":"B","label":"No","recommended":false,"body":["No spend; builds fail."]}],"recommendation":"A: failures cost more"}
+{"topic":"yard","keep_list":true,"title":"Pay $4 a month for lane disk?","context":["Builds fail"],
+"options":[{"key":"A","label":"Yes","recommended":true,"body":["No failed builds, for $4 a month."]},
+{"key":"B","label":"No","recommended":false,"body":["No spend; builds keep failing."]}],"recommendation":"A: failures cost more"}
 ```
 
 ## What is not a lesson
@@ -86,7 +86,7 @@ A rule for every activation belongs in the charter: tell the owner. A defect in 
 
 ## Journal
 
-A line (400 bytes max) wakes nobody; your later briefs show it. Write one when you reject a handed option, go against a role's recommendation, leave something open waiting on someone, or find a procedure's trap. Restate nothing the store shows; skip a line with no reason or held thing.
+A line (400 bytes max) wakes nobody; your later briefs show it. Write one when you reject a handed option, go against a role's recommendation, leave something open waiting on someone, or find a procedure's trap. Restate nothing the store shows; a line with no reason or held thing is not worth it.
 
 ## Looking things up
 

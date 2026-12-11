@@ -5347,6 +5347,10 @@ fn plain_text_layout(body: &str) -> Option<String> {
         }
         if let Some(c) = ['`', '~'].into_iter().find(|&c| opens(c)) {
             fence = Some(c);
+            // A fence with no indent is not part of a list item: it ends the list.
+            if rest.len() == line.len() {
+                list = false;
+            }
             continue;
         }
         if rest.trim().is_empty() {
@@ -5362,7 +5366,7 @@ fn plain_text_layout(body: &str) -> Option<String> {
         let indented = indent >= 2 && !list;
         let run = !rest.starts_with('|') && rest.trim_end_matches(' ').contains("   ");
         if indented || run {
-            let shown: String = line.trim_end().chars().take(40).collect();
+            let shown: String = line.chars().take(40).collect();
             return Some(format!(
                 "line {} looks laid out as plain text (\"{shown}\"): a post's body is \
                  Markdown, which collapses spaces; put it inside a ``` fence",
@@ -14695,6 +14699,12 @@ mod brief_posts {
             ),
             None
         );
+        // An unindented fence ends the list: the line after it is not a continuation.
+        assert!(warned("- item\n```\ncode\n```\n  continuation\n").is_some());
+        // An indented fence stays in the list.
+        assert_eq!(warned("- item\n  ```\n  code\n  ```\n  continuation\n"), None);
+        // The excerpt keeps trailing spaces within the first 40 characters.
+        assert!(warned("x\n  diagram  \n").unwrap().contains("\"  diagram  \""));
         // A non-indented line ends the list.
         assert!(warned("- one\nEnd.\n  indented\n").is_some());
         // The run rule applies inside a list.
