@@ -169,10 +169,9 @@ fn clear_below_checks(config: &Config) -> Vec<Check> {
                 .disks
                 .iter()
                 .find(|disk| disk.path == config.worktrees)
-                .map_or(
-                    crate::gauges::LANES_DISK_MIN_FREE_GB,
-                    |disk| disk.min_free_gb,
-                );
+                .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+                    disk.min_free_gb
+                });
             let note = (host.clear_below_gb < floor).then(|| {
                 format!(
                     "clear_below_gb of {} GB is below the lanes disk's {} GB floor, \
