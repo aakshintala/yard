@@ -41,7 +41,6 @@ pub fn reload(
         .clone()
         .ok_or("yardd's config was not read from a file, so there is none to read again")?;
     let (new, file) = Config::load_with_file(&path).map_err(|error| error.to_string())?;
-    let keys = checked(&new, store)?;
     let fixed = fixed_changed(&old, &new);
     if !fixed.is_empty() {
         return Err(format!(
@@ -50,6 +49,7 @@ pub fn reload(
             fixed.join(", ")
         ));
     }
+    let keys = checked(&new, store)?;
     // The stored `yard set` values are checked alone against the new file:
     // each one that names a model the file no longer holds is not used, and
     // `setting.ignored` says so once. Putting the rest in force is
@@ -375,7 +375,10 @@ pub(crate) mod tests {
         let before = live.get();
         write(&dir, |text| text + &console("Nowhere/Land"));
         match reload(&server) {
-            Response::Error(error) => assert!(error.contains("Nowhere/Land"), "{error}"),
+            Response::Error(error) => {
+                assert!(error.contains("changes console.time_zone"), "{error}");
+                assert!(error.contains("restart yardd"), "{error}");
+            }
             Response::Ok(output) => panic!("reloaded: {}", output.text),
         }
         write(&dir, |text| text + &console("Europe/Berlin"));

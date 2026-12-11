@@ -420,3 +420,28 @@ fn world_question(store: &Store) {
         })
         .unwrap();
 }
+
+/// A pusher that follows the config in force sends under what a reload put
+/// there, not what yardd started with.
+#[test]
+fn a_pusher_follows_the_config_a_reload_puts_in_force() {
+    let (world, _phone) = console("push-reload", true);
+    let live = crate::config::Live::loaded(world.config.clone(), toml::Table::new());
+    let mut pusher = Pusher::new(
+        world.config.clone(),
+        world.clock.clone(),
+        world.shared.push.clone(),
+        Arc::new(Kept::default()),
+        &world.store,
+    )
+    .unwrap()
+    .following(live.clone());
+    let mut changed = world.config.clone();
+    changed.console.as_mut().unwrap().push_contact = Some("mailto:other@example.com".into());
+    live.replace(changed, toml::Table::new());
+    pusher.tick(&world.store).unwrap();
+    assert_eq!(
+        pusher.config.console.as_ref().unwrap().push_contact.as_deref(),
+        Some("mailto:other@example.com")
+    );
+}

@@ -617,7 +617,10 @@ struct Retry {
 
 /// The thread that sends notifications.
 pub struct Pusher {
+    /// The config as of the last tick: taken again from `live`, when there
+    /// is one, at the start of each tick.
     pub config: Config,
+    live: Option<crate::config::Live>,
     pub clock: Arc<dyn Clock>,
     pub hub: Arc<Hub>,
     pub transport: Arc<dyn Transport>,
@@ -648,6 +651,7 @@ impl Pusher {
     ) -> Result<Pusher, StoreError> {
         let pusher = Pusher {
             config,
+            live: None,
             clock,
             hub,
             transport,
@@ -670,6 +674,14 @@ impl Pusher {
         Ok(pusher)
     }
 
+    /// A sender that follows `live`: each tick uses the config in force
+    /// then, so a reload's contact, hosts and origin reach the next
+    /// notification.
+    pub fn following(mut self, live: crate::config::Live) -> Pusher {
+        self.live = Some(live);
+        self
+    }
+
     pub fn run(mut self) {
         loop {
             let done = Store::open_configured(&self.config, self.clock.clone())
@@ -686,6 +698,9 @@ impl Pusher {
     /// A post or record counts as handled only once its notification is
     /// made, so an error leaves it for the next tick.
     pub fn tick(&mut self, store: &Store) -> Result<(), StoreError> {
+        if let Some(live) = &self.live {
+            self.config = (*live.get()).clone();
+        }
         while self.hub.take_test() {
             if let Err(error) = self.notify(store, &Notice::test()) {
                 self.hub.ask_test();

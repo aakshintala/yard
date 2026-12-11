@@ -2092,7 +2092,7 @@ pub fn main() -> Result<(), ServiceError> {
         busy: Default::default(),
     };
     std::thread::spawn(move || deliverer.run());
-    start_pusher(&config, &clock, &shared)?;
+    start_pusher(&current, &clock, &shared)?;
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
     std::thread::spawn(move || dispatcher.run());
     let server = server::Server {
@@ -2111,17 +2111,19 @@ pub fn main() -> Result<(), ServiceError> {
 /// its own so a push service that never answers delays nothing else: its own
 /// function so `main`'s frame stays small (t-470).
 fn start_pusher(
-    config: &Config,
+    current: &crate::config::Live,
     clock: &Arc<dyn Clock>,
     shared: &Arc<Shared>,
 ) -> Result<(), ServiceError> {
+    let config = current.get();
     let pusher = crate::push::Pusher::new(
-        config.clone(),
+        (*config).clone(),
         clock.clone(),
         shared.push.clone(),
         Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT)),
-        &Store::open_configured(config, clock.clone())?,
-    )?;
+        &Store::open_configured(&config, clock.clone())?,
+    )?
+    .following(current.clone());
     std::thread::spawn(move || pusher.run());
     Ok(())
 }
