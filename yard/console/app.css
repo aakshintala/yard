@@ -1,5 +1,7 @@
 /* Yard console. Layout, type and colour follow docs/design/console-sketch.html. */
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Medium.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 600; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-SemiBold.woff2") format("woff2"); }
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
 :root {
   --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff; --tint: rgba(28, 42, 36, .04);
@@ -190,6 +192,7 @@ a { color: var(--owner); }
 .head { margin: 1px 0 0; font-size: 18px; line-height: 1.38; }
 .quote { margin: 4px 0 2px; padding: 2px 0 2px 10px; border-left: 3px solid var(--rule); color: var(--quiet); font-size: 14px; }
 .post .quote { max-width: 52ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.quote { display: block; width: 100%; min-height: 44px; background: none; border-top: 0; border-right: 0; border-bottom: 0; border-radius: 0; text-align: left; }
 .quoting { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 8px; }
 .x { background: none; border: 0; color: var(--quiet); font-size: 18px; min-width: 34px; min-height: 34px; }
 details { margin-top: 4px; }
@@ -264,6 +267,7 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 /* The recommendation, on the recommended option: one line in the accent colour. */
 .opt .rec { color: var(--owner); margin: 0 0 6px; }
 .recw { font-size: 14px; margin: 0 0 8px; }
+.mergepast { font-size: 14px; margin: 0 0 8px; max-width: 68ch; }
 .question .qshow { margin-left: auto; background: none; border: 1px solid var(--rule); border-radius: 6px; padding: 2px 10px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
 /* Answered, folded to one row: a tick, the question, the option chosen in a green chip, and Show. */
 .question.folded { padding: 8px 14px; }
@@ -275,7 +279,8 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 .question .picks { margin: 4px 0 6px; }
 .question .answered { margin: 4px 0 8px; font-size: 15px; }
 /* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
-.md { min-width: 0; max-width: 100%; }
+/* A word wider than its post wraps inside it; a code block and a table keep their own scroll (t-361). */
+.md { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 8px; }
@@ -339,6 +344,8 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .newmsg[hidden] { display: none; }
 .picker { position: absolute; left: 28px; bottom: calc(100% - 8px); width: min(380px, calc(100% - 56px)); margin: 0; padding: 6px 0; list-style: none; background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 10px 30px rgba(28, 42, 36, .18); z-index: 5; }
 .picker .ph { padding: 4px 14px 8px; font-size: 13px; color: var(--quiet); border-bottom: 1px solid var(--rule); margin-bottom: 4px; }
+.picker .note { padding: 8px 14px 4px; font-size: 13px; color: var(--quiet); }
+.picker li + .note { border-top: 1px solid var(--rule); margin-top: 4px; }
 .picker li { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .picker .tagit { flex: 1; display: flex; align-items: center; gap: 10px; background: none; border: 0; border-radius: 8px; padding: 6px 8px; text-align: left; }
 .picker .tagit:hover, .picker .ccit:hover, .picker .tagit.marked { background: var(--ballast); }
@@ -395,6 +402,10 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .sysgrid ul { list-style: none; margin: 10px 0 0; padding: 0; }
 .sysgrid li { padding: 8px 0; border-top: 1px solid var(--rule); }
 .sysgrid li p { color: var(--quiet); margin: 2px 0 6px; }
+/* The confirm card (console-api.md Amendment (8)): yellow at its edge while it waits on the owner; facts read left to right. */
+.sysgrid li.confirm { padding-left: 12px; box-shadow: inset 4px 0 0 var(--lamp); }
+.sysgrid li.confirm .asked { color: var(--ink); font-weight: 700; margin: 0 0 6px; }
+.sysgrid li.confirm dl.kv { margin: 0 0 8px; } .sysgrid li.confirm dl.kv dd { font-weight: 400; text-align: left; }
 .screen .lede { color: var(--quiet); margin: 0 0 26px; max-width: 60ch; }
 .banner { background: var(--ballast); border-radius: 10px; padding: 14px 16px; margin: 0 0 14px; max-width: 980px; display: flex; gap: 12px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .banner p { margin: 0; } .banner .q { color: var(--quiet); }
@@ -513,6 +524,20 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 /* Over the columns, not in them: .app is a grid of exactly three. */
 #origin-notice { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 30; margin: 0; max-width: 92%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); }
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
+/* Sessions (Amendment 26): a run's events as plain text, and search's box, chip and hits. */
+.t .meta, .t .snip { display: block; color: var(--quiet); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere; }
+.t .snip b { color: var(--ink); }
+.ev { margin: 0 0 14px; padding: 4px 6px; border-radius: 6px; }
+.ev.hit { box-shadow: inset 4px 0 0 var(--lamp); }
+.ev .evh { margin: 0 0 4px; }
+.ev .evh time { color: var(--quiet); font-size: 13px; margin-left: 6px; }
+.ev.usage, .ev.compacted { color: var(--quiet); font-size: 13px; }
+pre.evt { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0 0 6px; }
+pre.evt.code, pre.evt.result { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
+.threads .field { padding: 0 18px; margin: 0 0 10px; }
+#sq { width: 100%; }
+.kchips { display: flex; gap: 6px; margin: 0 0 12px; padding: 0 18px; }
+.kchip { border: 1px solid var(--rule); border-radius: 99px; padding: 3px 12px; background: var(--sheet); color: var(--ink); font-size: 14px; }
 /* Dark overrides of rules above, last so they win at equal specificity. */
 @media (prefers-color-scheme: dark) {
   .threads, .trow .t { background: var(--ballast); }

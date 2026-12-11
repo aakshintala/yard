@@ -48,9 +48,10 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 
-shot() {   # name path width height [selector to press] [dark]
+shot() {   # name path width height [selector to press] [dark|light]
   scheme=()
   if [ "${6:-}" = dark ]; then scheme=(--force-dark-mode --blink-settings=preferredColorScheme=0); fi   # prefers-color-scheme: dark
+  if [ "${6:-}" = light ]; then scheme=(--blink-settings=preferredColorScheme=1); fi   # prefers-color-scheme: light, whatever the host uses
   src="$(python3 -I -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$2")"
   frame="http://127.0.0.1:$port/frame.html?w=$3&h=$4&src=$src"
   if [ -n "${5:-}" ]; then frame="$frame&click=$(python3 -I -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$5")"; fi
@@ -76,4 +77,9 @@ shot channel-light "/console/index.html?fixtures=1#w/identities" 390 844
 shot channel-dark "/console/index.html?fixtures=1#w/identities" 390 844 "" dark
 # Files on a post (console-api.md ticket 44): post 12 of topic 10 holds two images and a PDF's row, at 390px.
 shot files "/console/index.html?fixtures=1#needs/topic/10" 390 3200
+# Four weights of the face (ticket t-499): a channel and the ticket page at 1280px, light and dark.
+for mode in light dark; do
+  shot "weights-channel-$mode" "/console/index.html?fixtures=1#w/identities" 1280 900 "" "$mode"
+  shot "weights-ticket-$mode" "/console/index.html?fixtures=1#needs/t/t-33" 1280 900 "" "$mode"
+done
 echo "shots.sh: wrote $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots to $out"
