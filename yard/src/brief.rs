@@ -3864,7 +3864,7 @@ mod tests {
             .unwrap();
         let run = store.start_run(t1, "mac").unwrap();
         store
-            .new_job(run, t1, crate::ports::job_runner::JobKind::Build)
+            .new_job(run, t1, crate::ports::job_runner::JobKind::Check)
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(

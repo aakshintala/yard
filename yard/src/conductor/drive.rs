@@ -1470,6 +1470,7 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
             builds: None,
+            slot: None,
             command: Some(command.to_string()),
         };
         let (job, state, result, _) =
@@ -1715,6 +1716,7 @@ impl Conductor<'_> {
                 merge_review: None,
                 activation: None,
                 docs: String::new(),
+                slot: None,
             };
             self.job(step, run, &spec, on)
         };
@@ -2014,6 +2016,7 @@ impl Conductor<'_> {
                     merge_review: None,
                     activation: None,
                     docs: String::new(),
+                    slot: None,
                 };
                 let (job, state, result, _) =
                     self.run_job(step, run, &spec, Some(&commit), false)?;
@@ -2414,6 +2417,7 @@ impl Conductor<'_> {
                             merge_review: Some(sections.join("\n\n")),
                             activation: None,
                             docs: String::new(),
+                            slot: None,
                         };
                         self.job(step, run, &spec, Some(&commit))?
                     }
@@ -3628,6 +3632,7 @@ impl Conductor<'_> {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            slot: None,
         };
         let job = match recovered {
             Some(done) => done.id,
@@ -3751,6 +3756,7 @@ impl Conductor<'_> {
                     merge_review: None,
                     activation: None,
                     docs: String::new(),
+                    slot: None,
                 };
                 let (job, state, result) = loop {
                     let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);
@@ -4957,6 +4963,15 @@ impl Conductor<'_> {
                     if fresh && crate::store::author_side(started.kind) {
                         self.store
                             .brief_lane_notes(started.ticket, &job.key, &started.brief)?;
+                    }
+                    // A check names the build slot it holds (repos.md
+                    // section 3), so a restart keeps it on that slot.
+                    if let Some(slot) = self.jobs.slot(&job.key) {
+                        let (name, payload) = Event::CheckStarted { job: job.id, slot }
+                            .to_row()
+                            .map_err(StoreError::Json)?;
+                        self.store
+                            .append_held(self.held(spec.ticket), &name, &payload)?;
                     }
                     handle
                 }

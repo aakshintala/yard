@@ -42,6 +42,7 @@ mod ledger;
 mod lessons;
 mod permission;
 mod search;
+pub mod slot_run;
 pub use archive::ArchiveCommand;
 pub use journal::JournalCommand;
 pub use ledger::LedgerCommand;
@@ -525,6 +526,12 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// `slot` and `cache`, in an enum of their own: clap builds each
+    /// subcommand of this one inside a single function, and a debug build
+    /// gives it a stack frame for every variant, which a test thread's 2 MiB
+    /// stack has little room left for.
+    #[command(flatten)]
+    Build(BuildCommand),
     /// Deploy the tools repo to every worker. yardd only.
     Tools {
         #[command(subcommand)]
@@ -868,6 +875,76 @@ pub enum JobCommand {
     Wait {
         /// The id `yard job run` printed.
         job: i64,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildCommand {
+    /// Run a build in one of the host's build slots (repos.md section 3).
+    Slot {
+        #[command(subcommand)]
+        command: SlotCommand,
+    },
+    /// A repo's build cache on a host. yardd only.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotCommand {
+    /// Run `<command>` in a build slot of the caller's host, waiting while
+    /// every slot is held. Its environment gets the repo's `check_env`, filled
+    /// for the slot by its `job_build_dir`. The slot is freed when the
+    /// command exits; at the repo's check timeout, or when this process dies,
+    /// the command's process group is killed and the slot freed once it is
+    /// gone.
+    Run {
+        /// The job it runs for, by the key it was started under. Default:
+        /// `YARD_JOB`.
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+        /// The command and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Take a slot for `slot run`, waiting a while for one. yardd only.
+    #[command(hide = true)]
+    Take {
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+    },
+    /// Claim the slot `slot run` took, as its guard; refused once it was
+    /// given back. yardd only.
+    #[command(hide = true)]
+    Claim {
+        key: String,
+        /// The guard's process id, or its command's group once it runs,
+        /// kept so a restart of yardd can tell a build still running from
+        /// one gone.
+        #[arg(long)]
+        pid: Option<u32>,
+    },
+    /// Free the slot `slot run` took. yardd only.
+    #[command(hide = true)]
+    Free { key: String },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheCommand {
+    /// Remove the repo's whole build cache on a host. Refused while a build
+    /// of the repo runs there.
+    Clear {
+        /// The repo, `owner/name`.
+        #[arg(long)]
+        repo: String,
+        /// The host. Default: `[service] host`.
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -2618,6 +2695,9 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // A file goes in chunks and comes back in parts (D-318-1 part 1): the
     // client reads and writes the local file, never yardd.
     match &cli.command {
+        Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Run { job, command },
+        }) => return slot_run::run(job, command, cli.config.as_deref(), &mut ask),
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
@@ -3135,6 +3215,8 @@ pub fn live_ports(
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        job_build_dir: crate::config::JobBuildDir::Slot,
+        cache_max_gb: None,
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -3159,6 +3241,7 @@ pub fn live_ports(
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
         failed_test_pattern: repo.failed_test_pattern.clone(),
+        cache_max_gb: repo.cache_max_gb,
         running_test_pattern: repo.running_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
@@ -3492,6 +3575,8 @@ pub fn execute_store_on(
             command: JobCommand::End { .. },
         } => Err(CliError::NeedsService("job end")),
         Command::Job { .. } => Err(CliError::NeedsService("job")),
+        Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
+        Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
@@ -11282,6 +11367,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             activation: None,
             docs: String::new(),
             head: None,
+            slot: None,
             builds: None,
         };
         let order = |config: &Config| {
