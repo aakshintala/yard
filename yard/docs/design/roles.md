@@ -650,7 +650,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 6,500, fixed | 1,600 | Yes | Fixed text; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 6,600, fixed | 1,600 | Yes | Fixed text; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
@@ -662,7 +662,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. The `improve` brief has none: its inputs (section 4) already list the period's writes |
 | 7b | The role's journal | 4,000 (`journal_max_bytes`) and 2,000 (`journal_session_max_bytes`) | 1,500 | No | Section 10, The journal. The `improve` brief has none: the period's lines are one of its inputs |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
-| | Total | 96,500, within `brief_max_bytes` 98,304 | 24,100 | | |
+| | Total | 96,600, within `brief_max_bytes` 98,304 | 24,100 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn, of every subject at once. A full brief is at most about 24k tokens. A subject takes a median of 1 wake or 3 turns, so most sessions stay near their brief; one that runs long grows to `compact_window_tokens` and is compacted with its state put back (section 10). The budgets are defaults sized to what a first prompt needs, not limits on what a session may read: every part ends with the command that prints the rest.
 
@@ -835,6 +835,8 @@ A boundary prompt opens with how long ago the session last ran and the line "rea
 `shown_seq` is the cursor. Every prompt `yardd` builds for a session, whether a brief, a boundary prompt or a restore, reads the store at one sequence number and stores it. The next prompt starts from it, so a write made while an activation was running is in the next prompt and none is skipped.
 
 The decision guard (section 5) covers the race a boundary cannot: `seen_at` is set when a boundary prompt is built, as it is when a brief is, and that prompt has shown every decision the guard would have named.
+
+A reply in a thread shared with another role or person has the same race: two writers answer one post, each without the other's reply. `yard post --seen <id>` refuses a reply, answer or inner question when the thread has moved on since `<id>` (contracts.md, Board; t-364). An activation's post into a topic that gives no `--seen` has it filled by `yardd`: the newer of the topic's newest post written at or before the session's `shown_seq` and the topic's newest post delivered to this session (harness.md section 2: a `message.delivered`, or for an activation with no ticket, a `sent` or `held` send), whose text the session holds, or 0 when it has neither: a topic written after the session's prompt, with no post covered, counts its root and every reply in it as unread, so the check is never off for an activation, and the refusal that follows shows the root. An activation's `yard close` is checked the same way. A root post, an activation's final `report` included, is never refused.
 
 Rejected: pushing every sibling write into every live session as it happens. It interrupts work with news that is mostly unrelated and pays for it on every turn. Rejected: pull only, with no index. A session does not look for a decision it does not know was made.
 

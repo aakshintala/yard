@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{CliError, Command, FileCommand, Output, escape, named};
 use crate::config::Config;
-use crate::store::{CHUNK_MAX_BYTES, FileRow, Purge, Store};
+use crate::store::{CHUNK_MAX_BYTES, FileRow, Post, Purge, Store, StoreError};
 
 fn base64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
@@ -259,6 +259,18 @@ pub(super) fn with_files(
         .collect::<Vec<_>>()
         .join("\n");
     Ok(output)
+}
+
+/// `posts` as JSON the way `yard read` gives them, each with its `files`.
+pub(crate) fn posts_json(store: &Store, posts: &[Post]) -> Result<Value, StoreError> {
+    let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
+    let mut files = store.post_files(&ids)?;
+    for id in ids {
+        files.entry(id).or_default();
+    }
+    let mut value = serde_json::to_value(posts)?;
+    add_files(&mut value, &files);
+    Ok(value)
 }
 
 /// Put `files` on each post object in `value`: one with an `id` and a

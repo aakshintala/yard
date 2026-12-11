@@ -4268,7 +4268,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     assert_eq!(
         got.text,
         format!(
-            "1\t1000000\tsurveyor\towner\tquestion\t-\t-\t{}",
+            "1\t1000000\tsurveyor\towner\tquestion\t-\t-\t{}\nseen: 1 1",
             question("Which tier?")
         )
     );
@@ -4540,7 +4540,8 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
     // surveyor the reply to the owner's.
     assert_eq!(lines[0], "topic\t1\topen\towner,surveyor");
     assert!(lines[1].starts_with("1\t") && lines[2].starts_with("2\t"));
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[3], "seen: 2");
+    assert_eq!(lines.len(), 4);
 
     let listed = yard(&["read", "--for", "owner", "--open-topics"]).unwrap();
     assert_eq!(
