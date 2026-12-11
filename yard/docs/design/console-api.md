@@ -5,7 +5,7 @@ Status: slices 1 to 5 below are served; the rest is a proposal, 2026-12-02. The 
 ## Rules
 
 - `yardd` serves the console's static files and this API on the tailnet, under one origin: `/` for the files, `/api/` for the endpoints.
-- `yardd` answers only a request whose `Host` names the console: the listen address, `localhost` on its port, or the host of `[console] origin`. Anything else gets 421, so a page on another name that rebinds its DNS to the console's address reads nothing; to the browser such a request is same-origin, so CORS and the content-type rule below do not stop it. A write also needs `Origin` to be one of those origins, or it gets 403. A client has 5 seconds to send its whole request and 5 more to read the answer, so slow clients cannot hold the 16 connections (#115).
+- `yardd` answers only a request whose `Host` names the console: the listen address, `localhost` on its port, or the host of `[console] origin`. Anything else gets 421, so a page on another name that rebinds its DNS to the console's address reads nothing; to the browser such a request is same-origin, so CORS and the content-type rule below do not stop it. One path is the exception: `GET` and `HEAD` of `/.well-known/apple-app-site-association` are also answered when `Host` is the `[console] rp_id` host, bare or on port 443. A device fetches that file from the `rp_id` host on port 443, since an associated domain cannot name a port, so when `origin` names another port the owner forwards that one path from 443 and it arrives with that `Host` (`app.md`, Sign-in). The file is public and read-only, so the rebinding guard protects nothing on it; every other path, and any other method on this one, keeps the check. A write also needs `Origin` to be one of those origins, or it gets 403. A client has 5 seconds to send its whole request and 5 more to read the answer, so slow clients cannot hold the 16 connections (#115).
 - Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/check.sh` holds the fixtures to this.
 - A table row whose Meaning or Source says "not built (t-<n>)" names a field ahead of its code: `check.sh` skips it, so neither the fixture nor the response has it yet, and ticket t-<n> removes the mark and adds the field to the fixture.
 - Times are Unix milliseconds, as in the store (`Timestamp`). The app shows them as `HH:MM` in the phone's time zone.
@@ -414,6 +414,13 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `held[].peak_tickets` | integer | The most tickets waiting for it at once in the window | as above |
 | `held[].lane_secs` | integer | The part of `total_secs` spent by tickets whose claim held a lane | ticket_waits.holds_lane |
 | `unseen_secs` | integer | Whole seconds from `held_from` to now that no run of `yardd` recorded (from its first tick to the last time it was seen) | yardd_runs |
+| `blocked[].ticket` | string | A ticket that blocked others in the window (parks.md, section 5a). Longest `sole_secs` first | ticket_blocks.blocked_by |
+| `blocked[].title` | string | Its title | tickets.title |
+| `blocked[].state` | string | Its state now | tickets.state |
+| `blocked[].tickets` | integer | Distinct tickets it blocked in the window | ticket_blocks.ticket |
+| `blocked[].total_secs` | integer | Whole seconds of its rows, each cut to the window and to `blocked_from`, an open one counted to now | ticket_blocks.started_at, ended_at |
+| `blocked[].sole_secs` | integer | The part of `total_secs` in which it was the blocked ticket's only open blocker: an upper bound on what a new cut would win back | as above |
+| `blocked_from` | ms | Where the record of `blocked[]` starts for this window: the latest of the window's start and one mark, set by the migration and moved forward only by the daily delete | ticket_blocks_from |
 | `held_from` | ms | Where the record of `held[]` starts for this window: the latest of the window's start, the first run's start and the time the daily delete last cut at | yardd_runs, ticket_waits_cut |
 | `unassisted.count` | integer | Tickets merged in the window with no park and no hand between claim and merge (parks.md, section 5 lists the records that count as a hand, a role's decision post among them) | events and decision posts between the first `claim.done` and `merge.done` |
 | `unassisted.total` | integer | Tickets merged in the window, as `tickets` | `merge.done` in the window |
@@ -423,6 +430,8 @@ System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause,
 System puts "Merged with no help, last 7 days: <count> of <total>" beside that table (parks.md, section 5), then "Parks, last 7 days" (reason, parks, median, 90th percentile, repeated) and "Wait conditions, last 7 days" (condition, opened, time open, most tickets), each "None." when empty. Durations print as minutes or hours. When `waits_from` is later than the window's start, the waits table says "since <date>".
 
 Before it, System shows "Where waiting went, last 7 days" from `held[]`: reason (with "on <host>" when it names one), tickets, total, median, 90th percentile, most at once and holding a lane, largest total first, then a last line "Not recorded" with `unseen_secs`. With `held[]` empty it says "No ticket waited in this window." and the time not recorded. When `held_from` is later than the window's start, the heading says "since <date>". A note under it links to the parks report, since parked, held and blocked tickets are not in the table.
+
+Under it, System shows "Blocked on a ticket, last 7 days" from `blocked[]`: blocking ticket (its id, linking to it, and title), state, tickets, total and "Only blocker (upper bound)", "None." when empty. It shows ten rows; when `blocked[]` has more, a "Show all <n>" button under the table opens the rest in place from the rows already read, and "Show fewer" puts it back. The open state is the page's alone and is not kept. When `blocked_from` is later than the window's start, the heading says "since <date>".
 
 ## Write endpoints
 
@@ -612,7 +621,7 @@ What the first reader of the console could not use, and what changes. Whether th
 | Seen | Change |
 |---|---|
 | System has no list, yet sits in the three-pane layout with an empty pane | A tab with no list uses one pane across the list and detail panes. Its content is laid out as cards in a grid that wraps, not capped at the 72-character measure |
-| Activity is mostly pushes and CI results, which the reader can do nothing with | `GET /api/activity` leaves out `push.done`, `wait_ci.done` and `wait_ci.rerun`. What stays is what only the reader can act on or what stops everything: a main turning red or green (kind `main`: it holds launches); a PR that can merge only past a red check (a required check red on its head with no rerun left; one alert per head sha) (kind `alert`: that merge is the owner's); and CI that cannot run, by an outage or a job queued over an hour (kind `alert`). CI queue and outage alerts arrive with parks P2; until then the owner sees a red check only. The kind `ci` is gone. `?all=1` returns every row, for debugging |
+| Activity is mostly pushes and CI results, which the reader can do nothing with | `GET /api/activity` leaves out `push.done`, `wait_ci.done` and `wait_ci.rerun`. What stays is what only the reader can act on or what stops everything: a main turning red or green (kind `main`: it holds launches); a PR that can merge only past a red check (a required check red on its head with no rerun left; one alert per park on a head sha, none while one for that head is open) (kind `alert`: that merge is the owner's); and CI that cannot run, by an outage or a job queued over an hour (kind `alert`). CI queue and outage alerts arrive with parks P2; until then the owner sees a red check only. The kind `ci` is gone. `?all=1` returns every row, for debugging |
 | A ticket's page starts with its steps | The page's order: title; position, and the park when parked; Problem; After this; Done when; Review; Decisions; Topics; then Steps, closed by default (`<details>`), open by default only while the ticket is parked |
 | A ticket shows a title and Done when, and the reader cannot tell what it is for | `GET /api/tickets/{id}` gains `problem` and `after`, the text under the body's `## Problem` and `## After this` headings (descriptions.md), each `null` when the heading is absent. With both `null` the page shows the body's text before `## Done when`, and when that is empty the line "This ticket does not say what it is for" |
 | The review box reads "Deep review; gpt" | `review` becomes an object, and the app writes it as a sentence: "Reviewed by GPT-6.1 Terra (thorough): 3 findings, 2 fixed, 1 open. Round 2." A ticket not yet reviewed says "Not reviewed yet" |
@@ -822,6 +831,8 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].work` | string or null | The slug of its piece of work or stream | the root's `work` |
 | `topics[].headline` | string or null | The newest post's headline; `null` for the owner's post | posts.headline |
 | `topics[].members` | string[] | Its members | topic_members |
+| `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
+| `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no work and its members are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no member and stays in General (t-439). A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, its root and replies from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
 | `topics[].last_id` | integer | The newest post's id | posts.id |
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
@@ -854,6 +865,8 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `posts[].card` | boolean | `true` for a post `yardd` wrote by the card rule (Amendment 14), whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
 | `posts[].tags`, `posts[].cc` | string[] | Names tagged and copied by this post | posts.tags, posts.cc |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
+| `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
+| `posts[].quote.id`, `posts[].quote.sender`, `posts[].quote.line` | integer, string, string | The quoted post's id and sender, and its headline or first line cut at 140 bytes | the quoted post |
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
 | `posts[].to` | string or null | For a question, the name it is put to: `owner` or a role. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
@@ -1418,8 +1431,8 @@ Sketch: `console-cards-sketch.html`.
 
 | Card | Rule |
 |---|---|
-| An answered question | Replaces the answered row of Amendment (7). The card keeps every option. The one chosen is marked "You chose" and the others are dimmed and cannot be pressed. The yellow edge goes, and the card's label reads "Answered <time>" |
-| Confirm what you said | The card for a `pending` record of identities.md section 4a: the title, the owner's words as recorded, who asked and where, how long it lasts and the keep-list item. "Confirm" and "Not what I said", which retracts the record |
+| An answered question | Replaced by "Answered" in Amendment 2026-12-07 (20)'s question card: the card folds to one row, a tick, the question, the chosen option and "Show", which unfolds the whole card. No yellow edge |
+| Confirm what you said | The card for a `pending` record of identities.md section 4a, from `recorded_answers[]`, with five facts and no separate title: what was asked (`asked`), which leads the card; the owner's words as recorded (`text`); what it covers (`covers`); how long it lasts (`life`, with `until` or `ends_when`); and the role that recorded it (`role`). When the record has `keep_list`, the covers line ends with it: "<covers>. Keep list: <item>."; with none, nothing is drawn for it (D-284-1). "Confirm" and "Not what I said", which retracts the record |
 | Permission | The card for a `permission` post (harness.md, Amendment 2026-12-05): "<Role> wants to run a command", the role's `reason` as plain text under "<Role> says", the harness tool and its input, cut at 2,000 bytes with "Show all", and how long it has waited. The input is text a model wrote: it is drawn as plain text in a code block, escaped, and never passes through the Markdown renderer, so nothing in it can show as bold, a link or a control. When secret removal took values out, the card says "<n> values hidden: Allow runs the full command". "Allow once" and "Deny"; Deny opens a one-line note, which may be empty. When the same tool and input was asked before in the last 7 days the card says "Asked <n> times this week. A standing rule is yours to add in the harness's settings", and offers no control for it |
 | A permission answered or expired | The card stays in the thread without its buttons, reading "Allowed <time>", "Denied <time>" with the note, or "Not answered <time>", which is not shown as a deny. A thread with an expired card stays in Needs you until the owner opens it |
 | Where they show | In the thread, and the thread is in Needs you while the card waits. A permission card sorts first in Needs you |
@@ -1437,7 +1450,7 @@ Sketch: `console-cards-sketch.html`.
 Depends on 33 and Identities 20.
 
 Done when:
-- [ ] An answered question shows every option, the chosen one marked and the rest dimmed and inert, with no yellow edge (test).
+- [ ] An answered question folds to one row, as Amendment 2026-12-07 (20) "Answered" gives it: a tick, the question, the chosen option, and Show, which unfolds the whole card; no yellow edge (test). This replaces the earlier "rest dimmed and inert" form.
 - [ ] The confirm card shows the five facts and both buttons act as ruled (test at 390px).
 
 ### 35. The permission card
@@ -2164,7 +2177,7 @@ The text decides, by its picks, in this order:
 |---|---|
 | A piece of work | `work` is its slug; tagged roles go in `tags` and copied roles in `cc`; no `to`, as today. The pick, not the text, gives the piece of work, so one whose slug is `general` is still that piece of work |
 | General, or no channel, and no tagged role | No `work` and no `to`; copied roles go in `cc`. The triage role is the addressee and places the thread, as today, so copying the triage role adds nothing. A thread whose only roles are the owner and the triage role reads as Direct with the triage role today, and this amendment leaves that as it is |
-| General and one tagged role | No `work` and no `to`; the role goes in `tags` and copied roles in `cc`. The triage role is the addressee, as for any General thread, and the tagged role is a member, so the thread shows in General, where it was started (D-408-1) |
+| General and one tagged role | No `work` and no `to`; the role goes in `tags` and copied roles in `cc`. The triage role is the addressee, as for any General thread, and the tagged role is a member, so the thread shows in General, where it was started (D-408-1). When the tagged role is the triage role it adds no member, and the root's tag keeps the thread, a triage note, out of Direct (t-439). A thread sent `to` a role, with that role also tagged, is still Direct |
 | No channel and one tagged role, nothing copied | `to` is that role: the Direct conversation with it, as the role chip made it |
 | No channel, one tagged role and one or more copied | `to` is that role and the copies go in `cc`: a thread addressed to that role, not Direct, because Direct has only the owner and one role |
 | General, or no channel, several tagged roles | Follows "Several roles on a new thread" (Amendment 10) |
@@ -2970,3 +2983,63 @@ Done when:
 - [ ] `[console] start_command` loads as a kept setting and is in the read (test).
 
 Tickets 46 and 69 depend on it.
+
+## Amendment 2026-12-09 (24): a Direct thread is the owner and one role
+
+A Direct thread has two members, the owner and one role ("The place", Amendment 19). The box let the owner end that without meaning to: a tag or a copy of a second role in a Direct thread adds a member, so the thread stops being Direct and moves from the role's row to General. Two other shapes were mocked and turned down: a Direct thread that keeps a second role, and group rows under Direct. A talk with several roles is a thread in a channel.
+
+| Item | Rule |
+|---|---|
+| The `@` panel in Direct | In the Direct composer and in the reply box of a Direct thread, the panel lists the thread's own role and no other. Under it is one line of text, not a control: "For another role, start a thread in a channel." Letters that match only another role show that line alone |
+| Copy | The same: the panel's "Copy" control is on no other role's row, because no such row is drawn |
+| A name typed or pasted | Plain text, as Amendment 17 has it. It tags nobody |
+| A draft | A draft restored into a Direct box drops a pick of another role and keeps its text. The name stays as plain text |
+| Bringing a role in | Forward (Amendment 22) on any post of the thread opens a new thread in a channel or with a role, quoting the post. It is the one route the page offers, and it is unchanged |
+| "Direct" in the left column | No "+", on the Mac or the phone. "Channels" keeps its own |
+| A role's own tag | Unchanged. A role that tags or copies another role into a Direct thread through `yard post` adds a member, and the thread shows in General from then (D-382-1) |
+| The API | Unchanged. `POST /api/topics` and a reply take `tags` and `cc` as before; the page stops sending another role's name from a Direct box |
+
+Rejected: a Direct thread that keeps a second role and stays in the first role's row. The thread is then found under one role and not the other. Rejected: group rows under Direct, made with a "+" and a sheet of roles. A group is a channel without a name, and a channel named for its subject says more. Rejected: refusing the tag in the store. A role pulling another role in is how work is handed on, and the thread's move to General already says what it became.
+
+### 76. A Direct box tags one role
+
+Depends on ticket 53.
+
+Done when:
+- [ ] In the Direct composer and a Direct thread's reply box, `@` lists the thread's role only, with the line of text under it; letters matching another role show the line alone (rendered tests, Mac and phone widths).
+- [ ] No "Copy" control for another role is reachable there by pointer or by Tab (test).
+- [ ] A draft holding a pick of another role, restored into a Direct box, sends no `tags` or `cc` for it and keeps its text (test).
+- [ ] In a channel thread and in a new thread's box the panel lists every role, as before (test).
+- [ ] "Direct" has no "+" at any width (rendered test).
+
+## Amendment 2026-12-09 (25): the store keeps `milestone`, and its order is set by hand
+
+Amendment 22 renamed a ticket's `milestone` to `goal` in the store, the CLI and the API, and Amendment 23 then had the page call it "Milestone". One word is enough, and it is the one already in use. This amendment takes the rename back and says how the order is changed.
+
+| Item | Rule |
+|---|---|
+| The name | `milestone`, everywhere the code names it. Where Amendments 22 and 23 and tickets 67, 68 and 73 say `goal` as a field, a table, a flag, a command or a menu, read `milestone`: the ticket's `milestone`, the table `milestones` (`name`, `rank`), `--milestone`, `yard ticket milestone`, the API's `milestone`, the "Milestone" menu and "By milestone" |
+| No rename | No migration renames the column, and `--milestone` and `yard ticket milestone` stay as they are. The migration only creates `milestones` from the names in use, ranked in the order each was first used. That order is a starting point and nothing more |
+| A new milestone | Created the first time a ticket names it, ranked last |
+| Changing the order | `yard milestone rank <name> <n> --why <text>` moves the milestone to place `n`, counted from 1, and the ones between move by one place, so ranks stay 1 to the count with no gap and no tie. An `n` past the end is the end. Any role or admin; a lane is refused |
+| Reading the order | `yard milestone list` prints each milestone in order with its rank and its open and done ticket counts |
+| When it takes effect | At the dispatcher's next tick. A ticket already running is not stopped for one that now ranks ahead of it, as with priority (order.md section 3) |
+| The record | `milestone.ranked` {`name`, `from`, `to`, `by`, `why`} |
+| What the order does | As Amendment 22 gives for goal rank: work runs by milestone rank, no milestone last, then by priority within a milestone |
+| The page | Shows the order and does not change it. Changing it from the console would be one more signed write, for an act done a few times a year |
+
+Replaced: in Amendment 22, "`milestone` becomes `goal` in a migration", "`--milestone` refused naming `--goal`", "`yard ticket goal`" and "`yard goal rank`", and the same lines of ticket 67. In Amendment 23, "beside the store's `goal`".
+
+Rejected: `goal` in the store and "Milestone" on the page. Two words for one thing, and a migration to get there. Rejected: order fixed at creation. The first milestone made is rarely the first that matters. Rejected: a free rank number per milestone, as Amendment 22 had it. Two milestones can then share a rank, and moving one ahead of another means renumbering by hand.
+
+### 77. Milestones keep their name and take an order
+
+Changes ticket 67; build it with ticket 67 or after it.
+
+Done when:
+- [ ] The store, the CLI and the API name the field `milestone`; no `goal` column, flag, command or API field exists (a grep test over `src/` and `console/`).
+- [ ] The migration creates `milestones` from the names tickets hold, ranked in the order each was first used; a milestone first named later ranks last (tests).
+- [ ] `yard milestone rank` moves a milestone to its place and shifts those between, leaving ranks 1 to the count; an `n` past the end is the end; a lane, an unknown name and a missing `--why` are each refused (tests, one moving up and one moving down).
+- [ ] `yard milestone list` prints the order with open and done counts (test).
+- [ ] The dispatcher's order follows a new rank at its next tick, and a running ticket is not stopped (test).
+- [ ] `milestone.ranked` is appended with its fields, and contracts.md names the table, the two commands and the event.
