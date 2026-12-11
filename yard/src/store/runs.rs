@@ -16,7 +16,9 @@ pub struct Run {
     pub host: String,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
-    /// How the run ended: `done`, `wait`, `park`, `error` or `claim_lost`.
+    /// How the run ended: `done`, `wait`, `park`, `error`, `claim_lost`, or
+    /// `needs_yardd` (a `--direct` run stopped before a job only `yardd` can
+    /// read).
     pub outcome: Option<String>,
 }
 
@@ -292,15 +294,17 @@ impl Store {
 
     /// How many of the ticket's latest runs started after its event `seq`
     /// ended in `error`, counting back to the latest run with another outcome.
-    /// A run with no outcome yet, or one that lost its claim (`claim_lost`, as
-    /// a close request causes), neither counts nor breaks the count, and a run
+    /// A run with no outcome yet, one that lost its claim (`claim_lost`, as
+    /// a close request causes), or a `--direct` run that stopped for `yardd`
+    /// (`needs_yardd`), neither counts nor breaks the count, and a run
     /// recorded before runs noted their event is taken to precede every event.
     pub fn errors_in_a_row(&self, ticket: TicketId, seq: i64) -> Result<u32, StoreError> {
         let count = self.conn.query_row(
             "SELECT COUNT(*) FROM runs
              WHERE ticket_id = ?1 AND COALESCE(after_seq, 0) >= ?2 AND outcome = 'error'
                AND id > (SELECT COALESCE(MAX(id), 0) FROM runs
-                         WHERE ticket_id = ?1 AND outcome NOT IN ('error', 'claim_lost'))",
+                         WHERE ticket_id = ?1
+                           AND outcome NOT IN ('error', 'claim_lost', 'needs_yardd'))",
             params![ticket.0, seq],
             |row| row.get(0),
         )?;
@@ -573,7 +577,8 @@ impl Store {
                  input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
                  cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
                  session_id = ?12, harness = ?13, harness_version = ?14,
-                 model_reported = ?15, retries = ?16, sends_refused = ?17
+                 model_reported = ?15, retries = ?16, sends_refused = ?17,
+                 cost_source = ?18
              WHERE id = ?1",
             params![
                 job.0,
@@ -593,6 +598,7 @@ impl Store {
                 usage.model_reported,
                 usage.retries,
                 usage.sends_refused,
+                usage.cost_source(),
             ],
         )?;
         // A run stored while the job ran holds what the job row knew then:
@@ -640,6 +646,15 @@ impl Store {
     pub fn append_with_next_write(&self, ticket: TicketId, name: &str, payload: &Value) {
         let event = (ticket, name.to_string(), payload.clone());
         self.ending.borrow_mut().events.push(event);
+    }
+
+    /// The payload of the first event named `name` held for `ticket` and not
+    /// yet written by [`Store::append_with_next_write`].
+    pub fn held_event(&self, ticket: TicketId, name: &str) -> Option<Value> {
+        let pending = self.ending.borrow();
+        let held = pending.events.iter();
+        let mut held = held.filter(|(held, event, _)| *held == ticket && event == name);
+        held.next().map(|(_, _, payload)| payload.clone())
     }
 
     /// Drop a job end, and events held with it, not yet written. The job
