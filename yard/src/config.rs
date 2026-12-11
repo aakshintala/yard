@@ -1078,6 +1078,16 @@ pub struct Console {
     /// first (console-api.md Amendment 13). 1 to 100; default 20.
     #[serde(default = "quota_warn_pct")]
     pub quota_warn_pct: u32,
+    /// Minutes a post a role owes on may wait before System calls the role
+    /// silent (console-api.md Amendment 23, "A silent role"). 10 to 1440;
+    /// default 120.
+    #[serde(default = "silent_minutes")]
+    pub silent_minutes: u32,
+    /// The command that starts `yardd`, which System shows while `yardd` is
+    /// not answering (console-api.md Amendment 23). A kept setting; with
+    /// none the page names no command.
+    #[serde(default)]
+    pub start_command: Option<String>,
     /// The largest file a post may carry, in bytes (console-api.md,
     /// Amendment 2026-12-06 (12)). Default 10 MB.
     #[serde(default = "file_max_bytes")]
@@ -1268,6 +1278,16 @@ pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
 
 fn quota_warn_pct() -> u32 {
     DEFAULT_QUOTA_WARN_PCT
+}
+
+/// `[console] silent_minutes` when none is given.
+pub const DEFAULT_SILENT_MINUTES: u32 = 120;
+
+/// The bound on `[console] silent_minutes`.
+pub const SILENT_MINUTES: std::ops::RangeInclusive<u32> = 10..=1440;
+
+fn silent_minutes() -> u32 {
+    DEFAULT_SILENT_MINUTES
 }
 
 /// `[console] triage` when none is given.
@@ -1488,6 +1508,13 @@ pub struct Repo {
     /// (contracts.md). Unset, the merge step runs none.
     #[serde(default)]
     pub merge_check: Option<String>,
+    /// Optional: the repo's migrations, `{ dir = "<path>", version =
+    /// "YYYYMMDDHHMM" | "YYYYMMDDHHMMSS" | "number" }`. Set, a merge of main
+    /// renumbers a migration the branch adds that takes a version main's
+    /// newest has or sorts after (contracts.md, the merge step). Unset, none
+    /// is renumbered.
+    #[serde(default)]
+    pub migrations: Option<crate::ports::git::Migrations>,
     /// A regex with one group, the test's name, matched against each line
     /// of a check's log once it is killed at its timeout: the tests still
     /// running then. Unset: libtest's
@@ -2989,6 +3016,20 @@ impl Config {
             .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
     }
 
+    /// `[console] silent_minutes`, or its default with no console.
+    pub fn silent_minutes(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_SILENT_MINUTES, |console| console.silent_minutes)
+    }
+
+    /// `[console] start_command`, or none.
+    pub fn start_command(&self) -> Option<&str> {
+        self.console
+            .as_ref()
+            .and_then(|console| console.start_command.as_deref())
+    }
+
     /// `[console] idle_close_days`, or its default with no console.
     pub fn idle_close_days(&self) -> u32 {
         self.console
@@ -3396,6 +3437,14 @@ impl Config {
                 return Err(serde::de::Error::custom(format!(
                     "[console] quota_warn_pct is {}: it is 1 to 100",
                     console.quota_warn_pct
+                )));
+            }
+            if !SILENT_MINUTES.contains(&console.silent_minutes) {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] silent_minutes is {}: it is {} to {}",
+                    console.silent_minutes,
+                    SILENT_MINUTES.start(),
+                    SILENT_MINUTES.end()
                 )));
             }
         }
@@ -4234,7 +4283,25 @@ mod tests {
             Some("sh yard/scripts/merge-check.sh")
         );
 
+        // `migrations` is unset unless a repo names its directory and format.
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].migrations, None);
+        let set = with(
+            "migrations = { dir = \"yard/src/store/migrations\", version = \"YYYYMMDDHHMM\" }",
+        );
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].migrations,
+            Some(crate::ports::git::Migrations {
+                dir: "yard/src/store/migrations".to_string(),
+                version: crate::ports::git::VersionFormat::Minute,
+            })
+        );
+        let bad = with("migrations = { dir = \"m\", version = \"YYYY\" }");
+        assert!(Config::parse(&bad, Path::new("")).is_err());
+
         // `format` is unset unless a repo names one (t-540).
+        let config = Config::parse(&text, Path::new("")).unwrap();
         assert_eq!(config.repos["example/widgets"].format, None);
         let set = with("format = \"cargo fmt --manifest-path yard/Cargo.toml\"");
         let config = Config::parse(&set, Path::new("")).unwrap();
@@ -4272,6 +4339,7 @@ mod tests {
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             merge_check: None,
+            migrations: None,
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,
@@ -5327,6 +5395,64 @@ mod tests {
             assert!(error.contains("[console] quota_warn_pct is"), "{error}");
             assert!(error.contains("1 to 100"), "{error}");
         }
+    }
+
+    #[test]
+    fn silent_minutes_defaults_to_120_and_is_set_from_10_to_1440() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new(""))
+                .unwrap()
+                .silent_minutes(),
+            120
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .silent_minutes(),
+            120
+        );
+        for minutes in [10, 45, 1440] {
+            let set = console(&format!("silent_minutes = {minutes}\n"));
+            assert_eq!(
+                Config::parse(&set, Path::new("")).unwrap().silent_minutes(),
+                minutes
+            );
+        }
+        for minutes in [0, 9, 1441] {
+            let error = Config::parse(
+                &console(&format!("silent_minutes = {minutes}\n")),
+                Path::new(""),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("[console] silent_minutes is"), "{error}");
+            assert!(error.contains("10 to 1440"), "{error}");
+        }
+    }
+
+    #[test]
+    fn start_command_is_kept_from_the_file_and_none_by_default() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new("")).unwrap().start_command(),
+            None
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .start_command(),
+            None
+        );
+        let set = console("start_command = \"systemctl --user start yardd\"\n");
+        assert_eq!(
+            Config::parse(&set, Path::new("")).unwrap().start_command(),
+            Some("systemctl --user start yardd")
+        );
     }
 
     #[test]

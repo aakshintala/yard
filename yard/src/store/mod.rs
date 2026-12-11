@@ -29,6 +29,7 @@ mod github_calls;
 mod guard;
 mod handoffs;
 mod helpers;
+mod host_workers;
 mod import;
 mod improve;
 pub mod reviewer_forms;
@@ -139,6 +140,7 @@ pub use handoffs::{
     validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper};
+pub use host_workers::HostWorker;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 #[cfg(test)]
@@ -172,7 +174,7 @@ pub use pictures::{
 };
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
-    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Topic, Unstarted,
+    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Silent, Topic, Unstarted,
     check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
@@ -206,7 +208,7 @@ pub use tickets::{
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
-pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting};
+pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting, YarddRun};
 pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work, WorkKind};
 
@@ -810,6 +812,16 @@ impl Store {
     /// Milliseconds the store's clock's time zone is ahead of UTC at `at`.
     pub fn utc_offset_ms(&self, at: Timestamp) -> i64 {
         self.clock.utc_offset_ms(at)
+    }
+
+    /// The database's size in bytes, its pages times their size: `db_bytes`
+    /// on `GET /api/system`.
+    pub fn db_bytes(&self) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |row| row.get(0),
+        )?)
     }
 }
 
