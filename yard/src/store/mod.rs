@@ -218,7 +218,7 @@ const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migratio
 /// after its SQL: by the migration's name.
 fn data_step(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
     match name {
-        "202612111100_milestones" => milestones::area_labels(tx),
+        "202612112000_milestones" => milestones::area_labels(tx),
         _ => Ok(()),
     }
 }

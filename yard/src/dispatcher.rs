@@ -1404,6 +1404,7 @@ impl Dispatcher {
     ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
         let effective = self.store.effective_priorities()?;
         let milestones = self.store.effective_milestones()?;
+        let started = self.store.started()?;
         let mut keyed = Vec::new();
         for (at, (id, host)) in waiting.into_iter().enumerate() {
             let events = self.store.events(id)?;
@@ -1417,10 +1418,12 @@ impl Dispatcher {
                 .find(|(ticket, _)| ticket.id == id)
                 .map(|(_, effective)| effective.urgent_at)
                 .unwrap_or_else(|| level.and_then(|level| level.urgent_at));
+            let normal = level.is_some_and(|level| level.level == crate::types::Priority::Normal);
             let key = LaneKey {
                 level: level.map(|level| level.level),
                 not_fix: level.is_none_or(|level| level.fixes_main_at.is_none()),
                 fixes_main_at: level.and_then(|level| level.fixes_main_at),
+                lead: normal && (resumed.is_some() || started.contains(&id)),
                 unplaced: resumed.is_none(),
                 resumed,
                 at,

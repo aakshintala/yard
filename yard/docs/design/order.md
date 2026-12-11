@@ -43,7 +43,7 @@ The dispatcher takes the ready tickets of each repo in this order (D-451-1, DECI
 3. Effective priority `normal`, then `low`.
 4. Id, lowest first.
 
-No label orders anything. A lane given to a ticket that waits for one (worker.md section 6a) goes in this order too: a `low` ticket in an earlier milestone takes a lane before a `normal` one in a later.
+No label orders anything. A lane given to a ticket that waits for one (worker.md section 6a) goes in this order too: a `low` ticket in an earlier milestone takes a lane before a `normal` one in a later, except that a `normal` ticket that is started (Amendment 2026-12-10 (2)) or placed and not parked goes before the milestone, as a started one does in the ready list.
 
 The effective priority of a ticket is the highest of its own and that of every open ticket it blocks, through any number of edges. The effective milestone is the earliest-ranked in the same set. Both are computed when the ready list is read and stored nowhere, so closing the urgent ticket, or removing the edge, lowers its blockers at the next tick, and adding the edge again raises them.
 
@@ -345,7 +345,7 @@ A ticket is started once its build has finished: it has a `build.done` event. Th
 
 A started `later` ticket therefore goes before an unstarted chat ticket of the same priority. Priority and urgency still beat it. Within the started and the unstarted, milestone order holds.
 
-As D-451-1 reads it (t-451), items 1 to 3 are urgent, then a started ticket of `urgent` or `normal` priority before an unstarted one, then milestone rank, then `normal` before `low`. A started `low` ticket does not lead: it sorts by milestone, and within its milestone after every `normal` ticket, started or not, so a started `low` ticket never goes before an unstarted `normal` one of its own milestone.
+As D-451-1 reads it (t-451), items 1 to 3 are urgent, then a started ticket of `urgent` or `normal` priority before an unstarted one, then milestone rank, then `normal` before `low`. A started `low` ticket does not lead: it sorts by milestone, and within its milestone after every `normal` ticket, started or not, so a started `low` ticket never goes before an unstarted `normal` one of its own milestone. A started `normal` ticket goes before every unstarted ticket that is not `urgent`, a `low` one of an earlier milestone included: were it held back by a `low` ticket of an earlier milestone, the order would loop (started `normal` of v2 before unstarted `normal` of v1, that before `low` of v1, that before the started one).
 
 ### Rejected
 

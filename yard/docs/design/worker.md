@@ -199,7 +199,7 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | Reason | The limit | Today's source |
 |---|---|---|
 | `lane_cap` | Every lane on the host was taken for the whole tick. `cause` is `placed` for a ticket resuming and `unplaced` for a new one | admission |
-| `outranked` | A lane or job slot was free or came free in this tick and went to a ticket ranked above this one. `cause` is that ticket and the key that ranked it (`t-12 priority`), one per key of order.md section 3 and section 6a: `priority`, `main_fix`, `urgent_time`, `placed`, `waited_longer`, `claimed_earlier` (a job slot, section 6a), `milestone` or `id` | admission |
+| `outranked` | A lane or job slot was free or came free in this tick and went to a ticket ranked above this one. `cause` is that ticket and the key that ranked it (`t-12 priority`), one per key of order.md section 3 and section 6a: `priority`, `main_fix`, `urgent_time`, `placed`, `started`, `waited_longer`, `claimed_earlier` (a job slot, section 6a), `milestone` or `id` | admission |
 | `repo_lanes` | The repo is at its lane ceiling | admission |
 | `job_cap` | Every job slot on the host was taken for the whole tick (section 6a). `cause` as for `lane_cap` | admission |
 | `build_slot` | No build slot: full, the repo's share, a guard, memory or disk: `cause` is `full`, `repo_full`, `guard_disk`, `guard_memory`, `unread`, `clearing` (the repo's cache is being cleared), `unkept` (the slot's hold could not be stored), `memory` or `disk`, one per variant of `HeldBack` and per limit a guard holds for, and the figures are in `detail` | `HeldBack` |

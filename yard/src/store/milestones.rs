@@ -57,7 +57,7 @@ pub fn series_label(title: &str) -> Option<String> {
     (!word.is_empty()).then(|| format!("area:{word}"))
 }
 
-/// The data step of migration `202612111100_milestones`: every ticket whose
+/// The data step of migration `202612112000_milestones`: every ticket whose
 /// title has a series word gains its `area:` label. The title is left as
 /// it is.
 pub(super) fn area_labels(tx: &Transaction<'_>) -> Result<(), StoreError> {

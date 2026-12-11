@@ -2366,6 +2366,26 @@ mod tests {
         assert_eq!(ready_in(&store), vec![normal, low]);
     }
 
+    /// Started first is the rule that lifts a built ticket over the
+    /// milestone (order.md, Amendment 2026-12-10 (2)); it cannot also be
+    /// held back by a `low` ticket of an earlier milestone, or the order
+    /// would loop: started normal, then unstarted normal of v1, then low of
+    /// v1, then started normal of v2 again.
+    #[test]
+    fn a_started_normal_ticket_goes_before_a_low_one_of_an_earlier_milestone() {
+        let (store, _) = store();
+        let low = ticket(&store, "low in v1", &[]).id;
+        let started = ticket(&store, "started normal in v2", &[]).id;
+        in_milestone(&store, low, "v1");
+        in_milestone(&store, started, "v2");
+        store
+            .set_priority(low, Priority::Low, "flywheel", None)
+            .unwrap();
+        assert_eq!(ready_in(&store), vec![low, started]);
+        build_done(&store, started);
+        assert_eq!(ready_in(&store), vec![started, low]);
+    }
+
     #[test]
     fn a_why_is_checked_as_given_not_as_trimmed() {
         let (store, _) = store();
