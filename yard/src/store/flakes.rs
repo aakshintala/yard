@@ -196,6 +196,7 @@ impl Store {
                 params![ticket.0, super::text(&TicketState::Open)?],
             )?;
             self.clear_hold(ticket, None)?;
+            self.open_blocks_of(ticket)?;
             self.append_event(ticket, TICKET_REOPENED, &json!({ "by": by }))?;
             Ok(true)
         })

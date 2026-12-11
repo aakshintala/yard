@@ -1,0 +1,37 @@
+{
+  "run": {
+    "id": 9,
+    "job": "A-31",
+    "session_id": "c41e",
+    "ticket": null,
+    "role": "surveyor",
+    "kind": "activation",
+    "side": null,
+    "outside": false,
+    "harness": "claude",
+    "model": "claude-opus-5-5",
+    "started_at": 1765376300000,
+    "ended_at": 1765376500000,
+    "removed": 0,
+    "events": 41,
+    "pruned_at": null
+  },
+  "events": [
+    {
+      "run": 9,
+      "n": 0,
+      "at": 1765376300000,
+      "kind": "told",
+      "text": "A post in #harness from the owner.",
+      "meta": {}
+    },
+    {
+      "run": 9,
+      "n": 40,
+      "at": 1765376400000,
+      "kind": "said",
+      "text": "I'll order the work: the parser ticket goes after the store's migration lands.",
+      "meta": {}
+    }
+  ]
+}

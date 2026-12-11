@@ -120,6 +120,8 @@ pub struct NewThread {
     pub to: Option<To>,
     pub tags: Vec<String>,
     pub cc: Vec<String>,
+    /// The ids of the files uploaded for it.
+    pub files: Vec<u64>,
 }
 
 impl NewThread {
@@ -135,6 +137,7 @@ impl NewThread {
             "to": to,
             "tags": self.tags,
             "cc": self.cc,
+            "files": self.files,
         })
     }
 }
@@ -220,7 +223,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&written[0].2).unwrap();
         assert_eq!(
             body,
-            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "cc": []})
+            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "cc": [], "files": []})
         );
         fake.answer_writes(
             400,
