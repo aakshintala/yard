@@ -339,7 +339,11 @@ mod tests {
     #[test]
     fn an_added_version_not_in_the_format_is_refused_renumber_plan() {
         let main = names(&["202612111100_main.sql"]);
-        for bad in ["202602300900_bad.sql", "202600000000_bad.sql", "2026_bad.sql"] {
+        for bad in [
+            "202602300900_bad.sql",
+            "202600000000_bad.sql",
+            "2026_bad.sql",
+        ] {
             let head = names(&["202612111100_main.sql", bad]);
             assert!(plan(&main, &head, VersionFormat::Minute).is_err(), "{bad}");
         }
@@ -349,7 +353,11 @@ mod tests {
     fn numbers_compare_by_value_not_by_width() {
         let main = names(&["9_a.sql"]);
         let head = names(&["9_a.sql", "10_b.sql"]);
-        assert!(plan(&main, &head, VersionFormat::Number).unwrap().is_empty());
+        assert!(
+            plan(&main, &head, VersionFormat::Number)
+                .unwrap()
+                .is_empty()
+        );
         let main = names(&["10_a.sql"]);
         let head = names(&["10_a.sql", "9_b.sql"]);
         assert_eq!(

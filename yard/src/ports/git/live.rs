@@ -4763,8 +4763,10 @@ mod tests {
     #[test]
     fn a_renumber_that_fails_part_way_is_rolled_back() {
         let other = "src/store/search.rs";
-        let (sandbox, worktree, merged) =
-            clash_with(other, "include_str!(\"migrations/202612111100_second.sql\");\n");
+        let (sandbox, worktree, merged) = clash_with(
+            other,
+            "include_str!(\"migrations/202612111100_second.sql\");\n",
+        );
         let path = &worktree.path;
         // An ignored file at the new name makes `git mv` fail after the
         // reference was rewritten and staged.
