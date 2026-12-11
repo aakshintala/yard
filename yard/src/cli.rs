@@ -119,6 +119,7 @@ const PARSER_STACK_TEST_VAR: &str = "YARD_TEST_PARSER_STACK";
 /// [`PARSER_STACK_TEST_VAR`] names.
 fn parser_stack() -> usize {
     #[cfg(test)]
+    // hermetic: a test sets it for the child test process it runs
     if let Some(bytes) = std::env::var(PARSER_STACK_TEST_VAR)
         .ok()
         .and_then(|bytes| bytes.parse().ok())
@@ -6908,12 +6909,12 @@ mod tests {
             "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
         ];
         let run = |test: &str, stack: usize| {
-            std::process::Command::new(std::env::current_exe().unwrap())
+            crate::testing::command(std::env::current_exe().unwrap())
                 .args(["--exact", test, "--test-threads", "1"])
                 .env(PARSER_STACK_TEST_VAR, stack.to_string())
                 .env(
-                    crate::worker::tests::YARD_TEST_BINARY,
-                    crate::worker::tests::yard_binary(),
+                    crate::testing::YARD_TEST_BINARY,
+                    crate::testing::handed(crate::testing::yard_binary()),
                 )
                 .output()
                 .unwrap()
@@ -11412,7 +11413,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
 "#;
 
     fn git(dir: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
+        let status = crate::testing::command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -11803,7 +11804,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(events[5]["payload"]["model"], "model-a");
         assert_eq!(events[12]["payload"]["pr"], 1);
         let pushed = events[11]["payload"]["commit"].as_str().unwrap();
-        let remote = std::process::Command::new("git")
+        let remote = crate::testing::command("git")
             .args([
                 "-C",
                 dir.join("remote.git").to_str().unwrap(),
@@ -11815,7 +11816,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
         // The check job's save is on the remote at the wip ref.
         let saved = events[9]["payload"]["commit"].as_str().unwrap();
-        let wip = std::process::Command::new("git")
+        let wip = crate::testing::command("git")
             .args(["-C", dir.join("remote.git").to_str().unwrap()])
             .args(["rev-parse", "refs/yard/wip/yard/t-1"])
             .output()
@@ -11829,11 +11830,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The `yard` binary, which runs the job supervisor, built if a filtered
-    /// test run left it out.
-    fn yard_binary() -> PathBuf {
-        crate::testing::yard_binary()
-    }
+    use crate::testing::yard_binary;
 
     #[test]
     fn bad_arguments_are_refused_before_the_store_is_touched() {
