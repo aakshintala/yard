@@ -778,6 +778,13 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     assert_eq!(mac["connected"], false);
     assert_eq!(mac["since"], 1_700_000_005_000_i64, "when it went");
     assert_eq!(mac["worker"], sent, "the last it sent");
+
+    // A new worker registers: the old one's threads are not its own.
+    workers.note_version("mac", "9.9.9");
+    assert_eq!(
+        host(&read(&config), "mac")["worker"],
+        json!({"version": "9.9.9", "threads": null}),
+    );
 }
 
 #[test]

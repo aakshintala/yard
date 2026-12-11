@@ -448,14 +448,17 @@ impl Workers {
         self.sent.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Note the version `host`'s worker gave in its `register`.
+    /// Note the version `host`'s worker gave in its `register`. A new
+    /// registration is a new worker: the threads of the last one are dropped
+    /// until this one sends its `capacity`.
     pub fn note_version(&self, host: &str, version: &str) {
-        let mut sent = self.lock_sent();
-        let entry = sent.entry(host.to_string()).or_insert(WorkerSent {
-            version: String::new(),
-            threads: None,
-        });
-        entry.version = version.to_string();
+        self.lock_sent().insert(
+            host.to_string(),
+            WorkerSent {
+                version: version.to_string(),
+                threads: None,
+            },
+        );
     }
 
     /// Note the `test_threads` of `host`'s worker's latest `capacity`.
