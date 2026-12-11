@@ -698,6 +698,30 @@ mod tests {
         assert!(!scan(&std::fs::read_to_string(&support).unwrap(), true).is_empty());
     }
 
+    /// An out-of-line module declared inside an inline `#[cfg(test)]` module
+    /// is test code, found under the inline module's name.
+    #[test]
+    fn a_module_inside_an_inline_test_module_is_scanned_whole() {
+        let root = TempDir::new("test-files", "inline");
+        let write = |name: &str, text: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "src/lib.rs",
+            "mod prod { mod other; }\n#[cfg(test)]\nmod unit { mod support; }\n",
+        );
+        let support = write("src/unit/support.rs", "fn s() { std::env::var(\"X\"); }\n");
+        let other = write("src/prod/other.rs", "fn o() {}\n");
+        let mut files = Vec::new();
+        rust_files(&root.join("src"), &mut files);
+        let whole = test_files(&files);
+        assert!(whole.contains(&support), "{} is test code", support.display());
+        assert!(!whole.contains(&other));
+    }
+
     /// The repo's own `src/test_wait.rs`, which the test-only `src/testing.rs`
     /// loads by `#[path]`, is test code whole, so its host read needs the
     /// `hermetic:` line it has.
@@ -788,8 +812,10 @@ mod tests {
                 let child = match decl.path {
                     Some(path) => normalize(&file.parent().unwrap().join(path)),
                     None => {
-                        let flat = own_dir(file).join(format!("{}.rs", decl.name));
-                        let nested = own_dir(file).join(&decl.name).join("mod.rs");
+                        // A module declared inside inline modules lives under their dirs.
+                        let dir = decl.inline.iter().fold(own_dir(file), |dir, m| dir.join(m));
+                        let flat = dir.join(format!("{}.rs", decl.name));
+                        let nested = dir.join(&decl.name).join("mod.rs");
                         if files.contains(&nested) && !files.contains(&flat) {
                             nested
                         } else {
@@ -829,7 +855,10 @@ mod tests {
     struct ModuleDecl {
         name: String,
         path: Option<String>,
+        /// A `#[cfg(test)]` on the declaration or on an inline module around it.
         test: bool,
+        /// The inline modules the declaration sits in, outermost first.
+        inline: Vec<String>,
     }
 
     /// Every out-of-line module `text` declares, attributes in any order.
@@ -839,15 +868,36 @@ mod tests {
         )
         .unwrap();
         let path = regex::Regex::new(r#"#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]"#).unwrap();
+        // Each inline `mod name { .. }` as (name, span, under cfg(test)).
+        let inline_decl = regex::Regex::new(
+            r"((?:#\s*\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?\bmod\s+(\w+)\s*\{",
+        )
+        .unwrap();
+        let inline: Vec<(String, (usize, usize), bool)> = inline_decl
+            .captures_iter(code)
+            .filter_map(|found| {
+                let start = found.get(0).unwrap().start();
+                let (_, end) = item_regions(code, vec![start]).pop()?;
+                let test = !cfg_test_attributes(found.get(1).unwrap().as_str()).is_empty();
+                Some((found[2].to_string(), (start, end), test))
+            })
+            .collect();
         decl.captures_iter(code)
             .map(|found| {
                 let attrs = found.get(1).unwrap();
                 // The code has its string literals blanked; the text has the path.
                 let written = &text[attrs.range()];
+                let at = found.get(0).unwrap().start();
+                let around: Vec<_> = inline
+                    .iter()
+                    .filter(|(_, (start, end), _)| at > *start && at < *end)
+                    .collect();
                 ModuleDecl {
                     name: found[2].to_string(),
                     path: path.captures(written).map(|p| p[1].to_string()),
-                    test: !cfg_test_attributes(attrs.as_str()).is_empty(),
+                    test: !cfg_test_attributes(attrs.as_str()).is_empty()
+                        || around.iter().any(|(_, _, test)| *test),
+                    inline: around.iter().map(|(name, _, _)| name.clone()).collect(),
                 }
             })
             .collect()
