@@ -533,9 +533,25 @@ fn the_system_fixtures_hold_each_state() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|h| h["past"] != json!([]))
+                .any(|h| h["past"] != json!([]) || h["worker_token"]["state"] == "expired")
             || d["backup"]["nightly_ok"] == false
     };
+    // Each worker token state is in a fixture: none to say, not issued,
+    // expiring soon and expired.
+    let states: std::collections::BTreeSet<String> = [&busy, &quiet, &paused, &trouble, &quota]
+        .iter()
+        .flat_map(|d| d["hosts"].as_array().unwrap().iter())
+        .map(|h| {
+            h["worker_token"]["state"]
+                .as_str()
+                .unwrap_or("none")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        states.into_iter().collect::<Vec<_>>(),
+        ["expired", "expires_soon", "none", "not_issued"]
+    );
     // Quiet: on, nothing wrong, nothing short, and work running.
     assert_eq!(quiet["launching"]["on"], true);
     assert!(!wrong(&quiet) && !warn(&quiet));

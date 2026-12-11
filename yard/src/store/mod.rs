@@ -70,7 +70,7 @@ mod session_read;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;
-pub use sessions::{Correction, RoleSession, Write, WriteKind};
+pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
 mod slots;
 mod standup;
 pub use standup::{
@@ -121,7 +121,8 @@ pub use decisions::{
 };
 pub use events::EventRow;
 pub use experiment::{
-    CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
+    CACHE_LIFETIME_MS, CostDay, LateWake, Miss, MissDay, MissKind, QualityDay, RulingRounds,
+    SessionCompactions, SessionDay, SpecGapMiss,
 };
 pub use files::{
     BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,

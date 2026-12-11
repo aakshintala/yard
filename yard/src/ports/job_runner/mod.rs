@@ -2,6 +2,7 @@
 //! job's harness through `yard supervise` and the `harness` crate.
 
 pub mod builtin;
+pub mod compactions;
 pub mod fake;
 pub mod live;
 pub mod permission;
@@ -66,6 +67,9 @@ pub struct ActivationJob {
     /// as `YARD_TOKEN`: valid while the activation runs (roles.md
     /// section 7). Empty for a helper job, which runs with no token.
     pub token: String,
+    /// The role's `compact_window_tokens`, set in the job's environment as
+    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
+    pub compact_window_tokens: u64,
     /// `[owner] permission_wait_secs`: the session gets yard's permission
     /// prompt tool, and a prompt waits this long for the owner (harness.md,
     /// H12). `None`: no prompt tool.
@@ -80,6 +84,7 @@ impl fmt::Debug for ActivationJob {
             .field("model", &self.model)
             .field("timeout_ms", &self.timeout_ms)
             .field("token", &"<redacted>")
+            .field("compact_window_tokens", &self.compact_window_tokens)
             .finish()
     }
 }
@@ -387,6 +392,13 @@ pub struct Usage {
     /// The job's wall time as its record gives it.
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// How many times the harness compacted the session in this run, and
+    /// the context in tokens its newest turn read (`docs/design/roles.md`,
+    /// section 10). Set for a `builtin` harness only.
+    #[serde(default)]
+    pub compactions: Option<u32>,
+    #[serde(default)]
+    pub last_context: Option<u64>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -683,6 +695,20 @@ pub trait JobRunner {
     /// counts it before the job ends (roles.md section 3).
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
+        Ok(None)
+    }
+
+    /// How many times the harness has compacted the session of `job`, with a
+    /// later turn showing it ran on: the transcript is read, not the job's
+    /// record. When `ended`, the job runs no more, so a compaction it ended
+    /// right after counts too. `None` when its runner cannot tell (roles.md
+    /// section 10).
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let _ = (job, ended);
         Ok(None)
     }
 

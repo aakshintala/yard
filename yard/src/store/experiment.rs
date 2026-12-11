@@ -145,7 +145,57 @@ pub struct CostDay {
     pub standup_tokens: i64,
     /// The long session's recorded day, if any.
     pub session: Option<SessionDay>,
+    /// Compactions that day: those `yard activation restore` recorded and
+    /// the activations stopped `compacted`, beside the sessions the day's
+    /// activations ran in (section 9, compactions per session).
+    pub compactions: i64,
+    /// The same, per session, newest session first: the sessions that
+    /// compacted that day and how often each did.
+    pub compactions_by_session: Vec<SessionCompactions>,
+    /// The sessions with an activation that ended that day or a compaction
+    /// that day.
+    pub sessions: i64,
+    /// The day's activations that resumed their session more than
+    /// [`CACHE_LIFETIME_MS`] after its last one ended, each with its
+    /// cache-write tokens.
+    pub late_wakes: Vec<LateWake>,
+    /// `cost_usd` as the day's sum counts it, plus the cost of the helper
+    /// jobs the day's activations started, split by kind of session
+    /// (`ticket`, `topic`, `post`, `dm`, `due`, `improve`).
+    pub cost_by_kind: std::collections::BTreeMap<String, f64>,
+    /// The median time from a ticket's `parked` event to the role's
+    /// `answer` or `unpark` that ended it, over the unparks of that day.
+    pub park_answer_median_ms: Option<f64>,
 }
+
+/// One session's compactions on one day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionCompactions {
+    /// `sessions.id`; `None` for an activation with no session.
+    pub session: Option<i64>,
+    pub compactions: i64,
+}
+
+/// An activation that resumed after the cache lifetime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LateWake {
+    pub activation: i64,
+    pub cache_write: Option<i64>,
+}
+
+/// The harness's prompt cache lifetime: a resume later than this writes
+/// the whole context to the cache again (roles.md, section 10).
+pub const CACHE_LIFETIME_MS: i64 = 60 * 60 * 1000;
+
+/// The records after which an `unparked` with no `ruling` is not an answer
+/// or a `yard unpark`: a settle, a diagnose again, an adoption and a filed
+/// capture write one just after their own record.
+const NOT_A_RULING_AFTER: [&str; 4] = [
+    "findings.settled",
+    "diagnose.again",
+    "head.adopted",
+    "capture.filed",
+];
 
 /// One role's ruling-quality figures for one UTC day (`yard activation cost
 /// --quality`, section 9 of `docs/design/roles.md`; D-198-4). The same
@@ -476,6 +526,12 @@ impl Store {
                     improve_tokens: 0,
                     standup_tokens: 0,
                     session: self.session_day(role, day)?,
+                    compactions: 0,
+                    compactions_by_session: Vec::new(),
+                    sessions: 0,
+                    late_wakes: Vec::new(),
+                    cost_by_kind: Default::default(),
+                    park_answer_median_ms: None,
                 });
             }
         }
@@ -554,8 +610,9 @@ impl Store {
         // run in between with no cost neither counts nor resets it.
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.cost_usd,
-                    coalesce(a.cost_per_session, 0) = 1 AND a.resumed = 1, a.resumes
-             FROM activations a
+                    coalesce(a.cost_per_session, 0) = 1 AND a.resumed = 1, a.resumes,
+                    coalesce(s.kind, a.subject_kind)
+             FROM activations a LEFT JOIN sessions s ON s.id = a.session_id
              WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -577,6 +634,134 @@ impl Store {
                 0.0
             };
             entry.cost_usd = Some(entry.cost_usd.unwrap_or(0.0) + cost - earlier);
+            let kind: String = row.get(5)?;
+            *entry.cost_by_kind.entry(kind).or_insert(0.0) += cost - earlier;
+        }
+        // The jobs an activation started record their own cost on their own
+        // rows, which the activation's figure does not hold; they count
+        // under the activation's day and kind of session (roles.md section
+        // 6). A helper is a run of its own, never cumulative.
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+                    coalesce(s.kind, a.subject_kind), SUM(j.cost_usd)
+             FROM jobs j JOIN activations a ON a.id = j.parent
+                         LEFT JOIN sessions s ON s.id = a.session_id
+             WHERE j.kind = 'helper' AND j.cost_usd IS NOT NULL AND a.state = 'ended'
+               AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             GROUP BY a.role, day, 3",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day, kind): (String, String, String) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                *out[at].cost_by_kind.entry(kind).or_insert(0.0) += row.get::<_, f64>(3)?;
+            }
+        }
+        // Each compaction on the day it happened, as `restore` recorded it;
+        // an activation stopped `compacted` on the day it was stopped, since
+        // the compaction it did not record has no time of its own. Each is
+        // counted in its session, and that session counts on the day even
+        // when its activation ended on another.
+        let mut statement = self.conn.prepare(
+            "SELECT role, day, session_id, SUM(n) FROM (
+                 SELECT a.role, date(c.at / 1000, 'unixepoch') AS day,
+                        coalesce(c.session_id, a.session_id) AS session_id, 1 AS n
+                 FROM compactions c JOIN activations a ON a.id = c.activation
+                 UNION ALL
+                 SELECT a.role, date(a.ended_at / 1000, 'unixepoch'), a.session_id, 1
+                 FROM activations a
+                 WHERE a.state = 'ended' AND a.end_reason = 'compacted')
+             WHERE day >= ?1
+             GROUP BY role, day, session_id
+             ORDER BY session_id DESC",
+        )?;
+        let mut sessions: std::collections::HashMap<
+            (String, String),
+            std::collections::BTreeSet<i64>,
+        > = Default::default();
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            let (session, n): (Option<i64>, i64) = (row.get(2)?, row.get(3)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].compactions += n;
+                out[at].compactions_by_session.push(SessionCompactions {
+                    session,
+                    compactions: n,
+                });
+                sessions.entry((role, day)).or_default().extend(session);
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.session_id
+             FROM activations a
+             WHERE a.state = 'ended' AND a.session_id IS NOT NULL
+               AND date(a.ended_at / 1000, 'unixepoch') >= ?1",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day, session): (String, String, i64) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
+            sessions.entry((role, day)).or_default().insert(session);
+        }
+        for ((role, day), sessions) in sessions {
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].sessions = sessions.len() as i64;
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.id, a.cache_write
+             FROM activations a JOIN activations e ON e.id = a.resumes
+             WHERE a.state = 'ended' AND a.resumed = 1
+               AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+               AND a.started_at - e.ended_at > ?2
+             ORDER BY a.id",
+        )?;
+        let mut rows = statement.query(params![first, CACHE_LIFETIME_MS])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].late_wakes.push(LateWake {
+                    activation: row.get(2)?,
+                    cache_write: row.get(3)?,
+                });
+            }
+        }
+        // An answer or `yard unpark` answers a park: the `unparked` a settle,
+        // a diagnose again, an adoption or a filed capture wrote after its own
+        // record is not one ([`NOT_A_RULING_AFTER`]), as in the ruling
+        // rounds.
+        let skipped = NOT_A_RULING_AFTER
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT json_extract(u.payload, '$.by'), date(u.at / 1000, 'unixepoch') AS day,
+                    u.at - (SELECT MAX(p.at) FROM events p
+                            WHERE p.ticket_id = u.ticket_id AND p.name = 'parked'
+                              AND p.seq < u.seq)
+             FROM events u
+             WHERE u.name = 'unparked' AND date(u.at / 1000, 'unixepoch') >= ?1
+               AND NOT (json_extract(u.payload, '$.ruling') IS NULL
+                        AND (SELECT b.name FROM events b
+                             WHERE b.ticket_id = u.ticket_id AND b.seq < u.seq
+                             ORDER BY b.seq DESC LIMIT 1) IN ({skipped}))"
+        ))?;
+        let mut waits: std::collections::HashMap<(String, String), Vec<i64>> = Default::default();
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day, wait): (Option<String>, String, Option<i64>) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
+            if let (Some(role), Some(wait)) = (role, wait) {
+                waits.entry((role, day)).or_default().push(wait);
+            }
+        }
+        for ((role, day), waits) in waits {
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].park_answer_median_ms = median(&waits);
+            }
         }
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(p.at / 1000, 'unixepoch') AS day, count(*)
@@ -733,15 +918,7 @@ impl Store {
                 let named = ruling.payload["ruling"].as_str();
                 let answered = before.filter(|row| row.name == "questions.answered");
                 if named.is_none()
-                    && before.is_some_and(|row| {
-                        matches!(
-                            row.name.as_str(),
-                            "findings.settled"
-                                | "diagnose.again"
-                                | "head.adopted"
-                                | "capture.filed"
-                        )
-                    })
+                    && before.is_some_and(|row| NOT_A_RULING_AFTER.contains(&row.name.as_str()))
                 {
                     continue;
                 }

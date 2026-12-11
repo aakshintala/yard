@@ -40,7 +40,8 @@
       "worker": {
         "version": "0.1.0",
         "threads": 4
-      }
+      },
+      "worker_token": null
     },
     {
       "name": "mac",
@@ -63,6 +64,9 @@
       "worker": {
         "version": "0.1.0",
         "threads": 2
+      },
+      "worker_token": {
+        "state": "expired"
       }
     }
   ],

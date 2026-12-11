@@ -1069,6 +1069,10 @@ impl Console {
                     "jobs": held_on(name, "jobs"),
                 },
                 "worker": worker,
+                "worker_token": match self.config.remote(name) {
+                    true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
+                    false => Value::Null,
+                },
             }));
         }
         let roles = self.config.role_names();
