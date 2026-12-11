@@ -212,11 +212,14 @@ impl Ended {
 /// kill the group, wait until no process of it is left, and call `free`.
 /// `started` is called with the group's id as soon as the command runs, so
 /// whoever holds the slot for it can tell the group from a guard that died.
+/// It says whether the id was recorded; when it was not, the group is killed
+/// and gone, the slot is freed and the run is an error: a group nobody
+/// recorded could outlive a guard that dies, and its slot be given away.
 pub fn guard(
     command: &mut Process,
     timeout: Option<Duration>,
     caller_gone: &Receiver<()>,
-    started: impl FnOnce(libc::pid_t),
+    started: impl FnOnce(libc::pid_t) -> bool,
     free: impl FnOnce(),
 ) -> std::io::Result<Ended> {
     // Its stdin is the caller's, unless the caller of `guard` set another.
@@ -229,7 +232,13 @@ pub fn guard(
         }
     };
     let group = libc::pid_t::try_from(child.id()).unwrap_or(0);
-    started(group);
+    if !started(group) {
+        end_group(group, child);
+        free();
+        return Err(std::io::Error::other(
+            "the command's process group could not be recorded with yardd: the command was stopped",
+        ));
+    }
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
     let ended = loop {
         if let Some(status) = child.try_wait()? {
@@ -396,17 +405,36 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             },
             // The guard's own pid was recorded at the claim; now the
             // command's group is, so a guard killed meanwhile does not let
-            // the slot go while the group runs. Yardd that cannot be reached
-            // leaves the guard's pid, which is no worse than before.
+            // the slot go while the group runs. Yardd that does not take it
+            // in time fails the build: the command is stopped, not left to
+            // run under the guard's pid alone.
             started: &|group| {
-                let group = vec!["--pid".to_string(), group.to_string()];
-                if let Err(error) = slot_call(config, "claim", &key, &group) {
-                    eprintln!("yard slot-guard: recording the command's group: {error}");
-                }
+                let (config, key) = (config.to_os_string(), key.clone());
+                within(GROUP_RECORD_WAIT, move || {
+                    let group = vec!["--pid".to_string(), group.to_string()];
+                    retried(3, Duration::from_secs(1), || {
+                        slot_call(&config, "claim", &key, &group)
+                    })
+                })
             },
             free: &|| free_slot(&key, config),
         },
     )
+}
+
+/// How long yardd has to take the command's group: the request has no
+/// timeout of its own, and a yardd that accepts it and never answers must not
+/// leave the command running unrecorded.
+const GROUP_RECORD_WAIT: Duration = Duration::from_secs(30);
+
+/// Whether `work`, run on a thread of its own, returned `true` within `wait`.
+/// A call still going at `wait` is left behind and counts as `false`.
+fn within(wait: Duration, work: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (done, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    answer.recv_timeout(wait).unwrap_or(false)
 }
 
 /// What a guard does around its command, in this order: claim the slot, make
@@ -415,8 +443,9 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
 struct Steps<'a> {
     claim: &'a dyn Fn() -> bool,
     env: &'a dyn Fn() -> Result<Vec<String>, CliError>,
-    /// The command's process group is running: its id.
-    started: &'a dyn Fn(libc::pid_t),
+    /// The command's process group is running: its id. Whether it was
+    /// recorded.
+    started: &'a dyn Fn(libc::pid_t) -> bool,
     free: &'a dyn Fn(),
 }
 
@@ -529,7 +558,7 @@ mod tests {
             &mut command,
             None,
             &caller_gone,
-            |_| {},
+            |_| true,
             || {
                 let group = pid_in(&pid_file).unwrap();
                 let child = pid_in(&child_file).unwrap();
@@ -597,7 +626,7 @@ mod tests {
             &mut command,
             Some(Duration::from_millis(200)),
             &caller_gone,
-            |_| {},
+            |_| true,
             || *at_free.lock().unwrap() = true,
         )
         .unwrap();
@@ -634,7 +663,10 @@ mod tests {
                     note("env");
                     env.borrow_mut().take().unwrap()
                 },
-                started: &|_| note("started"),
+                started: &|_| {
+                    note("started");
+                    true
+                },
                 free: &|| note("free"),
             },
         );
@@ -682,7 +714,7 @@ mod tests {
         command
             .args(["-c", "read x; test \"$x\" = data"])
             .stdin(std::fs::File::open(dir.join("in")).unwrap());
-        let ended = guard(&mut command, None, &caller_gone, |_| {}, || {}).unwrap();
+        let ended = guard(&mut command, None, &caller_gone, |_| true, || {}).unwrap();
         assert_eq!(ended, Ended::Exited(0));
     }
 
@@ -702,7 +734,8 @@ mod tests {
                 at_start
                     .lock()
                     .unwrap()
-                    .push(format!("group {}", group > 0))
+                    .push(format!("group {}", group > 0));
+                true
             },
             || at_free.lock().unwrap().push("free".to_string()),
         )
@@ -711,11 +744,70 @@ mod tests {
     }
 
     #[test]
+    fn a_command_whose_group_cannot_be_recorded_is_killed_and_the_run_fails() {
+        let dir = std::env::temp_dir().join(format!("yard-slot-unrecorded-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let pid_file = dir.join("pid");
+        let (_gone, caller_gone) = mpsc::channel::<()>();
+        let mut command = Process::new("sh");
+        command.args([
+            "-c",
+            &format!("echo $$ > {}; sleep 300", pid_file.display()),
+        ]);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (at_start, at_free) = (told.clone(), told.clone());
+        let started = pid_file.clone();
+        let ended = guard(
+            &mut command,
+            None,
+            &caller_gone,
+            |group| {
+                // Refused only once the command runs, so there is a group to kill.
+                while pid_in(&started).is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                at_start
+                    .lock()
+                    .unwrap()
+                    .push(format!("group {}", group > 0));
+                false
+            },
+            || {
+                // Nothing of the group is left when the slot frees.
+                let gone = !alive(pid_in(&pid_file).unwrap());
+                at_free
+                    .lock()
+                    .unwrap()
+                    .push(format!("free, group gone {gone}"));
+            },
+        );
+        assert!(ended.is_err());
+        assert_eq!(
+            *told.lock().unwrap(),
+            ["group true", "free, group gone true"]
+        );
+    }
+
+    #[test]
+    fn a_registration_that_yardd_never_answers_counts_as_not_recorded() {
+        let (hold, held) = mpsc::channel::<()>();
+        let recorded = within(Duration::from_millis(50), move || {
+            // Waits on a channel that only closes when the test ends.
+            let _ = held.recv();
+            true
+        });
+        assert!(!recorded);
+        assert!(within(Duration::from_secs(60), || true));
+        drop(hold);
+    }
+
+    #[test]
     fn a_command_that_exits_frees_with_its_code() {
         let (_gone, caller_gone) = mpsc::channel::<()>();
         let mut command = Process::new("sh");
         command.args(["-c", "exit 3"]);
-        let ended = guard(&mut command, None, &caller_gone, |_| {}, || {}).unwrap();
+        let ended = guard(&mut command, None, &caller_gone, |_| true, || {}).unwrap();
         assert_eq!(ended, Ended::Exited(3));
     }
 }

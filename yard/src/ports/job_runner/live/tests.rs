@@ -3640,6 +3640,18 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
 }
 
+/// Block until a stop is waiting on `start`: it counts itself in under the
+/// start's lock before it waits, so this holds no matter how late its thread
+/// ran. The bound only fails a test whose stop never waits.
+fn wait_until_waited(start: &super::Setup) {
+    let state = start.state.lock().unwrap();
+    let (_state, timeout) = start
+        .done
+        .wait_timeout_while(state, Duration::from_secs(60), |state| state.waiting == 0)
+        .unwrap();
+    assert!(!timeout.timed_out(), "no stop waited on the start");
+}
+
 /// The stop of a check is made on a runner of its own, not the one whose wait
 /// began the base run's start: it must still wait for that start, which may
 /// be changing the slot's checkout, before the slot is freed.
@@ -3660,14 +3672,112 @@ fn a_stop_on_another_runner_waits_for_the_base_start_the_first_began() {
         stopper.await_base_start(&base);
         returned.send(()).unwrap();
     });
+    // The waiter says it has reached the wait; until then nothing is known.
+    wait_until_waited(&running);
     // The start is still going: the stop has not returned.
     assert!(
-        stopped.recv_timeout(Duration::from_millis(300)).is_err(),
+        stopped.try_recv().is_err(),
         "the stop returned while the base start ran"
     );
     running.finish(Ok(()));
     stopped.recv().unwrap();
     waiter.join().unwrap();
+}
+
+/// The stop of a check waits for the start of its rerun that is readying the
+/// slot's checkout, as it does for the base run's: the slot is freed only
+/// once that start has ended.
+#[test]
+fn a_stop_waits_for_a_rerun_start_that_is_readying_the_slots_checkout() {
+    let setup = Setup::new("check-rerun-stop-waits");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "sleep 30 & wait".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    runner.start(key, &spec).unwrap();
+    let rerun_dir = runner.dir(&rerun_key(key));
+    // A rerun start in progress, as `start_rerun` registers it.
+    let running = Arc::new(super::Setup::default());
+    super::SETUPS
+        .lock()
+        .unwrap()
+        .insert(rerun_dir, running.clone());
+    let (returned, stopped) = mpsc::channel();
+    let stopper = std::thread::spawn(move || {
+        runner.stop(key).unwrap();
+        returned.send(()).unwrap();
+    });
+    wait_until_waited(&running);
+    assert!(
+        stopped.try_recv().is_err(),
+        "the stop returned while the rerun start ran"
+    );
+    running.finish(Ok(()));
+    stopped.recv().unwrap();
+    stopper.join().unwrap();
+}
+
+/// A rerun that blocks on the clone's lock while it readies the slot's
+/// checkout is registered as a start for that long, so the stop of its check
+/// can wait for it; it is dropped from the registry once the start ends.
+#[test]
+fn a_rerun_is_registered_as_a_start_while_it_readies_the_slots_checkout() {
+    let setup = Setup::new("check-rerun-registered");
+    let lane = setup.repo();
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let mut config = setup.config();
+    config.check_env = vec!["CARGO_TARGET_DIR={slot_dir}/target".to_string()];
+    config.check = setup.script(
+        "check.sh",
+        "mkdir -p \"$CARGO_TARGET_DIR\"\n\
+         if [ ! -e \"$CARGO_TARGET_DIR/ran\" ]; then\n\
+         touch \"$CARGO_TARGET_DIR/ran\"\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n\
+         fi\n\
+         echo 'test widgets::a ... ok'\n",
+    );
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: Some(CommitSha(head)),
+        worktree: lane,
+        slot: Some(2),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    let rerun_dir = runner.dir(&rerun_key(key));
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    // Held, so the rerun cannot get past readying the checkout.
+    let lock_path = setup.root.join("clones/.yard-locks/example/widgets");
+    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    held.lock().unwrap();
+    let waiter = thread::spawn(move || runner.wait(&job));
+    let deadline = Instant::now() + wait::bound();
+    while !super::SETUPS.lock().unwrap().contains_key(&rerun_dir) {
+        assert!(
+            Instant::now() < deadline,
+            "the rerun start was never registered"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(held);
+    assert_eq!(waiter.join().unwrap().unwrap(), JobState::Succeeded);
+    assert!(!super::SETUPS.lock().unwrap().contains_key(&rerun_dir));
 }
 
 /// A base run whose checkout exists but whose supervisor has not locked

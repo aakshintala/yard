@@ -600,6 +600,9 @@ struct Setup {
 #[derive(Default)]
 struct SetupState {
     finished: bool,
+    /// How many stops are waiting on this start: a stop that waits says so,
+    /// so a test knows it has reached the wait.
+    waiting: usize,
     /// What the start returned, until the call that asked for it takes it.
     result: Option<Result<(), PortError>>,
 }
@@ -626,10 +629,42 @@ impl Drop for Finishing {
     }
 }
 
-/// The base runs being started in this process, by their job directory: one
-/// registry for every runner, since the call that stops a check is made on a
-/// runner of its own and must wait out the start another began, which may be
-/// changing the slot's checkout.
+/// Registers a rerun's start in [`SETUPS`] until it is dropped, so the stop
+/// of its check waits out a start that is making the slot's checkout ready.
+struct RerunStart {
+    dir: PathBuf,
+    setup: Arc<Setup>,
+}
+
+impl RerunStart {
+    fn register(dir: PathBuf) -> Self {
+        let setup = Arc::new(Setup::default());
+        SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(dir.clone(), setup.clone());
+        RerunStart { dir, setup }
+    }
+}
+
+impl Drop for RerunStart {
+    fn drop(&mut self) {
+        let mut setups = SETUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        if setups
+            .get(&self.dir)
+            .is_some_and(|setup| Arc::ptr_eq(setup, &self.setup))
+        {
+            setups.remove(&self.dir);
+        }
+        drop(setups);
+        self.setup.finish(Ok(()));
+    }
+}
+
+/// The base runs and reruns being started in this process, by their job
+/// directory: one registry for every runner, since the call that stops a
+/// check is made on a runner of its own and must wait out the start another
+/// began, which may be changing the slot's checkout.
 static SETUPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Setup>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -1409,6 +1444,11 @@ impl LiveJobRunner {
     /// run. With nothing left it is stopped before it starts, and the
     /// failure stands.
     fn start_rerun(&self, key: &str, rerun: &str) -> Result<(), PortError> {
+        // Registered before the lock is read: a stop that takes the lock
+        // after this read finds the start and waits for it, so the slot is
+        // not freed while the start resets and cleans its checkout; one that
+        // took it before is seen by the read, and nothing is touched.
+        let _start = RerunStart::register(self.dir(rerun));
         self.write_base_inputs(rerun)?;
         let dir = self.dir(rerun);
         if dir.join("lock").exists() {
@@ -1952,6 +1992,9 @@ impl LiveJobRunner {
             let rerun = rerun_key(key);
             self.write_base_inputs(&rerun)?;
             self.stop_run(&rerun)?;
+            // A start of it on another thread may be readying the slot's
+            // checkout: the slot is not freed until that has ended.
+            self.await_base_start(&rerun);
         }
         Ok(())
     }
@@ -1973,6 +2016,7 @@ impl LiveJobRunner {
     /// thread: it may be checking out the slot's checkout, which must not
     /// change once the slot is freed for the next build.
     fn await_base_start(&self, base: &str) {
+        // `base` may be a rerun: both are registered in `SETUPS`.
         let dir = self.dir(base);
         let setup = SETUPS
             .lock()
@@ -1980,7 +2024,9 @@ impl LiveJobRunner {
             .get(&dir)
             .cloned();
         if let Some(setup) = setup {
-            let state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.waiting += 1;
+            setup.done.notify_all();
             drop(
                 setup
                     .done
