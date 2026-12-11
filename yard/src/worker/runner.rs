@@ -42,8 +42,8 @@ use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::builtin;
 use crate::ports::job_runner::live::{
-    BASE_SUFFIX, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, RERUN_SUFFIX, ReviewOrder,
-    TOOLS_LINK, Tokens, check_key, lock_held,
+    BASE_SUFFIX, BASE_WAIT, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, RERUN_SUFFIX,
+    ReviewOrder, TOOLS_LINK, Tokens, check_key, lock_held,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
@@ -65,6 +65,10 @@ pub const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
 /// retries, or fails naming it.
 pub const TOOLS_GONE: &str = "tools version gone: ";
 
+/// How recent a check's `exit` must be for a check with no `base-wait` file
+/// to be taken as still waited on when the runner starts.
+const UNMARKED_WINDOW: Duration = Duration::from_secs(600);
+
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
 
@@ -83,25 +87,70 @@ impl Peer {
     }
 
     /// Whether the worker still holds this connection. The reader notes the
-    /// end when it reads it; a peek catches an end it has not read yet.
+    /// end when it reads it; a poll for the peer's hangup catches an end it
+    /// has not read yet. A peek would not: bytes the worker sent before it
+    /// went are still queued and read as data, not as the end.
     fn open(&self) -> bool {
         if !self.open.load(Ordering::SeqCst) {
             return false;
         }
-        let mut byte = 0u8;
-        // SAFETY: `fd` is the writer's, which lives as long as `self`; the
-        // peek reads one byte into `byte` and consumes nothing.
-        let peeked = unsafe {
-            libc::recv(
-                self.fd,
-                (&mut byte as *mut u8).cast(),
-                1,
-                libc::MSG_PEEK | libc::MSG_DONTWAIT,
-            )
+        let mut poll = libc::pollfd {
+            fd: self.fd,
+            events: HANGUP_EVENT,
+            revents: 0,
         };
-        peeked != 0
+        // SAFETY: `fd` is the writer's, which lives as long as `self`; a
+        // zero timeout polls once and reads nothing.
+        let polled = unsafe { libc::poll(&mut poll, 1, 0) };
+        if polled > 0 && poll.revents & (libc::POLLHUP | libc::POLLERR | HANGUP_EVENT) != 0 {
+            return false;
+        }
+        !self.read_side_ended()
+    }
+
+    /// macOS poll hides a hangup while bytes are unread; a kqueue read
+    /// filter reports the peer's end (`EV_EOF`) whatever is queued.
+    #[cfg(target_os = "macos")]
+    fn read_side_ended(&self) -> bool {
+        // SAFETY: the kqueue is made and closed here; `fd` outlives `self`;
+        // the zero timeout makes one non-blocking pass that reads nothing.
+        unsafe {
+            let kq = libc::kqueue();
+            if kq < 0 {
+                return false;
+            }
+            let change = libc::kevent {
+                ident: self.fd as libc::uintptr_t,
+                filter: libc::EVFILT_READ,
+                flags: libc::EV_ADD | libc::EV_ONESHOT,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            let mut out: libc::kevent = std::mem::zeroed();
+            let none = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            let got = libc::kevent(kq, &change, 1, &mut out, 1, &none);
+            libc::close(kq);
+            got > 0 && out.flags & libc::EV_EOF != 0
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn read_side_ended(&self) -> bool {
+        false
     }
 }
+
+/// The event that reports the peer's end of a stream socket whether or not
+/// bytes it sent are unread. Linux names it; elsewhere a hangup is reported
+/// once nothing is queued, which the reader's own read of the end covers.
+#[cfg(target_os = "linux")]
+const HANGUP_EVENT: libc::c_short = libc::POLLRDHUP;
+#[cfg(not(target_os = "linux"))]
+const HANGUP_EVENT: libc::c_short = 0;
 
 /// The runner: its config and the worker connections it serves.
 pub struct Runner {
@@ -191,6 +240,7 @@ impl Runner {
     /// Wait on every job left unfinished by an earlier runner, then serve each
     /// worker connection on its own thread until the listener fails.
     pub fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
+        self.adopt_unmarked_checks();
         self.watch_unfinished();
         for stream in listener.incoming() {
             let stream = stream?;
@@ -252,17 +302,9 @@ impl Runner {
                 token,
             } => (id, self.launch(peer, &key, &order, token, arrived)),
             Message::Find { id, key } => (id, self.find(&key)),
-            Message::ToolsOf { id, key } => (
-                id,
-                serde_json::to_value(self.job_tools(&key))
-                    .map(Answer::Value)
-                    .map_err(|e| failed(e.to_string())),
-            ),
+            Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
-            Message::EndDelegated { id, tag, own, stop } => {
-                (id, self.end_delegated(&tag, &own, stop))
-            }
             Message::Fetch {
                 id,
                 key,
@@ -297,7 +339,9 @@ impl Runner {
                 github_token,
             } => (id, self.tools_tree(&repo, &sha, github_token)),
             Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
-            Message::Retool { id, key, to } => (id, self.retool(&key, to.as_deref())),
+            Message::Retool { id, key, to } => {
+                (id, self.retool_if(&key, to.as_deref(), || peer.open()))
+            }
             Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
@@ -336,13 +380,17 @@ impl Runner {
                 let dir = entry.path();
                 let mut state = dir_state(&dir);
                 // A check that has ended is still the runner's to finish
-                // while a thread waits on it: that wait is what starts its
+                // until the wait on it ends: that wait is what starts its
                 // base run, which runs through the check's link. Between the
                 // check's shell ending and the base run's dir existing,
-                // neither entry would keep the version for the GC.
+                // neither entry would keep the version for the GC. The
+                // check's `base-wait` file says so on disk, so a runner
+                // restarted in that window keeps the version and waits on
+                // the check again; a thread waiting on it says so too, for
+                // a check launched before that file was written.
                 if state == JobDirState::Ended
                     && key_kind(&key) == Some(JobKind::Check)
-                    && watching.contains(&key)
+                    && (dir.join(BASE_WAIT).exists() || watching.contains(&key))
                 {
                     state = JobDirState::Running;
                 }
@@ -724,23 +772,49 @@ impl Runner {
             // so the reason is in whichever the failure is read from.
             let log = if model { "stderr" } else { "stdout" };
             supervise::append(&dir.join(log), &line).map_err(|e| failed(format!("{key}: {e}")))?;
-            self.live(key).stop(key)?;
-            // After the stop, so a wait that reads the marker finds the lock
-            // the stop took. It makes the job failed whatever its harness
-            // did before it was stopped, and its note is in the text.
+            // Before the stop: the stop lets the job's own watcher see its
+            // end and send `ended` at once, and the worker keeps the result
+            // that carries. The marker makes the job failed whatever its
+            // harness did before it was stopped, and puts its note in the
+            // text, so it must be there before the end can be read.
             if model {
                 supervise::write_atomic(&dir.join(supervise::TIMED_OUT), note)
                     .map_err(|e| failed(format!("{key}: {e}")))?;
             }
+            self.live(key).stop(key)?;
             Ok(())
         })??;
         Ok(Answer::Value(serde_json::Value::Null))
     }
 
-    /// Under the ticket's lock, point the job under `key` at the installed
-    /// version `to`: its link is replaced in one rename, so the job finds
-    /// one version or the other at every moment. Answers `{from, to}`.
-    fn retool(&self, key: &str, to: Option<&str>) -> Result<Answer, PortError> {
+    /// `tools_of`: the tools the job under `key` runs with, read under the
+    /// ticket's lock. A `retool` moves the link under that lock, so this
+    /// read comes before a move still queued on it, which then finds its
+    /// connection dropped and refuses, or after the move.
+    pub(crate) fn tools_of(&self, key: &str) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        let tools = self.locked(ticket, || self.job_tools(key))?;
+        serde_json::to_value(tools)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Under the ticket's lock, unless by then the connection that carried
+    /// it has dropped, point the job under `key` at the installed version
+    /// `to`: its link is replaced in one rename, so the job finds one
+    /// version or the other at every moment. Answers `{from, to}`.
+    ///
+    /// A retool whose connection dropped is one whose `yardd` may already
+    /// have read the link with `tools_of` on a new connection and settled
+    /// the written move as not made; moving the link after that would leave
+    /// the job's record naming a version it does not run.
+    pub(crate) fn retool_if(
+        &self,
+        key: &str,
+        to: Option<&str>,
+        open: impl FnOnce() -> bool,
+    ) -> Result<Answer, PortError> {
         check_key(key)?;
         let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
         let root = self
@@ -761,6 +835,11 @@ impl Runner {
         }
         let dir = self.config.state.join(key);
         let from = self.locked(ticket, || {
+            if !open() {
+                return Err(failed(format!(
+                    "retool {key}: the connection that sent it has dropped"
+                )));
+            }
             let from = link_version(&dir)
                 .ok_or_else(|| failed(format!("job {key} is not pinned to a tools version")))?;
             tools::replace_link(&tools.dir(&to), &dir.join(TOOLS_LINK))
@@ -774,6 +853,46 @@ impl Runner {
     /// this process waits on: one that started before this process did. A
     /// pending one may have a supervisor on its way, and `watch` waits for
     /// its lock.
+    /// A check launched before the `base-wait` file existed has none, so a
+    /// runner upgraded after its shell ended and before its base run's dir
+    /// exists would count it ended and let the GC take its version. A failed
+    /// check with a link, no base run and an `exit` written within
+    /// [`UNMARKED_WINDOW`] is given the file, and so waited on again; the
+    /// wait removes it. An older one had its wait end long since.
+    pub(crate) fn adopt_unmarked_checks(&self) {
+        let Ok(entries) = fs::read_dir(&self.config.state) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Some(key) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let dir = entry.path();
+            let exit = dir.join("exit");
+            let recent = fs::metadata(&exit)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| SystemTime::now().duration_since(at).ok())
+                .is_some_and(|age| age < UNMARKED_WINDOW);
+            let failed = fs::read_to_string(&exit).is_ok_and(|text| text.trim() != "0");
+            if key_ticket(&key).is_some()
+                && key_kind(&key) == Some(JobKind::Check)
+                && dir.is_dir()
+                && recent
+                && failed
+                && link_version(&dir).is_some()
+                && !dir.join(BASE_WAIT).exists()
+                && !self
+                    .config
+                    .state
+                    .join(format!("{key}{BASE_SUFFIX}"))
+                    .exists()
+            {
+                let _ = fs::write(dir.join(BASE_WAIT), "");
+            }
+        }
+    }
+
     fn watch_unfinished(self: &Arc<Runner>) {
         for job in self.jobs() {
             // A lost one is waited on too: the wait writes its `exit` as
@@ -941,25 +1060,6 @@ impl Runner {
         ))
     }
 
-    /// Cancel and sum the `delegate` jobs tagged `tag`, as this host's
-    /// `delegate` records them, the jobs under the keys `own` left out.
-    pub(crate) fn end_delegated(
-        &self,
-        tag: &str,
-        own: &[String],
-        stop: bool,
-    ) -> Result<Answer, PortError> {
-        for key in own {
-            crate::ports::job_runner::live::check_key(key)?;
-        }
-        let own: Vec<JobHandle> = own.iter().cloned().map(JobHandle).collect();
-        let live = LiveJobRunner::new(self.config.live()).with_tokens(self.tokens.clone());
-        let delegated = live.end_delegated(tag, &own, stop)?;
-        serde_json::to_value(delegated)
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
-    }
-
     fn result(&self, key: &str) -> Result<Answer, PortError> {
         let Some(ended) = self.ended(key)? else {
             return Ok(Answer::Value(serde_json::Value::Null));
@@ -1122,6 +1222,9 @@ impl Runner {
                 }
                 GitCall::Uncommitted { worktree } => {
                     json(serde_json::to_value(git.uncommitted(&worktree)?))
+                }
+                GitCall::WorktreeDiff { worktree } => {
+                    json(serde_json::to_value(git.worktree_diff(&worktree)?))
                 }
                 GitCall::OnMain { worktree, paths } => {
                     json(serde_json::to_value(git.on_main(&worktree, &paths)?))
@@ -1450,5 +1553,22 @@ mod tests {
         let ours = git_command(&home, &["config", "--get", "core.hooksPath"], &[]);
         assert_eq!(ask(ours), "");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A worker that sent bytes and then went has its connection read as
+    /// ended even while the bytes are unread: a peek would return them.
+    #[test]
+    fn a_connection_with_unread_bytes_and_a_gone_peer_is_not_open() {
+        use std::io::Write;
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let peer = Peer {
+            fd: ours.as_raw_fd(),
+            writer: Mutex::new(ours),
+            open: AtomicBool::new(true),
+        };
+        theirs.write_all(b"{\"queued\":1}\n").unwrap();
+        assert!(peer.open(), "a live peer reads as open");
+        drop(theirs);
+        assert!(!peer.open(), "unread bytes hid the peer's end");
     }
 }

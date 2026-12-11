@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::passkey::Admitted;
 use super::writes::Refusal;
 use super::{Answer, Console};
-use crate::store::{Store, StoreError, TicketState};
+use crate::store::{OWNER, Store, StoreError, TicketState};
 use crate::types::TicketId;
 
 /// The paths under `/api/actions/` that are buttons.
@@ -21,9 +21,6 @@ pub const ACTIONS: [&str; 5] = [
     "restart-role",
     "restart-workers",
 ];
-
-/// The name a press is recorded under in `launching.paused_by`.
-const OWNER: &str = "owner";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

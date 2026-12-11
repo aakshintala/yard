@@ -3,8 +3,6 @@
 //! ended, was asked to stop or ran past `activation_max_minutes`, then
 //! starts the queued ones the store says may start: it builds each brief,
 //! records it, and starts the job as kind `activation` on `[service] host`.
-//! When one ends, the `delegate` jobs it started, tagged with its id, are
-//! stopped and their tokens recorded on its row.
 //! What starts and how one ended are the store's rules
 //! ([`Store::startable_activations`], [`Store::end_activation`]).
 
@@ -15,10 +13,10 @@ use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
 use crate::store::{
-    Activation, ActivationState, Delegated, EndReason, Ended, Exit, Started, Store, StoreError,
-    Subject, SubjectKind, TicketKind,
+    Activation, ActivationState, CANCELLED, EndReason, Ended, Exit, Helper, Started, Store,
+    StoreError, Subject, SubjectKind, TicketKind,
 };
-use crate::types::{TicketId, Tier};
+use crate::types::{JobId, TicketId, Tier};
 
 /// One pass: queue the self-improvement runs that are due, end what
 /// ended, then start what may start. Returns the ids
@@ -31,6 +29,11 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     // The stand-up: opened when its runs have ended, then its chair.
     store.standup_tick()?;
     for row in store.running_activations()? {
+        // A helper that ended is recorded whether or not anyone waits on
+        // it: its usage counts against the role's day.
+        if let Err(error) = poll_helpers(store, jobs, row.id) {
+            eprintln!("yardd: helper jobs of activation A-{}: {error}", row.id);
+        }
         if let Err(error) = end_if_over(store, config, jobs, &row) {
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
         }
@@ -47,12 +50,7 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
                 // (contracts.md, rule 11). Before that nothing launched.
                 if store.activation(row.id)?.state == ActivationState::Queued {
                     let failed = Exit::Job { succeeded: false };
-                    // No job launched, so none was delegated.
-                    let none = Ended {
-                        delegated: Some(Delegated::default()),
-                        ..Ended::default()
-                    };
-                    store.end_activation(row.id, failed, &none)?;
+                    store.end_activation(row.id, failed, &Ended::default())?;
                 }
             }
         }
@@ -114,20 +112,6 @@ fn end_if_over(
                 Ok(None) => {}
                 Err(error) => eprintln!("yardd: usage of activation A-{}: {error}", row.id),
             }
-            // What its helpers that ended have used counts toward the day's
-            // cap now, and not only once it ends, so another activation does
-            // not start past the cap meanwhile. Nothing is stopped here.
-            let tag = crate::ports::job_runner::activation_tag(row.id);
-            match jobs.end_delegated(&tag, std::slice::from_ref(handle), false) {
-                Ok(Some(delegated)) => store
-                    .record_running_delegated(row.id, delegated.tokens)
-                    .map_err(|error| error.to_string())?,
-                Ok(None) => {}
-                Err(error) => eprintln!(
-                    "yardd: usage of the jobs activation A-{} delegated: {error}",
-                    row.id
-                ),
-            }
             return Ok(());
         }
     };
@@ -136,35 +120,23 @@ fn end_if_over(
     if matches!(exit, Exit::Stopped | Exit::Timeout) || handle.is_none() {
         jobs.stop(&key).map_err(|error| error.to_string())?;
     }
-    // The jobs it delegated end with it, and their tokens are its role's
-    // (roles.md section 3, "An activation delegates"). One that cannot be
-    // stopped or listed leaves the row running for the next tick.
-    let delegated = end_delegated(jobs, row, handle.as_ref())
-        .map_err(|error| format!("its delegated jobs: {error}"))?;
     let ended = match (ended, &handle) {
         (Some(ended), _) => ended,
         (None, Some(handle)) => read(jobs, handle)?,
         (None, None) => Ended::default(),
     };
-    let ended = Ended { delegated, ..ended };
+    // Its helper jobs end with it (harness.md section 1), before its row
+    // does, so its delegated sums are whole when it ends.
+    let why = match exit {
+        Exit::Stopped => "stopped",
+        Exit::Timeout => "timeout",
+        Exit::Job { .. } => "its session exited",
+    };
+    cancel_helpers(store, jobs, row.id, why)?;
     store
         .end_activation(row.id, exit, &ended)
         .map_err(|error| error.to_string())?;
     Ok(())
-}
-
-/// End the jobs `row` delegated and read what they used: those its tag
-/// names, and the ones it resumed, which keep the tag of the activation that
-/// started them (`delegate resume` copies it) and belong to `row` from the
-/// resume (D-196-5). The earlier activation's stored totals are not touched.
-fn end_delegated(
-    jobs: &dyn JobRunner,
-    row: &Activation,
-    handle: Option<&JobHandle>,
-) -> Result<Option<Delegated>, String> {
-    let tag = crate::ports::job_runner::activation_tag(row.id);
-    jobs.end_delegated(&tag, &handle.cloned().into_iter().collect::<Vec<_>>(), true)
-        .map_err(|error| error.to_string())
 }
 
 /// Whether the job log at `path` ends with the note of a job cancelled at
@@ -194,7 +166,6 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<Ended, String> {
         wall_ms: result.usage.duration_ms,
         cost_usd: result.usage.cost_usd,
         cost_per_session: result.usage.cost_per_session,
-        delegated: None,
     })
 }
 
@@ -418,6 +389,382 @@ fn start(
     store
         .pick_up(&row.role, &shown)
         .map_err(|error| error.to_string())
+}
+
+/// Start a helper job (`docs/design/harness.md`, section 1) for the
+/// activation whose token `store` runs with: on `model`, with `prompt`, in
+/// `cwd` or else the activation's own directory, until the activation's
+/// limit. Refused, starting nothing, for a model no harness serves or one
+/// whose harness does not carry the environment, since `YARD_DELEGATED`
+/// is a helper's one safeguard.
+pub fn run_helper(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+    model: &str,
+    prompt: &str,
+    cwd: Option<&Path>,
+) -> Result<Helper, String> {
+    match config.harness_for(model) {
+        None => return Err(format!("no [harness] serves model {model}")),
+        Some((name, harness)) if !harness.carries_env => {
+            return Err(format!(
+                "model {model} runs in harness {name}, whose jobs do not get the caller's \
+                 environment (carries_env = false): a helper job there would not carry \
+                 YARD_DELEGATED, so it is refused. Pick a model another harness serves"
+            ));
+        }
+        Some(_) => {}
+    }
+    if prompt.trim().is_empty() {
+        return Err("the prompt is empty".to_string());
+    }
+    let helper = store.new_helper(model).map_err(|error| error.to_string())?;
+    let row = store
+        .activation(helper.parent)
+        .map_err(|error| error.to_string())?;
+    let role = config.role(&row.role);
+    // What is left of the activation's own time, and at least a minute:
+    // the engine stops the helper when the activation ends in any case.
+    let limit_ms = role.activation_max_minutes as i64 * 60_000;
+    let left = row
+        .started_at
+        .map_or(limit_ms, |started| started.0 + limit_ms - store.now().0);
+    let worktree = match cwd {
+        Some(cwd) => cwd.to_path_buf(),
+        None => role
+            .charter
+            .as_ref()
+            .and_then(|charter| charter.parent())
+            .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
+    };
+    let spec = JobSpec {
+        command: None,
+        quota: Default::default(),
+        not_harness: Vec::new(),
+        head: None,
+        builds: None,
+        // No ticket: the key names ticket 0, as an activation's does.
+        ticket: TicketId(0),
+        ticket_kind: TicketKind::Task,
+        kind: JobKind::Helper,
+        worktree,
+        brief: prompt.to_string(),
+        revision: 0,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        docs: String::new(),
+        token: None,
+        activation: Some(ActivationJob {
+            id: helper.parent,
+            model: model.to_string(),
+            timeout_ms: u64::try_from(left.max(60_000)).unwrap_or(60_000),
+            // A helper holds no token.
+            token: String::new(),
+        }),
+    };
+    let handle = match jobs.start(&helper.key, &spec) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let reason = format!("failed: it could not start: {error}");
+            store
+                .finish_helper(
+                    helper.id,
+                    JobState::Failed,
+                    "",
+                    (None, &Default::default()),
+                    Some(&reason),
+                )
+                .map_err(|error| error.to_string())?;
+            return Err(format!("helper job {} {reason}", helper.id.0));
+        }
+    };
+    settle_started(store, jobs, &helper, &handle)
+}
+
+/// Record the handle of `helper`, whose job has just started, unless the
+/// helper was ended while its start was on its way: the activation ended and
+/// cancelled the row when the runner had no job to stop. Then the job is
+/// stopped, so it does not outlive its parent.
+fn settle_started(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    helper: &Helper,
+    handle: &JobHandle,
+) -> Result<Helper, String> {
+    store
+        .set_job_handle(helper.id, &handle.0)
+        .map_err(|error| error.to_string())?;
+    let now = store.helper(helper.id).map_err(|error| error.to_string())?;
+    let running = store
+        .activation(now.parent)
+        .map_err(|error| error.to_string())?
+        .state
+        == ActivationState::Running;
+    if now.state.is_some() || !running {
+        jobs.stop(&helper.key).map_err(|error| error.to_string())?;
+        if now.state.is_none() {
+            let reason = format!("{CANCELLED}activation A-{} ended", now.parent);
+            store
+                .finish_helper(
+                    helper.id,
+                    JobState::Failed,
+                    "",
+                    (None, &Default::default()),
+                    Some(&reason),
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        return Err(format!(
+            "activation A-{} ended before helper job {} started: it was stopped",
+            now.parent, helper.id.0
+        ));
+    }
+    Ok(now)
+}
+
+/// Record the end of each of `activation`'s helper jobs that has ended.
+fn poll_helpers(store: &Store, jobs: &dyn JobRunner, activation: i64) -> Result<(), String> {
+    for helper in store
+        .helpers(activation, true)
+        .map_err(|error| error.to_string())?
+    {
+        poll_helper(store, jobs, &helper, Duration::ZERO)?;
+    }
+    Ok(())
+}
+
+/// Wait up to `wait` for `helper` to end, and record its end when it did.
+/// Returns the row as it stands.
+fn poll_helper(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    helper: &Helper,
+    wait: Duration,
+) -> Result<Helper, String> {
+    let handle = match &helper.handle {
+        Some(handle) => JobHandle(handle.clone()),
+        None => match jobs.find(&helper.key).map_err(|error| error.to_string())? {
+            Some(handle) => handle,
+            // Its start is still on its way, or was cut short: the service
+            // went down between the row and the start. A row this old with
+            // no job is a start that will never come.
+            None => {
+                let age = store.now().0 - helper.started_at.0;
+                if age < HELPER_START_GRACE.as_millis() as i64 {
+                    return Ok(helper.clone());
+                }
+                return store
+                    .finish_helper(
+                        helper.id,
+                        JobState::Failed,
+                        "",
+                        (None, &Default::default()),
+                        Some("failed: its start was interrupted, no job was ever started"),
+                    )
+                    .map_err(|error| error.to_string());
+            }
+        },
+    };
+    match jobs
+        .wait_for(&handle, wait)
+        .map_err(|error| error.to_string())?
+    {
+        Some(state) => record_helper(store, jobs, helper, &handle, state, None),
+        None => Ok(helper.clone()),
+    }
+}
+
+/// Record how `helper` ended: its text, its usage and, for a failure, the
+/// reason, which is `cancelled` when given, else the last line of its text.
+fn record_helper(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    helper: &Helper,
+    handle: &JobHandle,
+    state: JobState,
+    cancelled: Option<&str>,
+) -> Result<Helper, String> {
+    let result = jobs.result(handle).map_err(|error| error.to_string())?;
+    let reason = match (state, cancelled) {
+        (_, Some(why)) => Some(format!("{CANCELLED}{why}")),
+        (JobState::Succeeded, None) => None,
+        (JobState::Failed, None) => Some(format!(
+            "failed: {}",
+            failure(&result.log, result.errors.as_deref())
+        )),
+    };
+    store
+        .finish_helper(
+            helper.id,
+            state,
+            &result.log,
+            (result.tokens, &result.usage),
+            reason.as_deref(),
+        )
+        .map_err(|error| error.to_string())
+}
+
+/// Why a job whose text is at `log` failed: the last line of the harness's
+/// own error output at `errors` (a limit or provider message lives there
+/// alone), else the text's last line that is not its `STATUS:` line, cut to
+/// 300 bytes.
+fn failure(log: &str, errors: Option<&str>) -> String {
+    let last = |path: &str| {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        text.lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("STATUS:"))
+            .map(|line| crate::brief::cut(line, 300))
+    };
+    errors
+        .and_then(last)
+        .or_else(|| last(log))
+        .unwrap_or_else(|| "the job ended with no text saying why".to_string())
+}
+
+/// Stop each helper job of `activation` that is still running, as its
+/// activation ends (`why`): one that ended first is recorded as it ended.
+/// A helper whose usage cannot be read after the stop keeps none.
+fn cancel_helpers(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    activation: i64,
+    why: &str,
+) -> Result<(), String> {
+    let why = format!("activation A-{activation} ended ({why})");
+    for helper in store
+        .helpers(activation, true)
+        .map_err(|error| error.to_string())?
+    {
+        let helper = poll_helper(store, jobs, &helper, Duration::ZERO)?;
+        if helper.state.is_some() {
+            continue;
+        }
+        jobs.stop(&helper.key).map_err(|error| error.to_string())?;
+        let handle = helper
+            .handle
+            .clone()
+            .map(JobHandle)
+            .or_else(|| jobs.find(&helper.key).ok().flatten());
+        let read = handle.as_ref().and_then(|handle| {
+            jobs.wait_for(handle, Duration::ZERO)
+                .ok()
+                .flatten()
+                .map(|_| handle)
+        });
+        let recorded = match read {
+            Some(handle) => {
+                record_helper(store, jobs, &helper, handle, JobState::Failed, Some(&why))
+            }
+            None => Err("not ended".to_string()),
+        };
+        if recorded.is_err() {
+            store
+                .finish_helper(
+                    helper.id,
+                    JobState::Failed,
+                    "",
+                    (None, &Default::default()),
+                    Some(&format!("{CANCELLED}{why}")),
+                )
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Wait for helper job `id` of `role` to end, recording its end when this
+/// is the first to see it. Stops early, with an error, when `gone` says the
+/// waiter left.
+pub fn wait_helper(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    id: JobId,
+    role: &str,
+    gone: &mut dyn FnMut() -> bool,
+) -> Result<Helper, String> {
+    let mut helper = store.helper(id).map_err(|error| error.to_string())?;
+    if helper.role != role {
+        return Err(format!(
+            "helper job {} is {}'s, not {role}'s",
+            id.0, helper.role
+        ));
+    }
+    loop {
+        if helper.state.is_some() {
+            return Ok(helper);
+        }
+        let polled = poll_helper(store, jobs, &helper, HELPER_SLICE)?;
+        if polled.state.is_some() {
+            return Ok(polled);
+        }
+        if gone() {
+            return Err(format!("stopped waiting for helper job {}", id.0));
+        }
+        // A start still on its way waits a slice; a runner that answers at
+        // once is not asked again in a tight loop.
+        std::thread::sleep(match polled.handle {
+            None => HELPER_SLICE,
+            Some(_) => HELPER_SLICE / 4,
+        });
+        helper = store.helper(id).map_err(|error| error.to_string())?;
+    }
+}
+
+/// How long a helper row may have no job at the runner before its start is
+/// taken as lost.
+const HELPER_START_GRACE: Duration = Duration::from_secs(120);
+
+/// How long one step of a wait for a helper blocks on its runner.
+const HELPER_SLICE: Duration = Duration::from_secs(1);
+
+/// What `yard job wait` says of a helper that ended (D-223-1): done, its
+/// final text on stdout and exit 0, with a note on stderr when it has
+/// none; failed or cancelled, nothing on stdout, exit 1 and one line on
+/// stderr with the state and the reason.
+pub fn helper_output(helper: &Helper) -> Result<crate::cli::Output, String> {
+    let value = serde_json::to_value(helper).map_err(|error| error.to_string())?;
+    let output = |text: String, code: u8, note: Option<String>| crate::cli::Output {
+        value: value.clone(),
+        text,
+        code,
+        raw: true,
+        notes: note.into_iter().collect(),
+    };
+    match helper.state {
+        None => Err(format!("helper job {} has not ended", helper.id.0)),
+        Some(JobState::Succeeded) => {
+            let log = helper.log.as_deref().unwrap_or_default();
+            let text = std::fs::read_to_string(log).map_err(|error| {
+                format!(
+                    "helper job {}'s text at {log} cannot be read: {error}",
+                    helper.id.0
+                )
+            })?;
+            match text.trim().is_empty() {
+                true => Ok(output(
+                    String::new(),
+                    0,
+                    Some("the helper ended with no text".to_string()),
+                )),
+                false => Ok(output(text, 0, None)),
+            }
+        }
+        Some(JobState::Failed) => {
+            let reason = helper
+                .reason
+                .clone()
+                .unwrap_or_else(|| "failed: no reason was recorded".to_string());
+            Ok(output(String::new(), 1, Some(reason)))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2439,188 +2786,6 @@ mod tests {
         assert_eq!((today.cost_usd, today.cost_missing), (Some(0.25), 1));
     }
 
-    /// F-1931, F-1939: the helpers of an activation that ended count toward
-    /// its role's day while the activation still runs, and the ones still
-    /// running are neither stopped nor counted.
-    #[test]
-    fn a_running_activations_ended_helpers_count_toward_the_day_before_it_ends() {
-        let h = harness("");
-        h.post("owner", ROLE, PostKind::Note, None);
-        h.jobs.hold(true);
-        let [id] = h.tick().try_into().unwrap();
-        let tag = format!("activation:{id}");
-        h.jobs.delegate(&tag, Some(40), false);
-        h.jobs.delegate(&tag, Some(2), false);
-        h.jobs.delegate(&tag, Some(1_000), true);
-        h.tick();
-        assert_eq!(h.row(id).state, ActivationState::Running);
-        // The activation's own 100, and 42 from its two ended helpers.
-        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 142);
-        assert!(h.jobs.cancelled_delegated().is_empty());
-        assert_eq!(h.row(id).delegated_jobs, None);
-    }
-
-    /// R11: at its end an activation's delegated jobs still running are
-    /// stopped, and every job carrying its tag is counted, its own left out.
-    #[test]
-    fn the_end_stops_delegated_jobs_still_running_and_counts_their_tokens() {
-        let h = harness("");
-        let note = h.post("owner", ROLE, PostKind::Note, None);
-        let [id] = h.tick().try_into().unwrap();
-        let tag = format!("activation:{id}");
-        let running = h.jobs.delegate(&tag, Some(40), true);
-        h.jobs.delegate(&tag, Some(2), false);
-        let other = h.jobs.delegate("activation:999", Some(1_000), true);
-        h.post(ROLE, "", PostKind::Reply, Some(note));
-        h.tick();
-        assert_eq!(h.jobs.cancelled_delegated(), vec![running]);
-        assert!(!h.jobs.cancelled_delegated().contains(&other));
-        let row = h.row(id);
-        // The activation's own job (100 tokens) is in `tokens`, not here.
-        assert_eq!(row.tokens, Some(100));
-        assert_eq!(
-            (
-                row.delegated_jobs,
-                row.delegated_tokens,
-                row.delegated_unknown
-            ),
-            (Some(2), Some(42), Some(0))
-        );
-        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 142);
-        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
-        assert_eq!(
-            (today.tokens, today.delegated_jobs, today.delegated_tokens),
-            (Some(100), 2, Some(42))
-        );
-    }
-
-    #[test]
-    fn an_activation_that_delegated_nothing_records_zero_jobs_and_zero_tokens() {
-        let h = harness("");
-        let row = h.row(settled_run(&h, Usage::default()));
-        assert_eq!(
-            (
-                row.delegated_jobs,
-                row.delegated_tokens,
-                row.delegated_unknown
-            ),
-            (Some(0), Some(0), Some(0))
-        );
-        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
-        assert_eq!(
-            (
-                today.delegated_jobs,
-                today.delegated_tokens,
-                today.delegated_missing
-            ),
-            (0, Some(0), 0)
-        );
-    }
-
-    /// D-196-4 ruling 3: a delegated job with no usage adds 0 to the day's
-    /// cap and makes the activation's delegated tokens unknown.
-    #[test]
-    fn a_delegated_job_with_no_usage_makes_the_total_unknown_and_adds_zero_to_the_cap() {
-        let h = harness("");
-        let note = h.post("owner", ROLE, PostKind::Note, None);
-        let [id] = h.tick().try_into().unwrap();
-        let tag = format!("activation:{id}");
-        h.jobs.delegate(&tag, None, false);
-        h.jobs.delegate(&tag, Some(5), false);
-        h.post(ROLE, "", PostKind::Reply, Some(note));
-        h.tick();
-        let row = h.row(id);
-        assert_eq!(
-            (
-                row.delegated_jobs,
-                row.delegated_tokens,
-                row.delegated_unknown
-            ),
-            (Some(2), None, Some(1))
-        );
-        let json = serde_json::to_value(&row).unwrap();
-        assert!(json["delegated_tokens"].is_null(), "{json}");
-        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 105);
-        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
-        assert_eq!(
-            (
-                today.delegated_jobs,
-                today.delegated_tokens,
-                today.delegated_missing
-            ),
-            (2, None, 1)
-        );
-    }
-
-    /// F-1478: a day with one activation that recorded its delegated jobs
-    /// and one that recorded none is not an exact total of the first.
-    #[test]
-    fn a_day_with_an_activation_that_recorded_no_delegated_jobs_is_unknown() {
-        let h = harness("");
-        let known = settled_run(&h, Usage::default());
-        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
-        assert_eq!(
-            (today.delegated_tokens, today.delegated_unrecorded),
-            (Some(0), 0)
-        );
-        let unrecorded = settled_run(&h, Usage::default());
-        crate::store::testing::clear_delegated(&h.store, unrecorded);
-        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
-        assert_eq!(
-            (
-                today.activations,
-                today.delegated_tokens,
-                today.delegated_unrecorded
-            ),
-            (2, None, 1),
-            "{known}"
-        );
-    }
-
-    /// F-1473, F-1476, D-196-5: the first activation has ended when a later
-    /// one of its session resumes one of its helpers. The resumed job keeps
-    /// the first tag in `delegate`'s records, but belongs to the later
-    /// activation: its end stops it, its usage after the resume is in that
-    /// row and in the day's cap, and the first row is as it was.
-    #[test]
-    fn a_helper_resumed_after_its_activation_ended_belongs_to_the_resumer() {
-        let h = harness("");
-        let note = h.post("owner", ROLE, PostKind::Note, None);
-        let [first] = h.tick().try_into().unwrap();
-        let job = h
-            .jobs
-            .delegate(&format!("activation:{first}"), Some(10), false);
-        h.post(ROLE, "", PostKind::Reply, Some(note));
-        h.tick();
-        let ended = h.row(first);
-        assert_eq!(
-            (ended.delegated_jobs, ended.delegated_tokens),
-            (Some(1), Some(10))
-        );
-        // A later activation of the session resumes the helper, which runs.
-        h.post("owner", ROLE, PostKind::Note, None);
-        let [later] = h.tick().try_into().unwrap();
-        crate::store::testing::set_resumed(&h.store, later, first);
-        let resumed = h.jobs.resume_delegated(later, &job, Some(7), true).unwrap();
-        assert_eq!(
-            h.jobs.delegated_tag(&resumed),
-            Some(format!("activation:{first}"))
-        );
-        h.store.stop_activation(later).unwrap();
-        h.tick();
-        assert_eq!(h.jobs.cancelled_delegated(), vec![resumed]);
-        // The later activation has the resumed job's usage; the first row
-        // is as it was at its end.
-        let later = h.row(later);
-        assert_eq!(
-            (later.delegated_jobs, later.delegated_tokens),
-            (Some(1), Some(7))
-        );
-        assert_eq!(h.row(first), ended);
-        // 100 each for the two activations' own jobs, plus the helpers.
-        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 217);
-    }
-
     /// P-467: a resumed run on Claude Code reports its session's cost so
     /// far, and a run on any other harness its own. Either way the cost
     /// table counts the session once.
@@ -4032,5 +4197,337 @@ mod tests {
         assert!(decisions.contains(&format!("P-{fix}")), "{decisions}");
         assert!(decisions.contains(&"z".repeat(500)), "{decisions}");
         assert!(section(&prompt, crate::brief::HEADLINES).contains("writes left out"));
+    }
+
+    /// A role's helper jobs (`docs/design/harness.md`, section 1, H9).
+    mod helpers {
+        use super::*;
+        use crate::store::Delegated;
+
+        /// A harness whose activation runs, held, and whose store runs with
+        /// that activation's token behind it. Returns it and the id.
+        fn running() -> (Harness, i64) {
+            let h = harness("");
+            h.jobs.hold(true);
+            h.post("surveyor", ROLE, PostKind::Note, None);
+            let [id] = h.tick().try_into().unwrap();
+            let h = Harness {
+                store: h.store.with_activation(id, ROLE),
+                ..h
+            };
+            (h, id)
+        }
+
+        fn run(h: &Harness, model: &str) -> Result<Helper, String> {
+            run_helper(&h.store, &h.config, &h.jobs, model, "Read the diff.", None)
+        }
+
+        fn wait(h: &Harness, helper: &Helper) -> Helper {
+            wait_helper(&h.store, &h.jobs, helper.id, ROLE, &mut || false).unwrap()
+        }
+
+        #[test]
+        fn an_activation_starts_a_helper_of_its_own_with_no_token() {
+            let (h, id) = running();
+            let helper = run(&h, "model-a").unwrap();
+            assert_eq!(helper.parent, id);
+            assert_eq!(helper.role, ROLE);
+            assert_eq!(helper.state, None);
+            assert!(helper.key.starts_with("t-0-helper-"), "{}", helper.key);
+            assert_eq!(crate::worker::key_kind(&helper.key), Some(JobKind::Helper));
+            assert!(helper.handle.is_some());
+            let spec = h.jobs.started().pop().unwrap();
+            assert_eq!(spec.kind, JobKind::Helper);
+            assert_eq!(spec.brief, "Read the diff.");
+            assert_eq!(spec.token, None);
+            let job = spec.activation.unwrap();
+            assert_eq!((job.id, job.model.as_str()), (id, "model-a"));
+            assert!(job.token.is_empty(), "a helper holds no token");
+            // In the activation's own directory, until its limit.
+            assert_eq!(spec.worktree, h._dir.to_path_buf());
+            assert!(
+                job.timeout_ms > 0 && job.timeout_ms <= 30 * 60_000,
+                "{}",
+                job.timeout_ms
+            );
+            // It is a job of no ticket's run, and its parent is the activation.
+            let (kind, run, parent) = h.store.job_row_place(helper.id).unwrap();
+            assert_eq!((kind.as_str(), run, parent), ("helper", None, Some(id)));
+        }
+
+        #[test]
+        fn a_helper_is_refused_outside_an_activation_and_on_a_harness_with_no_environment() {
+            let (h, id) = running();
+            let error = run(&h, "fiber/gpt").unwrap_err();
+            assert!(error.contains("carries_env = false"), "{error}");
+            assert!(error.contains("harness fiber"), "{error}");
+            let error = run(&h, "unknown-model").unwrap_err();
+            assert!(error.contains("no [harness] serves"), "{error}");
+            let outside = Harness {
+                store: h.store.without_activation(),
+                ..h
+            };
+            let error = run(&outside, "model-a").unwrap_err();
+            assert!(error.contains("only from an activation"), "{error}");
+            // Nothing started but the activation, and no row was written.
+            assert_eq!(outside.jobs.started().len(), 1);
+            assert!(outside.store.helpers(id, false).unwrap().is_empty());
+        }
+
+        #[test]
+        fn an_ended_activation_starts_no_helper() {
+            let (h, id) = running();
+            h.store.stop_activation(id).unwrap();
+            h.tick();
+            let error = run(&h, "model-a").unwrap_err();
+            assert!(error.contains("not running"), "{error}");
+        }
+
+        #[test]
+        fn wait_prints_a_done_helpers_text_and_exits_0() {
+            let (h, _) = running();
+            h.jobs.script_text(
+                JobKind::Helper,
+                JobState::Succeeded,
+                JobOutput::None,
+                "The diff renames one field.\n",
+            );
+            let helper = run(&h, "model-a").unwrap();
+            h.jobs.hold(false);
+            let ended = wait(&h, &helper);
+            assert_eq!(ended.state, Some(JobState::Succeeded));
+            assert_eq!(ended.reason, None);
+            let out = helper_output(&ended).unwrap();
+            assert_eq!(
+                (out.text.as_str(), out.code, out.notes.len()),
+                ("The diff renames one field.\n", 0, 0)
+            );
+            // Read again later, by a later activation of the role, it is the same.
+            let again = wait(&h, &helper);
+            assert_eq!(helper_output(&again).unwrap(), out);
+        }
+
+        #[test]
+        fn wait_tells_an_empty_answer_from_a_failure() {
+            let (h, _) = running();
+            h.jobs
+                .script_text(JobKind::Helper, JobState::Succeeded, JobOutput::None, "");
+            h.jobs.script_text(
+                JobKind::Helper,
+                JobState::Failed,
+                JobOutput::None,
+                "reading\ncargo: the build ran out of disk\nSTATUS: ERROR\n",
+            );
+            let empty = run(&h, "model-a").unwrap();
+            let failed = run(&h, "model-a").unwrap();
+            h.jobs.hold(false);
+            let out = helper_output(&wait(&h, &empty)).unwrap();
+            assert_eq!(
+                (out.text.as_str(), out.code, out.notes),
+                ("", 0, vec!["the helper ended with no text".to_string()])
+            );
+            let out = helper_output(&wait(&h, &failed)).unwrap();
+            assert_eq!(
+                (out.text.as_str(), out.code, out.notes),
+                (
+                    "",
+                    1,
+                    vec!["failed: cargo: the build ran out of disk".to_string()]
+                )
+            );
+        }
+
+        #[test]
+        fn a_failure_reason_in_the_harness_errors_is_the_recorded_reason() {
+            let (h, _) = running();
+            h.jobs.script_text(
+                JobKind::Helper,
+                JobState::Failed,
+                JobOutput::None,
+                "some model text\n",
+            );
+            h.jobs
+                .script_errors(JobKind::Helper, "starting\nrate limit: try at 5pm\n");
+            let failed = run(&h, "model-a").unwrap();
+            h.jobs.hold(false);
+            let out = helper_output(&wait(&h, &failed)).unwrap();
+            assert_eq!(
+                (out.code, out.notes),
+                (1, vec!["failed: rate limit: try at 5pm".to_string()])
+            );
+        }
+
+        #[test]
+        fn only_the_helpers_own_role_waits_for_it() {
+            let (h, _) = running();
+            let helper = run(&h, "model-a").unwrap();
+            let error =
+                wait_helper(&h.store, &h.jobs, helper.id, "surveyor", &mut || false).unwrap_err();
+            assert!(error.contains("not surveyor's"), "{error}");
+            // A job that is not a helper is no helper to wait for.
+            let error =
+                wait_helper(&h.store, &h.jobs, JobId(999), ROLE, &mut || false).unwrap_err();
+            assert!(error.contains("no helper job 999"), "{error}");
+        }
+
+        #[test]
+        fn a_waiter_that_leaves_stops_waiting_and_the_helper_runs_on() {
+            let (h, _) = running();
+            let helper = run(&h, "model-a").unwrap();
+            let error = wait_helper(&h.store, &h.jobs, helper.id, ROLE, &mut || true).unwrap_err();
+            assert!(error.contains("stopped waiting"), "{error}");
+            assert_eq!(h.store.helper(helper.id).unwrap().state, None);
+        }
+
+        #[test]
+        fn ending_the_activation_cancels_its_helpers_and_wait_says_so() {
+            let (h, id) = running();
+            let helper = run(&h, "model-a").unwrap();
+            h.store.stop_activation(id).unwrap();
+            h.tick();
+            assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
+            assert!(
+                h.jobs.stopped().contains(&helper.key),
+                "{:?}",
+                h.jobs.stopped()
+            );
+            let ended = h.store.helper(helper.id).unwrap();
+            assert!(ended.cancelled());
+            let out = helper_output(&ended).unwrap();
+            assert_eq!(
+                (out.text.as_str(), out.code, out.notes),
+                (
+                    "",
+                    1,
+                    vec![format!("cancelled: activation A-{id} ended (stopped)")]
+                )
+            );
+            // A stopped helper whose usage could not be read is unknown, not 0.
+            assert_eq!(
+                h.row(id).delegated,
+                Delegated {
+                    jobs: 1,
+                    tokens: None,
+                    unknown: 1
+                }
+            );
+            assert_eq!(h.row(id).delegated.words(), "1 job, unknown tokens");
+        }
+
+        #[test]
+        fn a_helper_that_ended_before_its_activation_keeps_its_end() {
+            let (h, id) = running();
+            h.jobs.script_text(
+                JobKind::Helper,
+                JobState::Succeeded,
+                JobOutput::None,
+                "done reading",
+            );
+            let helper = run(&h, "model-a").unwrap();
+            // The activation's session exits; its helper had already ended.
+            h.jobs.hold(false);
+            h.tick();
+            assert!(h.row(id).ended_at.is_some());
+            let ended = h.store.helper(helper.id).unwrap();
+            assert_eq!(
+                (ended.state, ended.tokens),
+                (Some(JobState::Succeeded), Some(100))
+            );
+            assert!(!h.jobs.stopped().contains(&helper.key));
+        }
+
+        #[test]
+        fn delegated_figures_are_sums_over_helper_rows_and_count_in_the_day() {
+            let (h, id) = running();
+            assert_eq!(
+                h.row(id).delegated,
+                Delegated {
+                    jobs: 0,
+                    tokens: Some(0),
+                    unknown: 0
+                }
+            );
+            let first = run(&h, "model-a").unwrap();
+            let second = run(&h, "model-a").unwrap();
+            let before = h.store.activation_tokens_today(ROLE).unwrap();
+            h.jobs.hold(false);
+            h.jobs.use_tokens(Some(250));
+            wait(&h, &first);
+            // A helper that reports no usage adds 0 to the day and makes the
+            // total unknown in part, never a silent 0.
+            h.jobs.use_tokens(None);
+            wait(&h, &second);
+            let row = h.row(id);
+            assert_eq!(
+                row.delegated,
+                Delegated {
+                    jobs: 2,
+                    tokens: Some(250),
+                    unknown: 1
+                }
+            );
+            assert_eq!(
+                row.delegated.words(),
+                "2 jobs, at least 250 tokens (1 of them unknown)"
+            );
+            let line = crate::cli::activation_line(&row);
+            assert!(
+                line.contains(" delegated 2 jobs, at least 250 tokens (1 of them unknown) "),
+                "{line}"
+            );
+            assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), before + 250);
+        }
+
+        #[test]
+        fn a_helper_whose_activation_ended_while_it_started_is_stopped() {
+            let (h, id) = running();
+            // The row is made; the activation ends and cancels it before the
+            // runner has the job.
+            let helper = h.store.new_helper("model-a").unwrap();
+            h.store.stop_activation(id).unwrap();
+            h.tick();
+            assert!(h.store.helper(helper.id).unwrap().cancelled());
+            let spec = h.jobs.started().pop().unwrap();
+            let handle = h.jobs.start(&helper.key, &spec).unwrap();
+            let error = settle_started(&h.store, &h.jobs, &helper, &handle).unwrap_err();
+            assert!(error.contains("ended before"), "{error}");
+            assert!(
+                h.jobs.stopped().contains(&helper.key),
+                "{:?}",
+                h.jobs.stopped()
+            );
+        }
+
+        #[test]
+        fn a_helper_row_whose_start_never_came_is_failed_not_waited_on_for_ever() {
+            let (h, id) = running();
+            let helper = h.store.new_helper("model-a").unwrap();
+            // A start still on its way is left alone.
+            poll_helpers(&h.store, &h.jobs, id).unwrap();
+            assert_eq!(h.store.helper(helper.id).unwrap().state, None);
+            // The service went down between the row and the start.
+            h.clock.advance(HELPER_START_GRACE + Duration::from_secs(1));
+            let ended = wait(&h, &helper);
+            assert_eq!(ended.state, Some(JobState::Failed));
+            let out = helper_output(&ended).unwrap();
+            assert_eq!(out.code, 1);
+            assert!(
+                out.notes[0].contains("start was interrupted"),
+                "{:?}",
+                out.notes
+            );
+        }
+
+        #[test]
+        fn the_tick_records_a_helper_nobody_waits_for() {
+            let (h, id) = running();
+            let helper = run(&h, "model-a").unwrap();
+            // Its helper ends; nobody waits for it.
+            h.jobs.hold(false);
+            poll_helpers(&h.store, &h.jobs, id).unwrap();
+            let ended = h.store.helper(helper.id).unwrap();
+            assert_eq!(ended.state, Some(JobState::Succeeded));
+            assert_eq!(ended.tokens, Some(100));
+        }
     }
 }

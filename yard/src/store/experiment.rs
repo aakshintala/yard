@@ -98,24 +98,19 @@ pub struct CostDay {
     /// `YYYY-MM-DD`.
     pub day: String,
     pub activations: i64,
-    /// The activations' own input plus output tokens.
-    pub tokens: Option<i64>,
-    /// The jobs those activations delegated (section 3, "An activation
-    /// delegates"), their input plus output tokens, and how many gave no
-    /// usage. `delegated_tokens` is `None` when any gave none, when any
-    /// activation of the day recorded no delegated jobs at all
-    /// (`delegated_unrecorded`: it ended before the migration, or its runner
-    /// could not list them), or when no activation of the day did: a sum of
-    /// the known rows is never shown as the day's whole.
-    pub delegated_jobs: i64,
-    pub delegated_tokens: Option<i64>,
-    pub delegated_missing: i64,
-    pub delegated_unrecorded: i64,
     pub tokens_in: Option<i64>,
     pub cache_read: Option<i64>,
     pub cache_write: Option<i64>,
     pub tokens_out: Option<i64>,
     pub wall_ms: Option<i64>,
+    /// The helper jobs of the activations that ended that day
+    /// (`docs/design/harness.md`, section 1): how many, and the input plus
+    /// output tokens of the rows that reported usage. `delegated_tokens` is
+    /// `None` when any helper gave none: a sum of the known rows is never
+    /// shown as the day's whole. Both are 0 when no activation of the day
+    /// started one.
+    pub delegated_jobs: i64,
+    pub delegated_tokens: Option<i64>,
     /// The sum of one cost per harness session, as the job records give it
     /// (D-170-1, 2; P-467): a resumed run whose figure is the session's total
     /// adds only what it grew by. `None` when no run gave a cost.
@@ -456,16 +451,13 @@ impl Store {
                     role: role.to_string(),
                     day: day.clone(),
                     activations: 0,
-                    tokens: None,
-                    delegated_jobs: 0,
-                    delegated_tokens: None,
-                    delegated_missing: 0,
-                    delegated_unrecorded: 0,
                     tokens_in: None,
                     cache_read: None,
                     cache_write: None,
                     tokens_out: None,
                     wall_ms: None,
+                    delegated_jobs: 0,
+                    delegated_tokens: Some(0),
                     cost_usd: None,
                     cost_missing: 0,
                     unprompted_notes: 0,
@@ -490,9 +482,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, count(*),
                     SUM(a.tokens_in), SUM(a.cache_read), SUM(a.cache_write), SUM(a.tokens_out),
-                    SUM(a.wall_ms), SUM(a.tokens), coalesce(SUM(a.delegated_jobs), 0),
-                    SUM(a.delegated_counted), coalesce(SUM(a.delegated_unknown), 0),
-                    coalesce(SUM(a.delegated_jobs IS NULL), 0)
+                    SUM(a.wall_ms)
              FROM activations a
              WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
              GROUP BY a.role, day",
@@ -508,13 +498,28 @@ impl Store {
                 entry.cache_write = row.get(5)?;
                 entry.tokens_out = row.get(6)?;
                 entry.wall_ms = row.get(7)?;
-                entry.tokens = row.get(8)?;
-                entry.delegated_jobs = row.get(9)?;
-                entry.delegated_missing = row.get(11)?;
-                entry.delegated_unrecorded = row.get(12)?;
-                entry.delegated_tokens = match (entry.delegated_missing, entry.delegated_unrecorded)
-                {
-                    (0, 0) => row.get(10)?,
+            }
+        }
+        // The helper jobs of the activations that ended each day: their
+        // count, and the tokens of the rows that reported usage. A helper
+        // with no usage leaves the day's total unknown, never a silent 0.
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, count(*),
+                    SUM(j.tokens), SUM(j.tokens IS NULL)
+             FROM jobs j JOIN activations a ON a.id = j.parent
+             WHERE j.kind = 'helper' AND a.state = 'ended'
+               AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             GROUP BY a.role, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                let entry = &mut out[at];
+                entry.delegated_jobs = row.get(2)?;
+                let missing: i64 = row.get(4)?;
+                entry.delegated_tokens = match missing {
+                    0 => row.get(3)?,
                     _ => None,
                 };
             }

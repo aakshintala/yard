@@ -14,6 +14,8 @@ Each finding shows its cause after its id. When the evidence shows another cause
 
 You may add a new finding only when it is a P1 (wrong results, a crash, lost data or a security hole) on a line the fix diff added or changed. Its cause is `regression`. A defect you see anywhere else is not a finding: put it in `elsewhere`, one string each, and it becomes a ticket.
 
+Each pre-existing finding and each `elsewhere` string becomes a ticket, and you name it: give `titles`, one for every finding in `preexisting` by its id, and one for every `elsewhere` string as `elsewhere:<index>`, counted from 0 in the order you list them. A title is one line, no longer than the limit the ticket section below gives in characters, and says the outcome as a user of the code would: "An empty widget list no longer crashes", not "Pre-existing: src/widget.rs:40-52 panics when…". The finding's text goes first in the ticket's body, so the title need not repeat its file and line. A title missing, empty or too long is replaced by one cut from the finding's text.
+
 ## Findings
 
 {{findings}}
@@ -27,8 +29,8 @@ You may add a new finding only when it is a P1 (wrong results, a crash, lost dat
 
 End by running `yard job end <outcome> --form -` once, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
 
-The form's `findings` names every finding above, by its id, as `open` or `closed`; a finding left out, or one that was not sent, is refused. Beside it, each optional: `quotes`, the quote for each open finding; `new`, the new P1 findings; `surveyor`, of the open ids, those held for surveyor; `preexisting`, the closed ids that are pre-existing; `causes`, the causes you changed; `elsewhere`, the defects seen elsewhere. End with `approved` when nothing is open and nothing is new, and with `findings` otherwise. For example:
+The form's `findings` names every finding above, by its id, as `open` or `closed`; a finding left out, or one that was not sent, is refused. Beside it, each optional: `quotes`, the quote for each open finding; `new`, the new P1 findings; `surveyor`, of the open ids, those held for surveyor; `preexisting`, the closed ids that are pre-existing; `causes`, the causes you changed; `elsewhere`, the defects seen elsewhere; `titles`, the title of each ticket `preexisting` and `elsewhere` file. End with `approved` when nothing is open and nothing is new, and with `findings` otherwise. For example:
 
 ```json
-{"findings": {"12": "open", "14": "closed"}, "quotes": {"12": {"file": "src/widget.rs", "line": "let fields = text.split(',');", "why": "widget_splits_fields passes one field, so it never reaches the second comma"}}, "new": ["src/widget.rs:51: the fix leaks the file handle"], "surveyor": [], "preexisting": [14], "causes": {"12": "test_gap"}, "elsewhere": []}
+{"findings": {"12": "open", "14": "closed"}, "quotes": {"12": {"file": "src/widget.rs", "line": "let fields = text.split(',');", "why": "widget_splits_fields passes one field, so it never reaches the second comma"}}, "new": ["src/widget.rs:51: the fix leaks the file handle"], "surveyor": [], "preexisting": [14], "causes": {"12": "test_gap"}, "elsewhere": ["src/list.rs:9: the list drops its last item"], "titles": {"14": "A widget refuses a fifth item", "elsewhere:0": "A list keeps its last item"}}
 ```

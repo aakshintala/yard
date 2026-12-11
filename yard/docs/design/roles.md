@@ -461,7 +461,7 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 
 ### An activation delegates
 
-An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `delegate run` until harness.md H9 lands and with `yard job run` (harness.md section 1) after it, or subagents of its own harness.
+An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: helper jobs, started with `yard job run` and read with `yard job wait` (harness.md section 1, H9), or subagents of its own harness.
 
 - A job an activation starts does not delegate further. Its brief says so, as a sub-orchestrator's lane brief does today. How deep delegation may go is the roles' to decide as a team: it is a line of `briefs/activation.md`, changed by a pull request, and `yardd` enforces no depth. Whatever the depth, every job in the tree carries the activation's id, counts against the role's day and is stopped when the activation ends.
 - It reads and computes, and the activation makes every write to the store itself. The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`. With `YARD_DELEGATED` set, the `yard` CLI refuses every write before it looks for a token, so it does not fall back to the role user's token file (identities.md section 2); reads still work.
@@ -469,13 +469,9 @@ An activation starts with no file read, and a ruling can need the PR's diff, two
 - A delegated job runs plain commands (a build, a test run, `gh`, a read). It never runs a command that starts jobs of its own or drives a ticket's fix round: that is the lane's work.
 - A delegated job runs on the control host. A test that needs another host, such as a suite that only builds on a Mac, is not delegated: the activation asks for it in its `unpark` note or `answer`, and the ticket's own job runs it on a host that can.
 - When the activation ends, `yardd` stops any of its jobs still running. Their time is inside `activation_max_minutes`.
-- Their tokens count against the role's `max_tokens_per_day`. `activations` gains `delegated_jobs` (a count) and `delegated_tokens`, filled at the end from the `delegate` job records that carry the activation's id. While the activation runs, `yardd` reads at each tick the tokens of its helpers that have ended, without stopping any, so the day's cap counts them before the end; a helper still running counts when it ends. A harness subagent's tokens are already in the activation's own usage.
-- A job whose record gives no usage makes `delegated_tokens` NULL, shown `unknown`; a job whose record cannot be read is tried again at the next tick and the activation stays running until it is read. A `delegate` job that a later activation resumes belongs to that activation, whichever activation started it (D-196-5): `delegate resume` keeps the old record's tag, so the shim saves the id each successful `delegate resume` prints, and the id of the job it was asked to resume before it runs, whose `delegate` record names the job that took over from it when the activation was stopped between the resume and the printed id. At the end `yardd` stops and sums those ids with the jobs tagged for the activation, and leaves out of the tag's own list the ids another activation's shim saved: a helper another activation resumed while the first still runs is the resumer's. Its usage after the resume counts in the resumer's `delegated_*` and day cap, and the first activation's stored totals stay as they were at its end. On a worker host the worker does the listing, stopping and reading, since the records are on its host. A day's `delegated_tokens` in `yard activation cost` is `unknown` while any activation of the day has no recorded delegated jobs (a row from before the migration), as well as while any job has no usage.
+- Their tokens count against the role's `max_tokens_per_day`. An activation's `delegated_jobs` (a count) and `delegated_tokens` are sums over its helper rows: jobs of kind `helper` whose `parent` is the activation. A helper with no reported usage adds 0 to the day cap and leaves `delegated_tokens` marked unknown: the known rows add up, and the total says how many were not, never a silent 0 (D-223-1). With no helpers both are 0. A harness subagent's tokens are already in the activation's own usage.
 
-Until harness.md H9 lands, R11 is built on `delegate` and these two changes in its own repo hold (D-196-4). H9 then makes a helper job a yard job with the activation as its parent and withdraws them:
-
-- A job record keeps no environment and no parent today. `delegate` gains a tag: `DELEGATE_TAG` in the caller's environment is stored on the job record, copied to a resumed job, and `delegate list --tag <tag>` prints the ids that carry it. The activation's job runs with `DELEGATE_TAG=activation:<id>`; `yardd` lists by that tag to sum tokens and to cancel, one id at a time. `yardd` puts a `delegate` shim first on the activation's `PATH`, which runs the real binary (the `delegate` the activation's own `PATH` finds, its pinned tools before the host's) with `YARD_TOKEN` removed and `YARD_DELEGATED=1` set, so a job started through it holds no token and its writes are refused. The shim passes the activation's token on as `YARD_READ_TOKEN`, which `yard` takes as its token only when `YARD_DELEGATED` is set and only after it has refused every command that is not a read, so the job reads as the role and writes nothing; the delegated job may not run `yard read --decisions`, which moves the activation's own `seen_at`. The shim stops a forgotten prefix, not a hostile activation: one that calls the real binary by its full path gives its job the token and no `YARD_DELEGATED`, and that job could write as the role. This is accepted, as the third point above accepts a job unsetting the variable: the job is trusted as far as the activation that started it, and its writes are recorded under the role's name. A delegated job whose record has no `result.usage` adds 0 to the day cap and makes `delegated_tokens` NULL, shown as "unknown", as an activation's own unreported usage is; with no delegated jobs both counts are 0 (D-196-4).
-- The environment reaches a job on every route but `fiber/*`, whose jobs run in a hub that does not get it. There `YARD_DELEGATED` would not arrive and the write refusal would not hold. `delegate` knows nothing of yard, so the switch is its own: with `DELEGATE_NO_FIBER=1` in the environment, `delegate run` and `delegate resume` refuse a `fiber/*` route with exit 2, naming the reason. `yardd` sets it beside `DELEGATE_TAG` on every activation, until Fiber carries an environment per turn.
+R11 was first to be built on two changes in `delegate`'s repo, a job tag (`DELEGATE_TAG`) and a switch refusing a harness whose jobs run in a daemon (`DELEGATE_NO_FIBER`) (D-196-4). Harness.md H9 withdrew both: a helper is a yard job with the activation as its parent, listed and summed by that parent, and `yard job run` refuses a model whose harness has `carries_env = false`, since `YARD_DELEGATED` would not reach it.
 
 Rejected: no delegation, as the first brief text said. One context then reads everything, which is the cost this design removes, and thirty minutes is not enough for a wide read. Rejected: a delegated job writing to the store under the role's token. A ruling would then be made by a job nobody asked.
 
@@ -653,7 +649,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 6,000, fixed | 1,500 | Yes | Fixed text; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 6,500, fixed | 1,600 | Yes | Fixed text; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
@@ -665,7 +661,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. The `improve` brief has none: its inputs (section 4) already list the period's writes |
 | 7b | The role's journal | 4,000 (`journal_max_bytes`) and 2,000 (`journal_session_max_bytes`) | 1,500 | No | Section 10, The journal. The `improve` brief has none: the period's lines are one of its inputs |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
-| | Total | 96,000, within `brief_max_bytes` 98,304 | 24,000 | | |
+| | Total | 96,500, within `brief_max_bytes` 98,304 | 24,100 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn, of every subject at once. A full brief is at most about 24k tokens. A subject takes a median of 1 wake or 3 turns, so most sessions stay near their brief; one that runs long grows to `compact_window_tokens` and is compacted with its state put back (section 10). The budgets are defaults sized to what a first prompt needs, not limits on what a session may read: every part ends with the command that prints the rest.
 
@@ -1111,14 +1107,13 @@ Done when:
 
 ### R11. An activation delegates
 
-Depends on: R5, R6.
+Depends on: R5, R6, harness.md H9. Built on H9's helper jobs, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`, which are withdrawn.
 
 Done when:
-- [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs; a delegated job does not delegate (the one line that sets the depth) and does not write to the store; every write is the activation's own.
-- [ ] A job an activation starts has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
-- [ ] `activations` gains `delegated_jobs` and `delegated_tokens`, filled at the end from the job records carrying the activation's id; `max_tokens_per_day` counts them. The `delegate` tag and `delegate list --tag` land first.
-- [ ] `yardd` starts every activation with `DELEGATE_TAG=activation:<id>` and `DELEGATE_NO_FIBER=1`; `delegate` refusing a `fiber/*` route under that switch lands first, in its own repo.
-- [ ] At an activation's end `yardd` stops its jobs still running; a test on the fake runner shows it.
+- [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs with `yard job run` and `yard job wait`; a delegated job does not delegate (the one line that sets the depth) and does not write to the store; every write is the activation's own.
+- [ ] A helper job has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN` (H9 sets them). With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
+- [ ] `delegated_jobs` and `delegated_tokens` are sums over the activation's helper rows, and `max_tokens_per_day` counts them (H9).
+- [ ] At an activation's end `yardd` stops its helper jobs still running (H9); a test on the fake runner shows it.
 - [ ] `yard activation cost` reports delegated tokens beside the activation's own.
 
 ### R12. The `park:<reason>` scope, and a role's decisions by command

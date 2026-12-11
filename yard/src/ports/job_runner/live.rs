@@ -41,7 +41,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -235,9 +235,10 @@ impl Model {
 pub struct LiveConfig {
     /// The `yard` binary, run as `yard supervise` to launch each job.
     pub yard: PathBuf,
-    /// The `PATH` model jobs and the check run with: this process's own
-    /// when `None`.
-    pub path: Option<OsString>,
+    /// The `PATH` model jobs and the check run with: `[jobs] path`, or the
+    /// worker's own file's `path`. Nothing of this process's own `PATH`
+    /// reaches a job.
+    pub path: OsString,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
     /// The installed brief templates, one `<kind>.md` per model job kind.
@@ -320,6 +321,31 @@ pub struct LiveConfig {
 /// What a job on `yardd`'s own host is given to reach it as its token
 /// says: the network API at `url`, and no `YARD_CONFIG`, which would send
 /// its `yard` to the socket, where `yardd`'s own user is admin.
+/// The environment of a helper job of activation `activation`
+/// (`docs/design/harness.md`, section 1): its parent's id and the mark that
+/// makes the `yard` it runs refuse every write. It never holds `YARD_TOKEN`.
+pub fn helper_env(activation: i64) -> Vec<(String, String)> {
+    vec![
+        ("YARD_ACTIVATION".to_string(), activation.to_string()),
+        ("YARD_DELEGATED".to_string(), "1".to_string()),
+    ]
+}
+
+/// [`helper_env`] for the activation a helper's order names: `YARD_DELEGATED`
+/// is set whatever the order holds.
+fn helper_env_of(order: &Order) -> Vec<(String, String)> {
+    let activation = order
+        .env
+        .iter()
+        .find(|(name, _)| name == "YARD_ACTIVATION")
+        .map(|(_, value)| value.clone());
+    let mut env = vec![("YARD_DELEGATED".to_string(), "1".to_string())];
+    if let Some(activation) = activation {
+        env.push(("YARD_ACTIVATION".to_string(), activation));
+    }
+    env
+}
+
 pub(crate) fn reach_at(command: &mut Command, url: &str) {
     command.env("YARD_URL", url).env_remove("YARD_CONFIG");
 }
@@ -545,6 +571,14 @@ pub const ORDER: &str = "order.json";
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
 
+/// An empty file in a check's job dir from its launch until the wait on it
+/// ends. That wait is what starts the check's base run, which runs through
+/// the check's tools link, so from the check's `exit` to the base run's dir
+/// only this file says the check's version is still wanted. It is on disk,
+/// so a runner that restarts in that window still keeps the version and
+/// waits on the check again.
+pub const BASE_WAIT: &str = "base-wait";
+
 pub struct LiveJobRunner {
     config: LiveConfig,
     /// Adds and removes the base run's worktrees under the clone's lock.
@@ -612,17 +646,20 @@ fn read(path: &Path) -> Result<Option<String>, PortError> {
 /// The environment a check gets from its `check_env` entries, after the
 /// built-in names: an entry `NAME` passes on the worker's own `NAME`, when it
 /// has one, and `NAME=value` sets it, so a host's entry, which comes later,
-/// overrides the repo's. `path` stands for `PATH`.
+/// overrides the repo's. `path` stands for `PATH`: this process's own is
+/// never passed on.
 fn check_env_values<'a>(
     entries: impl Iterator<Item = &'a str>,
-    path: Option<&OsString>,
+    path: &OsString,
 ) -> Vec<(&'a str, std::ffi::OsString)> {
     let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
     for entry in entries {
         let (name, value) = match entry.split_once('=') {
+            // `PATH` is `[jobs] path` alone: an assignment cannot move it.
+            Some(("PATH", _)) => continue,
             Some((name, value)) => (name, Some(value.into())),
-            None => match (entry, path) {
-                ("PATH", Some(path)) => (entry, Some(path.into())),
+            None => match entry {
+                "PATH" => (entry, Some(path.into())),
                 _ => (entry, std::env::var_os(entry)),
             },
         };
@@ -768,9 +805,9 @@ impl LiveJobRunner {
         &self.config.state
     }
 
-    /// The `PATH` model jobs and the check run with, when one is configured.
-    pub fn path(&self) -> Option<&std::ffi::OsStr> {
-        self.config.path.as_deref()
+    /// The `PATH` model jobs and the check run with.
+    pub fn path(&self) -> &std::ffi::OsStr {
+        &self.config.path
     }
 
     fn dir(&self, key: &str) -> PathBuf {
@@ -892,9 +929,7 @@ impl LiveJobRunner {
         if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
             command.arg("--send-socket").arg(sends.join(key));
         }
-        if let Some(path) = &self.config.path {
-            command.env("PATH", path);
-        }
+        command.env("PATH", &self.config.path);
         self.git_env(&mut command)?;
         for (name, value) in &order.env {
             command.env(name, value);
@@ -906,13 +941,6 @@ impl LiveJobRunner {
         }
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
         self.tools_env(&mut command, dir, skills);
-        // The `delegate` the activation's own `PATH` finds, which may be in
-        // its pinned tools and not on the runner's `PATH` (F-1928).
-        if kind == JobKind::Activation
-            && let Some(real) = find_delegate(&path_of(&command))
-        {
-            delegate_shim(&mut command, dir, &real)?;
-        }
         Ok(command)
     }
 
@@ -926,13 +954,8 @@ impl LiveJobRunner {
         if fs::symlink_metadata(&link).is_err() {
             return;
         }
-        let base = self
-            .config
-            .path
-            .clone()
-            .or_else(|| std::env::var_os("PATH"))
-            .unwrap_or_default();
-        let paths = std::iter::once(link.join("bin")).chain(std::env::split_paths(&base));
+        let paths =
+            std::iter::once(link.join("bin")).chain(std::env::split_paths(&self.config.path));
         if let Ok(path) = std::env::join_paths(paths) {
             command.env("PATH", path);
         }
@@ -988,7 +1011,7 @@ impl LiveJobRunner {
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
         let mut env = HashMap::new();
-        for (name, value) in check_env_values(names, self.config.path.as_ref()) {
+        for (name, value) in check_env_values(names, &self.config.path) {
             command.env(name, &value);
             env.insert(name, value);
         }
@@ -1177,264 +1200,6 @@ impl LiveJobRunner {
         }
         let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {note}\n"));
         Ok(supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))?)
-    }
-
-    /// A command running `real`, the activation's `delegate`: `args`, no
-    /// stdin, and the configured `PATH`.
-    fn delegate(&self, real: &Path, args: &[&str]) -> Command {
-        let mut command = Command::new(real);
-        command.args(args).stdin(Stdio::null());
-        if let Some(path) = &self.config.path {
-            command.env("PATH", path);
-        }
-        command
-    }
-
-    /// The `delegate` the activation jobs `own` ran with: the path its shim
-    /// was made for, which may be in the activation's pinned tools. With no
-    /// shim (a job that started without one), the one on the runner's
-    /// `PATH`. `None` when there is none, and then an activation delegated
-    /// nothing.
-    fn control_delegate(&self, own: &[JobHandle]) -> Result<Option<PathBuf>, PortError> {
-        for job in own {
-            check_key(&job.0)?;
-            let path = self.dir(&job.0).join(SHIM_DIR).join(REAL);
-            if let Some(text) = read(&path)? {
-                return Ok(Some(PathBuf::from(text.trim())));
-            }
-        }
-        let path = self
-            .config
-            .path
-            .clone()
-            .or_else(|| std::env::var_os("PATH"))
-            .unwrap_or_default();
-        Ok(find_delegate(&path))
-    }
-
-    /// The lines of `file` in the shim dir of the job `key`, blank ones left
-    /// out.
-    fn shim_lines(&self, key: &str, file: &str) -> Result<Vec<String>, PortError> {
-        let path = self.dir(key).join(SHIM_DIR).join(file);
-        let text = read(&path)?.unwrap_or_default();
-        let lines = text.lines().map(str::trim).filter(|id| !id.is_empty());
-        Ok(lines.map(str::to_string).collect())
-    }
-
-    /// The ids in the lines of `file` in the shim dir of the job `key`, each
-    /// once.
-    fn shim_ids(&self, key: &str, file: &str) -> Result<Vec<String>, PortError> {
-        let mut ids: Vec<String> = Vec::new();
-        for id in self.shim_lines(key, file)? {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
-        Ok(ids)
-    }
-
-    /// The jobs the shim of the activation job `key` saw resume: the ids it
-    /// saw `delegate resume` print (`saved`), the job that supersedes each job
-    /// it tried to resume and did not see end (`recovered`), and those tried
-    /// jobs themselves (`pending`). A try with no end stands for a resume
-    /// that was stopped (or still runs) before the shim saved the id (F-1935,
-    /// F-2047). A try that ended without a signal is not one: `delegate` made
-    /// no job for it, and the job that later supersedes the old one is
-    /// another resumer's (F-2049).
-    ///
-    /// The files are read `resume_ended`, `resumed`, `resuming`: the shim
-    /// writes them in the opposite order, so an end seen has its saved id
-    /// already, and a try whose end was missed is one more to look at, never
-    /// one fewer (F-2048).
-    fn resumed_in(&self, real: &Path, key: &str) -> Result<Resumes, PortError> {
-        let ended = self.shim_lines(key, RESUME_ENDED)?;
-        let saved = self.shim_ids(key, RESUMED)?;
-        let tries = self.shim_lines(key, RESUMING)?;
-        let mut found = Resumes {
-            saved,
-            ..Resumes::default()
-        };
-        for tried in self.shim_ids(key, RESUMING)? {
-            let count = |lines: &[String]| lines.iter().filter(|line| **line == tried).count();
-            if count(&tries) > count(&ended) {
-                extend_new(
-                    &mut found.recovered,
-                    self.superseded_by(real, &tried)?.into_iter().collect(),
-                );
-                found.pending.push(tried);
-            }
-        }
-        Ok(found)
-    }
-
-    /// The jobs the activation jobs `own` resumed (see [`Self::resumed_in`]),
-    /// each once.
-    fn resumed_by(&self, real: &Path, own: &[JobHandle]) -> Result<Resumes, PortError> {
-        let mut all = Resumes::default();
-        for job in own {
-            check_key(&job.0)?;
-            all.merge(self.resumed_in(real, &job.0)?);
-        }
-        Ok(all)
-    }
-
-    /// The same for the activations other than `own`: their jobs carry the
-    /// tag of the activation that started them, but belong to the one that
-    /// resumed them (F-1934, F-2047).
-    fn resumed_elsewhere(&self, real: &Path, own: &[JobHandle]) -> Result<Resumes, PortError> {
-        let mut all = Resumes::default();
-        let entries = match fs::read_dir(&self.config.state) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(all),
-            Err(error) => return Err(io_failed(&self.config.state)(error)),
-        };
-        for entry in entries.flatten() {
-            let key = entry.file_name().to_string_lossy().into_owned();
-            if own.iter().any(|job| job.0 == key) || check_key(&key).is_err() {
-                continue;
-            }
-            all.merge(self.resumed_in(real, &key)?);
-        }
-        Ok(all)
-    }
-
-    /// The record of the job `id`: `None` for a job `delegate` does not know.
-    fn record_of(&self, real: &Path, id: &str) -> Result<Option<Value>, PortError> {
-        let out = self.watch_once(real, id, "1")?;
-        match out.status.code() {
-            Some(0 | 1) => Ok(watched(&out.stdout).record),
-            Some(2) => Ok(None),
-            _ => Err(watch_error(id, &out)),
-        }
-    }
-
-    /// The jobs among `candidates` that were resumed from the job `from`,
-    /// by their own records: `delegate resume` writes `resumedFrom` when it
-    /// starts the job, before it links the old job to the new one with
-    /// `supersededBy`, so this names a successor the link does not yet.
-    fn resumed_from(
-        &self,
-        real: &Path,
-        from: &str,
-        candidates: &[String],
-    ) -> Result<Vec<String>, PortError> {
-        let mut found = Vec::new();
-        for id in candidates {
-            let record = self.record_of(real, id)?;
-            let of = record.as_ref().and_then(|record| record.get("resumedFrom"));
-            if of.and_then(Value::as_str) == Some(from) {
-                found.push(id.clone());
-            }
-        }
-        Ok(found)
-    }
-
-    /// The job `delegate` recorded as having taken over from the job `id`
-    /// when it was resumed, from `id`'s record: `None` for a job with none,
-    /// or one `delegate` does not know.
-    fn superseded_by(&self, real: &Path, id: &str) -> Result<Option<String>, PortError> {
-        let out = self.watch_once(real, id, "1")?;
-        match out.status.code() {
-            // Ended, or still running at the timeout.
-            Some(0 | 1) => {}
-            // No such job: the resume never started one.
-            Some(2) => return Ok(None),
-            _ => return Err(watch_error(id, &out)),
-        }
-        let record = watched(&out.stdout).record;
-        Ok(record
-            .as_ref()
-            .and_then(|record| record.get("supersededBy"))
-            .and_then(Value::as_str)
-            .map(str::to_string))
-    }
-
-    /// The ids `delegate list --tag <tag>` prints, only the running ones
-    /// with `running`.
-    fn tagged(&self, real: &Path, tag: &str, running: bool) -> Result<Vec<String>, PortError> {
-        let mut args = vec!["list", "--tag", tag];
-        if running {
-            args.push("--running");
-        }
-        let out = self
-            .delegate(real, &args)
-            .output()
-            .map_err(io_failed(real))?;
-        if !out.status.success() {
-            return Err(failed(format!(
-                "delegate list --tag {tag}: {}",
-                stderr_of(&out)
-            )));
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let ids = text.lines().map(str::trim).filter(|id| !id.is_empty());
-        Ok(ids.map(str::to_string).collect())
-    }
-
-    /// Input plus output tokens of the ended `delegate` job `id`, from its
-    /// record's `result.usage`: `Ok(None)` when `delegate watch` ran and its
-    /// record gives none (or a count that is not a whole
-    /// number, which a retry would not mend), `Err` when it could not run,
-    /// exited nonzero or printed something that is not a JSON record (cut
-    /// short, say), so the caller tries again and no job is counted as
-    /// using nothing for want of a read. Never its cost, which reads as
-    /// cumulative on a resumed job (switchyard#2337).
-    fn delegated_tokens(&self, real: &Path, id: &str) -> Result<Option<u64>, PortError> {
-        let out = self.watch_once(real, id, "1")?;
-        if out.status.code() != Some(0) {
-            return Err(watch_error(id, &out));
-        }
-        let Some(record) = watched(&out.stdout).record else {
-            return Err(failed(format!(
-                "delegate watch {id}: no readable record in {:?}",
-                String::from_utf8_lossy(&out.stdout)
-            )));
-        };
-        Ok(tokens(&record).ok().flatten())
-    }
-
-    fn watch_once(&self, real: &Path, id: &str, seconds: &str) -> Result<Output, PortError> {
-        self.delegate(real, &["watch", id, "--timeout", seconds])
-            // Under Claude Code `delegate watch` ignores `--timeout`, which
-            // would hold the claim unrenewed until the job ends.
-            .env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_CODE_ENTRYPOINT")
-            .output()
-            .map_err(io_failed(real))
-    }
-
-    /// The state `delegate status` prints for the job: `RUNNING`, `DONE`, ...
-    fn job_state(&self, real: &Path, id: &str) -> Result<String, PortError> {
-        let out = self
-            .delegate(real, &["status", id])
-            .output()
-            .map_err(io_failed(real))?;
-        if !out.status.success() {
-            return Err(failed(format!("delegate status {id}: {}", stderr_of(&out))));
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let prefix = format!("{id}: ");
-        let line = text.lines().find_map(|line| line.strip_prefix(&prefix));
-        let state = line.and_then(|line| line.split_whitespace().next());
-        state
-            .map(str::to_string)
-            .ok_or_else(|| failed(format!("delegate status {id}: no state in {text:?}")))
-    }
-
-    /// Cancel the `delegate` job `id` and confirm from its record that it no
-    /// longer runs.
-    fn cancel(&self, real: &Path, id: &str) -> Result<(), PortError> {
-        // Its exit code is not trusted: the state read after it decides.
-        let _ = self
-            .delegate(real, &["cancel", id])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(io_failed(real))?;
-        match self.job_state(real, id)?.as_str() {
-            RUNNING => Err(failed(format!("delegate job {id} still runs after cancel"))),
-            _ => Ok(()),
-        }
     }
 
     /// The harness session id a job resuming the ended model job `key`
@@ -1849,16 +1614,26 @@ impl LiveJobRunner {
             order.model = Some(job.model.clone());
             order.prompt = Some(spec.brief.clone());
             order.job_timeout_ms = Some(job.timeout_ms);
-            // Every `delegate` job it starts carries its tag, and none runs
-            // on a `fiber/*` route, whose hub would not pass on the
-            // environment the shim sets (roles.md section 3, "An activation
-            // delegates").
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
                 ("YARD_TOKEN".to_string(), job.token.clone()),
-                ("DELEGATE_TAG".to_string(), super::activation_tag(job.id)),
-                ("DELEGATE_NO_FIBER".to_string(), "1".to_string()),
             ];
+            return Ok(order);
+        }
+        // A helper job's model and prompt are the activation's choice, and
+        // it runs with the activation's id, marked delegated, and no token
+        // (`docs/design/harness.md`, section 1): the `yard` it runs refuses
+        // every write.
+        if spec.kind == JobKind::Helper {
+            let job = spec
+                .activation
+                .as_ref()
+                .ok_or_else(|| failed("a helper job names no activation".to_string()))?;
+            order.model = Some(job.model.clone());
+            order.prompt = Some(spec.brief.clone());
+            order.job_timeout_ms = Some(job.timeout_ms);
+            order.token = None;
+            order.env = helper_env(job.id);
             return Ok(order);
         }
         order.model = Some(self.model(spec, refused)?);
@@ -1953,17 +1728,29 @@ impl LiveJobRunner {
         // An activation's token is in its order's environment: no lane
         // token to set, and none to remove, but it reaches `yardd` as its
         // token says all the same.
-        let mut command = if kind == JobKind::Activation {
-            let mut command = command;
-            if order.env.iter().any(|(name, _)| name == "YARD_TOKEN") {
-                self.reach_as_lane(&mut command)?;
+        let mut command = match kind {
+            JobKind::Activation => {
+                let mut command = command;
+                if order.env.iter().any(|(name, _)| name == "YARD_TOKEN") {
+                    self.reach_as_lane(&mut command)?;
+                }
+                command
             }
-            command
-        } else {
-            self.with_lane_token(command, token.as_ref())?
+            // A helper holds no token, whatever the host's or the order's,
+            // and nothing in its order's environment can give it one; nor a
+            // job key, since it ends no ticket's job.
+            JobKind::Helper => {
+                let mut command = self.with_lane_token(command, None)?;
+                command.env_remove("YARD_JOB");
+                for (name, value) in helper_env_of(order) {
+                    command.env(name, value);
+                }
+                command
+            }
+            _ => self.with_lane_token(command, token.as_ref())?,
         };
         // A model job names itself to `yard job end` by its key.
-        if !matches!(kind, JobKind::Activation | JobKind::Check) {
+        if !matches!(kind, JobKind::Activation | JobKind::Check | JobKind::Helper) {
             command.env("YARD_JOB", key);
         }
         self.spawn_supervisor(&dir, command)?;
@@ -2175,6 +1962,8 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
         std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
     }
     if order.kind == JobKind::Check {
+        let wait = temp.join(BASE_WAIT);
+        fs::write(&wait, "").map_err(io_failed(&wait))?;
         let lane = order
             .worktree
             .to_str()
@@ -2224,162 +2013,6 @@ fn harness_of(order: &Order) -> Result<&HarnessOrder, PortError> {
 /// The key of a failed check's base run.
 fn base_key(key: &str) -> String {
     format!("{key}{BASE_SUFFIX}")
-}
-
-/// What `delegate watch` printed for a delegated job: the record, when it is
-/// JSON.
-struct Watched {
-    record: Option<Value>,
-}
-
-fn watched(stdout: &[u8]) -> Watched {
-    Watched {
-        record: serde_json::from_slice(stdout).ok(),
-    }
-}
-
-/// The `delegate` program an activation's role runs, looked up on `PATH`.
-/// Yard starts no job through it: it lists, reads and cancels the jobs an
-/// activation delegated (roles.md section 3, "An activation delegates").
-const DELEGATE: &str = "delegate";
-const RUNNING: &str = "RUNNING";
-
-/// The dir in an activation's job dir that holds its `delegate` shim.
-const SHIM_DIR: &str = "delegated";
-/// The file in [`SHIM_DIR`] that the shim appends the id of each job it
-/// resumed to, one per line.
-const RESUMED: &str = "resumed";
-/// The file in [`SHIM_DIR`] that the shim appends the id of each job it is
-/// asked to resume to, before it runs `delegate resume`: a stop between the
-/// resume and the id above leaves the job's id unsaved, and `delegate`'s
-/// record of the old job names its successor.
-const RESUMING: &str = "resuming";
-/// The file in [`SHIM_DIR`] that the shim appends the id of each job it was
-/// asked to resume to once `delegate resume` has exited, unless a signal
-/// ended it. A line in `resuming` with none here is a try that was stopped
-/// or still runs.
-const RESUME_ENDED: &str = "resume_ended";
-/// The file in [`SHIM_DIR`] with the path of the real `delegate`.
-const REAL: &str = "real";
-
-/// The `PATH` `command` will run with: the one set on it, else the
-/// process's.
-fn path_of(command: &Command) -> OsString {
-    command
-        .get_envs()
-        .find(|(name, _)| *name == "PATH")
-        .and_then(|(_, value)| value.map(OsString::from))
-        .or_else(|| std::env::var_os("PATH"))
-        .unwrap_or_default()
-}
-
-/// The first `delegate` on `path`.
-fn find_delegate(path: &std::ffi::OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .map(|dir| dir.join(DELEGATE))
-        .find(|candidate| candidate.is_file())
-}
-
-/// Put a `delegate` shim first on an activation's `PATH`: it runs `real`
-/// with every argument, its exit code passed through, without `YARD_TOKEN`
-/// and with `YARD_DELEGATED=1`, so a job the activation delegates writes
-/// nothing to the store (roles.md section 3, "An activation delegates";
-/// D-196-4, 2). `real` is the `delegate` the activation's own `PATH` finds,
-/// the one a bare `delegate run` would have run. The job still reads: it
-/// gets the activation's token as `YARD_READ_TOKEN`, which only `yard`'s
-/// reads take when `YARD_TOKEN` is not set (F-1929).
-///
-/// The limit: the shim stops a forgotten prefix, not a hostile activation.
-/// An activation that runs the real `delegate` by its full path skips the
-/// shim, and the job it starts gets `YARD_TOKEN` and no `YARD_DELEGATED`,
-/// so it can write as the role. That is accepted under roles.md's "This
-/// stops a mistaken write, not a hostile job" (P-1416).
-fn delegate_shim(command: &mut Command, dir: &Path, real: &Path) -> Result<(), PortError> {
-    // A bare name would be looked up on the `PATH` the shim heads, and find
-    // the shim again.
-    if !real.is_absolute() {
-        return Err(failed(format!(
-            "an activation needs `delegate` by its path for its shim, and {} is not found on PATH",
-            real.display()
-        )));
-    }
-    let shim_dir = dir.join(SHIM_DIR);
-    fs::create_dir_all(&shim_dir).map_err(io_failed(&shim_dir))?;
-    let real_file = shim_dir.join(REAL);
-    supervise::write_atomic(&real_file, &real.to_string_lossy()).map_err(io_failed(&real_file))?;
-    let quote = |path: &Path| path.to_string_lossy().replace('\'', "'\\''");
-    let (quoted, resumed, resuming, ended) = (
-        quote(real),
-        quote(&shim_dir.join(RESUMED)),
-        quote(&shim_dir.join(RESUMING)),
-        quote(&shim_dir.join(RESUME_ENDED)),
-    );
-    // `delegate resume` keeps the old record's tag, so a helper an earlier
-    // activation started and this one resumes still carries the earlier
-    // tag. The shim saves the id each successful resume prints, and the end
-    // counts and cancels those as this activation's (D-196-5).
-    let script = format!(
-        "#!/bin/sh\n\
-         # yard: a job an activation delegates writes nothing to the store.\n\
-         YARD_READ_TOKEN=${{YARD_TOKEN:-${{YARD_READ_TOKEN:-}}}}\n\
-         export YARD_READ_TOKEN\n\
-         unset YARD_TOKEN\n\
-         YARD_DELEGATED=1\n\
-         export YARD_DELEGATED\n\
-         if [ \"$1\" = resume ]; then\n\
-         \x20 printf '%s\\n' \"$2\" >> '{resuming}'\n\
-         \x20 out=$('{quoted}' \"$@\")\n\
-         \x20 code=$?\n\
-         \x20 [ -n \"$out\" ] && printf '%s\\n' \"$out\"\n\
-         \x20 [ \"$code\" -eq 0 ] && printf '%s\\n' \"$out\" | tail -n 1 >> '{resumed}'\n\
-         \x20 [ \"$code\" -le 128 ] && printf '%s\\n' \"$2\" >> '{ended}'\n\
-         \x20 exit \"$code\"\n\
-         fi\n\
-         exec '{quoted}' \"$@\"\n"
-    );
-    let shim = shim_dir.join("delegate");
-    supervise::write_atomic(&shim, &script).map_err(io_failed(&shim))?;
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).map_err(io_failed(&shim))?;
-    let path = path_of(command);
-    let paths = std::iter::once(shim_dir).chain(std::env::split_paths(&path));
-    let path = std::env::join_paths(paths).map_err(|error| failed(error.to_string()))?;
-    command.env("PATH", path);
-    Ok(())
-}
-
-/// The jobs one or more activation jobs resumed, see
-/// [`LiveJobRunner::resumed_in`].
-#[derive(Default)]
-struct Resumes {
-    saved: Vec<String>,
-    recovered: Vec<String>,
-    pending: Vec<String>,
-}
-
-impl Resumes {
-    fn merge(&mut self, more: Resumes) {
-        extend_new(&mut self.saved, more.saved);
-        extend_new(&mut self.recovered, more.recovered);
-        extend_new(&mut self.pending, more.pending);
-    }
-}
-
-/// Add each of `more` to `ids` that it does not hold.
-fn extend_new(ids: &mut Vec<String>, more: Vec<String>) {
-    for id in more {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).trim().to_string()
-}
-
-fn watch_error(id: &str, out: &Output) -> PortError {
-    failed(format!("delegate watch {id}: {}", stderr_of(out)))
 }
 
 /// Whether `log` shows `test` passing: its own libtest line
@@ -2911,6 +2544,28 @@ fn usage(record: &Value) -> Usage {
     }
 }
 
+/// The harness entry the order in job dir `dir` picked, when it has one.
+fn ordered_harness(dir: &Path) -> Option<HarnessOrder> {
+    let text = fs::read_to_string(dir.join(ORDER)).ok()?;
+    serde_json::from_str::<Order>(&text).ok()?.harness
+}
+
+/// The usage of a job that left no record, from the turns its session log
+/// kept: the cost estimated from them at its model's price, as the harness
+/// does for a run that reports none, and unknown when the model has none.
+fn logged_usage(used: &harness::Usage, picked: Option<&HarnessOrder>) -> Usage {
+    let cost_usd = picked.and_then(|picked| harness::pricing::cost(&picked.model, used));
+    Usage {
+        input_tokens: Some(used.input),
+        output_tokens: Some(used.output),
+        cache_read_tokens: Some(used.cache_read),
+        cache_write_tokens: Some(used.cache_write),
+        cost_estimated: cost_usd.map(|_| true),
+        cost_usd,
+        ..Usage::default()
+    }
+}
+
 /// A job succeeded only when its record says `DONE` or
 /// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
 /// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
@@ -3149,6 +2804,10 @@ impl JobRunner for LiveJobRunner {
         self.through_tool
     }
 
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.through_tool || !crate::conductor::ends_only_through_tool(kind)
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.resumable_id(&job.0).is_ok()
     }
@@ -3215,6 +2874,14 @@ impl JobRunner for LiveJobRunner {
             let state = self.wait_check(key, timeout)?;
             if state.is_some() {
                 self.forget_token(key);
+                // The wait is over: its base run has ended, or none is due.
+                let wait = self.dir(key).join(BASE_WAIT);
+                match fs::remove_file(&wait) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(io_failed(&wait)(error));
+                    }
+                    _ => {}
+                }
             }
             return Ok(state);
         }
@@ -3253,94 +2920,6 @@ impl JobRunner for LiveJobRunner {
             return Ok(harness::Sent::Ended);
         }
         builtin::send(&self.dir(key), text).map_err(|e| failed(format!("send to {key}: {e}")))
-    }
-
-    /// Cancels each running job `delegate list --tag <tag> --running` names
-    /// (with `stop`; without it, the running ones are left and not read),
-    /// then sums the usage of each `delegate list --tag <tag>` names. Every
-    /// model job yard starts runs in its own harness and carries no tag, so
-    /// the tag lists only what the activation delegated. Added to them are
-    /// the jobs the shim of each of `own` saw resumed: they carry the tag of
-    /// the activation that started them, and belong to this one (D-196-5).
-    /// Left out of the tag's are the jobs another activation's shim saw
-    /// resumed, which belong to that one. A host with no `delegate` has
-    /// none.
-    fn end_delegated(
-        &self,
-        tag: &str,
-        own: &[JobHandle],
-        stop: bool,
-    ) -> Result<Option<crate::store::Delegated>, PortError> {
-        let Some(real) = self.control_delegate(own)? else {
-            return Ok(Some(crate::store::Delegated::default()));
-        };
-        // Listed first, and ownership read after: a resume that made its job
-        // before this list has written its try before the read below, and a
-        // resume made after it has no job here to take (F-2048).
-        let mut running = self.tagged(&real, tag, true)?;
-        let mut all = self.tagged(&real, tag, false)?;
-        let mut own_resumes = self.resumed_by(&real, own)?;
-        let mut else_resumes = self.resumed_elsewhere(&real, own)?;
-        // A try still pending has made a job the shim has not saved, and
-        // `delegate` may not yet have linked the old job to it. A job this
-        // activation tried to resume carries the tag of the activation that
-        // started it; the other activations' jobs here carry this one's.
-        for tried in own_resumes.pending.clone() {
-            let record = self.record_of(&real, &tried)?;
-            let from = record.as_ref().and_then(|record| record.get("tag"));
-            let Some(from) = from.and_then(Value::as_str) else {
-                continue;
-            };
-            let candidates = self.tagged(&real, from, false)?;
-            let found = self.resumed_from(&real, &tried, &candidates)?;
-            extend_new(&mut own_resumes.recovered, found);
-        }
-        for tried in else_resumes.pending.clone() {
-            let found = self.resumed_from(&real, &tried, &all)?;
-            extend_new(&mut else_resumes.recovered, found);
-        }
-        // A job another activation saw resumed is theirs. One recovered for
-        // both (each stopped before it saved the id) stays with this one, as
-        // the one asking; a limit, in a case that needs two stops.
-        let mut resumed = own_resumes.saved;
-        for id in own_resumes.recovered {
-            if !else_resumes.saved.contains(&id) && !resumed.contains(&id) {
-                resumed.push(id);
-            }
-        }
-        let elsewhere: Vec<String> = else_resumes
-            .saved
-            .into_iter()
-            .chain(else_resumes.recovered)
-            .filter(|id| !resumed.contains(id))
-            .collect();
-        running.retain(|id| !elsewhere.contains(id));
-        all.retain(|id| !elsewhere.contains(id));
-        for id in resumed {
-            if !all.contains(&id) {
-                all.push(id.clone());
-            }
-            if !running.contains(&id) && self.job_state(&real, &id)? == RUNNING {
-                running.push(id);
-            }
-        }
-        if stop {
-            for id in &running {
-                self.cancel(&real, id)?;
-            }
-        } else {
-            // A job still running has no usage to read yet.
-            all.retain(|id| !running.contains(id));
-        }
-        let mut ended = crate::store::Delegated::default();
-        for id in &all {
-            ended.jobs += 1;
-            match self.delegated_tokens(&real, id)? {
-                Some(tokens) => ended.tokens += tokens,
-                None => ended.unknown += 1,
-            }
-        }
-        Ok(Some(ended))
     }
 
     /// A model job's total so far, from what its supervisor has written:
@@ -3415,16 +2994,32 @@ impl JobRunner for LiveJobRunner {
                 },
             });
         }
+        // The runner a job's usage is recorded under: the harness its record
+        // names, else the one its order picked, so a job that left no
+        // record still says which runner wrote it.
+        let picked = ordered_harness(&dir);
+        let named = |mut usage: Usage| {
+            if usage.harness.is_none() {
+                usage.harness = picked.as_ref().map(|picked| picked.name.clone());
+            }
+            usage
+        };
         let record = match self.ended_record(key, Duration::ZERO)? {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");
                 // A stopped, timed out or lease-lost job still has the turns
-                // it ran: its supervisor kept them in the record.
+                // it ran: its supervisor kept them in the record. One whose
+                // supervisor died before writing the record has them in its
+                // session log.
                 if let Some(record) = builtin::read_record(&dir) {
                     result.tokens = tokens(&record).ok().flatten();
                     result.usage = usage(&record);
+                } else if let Some(used) = builtin::usage_so_far(&dir) {
+                    result.tokens = used.input.checked_add(used.output);
+                    result.usage = logged_usage(&used, picked.as_ref());
                 }
+                result.usage = named(result.usage);
                 return Ok(result);
             }
             Some(Ok(record)) => record,
@@ -3459,7 +3054,7 @@ impl JobRunner for LiveJobRunner {
         Ok(JobResult {
             log: log.display().to_string(),
             tokens: record.and_then(|record| tokens(record).ok().flatten()),
-            usage: record.map(usage).unwrap_or_default(),
+            usage: named(record.map(usage).unwrap_or_default()),
             output: output.unwrap_or(JobOutput::None),
             // The harness's error or limit message is in `stderr` alone; the job's text never holds it.
             errors: dir

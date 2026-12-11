@@ -42,16 +42,11 @@ echo $n > "$dir/claude.count"
 printf '%s\n' "$@" > "$dir/claude-$n.argv"
 printf '%s %s' "$DELEGATE_JOB_ID" "$DELEGATE_JOB_CHAIN" > "$dir/claude-$n.env"
 echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
+printf '%s' "${YARD_DELEGATED-unset}" > "$dir/run-$n.delegated"
+printf '%s' "${YARD_JOB-unset}" > "$dir/run-$n.job"
 printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
 printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
 printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
-printf '%s' "${YARD_DELEGATED-unset}" > "$dir/run-$n.delegated"
-printf '%s' "${DELEGATE_TAG-unset}" > "$dir/run-$n.tag"
-printf '%s' "${DELEGATE_NO_FIBER-unset}" > "$dir/run-$n.nofiber"
-# An activation that delegates: a bare `delegate run`, found on PATH.
-if [ -f "$dir/nest" ]; then rm "$dir/nest"; delegate run --model nested > /dev/null; fi
-# And one that resumes the job named in `resume`, as a later activation does.
-if [ -f "$dir/resume" ]; then id=$(cat "$dir/resume"); rm "$dir/resume"; delegate resume "$id" --model nested > /dev/null; fi
 printf '%s' "${RUST_TEST_THREADS-unset}" > "$dir/run-$n.threads"
 pwd > "$dir/run-$n.cwd"
 head -n 1 > "$dir/claude-$n.stdin"
@@ -68,73 +63,6 @@ fi
 [ -f "$dir/claude.stderr" ] && cat "$dir/claude.stderr" >&2
 while [ -f "$dir/claude.hold" ]; do sleep 0.05; done
 exit $(cat "$dir/claude.exit" 2>/dev/null || echo 0)
-"#;
-
-/// A stand-in `delegate`, which yard no longer starts jobs through but
-/// still lists, reads and cancels the ones an activation delegated. A `run`
-/// or `resume` counts itself in `delegate.count` and writes `d-<n>.args`,
-/// `.activation`, `.token`, `.read` (`YARD_READ_TOKEN`), `.delegated` and
-/// `.tag` (`unset` when unset),
-/// keeps the tag of the job `job-<n>` (a `resume` the tag of the job it
-/// resumes) and prints its id. `list --tag <t>
-/// [--running]` prints the ids with that tag, `cancel <id>` marks one
-/// cancelled and stops it unless `<id>.stuck` exists, `watch <id>` prints
-/// `delegate.record` unless the job runs or `<id>.exit2` exists, and `status`
-/// prints `<id>: <STATE>`.
-const FAKE_DELEGATE: &str = r#"#!/bin/sh
-dir=$(dirname "$0")
-case "$1" in
-run|resume)
-    n=$(( $(cat "$dir/delegate.count" 2>/dev/null || echo 0) + 1 ))
-    echo "$n" > "$dir/delegate.count"
-    cmd=$1
-    echo "$1" > "$dir/d-$n.cmd"
-    shift
-    old=$1
-    echo "$@" > "$dir/d-$n.args"
-    echo "$YARD_ACTIVATION" > "$dir/d-$n.activation"
-    printf '%s' "${YARD_TOKEN-unset}" > "$dir/d-$n.token"
-    printf '%s' "${YARD_DELEGATED-unset}" > "$dir/d-$n.delegated"
-    printf '%s' "${YARD_READ_TOKEN-unset}" > "$dir/d-$n.read"
-    printf '%s' "${DELEGATE_TAG-unset}" > "$dir/d-$n.tag"
-    if [ "$cmd" = resume ]; then
-        # A resume that fails and starts no job.
-        [ -f "$dir/$old.fails" ] && { echo "delegate: cannot resume" >&2; exit 1; }
-        # The old record's tag, whatever the resumer's environment.
-        [ -f "$dir/$old.tag" ] && cp "$dir/$old.tag" "$dir/job-$n.tag"
-        # A resume stopped after it started the job and before it printed.
-        [ -f "$dir/$old.dies" ] && exit 143
-    elif [ -n "$DELEGATE_TAG" ]; then printf '%s' "$DELEGATE_TAG" > "$dir/job-$n.tag"; fi
-    echo "job-$n"
-    ;;
-list)
-    for f in "$dir"/job-*.tag; do
-        [ -f "$f" ] && [ "$(cat "$f")" = "$3" ] || continue
-        id=$(basename "$f" .tag)
-        if [ "$4" = "--running" ] && [ ! -f "$dir/$id.running" ]; then continue; fi
-        echo "$id"
-    done
-    ;;
-cancel)
-    : > "$dir/$2.cancelled"
-    if [ ! -f "$dir/$2.stuck" ]; then rm -f "$dir/$2.running"; fi
-    ;;
-watch)
-    if [ -f "$dir/$2.running" ]; then
-        if [ -f "$dir/$2.run_record" ]; then cat "$dir/$2.run_record"; else echo '{"status":"RUNNING"}'; fi
-        exit 1
-    fi
-    if [ -f "$dir/$2.exit2" ]; then echo "delegate: unknown job" >&2; exit 2; fi
-    if [ -f "$dir/$2.record" ]; then cat "$dir/$2.record"; exit 0; fi
-    cat "$dir/delegate.record"
-    ;;
-status)
-    if [ -f "$dir/$2.running" ]; then echo "$2: RUNNING"; exit 0; fi
-    if [ -f "$dir/$2.cancelled" ]; then echo "$2: CANCELLED"; exit 0; fi
-    echo "$2: DONE"
-    ;;
-*) exit 2 ;;
-esac
 "#;
 
 struct Setup {
@@ -154,14 +82,6 @@ impl Setup {
         let claude = root.join("bin/claude");
         fs::write(&claude, FAKE_CLAUDE).unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-        let delegate = root.join("bin/delegate");
-        fs::write(&delegate, FAKE_DELEGATE).unwrap();
-        fs::set_permissions(&delegate, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(
-            root.join("bin/delegate.record"),
-            r#"{"status":"DONE","result":{"usage":{"inputTokens":1000,"outputTokens":200}}}"#,
-        )
-        .unwrap();
         // Every check here runs under `root`, so this config is nearer than the
         // machine's own and keeps checks from starting a real sccache server.
         no_rustc_wrapper(&root);
@@ -202,7 +122,7 @@ impl Setup {
         LiveConfig {
             builds: None,
             yard: yard_binary(),
-            path: Some(path.unwrap()),
+            path: path.unwrap(),
             check_env: Vec::new(),
             state: self.root.join("state"),
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
@@ -599,6 +519,32 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+/// D-474-1: without `yard job end` (a `--direct` run), a review, verify or
+/// diagnose gives no result, so the conductor starts none; yardd's runner,
+/// whose jobs run the tool, reads every kind.
+#[test]
+fn a_runner_without_the_tool_reads_no_review_verify_or_diagnose() {
+    let setup = Setup::new("reads-result");
+    let direct = setup.runner();
+    for kind in [
+        JobKind::Review,
+        JobKind::Behaviour,
+        JobKind::Verify,
+        JobKind::Diagnose,
+    ] {
+        assert!(!direct.reads_result(kind), "{kind:?}");
+        assert!(setup.runner().through_tool().reads_result(kind), "{kind:?}");
+    }
+    for kind in [
+        JobKind::Build,
+        JobKind::Fix,
+        JobKind::Check,
+        JobKind::Questions,
+    ] {
+        assert!(direct.reads_result(kind), "{kind:?}");
+    }
+}
+
 #[test]
 fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set() {
     let setup = Setup::new("activation");
@@ -638,520 +584,53 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     assert_eq!(token, "role-token-for-9");
 }
 
-/// R11 and D-196-4 ruling 2: an activation runs with its tag and with Fiber
-/// off, and a job it delegates with a bare `delegate run` goes through the
-/// shim, so it has the activation's id but no token and `YARD_DELEGATED=1`.
-/// At the end its jobs still running are cancelled and counted.
+/// A helper job (`docs/design/harness.md`, section 1) runs its prompt on
+/// the model its activation chose, with `YARD_ACTIVATION` and
+/// `YARD_DELEGATED=1`, and with no `YARD_TOKEN`: not the host's lane token,
+/// and not one its order's environment names.
 #[test]
-fn an_activations_delegated_job_runs_without_its_token_and_ends_with_it() {
-    let setup = Setup::new("delegated");
-    let runner = setup.runner();
-    setup.record("DONE", "Read the diff.");
-    fs::write(setup.bin("nest"), "").unwrap();
-    let spec = JobSpec {
-        head: None,
-        kind: JobKind::Activation,
-        brief: "## How an activation works\n\nThe brief.\n".to_string(),
-        activation: Some(super::super::ActivationJob {
-            id: 9,
-            model: "example/role:high".to_string(),
-            timeout_ms: 60_000,
-            token: "role-token-for-9".to_string(),
-        }),
-        ..setup.spec(JobKind::Activation)
-    };
-    let key = "t-0-activation-1000-9";
-    let job = runner.start(key, &spec).unwrap();
-    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Succeeded)
-    );
-    let read = |name: &str| fs::read_to_string(setup.bin(name)).unwrap();
-    // The activation itself.
-    assert_eq!(read("run-1.token"), "role-token-for-9");
-    assert_eq!(read("run-1.delegated"), "unset");
-    assert_eq!(read("run-1.tag"), "activation:9");
-    assert_eq!(read("run-1.nofiber"), "1");
-    // The job it delegated.
-    assert_eq!(read("d-1.args"), "--model nested\n");
-    assert_eq!(read("d-1.token"), "unset");
-    // F-1929: the job reads as the role through the token the shim passes.
-    assert_eq!(read("d-1.read"), "role-token-for-9");
-    assert_eq!(read("d-1.delegated"), "1");
-    assert_eq!(read("d-1.activation"), "9\n");
-    assert_eq!(read("d-1.tag"), "activation:9");
-    // It still runs at the end, and another activation's job is left alone.
-    fs::write(setup.bin("job-1.running"), "").unwrap();
-    fs::write(setup.bin("job-7.tag"), "activation:10").unwrap();
-    fs::write(setup.bin("job-7.running"), "").unwrap();
-    let ended = runner
-        .end_delegated("activation:9", std::slice::from_ref(&job), true)
-        .unwrap();
-    assert!(setup.bin("job-1.cancelled").exists());
-    assert!(!setup.bin("job-7.cancelled").exists());
-    assert_eq!(
-        ended,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 1200,
-            unknown: 0
-        })
-    );
-}
-
-/// F-1473, F-1476, D-196-5: a job from an earlier activation, tagged for it,
-/// that this one resumes through its shim is cancelled and counted at this
-/// one's end, and the earlier tag's own list does not give it to anyone
-/// else.
-#[test]
-fn a_job_an_activation_resumes_is_cancelled_and_counted_with_its_own() {
-    let setup = Setup::new("delegated-resume");
-    let runner = setup.runner();
-    setup.record("DONE", "Read the diff.");
-    // A helper of activation 8, ended.
-    fs::write(setup.bin("job-5.tag"), "activation:8").unwrap();
-    fs::write(setup.bin("delegate.count"), "5").unwrap();
-    fs::write(setup.bin("resume"), "job-5").unwrap();
-    let spec = JobSpec {
-        head: None,
-        kind: JobKind::Activation,
-        brief: "## How an activation works\n\nThe brief.\n".to_string(),
-        activation: Some(super::super::ActivationJob {
-            id: 9,
-            model: "example/role:high".to_string(),
-            timeout_ms: 60_000,
-            token: "role-token-for-9".to_string(),
-        }),
-        ..setup.spec(JobKind::Activation)
-    };
-    let key = "t-0-activation-1000-9";
-    let job = runner.start(key, &spec).unwrap();
-    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Succeeded)
-    );
-    // The resumed job, job-6, has activation 8's tag and no token, and the
-    // shim saved its id.
-    assert_eq!(
-        fs::read_to_string(setup.bin("job-6.tag")).unwrap(),
-        "activation:8"
-    );
-    assert_eq!(fs::read_to_string(setup.bin("d-6.token")).unwrap(), "unset");
-    assert_eq!(fs::read_to_string(setup.bin("d-6.delegated")).unwrap(), "1");
-    fs::write(setup.bin("job-6.running"), "").unwrap();
-    let ended = runner
-        .end_delegated("activation:9", std::slice::from_ref(&job), true)
-        .unwrap();
-    assert!(setup.bin("job-6.cancelled").exists());
-    assert!(!setup.bin("job-5.cancelled").exists());
-    assert_eq!(
-        ended,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 1200,
-            unknown: 0
-        })
-    );
-}
-
-/// F-1928, F-1936: a `delegate` that is only in the activation's pinned
-/// tools, not on the runner's `PATH`, is the one a bare `delegate run`
-/// finds, so the shim is made for it, and the end finds it to list, cancel
-/// and count.
-#[test]
-fn a_delegate_only_in_the_pinned_tools_goes_through_the_shim_and_is_ended() {
-    let setup = Setup::new("delegated-tools");
-    // The runner's `PATH` has `delegate` in its `bin` and, behind it, the
-    // host's own: move the stub to the tools version, and put the host's
-    // `delegate` out of reach, so only the tools hold one.
-    let tools = setup.root.join("pinned");
-    fs::create_dir_all(tools.join("bin")).unwrap();
-    fs::rename(setup.bin("delegate"), tools.join("bin/delegate")).unwrap();
-    fs::rename(
-        setup.bin("delegate.record"),
-        tools.join("bin/delegate.record"),
-    )
-    .unwrap();
+fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
+    let setup = Setup::new("helper");
     let mut config = setup.config();
-    config.path = Some(
-        std::env::join_paths([
-            setup.root.join("bin"),
-            PathBuf::from("/usr/bin"),
-            PathBuf::from("/bin"),
-        ])
-        .unwrap(),
-    );
+    config.token = Some("host-lane-token".to_string());
     let runner = LiveJobRunner::new(config);
-    setup.record("DONE", "Read the diff.");
-    fs::write(setup.bin("nest"), "").unwrap();
+    let text = setup.record("DONE", "The diff renames one field.");
     let spec = JobSpec {
         head: None,
-        kind: JobKind::Activation,
-        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        kind: JobKind::Helper,
+        brief: "Read the diff and say what it renames.\n".to_string(),
         activation: Some(super::super::ActivationJob {
             id: 9,
-            model: "example/role:high".to_string(),
+            model: "example/reader".to_string(),
             timeout_ms: 60_000,
-            token: "role-token-for-9".to_string(),
+            token: String::new(),
         }),
-        ..setup.spec(JobKind::Activation)
+        ..setup.spec(JobKind::Helper)
     };
-    let key = "t-0-activation-1000-9";
     let mut order = runner.prepare(&spec).unwrap();
-    order.tools = Some(super::OrderTools {
-        dir: tools.clone(),
-        skills: Vec::new(),
-    });
+    assert_eq!(order.env, helper_env(9));
+    assert_eq!(order.token, None);
+    // An order that names a token anyway does not pass it on.
+    order
+        .env
+        .push(("YARD_TOKEN".to_string(), "smuggled".to_string()));
+    let key = "t-0-helper-1000-4";
     let job = runner.launch(key, &order).unwrap();
     wait_for_file(&setup.root.join(format!("state/{key}/exit")));
     assert_eq!(
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Succeeded)
     );
-    let read = |name: &str| fs::read_to_string(tools.join("bin").join(name)).unwrap();
-    // The job it delegated got no token and `YARD_DELEGATED=1`.
-    assert_eq!(read("d-1.token"), "unset");
-    assert_eq!(read("d-1.read"), "role-token-for-9");
-    assert_eq!(read("d-1.delegated"), "1");
-    assert_eq!(read("d-1.tag"), "activation:9");
-    // The end finds the same `delegate`, and stops and counts the job.
-    fs::write(tools.join("bin/job-1.running"), "").unwrap();
-    let ended = runner
-        .end_delegated("activation:9", std::slice::from_ref(&job), true)
-        .unwrap();
-    assert!(tools.join("bin/job-1.cancelled").exists());
-    assert_eq!(
-        ended,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 1200,
-            unknown: 0
-        })
-    );
-}
-
-/// F-1934: a job that a later activation (9) resumed, while its first
-/// activation (8) still runs, carries 8's tag and is 9's: 8's end neither
-/// cancels nor counts it.
-#[test]
-fn a_helper_another_activation_resumed_is_left_alone_by_the_first_ones_end() {
-    let setup = Setup::new("delegated-resumed-elsewhere");
-    let runner = setup.runner();
-    setup.record("DONE", "Read the diff.");
-    fs::write(setup.bin("job-5.tag"), "activation:8").unwrap();
-    fs::write(setup.bin("delegate.count"), "5").unwrap();
-    fs::write(setup.bin("resume"), "job-5").unwrap();
-    let spec = JobSpec {
-        head: None,
-        kind: JobKind::Activation,
-        brief: "## How an activation works\n\nThe brief.\n".to_string(),
-        activation: Some(super::super::ActivationJob {
-            id: 9,
-            model: "example/role:high".to_string(),
-            timeout_ms: 60_000,
-            token: "role-token-for-9".to_string(),
-        }),
-        ..setup.spec(JobKind::Activation)
-    };
-    let job = runner.start("t-0-activation-1000-9", &spec).unwrap();
-    wait_for_file(&setup.root.join("state/t-0-activation-1000-9/exit"));
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Succeeded)
-    );
-    // Activation 9 resumed job-5 as job-6, which runs; job-5 has ended.
-    fs::write(setup.bin("job-6.running"), "").unwrap();
-    let first = JobHandle("t-0-activation-1000-8".to_string());
-    let ended = runner
-        .end_delegated("activation:8", std::slice::from_ref(&first), true)
-        .unwrap();
-    assert!(!setup.bin("job-6.cancelled").exists());
-    assert_eq!(
-        ended,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 1200,
-            unknown: 0
-        })
-    );
-    // 9's own end has the resumed job.
-    let ended = runner
-        .end_delegated("activation:9", std::slice::from_ref(&job), true)
-        .unwrap();
-    assert!(setup.bin("job-6.cancelled").exists());
-    assert_eq!(
-        ended,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 1200,
-            unknown: 0
-        })
-    );
-}
-
-/// F-1935: an activation stopped after `delegate resume` started the new job
-/// and before the shim saved its id still ends the job: `delegate`'s record
-/// of the job it tried to resume names its successor.
-#[test]
-fn a_resume_stopped_before_its_id_was_saved_is_still_found_by_the_old_jobs_record() {
-    let setup = Setup::new("delegated-resume-stopped");
-    let runner = setup.runner();
-    setup.record("DONE", "Read the diff.");
-    fs::write(setup.bin("job-5.tag"), "activation:8").unwrap();
-    fs::write(setup.bin("job-5.dies"), "").unwrap();
-    fs::write(
-        setup.bin("job-5.record"),
-        r#"{"status":"DONE","supersededBy":"job-6","result":{"usage":{"inputTokens":1,"outputTokens":1}}}"#,
-    )
-    .unwrap();
-    fs::write(setup.bin("delegate.count"), "5").unwrap();
-    fs::write(setup.bin("resume"), "job-5").unwrap();
-    let spec = JobSpec {
-        head: None,
-        kind: JobKind::Activation,
-        brief: "## How an activation works\n\nThe brief.\n".to_string(),
-        activation: Some(super::super::ActivationJob {
-            id: 9,
-            model: "example/role:high".to_string(),
-            timeout_ms: 60_000,
-            token: "role-token-for-9".to_string(),
-        }),
-        ..setup.spec(JobKind::Activation)
-    };
-    let key = "t-0-activation-1000-9";
-    let job = runner.start(key, &spec).unwrap();
-    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Succeeded)
-    );
-    // The shim saw no id print: nothing in `resumed`, only the try.
-    let shim = setup.root.join(format!("state/{key}/delegated"));
-    assert!(!shim.join("resumed").exists());
-    assert_eq!(
-        fs::read_to_string(shim.join("resuming")).unwrap(),
-        "job-5\n"
-    );
-    fs::write(setup.bin("job-6.running"), "").unwrap();
-    // F-2047: job-6 still carries activation 8's tag, and 8's end, which
-    // comes first, neither cancels nor counts it: it is 9's, through the
-    // old job's record, though the shim saved no id for it.
-    let first = JobHandle("t-0-activation-1000-8".to_string());
-    let ended = runner
-        .end_delegated("activation:8", std::slice::from_ref(&first), true)
-        .unwrap();
-    assert!(!setup.bin("job-6.cancelled").exists());
-    assert_eq!(
-        ended,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 2,
-            unknown: 0
-        })
-    );
-    let ended = runner
-        .end_delegated("activation:9", std::slice::from_ref(&job), true)
-        .unwrap();
-    assert!(setup.bin("job-6.cancelled").exists());
-    assert_eq!(
-        ended,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 1200,
-            unknown: 0
-        })
-    );
-}
-
-/// F-2048: an activation (9) stopped after `delegate resume` made the new job
-/// and before it linked the old one to it, and before its shim saved the id,
-/// has only a try on file and `supersededBy` is not there yet. The new job
-/// carries activation 8's tag, and 8's end neither cancels nor counts it: its
-/// own record says it was resumed from the job 9 tried.
-#[test]
-fn a_resume_not_yet_linked_or_saved_is_not_the_first_activations_to_cancel() {
-    let setup = Setup::new("delegated-resume-unlinked");
-    let runner = setup.runner();
-    setup.record("DONE", "Read the diff.");
-    fs::write(setup.bin("job-5.tag"), "activation:8").unwrap();
-    fs::write(
-        setup.bin("job-5.record"),
-        r#"{"status":"DONE","tag":"activation:8","result":{"usage":{"inputTokens":1000,"outputTokens":200}}}"#,
-    )
-    .unwrap();
-    fs::write(setup.bin("job-6.tag"), "activation:8").unwrap();
-    fs::write(setup.bin("job-6.running"), "").unwrap();
-    fs::write(
-        setup.bin("job-6.run_record"),
-        r#"{"status":"RUNNING","resumedFrom":"job-5"}"#,
-    )
-    .unwrap();
-    // 9's shim wrote its try and nothing after; job-5's record has no link.
-    let key = "t-0-activation-1000-9";
-    let shim = setup.root.join(format!("state/{key}/delegated"));
-    fs::create_dir_all(&shim).unwrap();
-    fs::write(
-        shim.join("real"),
-        setup.bin("delegate").to_string_lossy().as_ref(),
-    )
-    .unwrap();
-    fs::write(shim.join("resuming"), "job-5\n").unwrap();
-    let first = JobHandle("t-0-activation-1000-8".to_string());
-    let ended = runner
-        .end_delegated("activation:8", std::slice::from_ref(&first), true)
-        .unwrap();
-    assert!(!setup.bin("job-6.cancelled").exists());
-    assert!(setup.bin("job-6.running").exists());
-    assert_eq!(
-        ended,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 1200,
-            unknown: 0
-        })
-    );
-    // 9's own end has it.
-    let second = JobHandle(key.to_string());
-    runner
-        .end_delegated("activation:9", std::slice::from_ref(&second), true)
-        .unwrap();
-    assert!(setup.bin("job-6.cancelled").exists());
-}
-
-/// F-2049: an activation (9) whose attempt to resume a helper failed, and
-/// that never started a job, does not own the job that a later activation
-/// (10) resumed it as, though the old job's record names it.
-#[test]
-fn a_resume_that_failed_does_not_make_the_next_resumers_job_the_failed_ones() {
-    let setup = Setup::new("delegated-resume-failed");
-    let runner = setup.runner();
-    setup.record("DONE", "Read the diff.");
-    fs::write(setup.bin("job-5.tag"), "activation:8").unwrap();
-    fs::write(setup.bin("job-5.fails"), "").unwrap();
-    fs::write(setup.bin("delegate.count"), "5").unwrap();
-    let spec = |id: i64| JobSpec {
-        head: None,
-        kind: JobKind::Activation,
-        brief: "## How an activation works\n\nThe brief.\n".to_string(),
-        activation: Some(super::super::ActivationJob {
-            id,
-            model: "example/role:high".to_string(),
-            timeout_ms: 60_000,
-            token: format!("role-token-for-{id}"),
-        }),
-        ..setup.spec(JobKind::Activation)
-    };
-    let start = |id: i64| {
-        fs::write(setup.bin("resume"), "job-5").unwrap();
-        let key = format!("t-0-activation-1000-{id}");
-        let job = runner.start(&key, &spec(id)).unwrap();
-        wait_for_file(&setup.root.join(format!("state/{key}/exit")));
-        assert_eq!(
-            runner.wait_for(&job, MINUTE).unwrap(),
-            Some(JobState::Succeeded)
-        );
-        job
-    };
-    // 9's resume fails: no job-6.
-    let failed = start(9);
-    assert!(!setup.bin("job-6.tag").exists());
-    fs::remove_file(setup.bin("job-5.fails")).unwrap();
-    // 10's resume starts job-7, which runs; job-5's record names it.
-    let resumer = start(10);
-    fs::write(setup.bin("job-7.running"), "").unwrap();
-    fs::write(
-        setup.bin("job-5.record"),
-        r#"{"status":"DONE","supersededBy":"job-7","result":{"usage":{"inputTokens":1,"outputTokens":1}}}"#,
-    )
-    .unwrap();
-    let ended = runner
-        .end_delegated("activation:9", std::slice::from_ref(&failed), true)
-        .unwrap();
-    assert!(!setup.bin("job-7.cancelled").exists());
-    assert_eq!(ended, Some(crate::store::Delegated::default()));
-    let ended = runner
-        .end_delegated("activation:10", std::slice::from_ref(&resumer), true)
-        .unwrap();
-    assert!(setup.bin("job-7.cancelled").exists());
-    assert_eq!(
-        ended,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 1200,
-            unknown: 0
-        })
-    );
-}
-
-/// F-1931: read while the activation runs and without `stop`, the ended
-/// helpers are counted and the running ones are left running and not read.
-#[test]
-fn a_running_activations_ended_helpers_are_counted_without_stopping_the_rest() {
-    let setup = Setup::new("delegated-so-far");
-    let runner = setup.runner();
-    fs::write(setup.bin("job-1.tag"), "activation:5").unwrap();
-    fs::write(setup.bin("job-2.tag"), "activation:5").unwrap();
-    fs::write(setup.bin("job-2.running"), "").unwrap();
-    let so_far = runner.end_delegated("activation:5", &[], false).unwrap();
-    assert_eq!(
-        so_far,
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 1200,
-            unknown: 0
-        })
-    );
-    assert!(!setup.bin("job-2.cancelled").exists());
-    assert!(setup.bin("job-2.running").exists());
-}
-
-/// F-1477: a `delegate watch` that cannot be read is an error to try again,
-/// not a job that used nothing; a record read that gives no usage is
-/// counted unknown.
-#[test]
-fn a_delegated_jobs_usage_that_cannot_be_read_is_retried_not_counted_as_none() {
-    let setup = Setup::new("delegated-retry");
-    let runner = setup.runner();
-    // Input 1000 plus output 200, from the fake record.
-    let tokens = 1200;
-    fs::write(setup.bin("job-9.tag"), "activation:5").unwrap();
-    fs::write(setup.bin("job-9.exit2"), "").unwrap();
-    let error = runner.end_delegated("activation:5", &[], true).unwrap_err();
-    assert!(
-        error.to_string().contains("delegate watch job-9"),
-        "{error}"
-    );
-    fs::remove_file(setup.bin("job-9.exit2")).unwrap();
-    assert_eq!(
-        runner.end_delegated("activation:5", &[], true).unwrap(),
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens,
-            unknown: 0
-        })
-    );
-    // F-2051: a record cut short is not read: an error to try again, though
-    // `delegate watch` exited 0.
-    fs::write(
-        setup.bin("job-9.record"),
-        "{\"status\":\"DONE\",\"result\":{\"usa",
-    )
-    .unwrap();
-    let error = runner.end_delegated("activation:5", &[], true).unwrap_err();
-    assert!(error.to_string().contains("no readable record"), "{error}");
-    fs::remove_file(setup.bin("job-9.record")).unwrap();
-    // A record that was read and gives no usage is unknown, not an error.
-    fs::write(setup.bin("delegate.record"), "{\"status\":\"DONE\"}").unwrap();
-    assert_eq!(
-        runner.end_delegated("activation:5", &[], true).unwrap(),
-        Some(crate::store::Delegated {
-            jobs: 1,
-            tokens: 0,
-            unknown: 1
-        })
-    );
+    let result = runner.result(&job).unwrap();
+    assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(argv.contains("--model\nexample/reader\n"), "{argv}");
+    let read = |name: &str| fs::read_to_string(setup.bin(name)).unwrap();
+    assert_eq!(read("run-1.activation"), "9\n");
+    assert_eq!(read("run-1.delegated"), "1");
+    assert_eq!(read("run-1.token"), "unset");
+    // It ends with no `yard job end`: no job key is set for one.
+    assert_eq!(read("run-1.job"), "unset");
 }
 
 #[test]
@@ -2177,6 +1656,79 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
     assert_eq!(setup.runs(), 1);
 }
 
+/// t-456: a job whose supervisor died before it wrote `record.json` takes
+/// its usage from the usage lines of its session log, priced at its model,
+/// and is recorded under its order's harness. That each runner writes such
+/// lines from its recorded stream is `tests/job_cost.rs`.
+#[test]
+fn a_lost_job_takes_its_usage_from_its_session_log() {
+    let name = "claude";
+    let setup = Setup::new("lost-usage");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, key);
+    // The order as yardd would write it for a priced model on `name`.
+    let dir = setup.job_dir(key);
+    let mut order: Order =
+        serde_json::from_str(&fs::read_to_string(dir.join(ORDER)).unwrap()).unwrap();
+    let picked = order.harness.as_mut().unwrap();
+    picked.name = name.to_string();
+    picked.model = "claude-sonnet-5-5".to_string();
+    fs::write(dir.join(ORDER), serde_json::to_string(&order).unwrap()).unwrap();
+    let line = |input, output| {
+        serde_json::json!({"kind": "usage", "at": 1, "input": input, "output": output,
+            "cache_read": 1_000_000, "cache_write": 0})
+        .to_string()
+    };
+    fs::write(
+        dir.join(builtin::EVENTS),
+        format!("{}\n{}\n", line(400_000, 50_000), line(600_000, 50_000)),
+    )
+    .unwrap();
+
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(1_100_000), "{name}");
+    let usage = result.usage;
+    assert_eq!(usage.harness.as_deref(), Some(name));
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens
+        ),
+        (Some(1_000_000), Some(100_000), Some(2_000_000))
+    );
+    // $2 input, $1 output, $0.40 cache reads, per million at Sonnet's price.
+    assert_eq!(usage.cost_usd, Some(3.4), "{name}");
+    assert_eq!(usage.cost_source(), "estimated");
+}
+
+/// t-456: a job that reported no usage has no cost, says so, and still
+/// names the runner its order picked.
+#[test]
+fn a_lost_job_with_no_usage_names_its_runner_and_no_cost() {
+    let setup = Setup::new("lost-no-usage");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, key);
+    let _ = fs::remove_file(setup.job_dir(key).join(builtin::EVENTS));
+
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    let usage = runner.result(&job).unwrap().usage;
+    assert_eq!(usage.harness.as_deref(), Some("claude"));
+    assert_eq!(usage.cost_usd, None);
+    assert_eq!(usage.cost_source(), "none");
+}
+
 /// A model job's supervisor killed before it removed the token file: while
 /// the file cannot be removed the job is not recorded ended and is not an
 /// error either, only still running; a wait already blocked on it retries
@@ -3033,10 +2585,15 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
         ..setup.spec(JobKind::Check)
     };
     let job = runner.start(key, &spec).unwrap();
+    // From its launch until the wait that starts its base run ends, the
+    // check says on disk that its tools are still wanted.
+    let wait_file = setup.root.join(format!("state/{key}")).join(BASE_WAIT);
+    assert!(wait_file.exists());
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
+    assert!(!wait_file.exists(), "the wait ended and its file is left");
     assert_eq!(
         runner.result(&job).unwrap().output,
         JobOutput::Check {
@@ -5483,7 +5040,7 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
         "CARGO_BUILD_JOBS=2",
     ];
     let path = OsString::from("/pinned");
-    let values = super::check_env_values(entries.into_iter(), Some(&path));
+    let values = super::check_env_values(entries.into_iter(), &path);
     assert_eq!(
         values,
         [
@@ -5491,6 +5048,14 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
             ("CARGO_BUILD_JOBS", OsString::from("2"))
         ]
     );
+}
+
+/// settings.md: `PATH` is `[jobs] path` alone; a `PATH=...` entry does not move it.
+#[test]
+fn a_check_env_path_assignment_does_not_override_the_jobs_path() {
+    let path = OsString::from("/pinned");
+    let values = super::check_env_values(["PATH", "PATH=/other/bin"].into_iter(), &path);
+    assert_eq!(values, [("PATH", OsString::from("/pinned"))]);
 }
 
 /// repos.md section 5: with a build cap the check gets `RUST_TEST_THREADS`
@@ -5867,5 +5432,22 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
             "{name}"
         );
         assert!(!end.contains("--form <file>"), "{name}");
+    }
+}
+
+/// t-292: the fix brief asks a fixer that answers "already fixed" to quote
+/// the verify's reason, shown under the finding, and say why it no longer
+/// holds (D-292-1).
+#[test]
+fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/fix.md");
+    let brief = fs::read_to_string(path).unwrap();
+    for part in [
+        "Under a finding a verify kept open is that verify's file, line and reason (`why`)",
+        "If you answer that it is already fixed",
+        "quote the part of the verify's reason you answer, word for word, and say why it no longer holds",
+        "recorded as a smell",
+    ] {
+        assert!(brief.contains(part), "{part}");
     }
 }
