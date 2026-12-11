@@ -58,6 +58,9 @@ jobs:
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
           printf 'changed:\n%s\ndocs only: %s\nfull: %s\n' "$files" "$docs_only" "$full"
+      # The file-size ratchet over yard/ and app/ (its rule is in the script's
+      # header). Markdown counts too, so it runs on a docs-only PR as well.
+      - run: bash scripts/file-size.sh
       # Installs the toolchain pinned in yard/rust-toolchain.toml.
       - if: steps.scope.outputs.docs_only != 'true'
         run: rustup toolchain install && cargo --version

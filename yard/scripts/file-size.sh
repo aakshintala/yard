@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# The file-size ratchet (t-549, D-549-1). This comment owns the rule.
+#
+# Counted: tracked files (git ls-files) ending in .rs, .js or .md under yard/
+# and app/, skipping fixtures and vendored or generated files:
+# yard/console/fixtures/, any path with a vendor/ directory, and *.min.js.
+# A file's size is its line count, as `wc -l` gives it.
+#
+#   - Over 800 lines: a warning. The file passes and may grow up to 1,500.
+#   - Over 1,500 lines: a failure, unless yard/scripts/file-size-ceilings.txt
+#     gives the file a ceiling. Then it fails only when it grows past that
+#     ceiling. A file under its ceiling passes: lowering the ceiling when a
+#     file shrinks is the author's choice, never forced. A file that drops
+#     under 1,500 may have its line deleted.
+#
+# The ceilings file holds one line per file, `<ceiling> <path>`, path from
+# the repo root; blank lines and lines starting with # are skipped. It was
+# seeded with each file's size when the ratchet began. A ceiling naming a
+# file no longer counted is reported and fails nothing.
+#
+# Usage: file-size.sh [<repo root> [<file list>]]
+#   <repo root>  default: the repo this script is in.
+#   <file list>  a file (or - for stdin) holding the repo's tracked paths,
+#                one per line, as `git ls-files` prints them. A caller that
+#                runs several checks lists the files once and hands each the
+#                list; with none given, this script runs git ls-files itself.
+# The counting is one wc over all the counted files, never one per file.
+set -euo pipefail
+
+warn_at=800
+fail_at=1500
+
+root="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
+list="${2:-}"
+ceilings="$root/yard/scripts/file-size-ceilings.txt"
+cd "$root"
+
+if [ -z "$list" ]; then
+  tracked=$(git ls-files)
+elif [ "$list" = - ]; then
+  tracked=$(cat)
+else
+  tracked=$(cat "$list")
+fi
+
+counted=$(printf '%s\n' "$tracked" \
+  | grep -E '^(yard|app)/.*\.(rs|js|md)$' \
+  | grep -vE '^yard/console/fixtures/|(^|/)vendor/|\.min\.js$' || true)
+
+if [ -z "$counted" ]; then
+  echo "file-size.sh: no files counted"
+  exit 0
+fi
+
+[ -f "$ceilings" ] || ceilings=/dev/null
+
+# wc prints `<lines> <path>` per file, then a total line, which awk skips
+# (xargs may split a long list into several runs, each with its own total).
+printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | awk \
+  -v warn_at="$warn_at" -v fail_at="$fail_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
+  FILENAME != "-" {
+    if ($0 ~ /^[[:space:]]*(#|$)/) next
+    if ($1 !~ /^[0-9]+$/ || NF < 2) {
+      printf "file-size.sh: %s:%d: not `<ceiling> <path>`: %s\n", ceilings_name, FNR, $0
+      bad = 1
+      next
+    }
+    path = $0
+    sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", path)
+    ceiling[path] = $1 + 0
+    next
+  }
+  {
+    n = $1 + 0
+    path = $0
+    sub(/^[[:space:]]*[0-9]+ /, "", path)
+    # Every counted path is under yard/ or app/, so a bare "total" is the total line.
+    if (path == "total") next
+    seen[path] = 1
+    files++
+    limit = fail_at
+    if (path in ceiling && ceiling[path] > limit) limit = ceiling[path]
+    if (n > limit) {
+      if (path in ceiling && ceiling[path] > fail_at)
+        printf "FAIL %s: %d lines, past its ceiling of %d in %s\n", path, n, ceiling[path], ceilings_name
+      else
+        printf "FAIL %s: %d lines, over %d; split it (no ceiling in %s)\n", path, n, fail_at, ceilings_name
+      failed++
+    } else if (n > warn_at) {
+      printf "warn %s: %d lines, over %d\n", path, n, warn_at
+      warned++
+    }
+  }
+  END {
+    for (path in ceiling) if (!(path in seen)) {
+      printf "note %s: has a ceiling in %s but is not counted; its line may go\n", path, ceilings_name
+    }
+    printf "file-size.sh: %d files counted, %d over %d lines, %d failed\n", files, warned + failed, warn_at, failed + 0
+    exit (failed > 0 || bad) ? 1 : 0
+  }
+' "$ceilings" -
