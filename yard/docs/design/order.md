@@ -286,3 +286,32 @@ Blocked by O6.
 - [ ] After a start, a repo with the setting merges no unmarked ticket before the first successful read; a failed read keeps the last state.
 - [ ] The alert to flywheel, its closing line, `yard status`, `mains[].note` and the `main.hold_passed` cause read as above.
 - [ ] contracts.md carries the table's rows. A repo with no `release_hold` makes neither read and behaves as before (test).
+
+## Amendment 2026-12-10: every bug leaves triage with a milestone, and the console sets no priority
+
+### Why
+
+A ticket with no milestone sorts after every listed milestone (section 3). Bugs filed by the conductor from reviews and flake sightings carried none, so a confirmed bug in shared code waited behind every feature ticket, while those features were built on the code it names. On 12-10, 22 open yard tickets had no milestone. Nine were false findings from reviews of branches behind main, and the other 13 were real bugs with nothing to start them.
+
+### The rule
+
+Every bug in a repo with a `milestones` list is triaged when it is filed, by the repo's triage role. It leaves triage in one of three ways:
+
+| Finding | Outcome |
+|---|---|
+| Real, and in code every ticket runs through: merging, slots, jobs, workers, the store, the conductor. Every flaky test counts as shared, because it can turn main red for every ticket | The first milestone on the list |
+| Real, and in one feature's code | That feature's milestone. It blocks each open ticket that builds on the code it names |
+| A duplicate, not reproducible on main, or not worth the change | Closed, with the reason in the close note |
+
+A ticket with no milestone is therefore a ticket nobody has triaged yet, not a decision to leave it for last.
+
+### The console and priority
+
+The console sets no priority. A role sets it with `yard ticket priority`, after the owner raises it with the role, because the role may know why the ticket stands where it does. This replaces section 6's priority control, its "low" and "fixes main" marks and its System list. It also replaces the corresponding items of O5, which now covers only the reads and the "urgent" chip that console-api.md Amendment 23 draws on a Tickets row. Section 2's "The owner, in the console" row becomes "The owner": a level the owner set is still changed only by the owner.
+
+### Tickets
+
+### O8. An untriaged bug reaches the triage role
+
+- [ ] A bug filed by the conductor, from a review finding or a flake, in a repo with a `milestones` list and with no milestone after 24 hours, gets one post to the repo's triage role, naming the ticket and this amendment. Setting a milestone or closing the ticket ends it; the post is not repeated for the same ticket (tests).
+- [ ] `yard ticket ready` marks a bug with no milestone as "untriaged" (test).
