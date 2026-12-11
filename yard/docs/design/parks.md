@@ -72,7 +72,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `round_limit` | flywheel | A brake |
 | `no_progress` | flywheel | A brake |
 | `branch_missing` (move.md section 4) | flywheel | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
-| `spend.stopped` | flywheel | A brake: the ticket's cost passed three times the upper median cost of its repo's merged tickets. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
+| `spend.stopped` | flywheel | A brake: the ticket's cost passed eight times the upper median cost of its repo's merged tickets. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
 | `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who. A role whose `parks` list holds `stopped` takes it, as for any reason; with none, flywheel. The stop's `report` goes to the same role, and none is sent when that role is the stopper |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |
 | `environment` (review-rounds.md) | switchyard | The host or a tool failed, not the change |
@@ -296,7 +296,7 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 | Rule | Detail |
 |---|---|
 | Stale | A park whose topic has no post from its taker for `[parks] stale_hours` (default 4) |
-| A taker that is not there | The limit is `[parks] absent_minutes` (default 30) while the taker has no running activation and no connected `yard wait`. A taker is connected while a `yard wait --for <taker>` call is open, and for 60 seconds after one returns. A taker that is working gets the 4 hours; one that is gone is reported at once |
+| A taker that is not there | The limit is `[parks] absent_minutes` (default 30) while the taker has no running activation and no connected `yard wait`. A taker is connected while a `yard wait --for <taker>` call is open, and for 60 seconds after one returns. A `yard wait` that is retrying after `yardd` restarted is not connected. A taker that is working gets the 4 hours; one that is gone is reported at once |
 | What happens | One `alert` post to `owner`, naming the ticket, the reason, the taker and the age. Not repeated for that park |
 | With activations (R5) | An activation on a park that ends unsettled twice already posts its alert (roles.md section 3; console-api.md Amendment 15 says who gets it); the stale rule covers a taker that never started |
 | A parked ticket and its lane | A parked ticket does not take a lane (#131), so a stale park costs a ticket's time and no capacity |

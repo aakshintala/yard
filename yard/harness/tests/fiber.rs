@@ -17,6 +17,9 @@
 //! once. A `close` with `now` ends the turn `cancelled` and exits 0, as
 //! Fiber's docs/invocation.md says.
 
+#[path = "../../src/testing/hermetic.rs"]
+mod hermetic;
+
 use harness::{Clock, Driver, Ended, Event, Handle, Spec, Usage};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -694,7 +697,7 @@ fn usage_is_given_while_the_turn_is_still_running() {
 #[test]
 #[ignore = "starts a real model"]
 fn live_fiber_takes_a_steer_during_a_tool_call() {
-    let cwd = std::env::temp_dir().join(format!("harness-steer-{}", std::process::id()));
+    let cwd = hermetic::temp_path("harness-steer");
     std::fs::create_dir_all(&cwd).unwrap();
     let started = cwd.join("started");
     let _ = std::fs::remove_file(&started);
@@ -702,8 +705,8 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
         driver: Driver::Fiber,
         program: "fiber".into(),
         cwd: cwd.clone(),
-        model: std::env::var("HARNESS_FIBER_MODEL")
-            .unwrap_or_else(|_| "fiber/codex/gpt-6-luna".to_string()),
+        model: hermetic::opt_in("HARNESS_FIBER_MODEL")
+            .unwrap_or_else(|| "fiber/codex/gpt-6-luna".to_string()),
         effort: None,
         prompt: format!(
             "Run exactly this one shell command and wait for it: `touch {} && sleep 20`. \

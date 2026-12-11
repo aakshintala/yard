@@ -71,7 +71,7 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             | Command::Read(_)
             | Command::Status { .. }
             | Command::Wait { .. }
-            | Command::Search { .. }
+            | Command::Search(crate::cli::SearchArgs { .. })
             | Command::Query { .. }
             | Command::Improve { .. }
             | Command::Ticket {
@@ -89,7 +89,12 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
                 command: ActivationCommand::List { .. }
                     | ActivationCommand::Show { .. }
                     | ActivationCommand::Brief { .. }
-                    | ActivationCommand::Cost { .. },
+                    | ActivationCommand::Cost { .. }
+                    // The hooks yardd writes run these at a compaction of
+                    // the activation's own session (section 10).
+                    | ActivationCommand::CompactNote
+                    | ActivationCommand::Restore
+                    | ActivationCommand::Restored { .. },
             }
             | Command::Ledger {
                 command: LedgerCommand::List { .. },

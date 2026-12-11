@@ -388,6 +388,29 @@ impl Topic {
         })
     }
 
+    /// Whether post `id` made `name` owe the next post: `name` owed it just
+    /// after `id`, as the topic stood then, and did not just before. False
+    /// when `id` is not in the topic, or when `name` already owed an earlier
+    /// post, which `id` leaves owed.
+    pub fn entered_owing_at(&self, id: i64, name: &str) -> bool {
+        let upto = match id == self.root.id {
+            true => 0,
+            false => match self.replies.iter().position(|post| post.id == id) {
+                Some(index) => index + 1,
+                None => return false,
+            },
+        };
+        let owed_upto = |upto: usize| {
+            Topic::new(
+                self.root.clone(),
+                self.replies[..upto].to_vec(),
+                self.members.clone(),
+            )
+            .owed_by(name)
+        };
+        owed_upto(upto) && (upto == 0 || !owed_upto(upto - 1))
+    }
+
     /// The roles that owed the next post once the post `id` was written: who
     /// [`owing`] names for the topic as it stood at that post, by the same
     /// rule as `owes`, with `all` read as the members in a topic of two
@@ -2662,6 +2685,46 @@ impl Store {
         Ok(unstarted)
     }
 
+    /// The posts of a subject, newest first (`docs/design/roles.md`,
+    /// section 10, After a compaction): each post on `ticket` or in a topic
+    /// opened on it, and each post of the topic rooted at `topic`.
+    pub fn subject_posts(
+        &self,
+        ticket: Option<TicketId>,
+        topic: Option<i64>,
+    ) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
+                    p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
+                    p.quiet, p.detail
+             FROM posts p
+             WHERE (?1 IS NOT NULL AND (p.ticket = ?1
+                    OR p.topic IN (SELECT id FROM posts WHERE ticket = ?1)))
+                OR (?2 IS NOT NULL AND COALESCE(p.topic, p.id) = ?2)
+             ORDER BY p.id DESC",
+        )?;
+        let rows = statement.query_map(params![ticket.map(|t| t.0), topic], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every post with an id above `id`, oldest first.
+    pub fn posts_after(&self, id: i64) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts WHERE id > ?1 ORDER BY id"
+        ))?;
+        let rows = statement.query_map([id], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The newest post's id; 0 on an empty board.
+    pub fn last_post_id(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM posts", [], |row| {
+                row.get(0)
+            })?)
+    }
+
     /// Every post from `since` on, whoever it is for, oldest first.
     pub fn posts_since(&self, since: Timestamp) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
@@ -2721,7 +2784,7 @@ mod tests {
     fn passes_racing_for_one_key_write_one_owner_alert() {
         use crate::ports::clock::SystemClock;
         use std::sync::Arc;
-        let path = std::env::temp_dir().join(format!("yard-alert-race-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("alert-race.db");
         let _ = std::fs::remove_file(&path);
         let ticket = {
             let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -3431,8 +3494,7 @@ mod tests {
 
         use crate::ports::clock::SystemClock;
 
-        let path =
-            std::env::temp_dir().join(format!("yard-topics-snapshot-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("topics-snapshot.db");
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }

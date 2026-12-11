@@ -409,7 +409,10 @@ impl Store {
         Ok(decision)
     }
 
-    fn settle(
+    /// Close `findings` with cause `disputed` and append the settle event
+    /// `name` with `payload`, inside the caller's transaction: the settle
+    /// of [`Store::settle_findings`] and of an unpark with a ruling.
+    pub(super) fn settle(
         &self,
         ticket: TicketId,
         findings: &[FindingId],

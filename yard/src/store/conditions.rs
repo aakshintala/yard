@@ -13,6 +13,7 @@
 //! | `host:<name>:memory` | the host's memory under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | `[alerts] host` |
 //! | `main:<repo>` | the repo's main red | flywheel |
+//! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | flywheel |
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | flywheel |
@@ -74,7 +75,7 @@ pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
     match name.split_once(':').map_or(name, |(kind, _)| kind) {
         "github" if name == "github" => ("switchyard", &["flywheel"]),
         "host" | "ci" | "fit" => ("switchyard", &[]),
-        "main" | "quota" => ("flywheel", &[]),
+        "main" | "release" | "quota" => ("flywheel", &[]),
         _ => (OWNER, &[]),
     }
 }
@@ -158,6 +159,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "main" => format!(
             "Main of {what} has been red for {minutes} minutes; {tickets} tickets wait on it."
         ),
+        "release" => format!("{}.", release_headline(what)),
         "ci" => format!("{tickets} tickets of {what} wait past the limit on one head's checks."),
         "quota" => format!(
             "No entry of the {what} model list has quota to run, for {minutes} minutes; \
@@ -182,9 +184,28 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
     format!("Wait {name}: {body}")
 }
 
+/// The headline of the alert that `repo`'s release run is red (order.md,
+/// Amendment 2026-12-09).
+pub fn release_headline(repo: &str) -> String {
+    format!("The nightly release is red on {repo}, so merges are held")
+}
+
+/// The line that closes the alert that `repo`'s release run was red.
+pub fn release_cleared(repo: &str) -> String {
+    format!("A release run passed on {repo}. Merges go on.")
+}
+
+/// The condition a red release run of `repo` holds merges under.
+pub fn release_condition(repo: &str) -> String {
+    format!("release:{repo}")
+}
+
 /// The note that condition `name`, open `minutes`, cleared.
 fn clearing_note(name: &str, minutes: i64) -> String {
     let (kind, what) = name.split_once(':').unwrap_or((name, ""));
+    if kind == "release" {
+        return release_cleared(what);
+    }
     let what = match kind {
         "github" if what.is_empty() => "The GitHub outage".to_string(),
         "github" => format!("The GitHub outage on {what}"),
@@ -450,6 +471,36 @@ impl Store {
         Ok(())
     }
 
+    /// Open condition `name` when it is not, keeping its holders, with
+    /// `detail` as what its alert names. For a condition `yardd` opens on
+    /// what it reads and that holds whether or not a ticket waits on it: a
+    /// red release run (order.md, Amendment 2026-12-09).
+    pub fn condition_open(&self, name: &str, detail: Option<&str>) -> Result<(), StoreError> {
+        let tx = self.join()?;
+        let key = self.condition_key(name)?;
+        self.open_condition(&key, name)?;
+        self.conn.execute(
+            "UPDATE conditions SET detail = ?2 WHERE key = ?1",
+            params![key, detail],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// The repos whose release run `yardd` last read red: each with an open
+    /// `release:<repo>` condition.
+    pub fn release_held(&self) -> Result<std::collections::BTreeSet<String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT substr(key, 9) FROM conditions WHERE key LIKE 'release:%'")?;
+        let repos = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(repos)
+    }
+
     /// Keep quota condition `name` (`docs/design/models.md`, section 4) for
     /// a reader that sees only some of its holders, in one transaction that
     /// reads the holders it keeps: those now holding it for which `keeps` is
@@ -615,7 +666,7 @@ impl Store {
         let detail = detail.map(str::to_string).or(stored);
         // A red main's alert names its failed checks: with none read yet, it
         // waits for the read, which the dispatcher retries every tick.
-        if detail.is_none() && name.starts_with("main:") {
+        if detail.is_none() && (name.starts_with("main:") || name.starts_with("release:")) {
             return Ok(false);
         }
         let tickets: i64 = self.conn.query_row(
@@ -704,7 +755,10 @@ impl Store {
             [&key],
             |row| row.get(0),
         )?;
-        let closed = left == 0 && self.close_condition(&key, name)?;
+        // A red release run's condition is open while the run is red, held or
+        // not: only the dispatcher's read closes it.
+        let closed =
+            left == 0 && !name.starts_with("release:") && self.close_condition(&key, name)?;
         if !closed && harness_host(name).is_some() {
             self.harness_detail(name, None)?;
         }
@@ -1021,14 +1075,24 @@ impl Store {
                 Some(alert) if to != role => self.alert_copy(alert, to)?,
                 alert => alert,
             };
-            let post = self.new_post(&NewPost {
-                sender: "yardd".to_string(),
-                addressee: Some(to.to_string()),
-                kind,
-                ticket: None,
-                reply_to,
-                body: body.to_string(),
-            })?;
+            // A red release run's alert carries its own headline.
+            let headline = match (kind, name.strip_prefix("release:")) {
+                (PostKind::Alert, Some(repo)) => Some(release_headline(repo)),
+                _ => None,
+            };
+            let post = self.new_post_headed(
+                &NewPost {
+                    sender: "yardd".to_string(),
+                    addressee: Some(to.to_string()),
+                    kind,
+                    ticket: None,
+                    reply_to,
+                    body: body.to_string(),
+                },
+                &[],
+                &[],
+                headline.as_deref(),
+            )?;
             if to == role {
                 first = post.id;
             }

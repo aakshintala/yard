@@ -241,6 +241,11 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
                 | ActivationCommand::Show { .. }
                 | ActivationCommand::Brief { .. }
                 | ActivationCommand::Cost { .. }
+                // The hooks yardd writes run these at a compaction of the
+                // run's own session (section 10).
+                | ActivationCommand::CompactNote
+                | ActivationCommand::Restore
+                | ActivationCommand::Restored { .. }
                 | ActivationCommand::Permission { .. },
         } => true,
         Command::Miss { post, .. } => {

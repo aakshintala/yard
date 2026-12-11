@@ -3,9 +3,12 @@
 //! local check, and the check finds its program in the directory `[jobs]
 //! path` names, which nothing else on the machine's `PATH` holds.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,7 +29,7 @@ impl Drop for Daemon {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = hermetic::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -46,12 +49,9 @@ fn system_dirs() -> Vec<PathBuf> {
     ["git", "sh"]
         .iter()
         .filter_map(|program| {
-            let found = Command::new("sh")
-                .args(["-c", "command -v \"$1\"", "sh", program])
-                .output()
-                .ok()?;
-            let file = PathBuf::from(String::from_utf8(found.stdout).ok()?.trim());
-            file.parent().map(Path::to_path_buf)
+            hermetic::find_tool(program)?
+                .parent()
+                .map(Path::to_path_buf)
         })
         .collect()
 }
@@ -190,7 +190,7 @@ fn yardd_started_with_an_empty_path_runs_a_check_that_finds_its_program() {
         )
         .unwrap();
 
-    let child = Command::new(env!("CARGO_BIN_EXE_yardd"))
+    let child = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .arg("--config")
         .arg(dir.join("yard.toml"))
         .env("PATH", "")
