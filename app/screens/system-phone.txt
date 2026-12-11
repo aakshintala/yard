@@ -1,0 +1,47 @@
+system "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "System" 79 14 295 21 bg=#e0e0e0 ink=#202020
+system-list "" 0 48 390 796 bg=#e0e0e0 ink=#202020
+- "Answers recorded for you" 16 48 358 21 bg=#e0e0e0 ink=#202020
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 81 358 48 bg=#e0e0e0 ink=#606060
+confirm-D-131-1 "" 16 141 358 210 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 28 153 334 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 28 181 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 211 96 40 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 211 226 40 bg=#e0e0e0 ink=#202020
+- "Lasts" 28 259 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 136 259 226 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 28 287 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 136 287 226 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 28 315 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 40 317 50 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-no "" 110 315 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 122 317 92 20 bg=#e0e0e0 ink=#202020
+- "Ship t-118 with the flag, or without it?" 28 375 334 20 bg=#e0e0e0 ink=#202020
+- "Yes, ship it without the flag." 28 403 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 434 96 40 bg=#e0e0e0 ink=#606060
+- "merging t-118 without the feature flag, for t-118 only." 136 434 226 40 bg=#e0e0e0 ink=#202020
+- "Lasts" 28 482 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 136 482 226 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 28 510 96 20 bg=#e0e0e0 ink=#606060
+- "Surveyor, said 2 Dec 11:13" 136 510 226 20 bg=#e0e0e0 ink=#202020
+confirm-state-D-118-2 "Holds" 28 538 334 20 bg=#e0e0e0 ink=#606060
+- "Which disk should nightly backups go to?" 28 594 334 20 bg=#e0e0e0 ink=#202020
+- "Use the second disk for backups." 28 622 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 652 96 40 bg=#e0e0e0 ink=#606060
+- "pointing nightly backups at the second disk." 136 652 226 40 bg=#e0e0e0 ink=#202020
+- "Lasts" 28 700 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 136 700 226 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 28 728 96 20 bg=#e0e0e0 ink=#606060
+- "Flywheel, said 28 Nov 21:06" 136 728 226 20 bg=#e0e0e0 ink=#202020
+- "Not what I said" 28 756 334 20 bg=#e0e0e0 ink=#606060
+- "Do docs-only tickets need your look before merging?" 28 812 334 20 bg=#e0e0e0 ink=#202020
+- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 840 334 45 bg=#e0e0e0 ink=#e0e0e0
+- "Covers" 28 893 96 40 empty
+- "merging docs-only tickets once their checks are green." 136 893 226 40 empty
+- "Lasts" 28 941 96 40 empty
+- "Standing, until the docs move to their own repo" 136 941 226 40 empty
+- "Recorded by" 28 989 96 20 empty
+- "Surveyor, said 10 Sep 00:26" 136 989 226 20 empty
+- "Holds" 28 1017 334 20 empty
