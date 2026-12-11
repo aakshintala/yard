@@ -565,10 +565,17 @@ wait("the page", () => D().querySelector(${JSON.stringify(hash.includes("/topic/
   out.days = [...d.querySelectorAll("#posts > .day")].filter(shown).map(e => { const c = cs(e), b = cs(e, "::before"), a = cs(e, "::after"), p = prevShown(e), n = nextShown(e);
     return { size: c.fontSize, before: { line: b.borderTopWidth, style: b.borderTopStyle, w: parseFloat(b.width) }, after: { line: a.borderTopWidth, style: a.borderTopStyle, w: parseFloat(a.width) },
       above: p ? Math.round((box(e).top - box(p).bottom) * 10) / 10 : null, below: n ? Math.round((box(n).top - box(e).bottom) * 10) / 10 : null }; });
-  out.entries = [...d.querySelectorAll("#list .t")].filter(shown).map(t => { const kids = [...t.children].filter(k => shown(k) && k.tagName !== "TIME"), last = t.querySelector(".root"), lc = cs(last), mk = t.querySelector(":scope > .mark");
+  const lineCut = (last, lc) => { const h = box(last).height; last.style.webkitLineClamp = "unset"; const full = box(last).height; last.style.webkitLineClamp = ""; return { lines: Math.round(h / parseFloat(lc.lineHeight) * 10) / 10, cut: full > h + 1 }; };
+  out.entries = [...d.querySelectorAll("#list .t:not(.e)")].filter(shown).map(t => { const kids = [...t.children].filter(k => shown(k) && k.tagName !== "TIME"), last = t.querySelector(".root"), lc = cs(last), mk = t.querySelector(":scope > .mark");
     return { above: Math.round((Math.min(...kids.map(k => box(k).top)) - box(t).top - parseFloat(cs(t).borderTopWidth)) * 10) / 10,
       below: Math.round((box(t).bottom - Math.max(...kids.map(k => box(k).bottom))) * 10) / 10,
-      mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, lines: Math.round(box(last).height / parseFloat(lc.lineHeight) * 10) / 10, cut: (() => { const h = box(last).height; last.style.webkitLineClamp = "unset"; const full = box(last).height; last.style.webkitLineClamp = ""; return full > h + 1; })() }; });
+      mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, ...lineCut(last, lc) }; });
+  // A channel's chat entries (the channel beside an open thread): the starter's mark, the root's text.
+  out.chat = [...d.querySelectorAll("#list .ew")].filter(shown).map(ew => { const kids = [...ew.children].filter(shown), tx = ew.querySelector(".etext"), lc = cs(tx), mk = ew.querySelector(":scope > .mark"), eb = ew.querySelector(".eb"), inner = [...eb.children].filter(shown), pad = cs(ew);
+    const first = Math.min(...kids.map(k => box(k).top)), end = Math.max(...kids.map(k => k === eb ? Math.max(...inner.map(c => box(c).bottom)) : box(k).bottom));
+    const r = { above: Math.round((first - box(ew).top) * 10) / 10, below: Math.round((box(ew).bottom - end) * 10) / 10, padding: [pad.paddingTop, pad.paddingBottom],
+      mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, owed: !!ew.querySelector(".t.ask"), ...lineCut(tx, lc) };
+    const hold = tx.innerHTML; tx.innerHTML = "<p>" + "a long root line that goes on and on. ".repeat(80) + "</p>"; r.long = lineCut(tx, lc); tx.innerHTML = hold; return r; });
   out.listWidth = box(d.getElementById("list")).width;
   const ps = d.getElementById("posts");
   if (ps) { const mk = (cls, html) => { const e = d.createElement("div"); e.className = cls; e.innerHTML = html; ps.appendChild(e); return e; };
@@ -1337,6 +1344,16 @@ function olderPage(d) {
         assert.equal(v.synth.eventToDay, 14, at + "14px between an event line and the day line after it" + show);
         assert.equal(v.synth.dayToCont, 4, at + "a post continuing its writer's, right after a day line, is 4px below it" + show);
         assert.equal(v.days[1].above, 14, at + "14px between a post and the day line after it" + show);
+      }
+      if (w >= 900 && hash !== "needs") {
+        assert.ok(v.chat.length >= 3, at + "the channel holds chat entries" + show);
+        for (const e of v.chat) {
+          assert.deepEqual(e.padding, ["10px", "10px"], at + "10px above and below an entry" + show);
+          assert.equal(e.size, "15px", at + "an entry's root text is 15px" + show);
+          assert.deepEqual(e.mark, [34, 34], at + "an entry's mark is 34px" + show);
+          assert.equal(e.clamp, e.owed ? "none" : "8", at + "an entry's root is cut at eight lines, never where the owner owes" + show);
+          if (!e.owed) assert.ok(e.long.cut && Math.abs(e.long.lines - 8) < 0.05, at + "a long root is cut at eight lines, not three or two" + show);
+        }
       }
       if (w >= 900 || hash === "needs") {
         assert.ok(v.entries.length >= 3, at + "the list holds entries" + show);

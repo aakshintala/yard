@@ -105,14 +105,17 @@ a { color: var(--owner); }
    An entry is the starter's mark, name and time, the root's text, and one line of the replies. */
 .chattools { display: flex; gap: 8px; flex: none; align-items: center; }
 .chat .trow.entry { margin: 0 0 6px; }
-.chat .ew { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 12px; border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+.chat .ew { display: grid; grid-template-columns: 34px minmax(0, 1fr); column-gap: 12px; border-radius: 10px; padding: 10px; cursor: pointer; }
+.chat .ew > .mark { width: 34px; height: 34px; margin: 0; }
 .chat .ew:hover, .chat .ew.cur { background: var(--ballast); }
 /* The entry's button is its header line; the root's Markdown stands beside it, outside it. */
 .chat .trow.entry .t.e, .chat .trow.entry .t.e:hover { display: block; width: 100%; border: 0; border-radius: 0; padding: 0; background: none; }
 .ew .eb { display: block; min-width: 0; }
 .ew .eh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .ew .eh time { position: static; font-size: 13px; color: var(--quiet); }
-.ew .etext { margin-top: 3px; overflow-wrap: anywhere; line-height: 1.45; }
+.ew .etext { margin-top: 3px; overflow-wrap: anywhere; line-height: 1.45; font-size: 15px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; overflow: hidden; }
+/* Cut at eight lines at every width (Amendment 2026-12-09 (23), An entry); whole once opened, and never cut where the owner owes. */
+.ew .t.e.ask ~ .etext, .trow.entry:has(.showmore[aria-expanded="true"]) .etext { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
 .ew .eseen, .ew .eact { display: block; margin-top: 4px; font-size: 13px; color: var(--quiet); }
 .ew .rl { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 14px; color: var(--quiet); }
 .ew .rl .mark.sm { width: 20px; height: 20px; font-size: 11px; }
