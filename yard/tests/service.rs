@@ -1,6 +1,8 @@
 //! yardd in-process: the dispatcher and the socket server over the fakes,
 //! with a clock the test moves.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
 #[path = "../src/test_wait.rs"]
 mod test_wait;
 use test_wait::wait_until;
@@ -1356,6 +1358,160 @@ fn on_a_red_main_a_marked_ticket_merges_and_an_unmarked_urgent_one_starts_and_wa
     world.tick();
     assert_eq!(world.last_event(flying), "after_merge.done");
     assert_eq!(world.last_event(urgent), "after_merge.done");
+}
+
+/// Hold `ticket`'s merge, by flywheel, for `why`.
+fn merge_hold(world: &World, ticket: TicketId, why: &str) -> Output {
+    let ticket = ticket.to_string();
+    let args = [
+        "ticket",
+        "hold",
+        &ticket,
+        "--merge-only",
+        "--why",
+        why,
+        "--by",
+        "flywheel",
+    ];
+    world.ask(&args)
+}
+
+/// move.md section 3, Merge holds: a merge-held ticket runs every step up to
+/// its merge and waits there, keeping its lane, unparked; only
+/// `--merge-only --clear` releases it, and the next pass merges it.
+#[test]
+fn a_merge_held_ticket_reaches_its_merge_and_waits_until_the_hold_is_cleared() {
+    let mut world = World::new("merge-hold");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    // Set on a running ticket: it stops nothing that runs.
+    let shown = merge_hold(&world, a, "wait for a measured week");
+    assert_eq!(shown.value["merge_hold"]["by"], "flywheel");
+    assert_eq!(shown.value["merge_hold"]["why"], "wait for a measured week");
+    assert!(shown.notes.is_empty(), "{:?}", shown.notes);
+
+    pr_green(&world, a);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    // Every step up to the merge ran; the merge waits, with the hold as why.
+    assert_eq!(world.last_event(a), "review.done");
+    let waiting = world.store.open_wait(a).unwrap().unwrap();
+    assert_eq!(waiting.reason, "merge");
+    assert_eq!(waiting.cause.as_deref(), Some("merge_hold"));
+    assert_eq!(
+        waiting.detail.as_deref(),
+        Some("held by flywheel: wait for a measured week")
+    );
+    assert!(world.store.parks().unwrap().is_empty());
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["merge_held"][0]["ticket"], json!(a));
+    assert_eq!(status.value["merge_held_lanes"], 1);
+    assert!(
+        status
+            .text
+            .contains(&format!("merge held: {a} (1 lanes held by merge holds)")),
+        "{}",
+        status.text
+    );
+    assert_eq!(status.value["parked"], json!([]));
+
+    // A later pass still waits; a plain --clear leaves the merge hold.
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(a), "review.done");
+    world.ask(&["ticket", "hold", &a.to_string(), "--clear"]);
+    assert!(world.store.merge_hold(a).unwrap().is_some());
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(a), "review.done");
+
+    let cleared = world.ask(&[
+        "ticket",
+        "hold",
+        &a.to_string(),
+        "--merge-only",
+        "--clear",
+        "--by",
+        "flywheel",
+    ]);
+    assert_eq!(cleared.value["merge_hold"], json!(null));
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(a), "after_merge.done");
+    let events = world.store.events(a).unwrap();
+    let holds: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "ticket.merge_hold")
+        .map(|event| event.payload.clone())
+        .collect();
+    assert_eq!(
+        holds,
+        [
+            json!({"by": "flywheel", "set": true, "why": "wait for a measured week"}),
+            json!({"by": "flywheel", "set": false, "why": null}),
+        ]
+    );
+}
+
+/// A parked ticket keeps its claim and takes no lane, so a merge hold set on
+/// it is listed and holds no lane.
+#[test]
+fn a_merge_hold_on_a_parked_ticket_holds_no_lane() {
+    let mut world = World::new("merge-hold-parked");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.script(JobKind::Check, JobState::Failed, JobOutput::None);
+    }
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "parked");
+    merge_hold(&world, a, "wait for a measured week");
+
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parked"], json!([a]));
+    assert_eq!(status.value["merge_held"][0]["ticket"], json!(a));
+    assert_eq!(status.value["merge_held_lanes"], 0);
+    assert!(
+        status
+            .text
+            .contains(&format!("merge held: {a} (0 lanes held by merge holds)")),
+        "{}",
+        status.text
+    );
+}
+
+/// move.md section 3: the merge hold wins over the `fixes_main` pass through
+/// a red main, and is the reason the ticket shows.
+#[test]
+fn a_merge_held_fix_does_not_merge_through_a_red_main() {
+    let mut world = World::new("merge-hold-fix");
+    world.pending_ci();
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    let shown = merge_hold(&world, fix, "measure first");
+    assert_eq!(shown.notes.len(), 1, "{:?}", shown.notes);
+    assert!(shown.notes[0].contains("a red main stays red"));
+    world.clock.advance(WAIT);
+    assert!(world.tick().contains(&fix));
+    pr_green(&world, fix);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(fix), "review.done");
+    assert!(hold_passed(&world, fix).is_empty());
+    let waiting = world.store.open_wait(fix).unwrap().unwrap();
+    assert_eq!(waiting.cause.as_deref(), Some("merge_hold"));
+}
+
+/// A plain hold still keeps a ticket from running at all.
+#[test]
+fn a_start_hold_still_keeps_a_ticket_from_running() {
+    let mut world = World::new("start-hold");
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "hold", &a.to_string(), "--until", "2099-01-01"]);
+    assert!(world.tick().is_empty());
+    assert!(world.store.events(a).unwrap().is_empty());
 }
 
 #[test]
@@ -8865,8 +9021,7 @@ fn under_on_a_role_marks_a_miss_on_its_own_post_with_its_own_token() {
 /// counts the role's stamped notes that reply to nothing.
 #[test]
 fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note() {
-    let charter =
-        std::env::temp_dir().join(format!("yard-stamp-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("stamp-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = enforcing_with(
         "stamp",
@@ -9012,7 +9167,7 @@ fn activation_cost_quality_lists_each_figure_with_its_ids() {
 /// run` is: a role's own token, outside an activation, is refused.
 #[test]
 fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
-    let charter = std::env::temp_dir().join(format!("yard-wait-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("wait-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = enforcing_with(
         "wait",
@@ -9065,8 +9220,7 @@ fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
 /// admin reads any.
 #[test]
 fn a_journal_line_needs_an_activation_token_and_a_role_reads_only_its_own() {
-    let charter =
-        std::env::temp_dir().join(format!("yard-journal-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("journal-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = enforcing_with(
         "journal",
@@ -9198,8 +9352,7 @@ fn a_role_searches_and_queries_the_store_and_a_lane_may_not() {
 /// the label `improve` in `yard ticket list`.
 #[test]
 fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
-    let charter =
-        std::env::temp_dir().join(format!("yard-improve-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("improve-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = enforcing_with(
         "improve-scope",
@@ -11208,7 +11361,7 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
 /// the expiry message. Nothing here fakes the ask command or its answer.
 #[test]
 fn a_prompt_goes_from_the_supervisor_through_yardd_to_the_owner_and_back() {
-    let charter = std::env::temp_dir().join(format!("yard-perm-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("perm-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = World::with("perm-real", |text| {
         format!(

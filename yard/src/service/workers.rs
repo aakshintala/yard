@@ -787,7 +787,7 @@ mod tests {
 
     /// [`listening`], and the count of unregistered places the listener holds.
     fn listening_counted(name: &str, token: &str) -> (PathBuf, String, Arc<AtomicUsize>) {
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-{name}", std::process::id()));
+        let dir = crate::testing::temp_path(&format!("listen-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
@@ -923,7 +923,7 @@ mod tests {
         assert!(answer.contains("trust-on"), "{answer}");
         let _ = std::fs::remove_dir_all(&dir);
 
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-review", std::process::id()));
+        let dir = crate::testing::temp_path("listen-review");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -955,8 +955,7 @@ mod tests {
     /// beside them. An unfinished review it does not list holds none.
     #[test]
     fn the_review_worker_s_listed_jobs_hold_job_slots_before_it_is_connected() {
-        let dir =
-            std::env::temp_dir().join(format!("yard-listen-{}-review-jobs", std::process::id()));
+        let dir = crate::testing::temp_path("listen-review-jobs");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1027,7 +1026,7 @@ mod tests {
     /// the table, so what it sent does not reach the conductor.
     #[test]
     fn a_review_token_revoked_while_connected_ends_the_connection() {
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-revoked", std::process::id()));
+        let dir = crate::testing::temp_path("listen-revoked");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
@@ -1102,7 +1101,7 @@ mod tests {
 
     #[test]
     fn a_worker_that_registers_closes_its_hosts_build_slots_until_its_capacity() {
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-slots", std::process::id()));
+        let dir = crate::testing::temp_path("listen-slots");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
@@ -1159,7 +1158,7 @@ mod tests {
 
     #[test]
     fn peers_whose_token_is_being_checked_still_count_against_the_cap() {
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-fifo", std::process::id()));
+        let dir = crate::testing::temp_path("listen-fifo");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
@@ -1296,8 +1295,7 @@ mod tests {
     /// requests are its own and stay waiting.
     #[test]
     fn a_disconnect_expires_requests_unless_a_replacement_is_connected() {
-        let dir = std::env::temp_dir().join(format!("yard-gone-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testing::temp_path("gone");
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();

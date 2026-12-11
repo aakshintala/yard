@@ -316,6 +316,8 @@ impl Store {
                     [last],
                 )?;
             }
+            // No pass of the last run is left, so no merge call is under way.
+            self.conn.execute("DELETE FROM merge_attempts", [])?;
             let now = self.now().0;
             self.conn.execute(
                 "INSERT INTO yardd_runs (started_at, last_seen_at, version) VALUES (?1, ?1, ?2)",

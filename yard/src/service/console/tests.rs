@@ -162,6 +162,11 @@ fn world_from(
 ) -> World {
     let dir = crate::testing::TempDir::new("console", name);
     let mut config = Config::parse(text, &dir).unwrap();
+    // A `[console] push_contact` in `text` is kept by the consoles below.
+    let push_contact = config
+        .console
+        .as_ref()
+        .and_then(|console| console.push_contact.clone());
     // An upload here takes any disk: a test machine may have little free.
     for host in config.hosts.values_mut() {
         host.disks.push(crate::gauges::DiskFloor {
@@ -188,6 +193,11 @@ fn world_from(
         file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
         time_zone: None,
         app_ids: Vec::new(),
+        push_hosts: crate::config::DEFAULT_PUSH_HOSTS
+            .iter()
+            .map(|h| h.to_string())
+            .collect(),
+        push_contact: push_contact.clone(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -217,6 +227,11 @@ fn world_from(
             file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
             time_zone: None,
             app_ids: Vec::new(),
+            push_hosts: crate::config::DEFAULT_PUSH_HOSTS
+                .iter()
+                .map(|h| h.to_string())
+                .collect(),
+            push_contact,
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -1210,6 +1225,7 @@ mod files;
 mod parks;
 mod passkey;
 mod pictures;
+mod push;
 mod roles;
 mod rounds;
 mod sessions;

@@ -10,7 +10,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -185,7 +184,7 @@ fn ending_command(prompt: &str) -> Option<String> {
 /// Run `script` as a session in the hub would: a shell with no environment
 /// but `PATH`. What it printed comes back.
 fn run_shell(script: &str) -> String {
-    let out = Command::new("/bin/sh")
+    let out = crate::testing::command("/bin/sh")
         .arg("-c")
         .arg(script)
         .env_clear()
@@ -251,7 +250,7 @@ fn fiber_review(
         turn,
     );
     // The supervisor's environment, as the runner sets it for a lane job.
-    let mut supervisor = Command::new(crate::worker::tests::yard_binary());
+    let mut supervisor = crate::testing::command(crate::testing::yard_binary());
     supervisor
         .args(["supervise", "--dir"])
         .arg(&dir)
@@ -310,7 +309,7 @@ fn a_fiber_review_job_ends_with_yard_job_end_from_its_prompt() {
     let handoff = world.store.handoff(job).unwrap().expect("no handoff");
     assert_eq!(handoff.outcome, "approved");
     // The prompt names the program, the key, yardd and the token file.
-    let yard = crate::worker::tests::yard_binary();
+    let yard = crate::testing::yard_binary();
     let key = dir.file_name().unwrap().to_str().unwrap();
     let token_file = dir.join(crate::ports::job_runner::builtin::TOKEN_FILE);
     for part in [
