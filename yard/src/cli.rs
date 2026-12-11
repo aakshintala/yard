@@ -14270,14 +14270,16 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         end_with_helper(&world, Some(100));
         let out = world.yard(&["activation", "cost", "--days", "1"]).unwrap();
         assert!(
-            out.text.contains("helpers 100 tokens in 1 jobs (0 with no usage)"),
+            out.text
+                .contains("helpers 100 tokens in 1 jobs (0 with no usage)"),
             "{}",
             out.text
         );
         end_with_helper(&world, None);
         let out = world.yard(&["activation", "cost", "--days", "1"]).unwrap();
         assert!(
-            out.text.contains("helpers - tokens in 2 jobs (1 with no usage)"),
+            out.text
+                .contains("helpers - tokens in 2 jobs (1 with no usage)"),
             "{}",
             out.text
         );
