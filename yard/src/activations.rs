@@ -5387,6 +5387,46 @@ mod tests {
         );
     }
 
+    /// F-2413: an oversized newest post is passed over, and the smaller older
+    /// post that fits is still put back.
+    #[test]
+    fn restore_keeps_a_smaller_older_post_when_the_newest_is_over_the_budget() {
+        let h = harness("restore_posts_max_bytes = 1000");
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let reply = |body: String| NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body,
+        };
+        h.store
+            .new_post_headed(
+                &reply("a short older reply".to_string()),
+                &[],
+                &[],
+                Some("Short"),
+            )
+            .unwrap();
+        let newest = h
+            .store
+            .new_post_headed(&reply("y".repeat(2000)), &[], &[], Some("Big"))
+            .unwrap()
+            .id;
+        let (text, ..) = restore(&h.store, &h.config, id).unwrap();
+        assert!(text.contains("a short older reply"), "{text}");
+        assert!(!text.contains(&"y".repeat(100)), "{text}");
+        assert!(
+            text.contains(&format!(
+                "The newest post, P-{newest}, is larger than the budget"
+            )),
+            "{text}"
+        );
+    }
+
     #[test]
     fn restore_keeps_a_newest_post_that_fits_the_budget_without_the_omission_note() {
         let h = harness("restore_posts_max_bytes = 1000");
@@ -5645,6 +5685,39 @@ mod tests {
                 }
             );
             assert_eq!(h.row(id).delegated.words(), "1 job, unknown tokens");
+        }
+
+        /// F-2407: a helper's own cost counts in its activation's kind of
+        /// session, beside the activation's own.
+        #[test]
+        fn a_helpers_cost_counts_under_its_activations_kind_of_session() {
+            let (h, id) = running();
+            let helper = h.store.new_helper("model-a").unwrap();
+            h.store
+                .finish_helper(
+                    helper.id,
+                    JobState::Succeeded,
+                    "",
+                    (
+                        Some(10),
+                        &Usage {
+                            cost_usd: Some(5.0),
+                            ..Usage::default()
+                        },
+                    ),
+                    None,
+                )
+                .unwrap();
+            h.jobs.use_usage(Usage {
+                cost_usd: Some(1.0),
+                ..Usage::default()
+            });
+            h.jobs.hold(false);
+            h.tick();
+            assert!(h.row(id).ended_at.is_some());
+            let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+            assert_eq!(day.cost_by_kind.values().sum::<f64>(), 6.0);
+            assert_eq!(day.cost_by_kind.len(), 1, "{:?}", day.cost_by_kind);
         }
 
         #[test]

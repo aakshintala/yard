@@ -425,26 +425,33 @@ fn restore_subject(
     };
     let mut kept: Vec<String> = Vec::new();
     let mut used = head.len();
-    for post in &posts {
+    let mut newest_left = None;
+    for (at, post) in posts.iter().enumerate() {
         let entry = post_entry(post, None);
         // Room for the post and for the note of the older ones it leaves
         // out; the newest post's own omission note is only printed when it
         // does not fit, so it takes no room here.
         let after = left_out(posts.len() - kept.len() - 1, None).len();
         if used + entry.len() + after > budget {
-            break;
+            // A post that does not fit is passed over, not the end of the
+            // list: a smaller older one may still fit beside it. The newest
+            // one's note takes the room it needs from then on.
+            if at == 0 {
+                newest_left = Some(post.id);
+                used += left_out(0, newest_left).len();
+            }
+            continue;
         }
         used += entry.len();
         kept.push(entry);
     }
-    let newest_left = posts
-        .first()
-        .map(|post| post.id)
-        .filter(|_| kept.is_empty() && !posts.is_empty());
     let mut text = heading("Subject") + &header;
     if !kept.is_empty() || newest_left.is_some() {
         text += &head;
-        text += &left_out(posts.len() - kept.len(), newest_left);
+        text += &left_out(
+            posts.len() - kept.len() - usize::from(newest_left.is_some()),
+            newest_left,
+        );
         kept.iter().rev().for_each(|entry| text += entry);
     }
     let text = format!("{}\n\n", text.trim_end());

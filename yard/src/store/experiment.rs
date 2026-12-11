@@ -148,7 +148,8 @@ pub struct CostDay {
     /// [`CACHE_LIFETIME_MS`] after its last one ended, each with its
     /// cache-write tokens.
     pub late_wakes: Vec<LateWake>,
-    /// `cost_usd` as the day's sum counts it, split by kind of session
+    /// `cost_usd` as the day's sum counts it, plus the cost of the helper
+    /// jobs the day's activations started, split by kind of session
     /// (`ticket`, `topic`, `post`, `dm`, `due`, `improve`).
     pub cost_by_kind: std::collections::BTreeMap<String, f64>,
     /// The median time from a ticket's `parked` event to the role's
@@ -596,6 +597,27 @@ impl Store {
             entry.cost_usd = Some(entry.cost_usd.unwrap_or(0.0) + cost - earlier);
             let kind: String = row.get(5)?;
             *entry.cost_by_kind.entry(kind).or_insert(0.0) += cost - earlier;
+        }
+        // The jobs an activation started record their own cost on their own
+        // rows, which the activation's figure does not hold; they count
+        // under the activation's day and kind of session (roles.md section
+        // 6). A helper is a run of its own, never cumulative.
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+                    coalesce(s.kind, a.subject_kind), SUM(j.cost_usd)
+             FROM jobs j JOIN activations a ON a.id = j.parent
+                         LEFT JOIN sessions s ON s.id = a.session_id
+             WHERE j.kind = 'helper' AND j.cost_usd IS NOT NULL AND a.state = 'ended'
+               AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             GROUP BY a.role, day, 3",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day, kind): (String, String, String) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                *out[at].cost_by_kind.entry(kind).or_insert(0.0) += row.get::<_, f64>(3)?;
+            }
         }
         // Each compaction on the day it happened, as `restore` recorded it;
         // an activation stopped `compacted` on the day it was stopped, since
