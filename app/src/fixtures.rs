@@ -367,14 +367,10 @@ impl Fetch for Fake {
             return Ok(self.challenge(body));
         }
         // An action button's write is one-use: with no challenge the console refuses it.
-        let one_use = headers
-            .iter()
-            .any(|(n, _)| matches!(*n, "X-Yard-Challenge" | "X-Yard-Assertion"));
-        if path.starts_with("/api/actions/") && !one_use {
-            return Ok(Answer {
-                status: 401,
-                body: r#"{"ok":false,"error":"challenge_required","detail":"this needs a one-use challenge from /auth/challenge"}"#.into(),
-            });
+        if path.starts_with("/api/actions/") {
+            if let Err(refusal) = self.one_use(&path, body, headers) {
+                return Ok(refusal);
+            }
         }
         self.store(method, url, body, headers)
     }
@@ -448,16 +444,66 @@ impl Fake {
         let mut asked = self.challenged.lock().unwrap();
         let id = format!("c-{}", asked.len() + 1);
         asked.push((path.clone(), text.clone()));
+        self.challenges
+            .lock()
+            .unwrap()
+            .insert(id.clone(), (path, text));
         let body = if *self.assertion.lock().unwrap() {
-            r#"{"publicKey":{},"assertion":true}"#.to_owned()
+            format!(r#"{{"publicKey":{{"challenge":"{id}"}},"assertion":true}}"#)
         } else {
-            self.challenges
-                .lock()
-                .unwrap()
-                .insert(id.clone(), (path, text));
             format!(r#"{{"id":"{id}","assertion":false}}"#)
         };
         Answer { status: 200, body }
+    }
+
+    /// An action button's write is one-use: it carries the challenge given for this very path and
+    /// body, or, when the console wants the passkey, an assertion over that challenge. Each
+    /// challenge is good once.
+    fn one_use(&self, path: &str, body: &[u8], headers: &[(&str, &str)]) -> Result<(), Answer> {
+        let refuse = |detail: &str| Answer {
+            status: 401,
+            body: format!(r#"{{"ok":false,"error":"challenge_required","detail":"{detail}"}}"#),
+        };
+        let head = |name: &str| headers.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+        // A test that scripts its own challenges is checked by what it scripts: the write need
+        // only carry one.
+        if self.auth.lock().unwrap().contains_key("/auth/challenge") {
+            let one = head("X-Yard-Challenge").or(head("X-Yard-Assertion"));
+            return one
+                .map(|_| ())
+                .ok_or_else(|| refuse("this needs a one-use challenge from /auth/challenge"));
+        }
+        let given = if let Some(id) = head("X-Yard-Challenge") {
+            if *self.assertion.lock().unwrap() {
+                return Err(refuse("this console wants the passkey"));
+            }
+            id.to_owned()
+        } else if let Some(assertion) = head("X-Yard-Assertion") {
+            use base64::Engine;
+            let signed = base64::engine::general_purpose::STANDARD
+                .decode(assertion)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|v| v["for"].as_str().map(str::to_owned));
+            match signed {
+                Some(id) if *self.assertion.lock().unwrap() => id,
+                _ => {
+                    return Err(refuse(
+                        "the assertion is not for a challenge of this console",
+                    ));
+                }
+            }
+        } else {
+            return Err(refuse(
+                "this needs a one-use challenge from /auth/challenge",
+            ));
+        };
+        let asked = self.challenges.lock().unwrap().remove(&given);
+        let body = String::from_utf8_lossy(body).into_owned();
+        if asked != Some((path.to_owned(), body)) {
+            return Err(refuse("the challenge is for another request"));
+        }
+        Ok(())
     }
 
     /// A write that reached the console: recorded, and answered as every write is.

@@ -67,12 +67,24 @@ fn go_home(st: &mut State) {
     home::go_home(st);
 }
 
+/// Leaves what is open for the place a tab names. `open_place` keeps an open thread in the rail
+/// of a wide window; here there is no rail, and the thread would stay on top of the place.
+fn leave(st: &mut State, open: fn(&mut State)) {
+    drop(st.nav.pop_to_root());
+    st.prune();
+    open(st);
+}
+
 fn open_system(st: &mut State) {
-    home::open_stub("System".into())(st);
+    leave(st, |st| home::open_stub("System".into())(st));
 }
 
 fn open_new(st: &mut State) {
-    home::open_stub("New thread".into())(st);
+    leave(st, |st| home::open_stub("New thread".into())(st));
+}
+
+fn open_settings(st: &mut State) {
+    leave(st, settings::open);
 }
 
 /// The bar for the screen drawn, `None` where it does not belong: the address field.
@@ -119,7 +131,7 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                         "⚙",
                         "Settings",
                         now == Tab::Settings,
-                        settings::open,
+                        open_settings,
                         k,
                     )),
             ),

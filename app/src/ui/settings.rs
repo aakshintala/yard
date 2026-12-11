@@ -745,17 +745,42 @@ mod tests {
     }
 
     #[test]
-    fn a_console_that_wants_the_passkey_gets_no_write_and_says_so() {
+    fn a_console_that_wants_the_passkey_is_given_it_and_takes_the_write() {
+        let fake = Arc::new(Fake::console());
+        fake.require_assertion();
+        let passkey = Arc::new(crate::fixtures::Passkeys::signing());
+        let mut rt = settings(&fake);
+        rt.update({
+            let passkey = passkey.clone();
+            move |st, _| st.passkey = passkey
+        });
+        reach(&mut rt, "settings-restart-workers");
+        click(&mut rt, "settings-restart-workers");
+        click(&mut rt, "act-confirm");
+        settled(&mut rt);
+        assert_eq!(passkey.asked(), ["c-1"], "the device signed the console's challenge");
+        assert_eq!(fake.written().len(), 1, "the write went out with the assertion");
+        assert!(
+            fake.heads()[0].iter().any(|(n, _)| n == "X-Yard-Assertion"),
+            "{:?}",
+            fake.heads()
+        );
+        assert!(texts(&rt).contains(&"Done".to_owned()), "{:?}", texts(&rt));
+    }
+
+    #[test]
+    fn a_passkey_the_owner_closes_sends_no_stopping_write_and_says_so() {
         let fake = Arc::new(Fake::console());
         fake.require_assertion();
         let mut rt = settings(&fake);
+        rt.update(|st, _| st.passkey = Arc::new(crate::fixtures::Passkeys::cancelling()));
         reach(&mut rt, "settings-restart-workers");
         click(&mut rt, "settings-restart-workers");
         click(&mut rt, "act-confirm");
         settled(&mut rt);
         assert!(fake.written().is_empty(), "nothing is sent without the assertion");
         assert!(
-            texts(&rt).iter().any(|t| t.contains("needs your passkey")),
+            texts(&rt).iter().any(|t| t.contains("passkey was not given")),
             "{:?}",
             texts(&rt)
         );
@@ -1052,6 +1077,20 @@ mod tests {
         click(&mut rt, "bar-settings");
         until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
         assert!(has(&rt, "settings"));
+        // From a thread too: the bar's tab leaves the thread for the screen it names.
+        click(&mut rt, "bar-home");
+        rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+        assert!(has(&rt, "bar-settings"));
+        click(&mut rt, "bar-settings");
+        until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+        assert!(has(&rt, "settings"));
+        for (tab, stub) in [("bar-system", "System"), ("bar-new", "New thread")] {
+            rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+            until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+            click(&mut rt, tab);
+            assert!(matches!(rt.state.top(), Screen::Stub(s) if s.name == stub), "{tab}");
+        }
         // The address field has none: there is no console yet to go to.
         let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
         assert!(has(&rt, "address") && !has(&rt, "home-bar"));

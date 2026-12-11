@@ -135,7 +135,8 @@ fn confirm(st: &mut State) {
     };
     a.busy = true;
     a.line = Some("Sending".into());
-    settings::send(st, move |f, o| client::stop(f, o, &stop), landed);
+    let passkey = st.passkey.clone();
+    settings::send(st, move |f, o| client::stop(f, &*passkey, o, &stop), landed);
 }
 
 fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {

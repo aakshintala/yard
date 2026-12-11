@@ -6,7 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::picture::{self, WriteError};
-use super::{Fetch, Method, NoAnswer, ReadError};
+use super::{Fetch, Method, ReadError, auth};
+use crate::platform::Passkey;
 
 /// `GET <origin>/api/settings`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Settings, ReadError> {
@@ -67,48 +68,6 @@ impl Settings {
 /// with JSON.
 pub fn typed(value: &Value) -> String {
     value.to_string()
-}
-
-/// A one-use write to `<origin><path>`: the console's own challenge for this very request first
-/// (`POST /auth/challenge`), then the write with its id in `X-Yard-Challenge`. With `signed_writes`
-/// on the challenge asks for the passkey, which the app cannot give until its sign-in is built
-/// (app.md, ticket 3); then nothing is sent.
-fn signed(fetch: &dyn Fetch, origin: &str, path: &str, body: Value) -> Result<String, WriteError> {
-    let body = body.to_string();
-    let ask = json!({"method": "POST", "path": path, "body": body}).to_string();
-    let answer = fetch
-        .send(
-            Method::Json,
-            &format!("{origin}/auth/challenge"),
-            ask.as_bytes(),
-        )
-        .map_err(|NoAnswer| WriteError::NoAnswer)?;
-    if answer.status != 200 {
-        // A refusal reads as any write's does: sign in, or the console's reason.
-        return picture::written(answer).map(|w| w.text);
-    }
-    let challenge: Challenge = serde_json::from_str(&answer.body)
-        .map_err(|_| WriteError::Refused("Yard did not give a challenge".into()))?;
-    if challenge.assertion {
-        return Err(WriteError::Refused(
-            "This needs your passkey, which the app cannot give yet".into(),
-        ));
-    }
-    let id = challenge
-        .id
-        .ok_or_else(|| WriteError::Refused("Yard did not give a challenge".into()))?;
-    let answer = fetch
-        .send_signed(&format!("{origin}{path}"), body.as_bytes(), &id)
-        .map_err(|NoAnswer| WriteError::NoAnswer)?;
-    picture::written(answer).map(|w| w.text)
-}
-
-#[derive(Deserialize)]
-struct Challenge {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    assertion: bool,
 }
 
 /// A JSON write to `<origin><path>`; gives the console's words.
@@ -187,20 +146,33 @@ pub enum Stop {
     RestartWorkers,
 }
 
-/// `POST /api/actions/<action>`.
-pub fn stop(fetch: &dyn Fetch, origin: &str, stop: &Stop) -> Result<String, WriteError> {
+/// `POST /api/actions/<action>`, a one-use write: each press asks for its own challenge, and for
+/// the device's passkey over it when `yardd` has `signed_writes` on ([`auth::signed`]).
+pub fn stop(
+    fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
+    origin: &str,
+    stop: &Stop,
+) -> Result<String, WriteError> {
     let (action, body) = match stop {
         Stop::RestartRole(role) => ("restart-role", json!({"role": role})),
         Stop::StopLane { ticket, why } => ("stop-lane", json!({"ticket": ticket, "why": why})),
         Stop::RestartWorkers => ("restart-workers", json!({})),
     };
-    signed(fetch, origin, &format!("/api/actions/{action}"), body)
+    auth::signed(
+        fetch,
+        passkey,
+        origin,
+        &format!("/api/actions/{action}"),
+        &body,
+    )
+    .map(|w| w.text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::Fake;
+    use crate::fixtures::{Fake, Passkeys};
 
     const ORIGIN: &str = "https://yard.example.ts.net";
 
@@ -249,7 +221,13 @@ mod tests {
             .unwrap();
         assert_eq!(bare.status, 401);
         assert!(fake.written().is_empty());
-        stop(&fake, ORIGIN, &Stop::RestartRole("design".into())).unwrap();
+        stop(
+            &fake,
+            &Passkeys::signing(),
+            ORIGIN,
+            &Stop::RestartRole("design".into()),
+        )
+        .unwrap();
         // The challenge was asked for this request: the path and the body as sent.
         assert_eq!(
             fake.challenged(),
@@ -259,16 +237,33 @@ mod tests {
             )]
         );
         assert_eq!(sent(&fake).0, format!("{ORIGIN}/api/actions/restart-role"));
-        // With the passkey asked for, nothing is sent and the words say why.
+        // With `signed_writes` on the passkey signs the challenge, and the assertion is what
+        // goes with the write: the console accepts nothing else.
         let fake = Fake::console();
         fake.require_assertion();
-        let refused = stop(&fake, ORIGIN, &Stop::RestartWorkers);
-        assert!(matches!(refused, Err(WriteError::Refused(w)) if w.contains("needs your passkey")));
-        assert!(fake.written().is_empty());
+        let passkey = Passkeys::signing();
+        stop(&fake, &passkey, ORIGIN, &Stop::RestartWorkers).unwrap();
+        assert_eq!(passkey.asked(), ["c-1"]);
+        assert_eq!(fake.written().len(), 1, "one write, with the assertion");
+        assert!(fake.heads()[0].iter().any(|(n, _)| n == "X-Yard-Assertion"));
+        // A passkey the owner closes sends nothing.
+        let fake = Fake::console();
+        fake.require_assertion();
+        let refused = stop(
+            &fake,
+            &Passkeys::cancelling(),
+            ORIGIN,
+            &Stop::RestartWorkers,
+        );
+        assert!(matches!(refused, Err(WriteError::Refused(_))));
+        assert!(
+            fake.written().is_empty(),
+            "nothing is sent without the assertion"
+        );
         // No session: the challenge is refused as any write is.
         let fake = Fake::answering(401, r#"{"ok":false,"error":"sign_in"}"#);
         assert_eq!(
-            stop(&fake, ORIGIN, &Stop::RestartWorkers),
+            stop(&fake, &Passkeys::signing(), ORIGIN, &Stop::RestartWorkers),
             Err(WriteError::SignIn)
         );
     }
@@ -304,7 +299,13 @@ mod tests {
             sent(&fake),
             (format!("{ORIGIN}/api/decisions/D-131-1/retract"), json!({}))
         );
-        stop(&fake, ORIGIN, &Stop::RestartRole("design".into())).unwrap();
+        stop(
+            &fake,
+            &Passkeys::signing(),
+            ORIGIN,
+            &Stop::RestartRole("design".into()),
+        )
+        .unwrap();
         assert_eq!(
             sent(&fake),
             (
@@ -316,7 +317,7 @@ mod tests {
             ticket: "t-41".into(),
             why: "wrong plan".into(),
         };
-        stop(&fake, ORIGIN, &lane).unwrap();
+        stop(&fake, &Passkeys::signing(), ORIGIN, &lane).unwrap();
         assert_eq!(
             sent(&fake),
             (
@@ -324,7 +325,7 @@ mod tests {
                 json!({"ticket": "t-41", "why": "wrong plan"})
             )
         );
-        stop(&fake, ORIGIN, &Stop::RestartWorkers).unwrap();
+        stop(&fake, &Passkeys::signing(), ORIGIN, &Stop::RestartWorkers).unwrap();
         assert_eq!(
             sent(&fake),
             (format!("{ORIGIN}/api/actions/restart-workers"), json!({}))
