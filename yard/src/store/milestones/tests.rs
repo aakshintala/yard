@@ -331,9 +331,11 @@ fn a_channel_of_kind_design_becomes_a_plain_channel() {
     });
     let (kind, keeper): (String, Option<String>) = store
         .conn
-        .query_row("SELECT kind, keeper FROM works WHERE slug = 'd'", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+        .query_row(
+            "SELECT kind, keeper FROM works WHERE slug = 'd'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .unwrap();
     assert_eq!((kind.as_str(), keeper), ("work", None));
 }
