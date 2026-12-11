@@ -193,6 +193,9 @@ impl Dispatcher {
         if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
             eprintln!("yardd: closing idle topics: {error}");
         }
+        if let Err(error) = self.store.expire_due_permissions() {
+            eprintln!("yardd: expiring permission requests past their wait: {error}");
+        }
         if let Err(error) = self.store.sweep_uploads() {
             eprintln!("yardd: dropping uploads left an hour: {error}");
         }
