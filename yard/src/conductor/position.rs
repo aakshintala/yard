@@ -1314,6 +1314,8 @@ impl Facts {
                 }
                 // The `check.failed` or park that follows it decides.
                 Event::MergeCheckFailed { .. }
+                // The merge recorded with it moved the head.
+                | Event::MigrationRenumbered { .. }
                 | Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }

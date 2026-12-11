@@ -17,7 +17,9 @@ use yard::ports::PortError;
 use yard::ports::clock::Clock;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::{FakeGit, FakeRepair};
-use yard::ports::git::{Git, Located, MergeMain, Remerged, Start, Undone, Worktree};
+use yard::ports::git::{
+    Git, Located, MergeMain, Migrations, Remerged, Renumber, Start, Undone, VersionFormat, Worktree,
+};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
     BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun,
@@ -111,6 +113,7 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                migrations: None,
                 quota: Default::default(),
                 holder: holder.to_string(),
                 host: "test-host".to_string(),
@@ -9277,6 +9280,7 @@ fn try_run_with_deep_paths(
         git: &world.git,
         config: Config {
             merge_check: None,
+            migrations: None,
             quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
@@ -15131,6 +15135,7 @@ fn merge_checked_as<'a>(world: &'a World, holder: &str) -> Conductor<'a> {
     Conductor {
         config: Config {
             merge_check: Some("scripts/merge-check.sh".to_string()),
+            migrations: None,
             ..conductor.config.clone()
         },
         ..conductor
@@ -15536,6 +15541,7 @@ fn a_hold_set_while_the_merge_check_runs_stops_the_merge() {
     let conductor = Conductor {
         config: Config {
             merge_check: Some("scripts/merge-check.sh".to_string()),
+            migrations: None,
             ..world.conductor("lane-a").config
         },
         ..world.conductor_over("lane-a", &jobs)
@@ -15853,6 +15859,113 @@ fn a_merge_check_that_fails_again_after_its_repair_parks_job_failed() {
         .count();
     assert_eq!(failures, 2);
     assert!(!record.contains(&"merge.done".to_string()));
+}
+
+/// t-542: at the merge step, main's merge into the branch renumbers the
+/// branch's migration after main's newest. The renumbered merge is the new
+/// head: recorded with `migration.renumbered` and no `merge.resolved`, so
+/// the reviews before it still count, then checked, pushed and merged, and
+/// no merge check fails on the clash.
+#[test]
+fn a_merge_of_main_that_renumbers_a_migration_is_the_head_that_merges() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_renumber(vec![Renumber {
+        from: "202612111000_widgets.sql".to_string(),
+        to: "202612111101_widgets.sql".to_string(),
+        files: vec!["src/store/migration_checks.rs".to_string()],
+    }]);
+    let conductor = merge_checked(&world);
+    let conductor = Conductor {
+        config: Config {
+            migrations: Some(Migrations {
+                dir: "src/store/migrations".to_string(),
+                version: VersionFormat::Minute,
+            }),
+            ..conductor.config.clone()
+        },
+        ..conductor
+    };
+    let reviews_before = |record: &[String]| {
+        let at = record.iter().position(|name| name == "wait_ci.merged_main");
+        record[..at.expect("a merge of main")]
+            .iter()
+            .filter(|name| *name == "review.done")
+            .count()
+    };
+
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+
+    let record = world.record(ticket);
+    let at = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main")
+        .expect("the renumbered merge recorded");
+    assert_eq!(record[at + 1], "migration.renumbered", "{record:?}");
+    assert!(
+        !record.contains(&"merge.resolved".to_string()),
+        "{record:?}"
+    );
+    assert!(
+        !record.contains(&"merge_check.failed".to_string()),
+        "{record:?}"
+    );
+    let events = world.store.events(ticket).unwrap();
+    let renumbered = events
+        .iter()
+        .find(|event| event.name == "migration.renumbered")
+        .unwrap();
+    let head = renumbered.payload["commit"].as_str().unwrap().to_string();
+    assert_ne!(head, "m1");
+    assert_eq!(renumbered.payload["from"], "202612111000_widgets.sql");
+    assert_eq!(renumbered.payload["to"], "202612111101_widgets.sql");
+    assert_eq!(
+        renumbered.payload["files"],
+        serde_json::json!(["src/store/migration_checks.rs"])
+    );
+    // The renumbered merge is what is pushed and merged, after its own
+    // check and merge check; the merge with main is never checked unrenumbered.
+    assert_eq!(world.git.pushed(), [sha("c1"), sha(&head)]);
+    let checked: Vec<_> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Check)
+        .map(|job| job.commit)
+        .collect();
+    assert!(!checked.contains(&Some(sha("m1"))), "{checked:?}");
+    assert!(checked.contains(&Some(sha(&head))), "{checked:?}");
+    assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+    // No review ran again for the renumber.
+    let reviews = record.iter().filter(|name| *name == "review.done").count();
+    assert_eq!(reviews, reviews_before(&record), "{record:?}");
+}
+
+/// With no `migrations` set, a merge of main renumbers nothing.
+#[test]
+fn with_no_migrations_set_a_merge_of_main_renumbers_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_renumber(vec![Renumber {
+        from: "202612111000_widgets.sql".to_string(),
+        to: "202612111101_widgets.sql".to_string(),
+        files: Vec::new(),
+    }]);
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(world.git.renumber_calls(), 0);
+    assert!(
+        !world
+            .record(ticket)
+            .contains(&"migration.renumbered".to_string())
+    );
 }
 
 #[test]
