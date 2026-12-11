@@ -1542,6 +1542,11 @@ pub struct Repo {
     /// `yard ticket return` put back for a ticket's state (move.md section 8).
     #[serde(default)]
     pub export: Export,
+    /// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09): the
+    /// workflow whose newest counting run, while red, holds the repo's
+    /// merges. Absent: no release run holds anything, and none is read.
+    #[serde(default)]
+    pub release_hold: Option<ReleaseHold>,
     /// Optional: this repo's most lanes on any one host, under the host's
     /// own cap (repos.md section 5). Unset, it may use the whole host.
     #[serde(default)]
@@ -1583,6 +1588,46 @@ pub enum JobBuildDir {
 
 fn default_receipt_days() -> u32 {
     3
+}
+
+/// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseHold {
+    /// The workflow's file name, such as `release.yml`. Required.
+    pub workflow: String,
+    /// The run events that may count. A run of any other event never does.
+    #[serde(default = "default_release_events")]
+    pub events: Vec<String>,
+    /// Job names: a run counts only when, for each, it has a job whose name
+    /// is that name or begins with it and whose conclusion is not `skipped`.
+    /// Empty: every run of a listed event counts.
+    #[serde(default)]
+    pub jobs: Vec<String>,
+}
+
+fn default_release_events() -> Vec<String> {
+    vec!["schedule".to_string(), "workflow_dispatch".to_string()]
+}
+
+impl ReleaseHold {
+    /// Why the setting cannot be used, naming the key: a blank `workflow`,
+    /// an empty `events`, or an empty name in `events` or `jobs`.
+    fn check(&self) -> Result<(), String> {
+        if self.workflow.trim().is_empty() {
+            return Err("workflow is empty: name the workflow's file, such as release.yml".into());
+        }
+        if self.events.is_empty() {
+            return Err("events is empty: no run could count".into());
+        }
+        if self.events.iter().any(|event| event.trim().is_empty()) {
+            return Err("events holds an empty name".into());
+        }
+        if self.jobs.iter().any(|job| job.trim().is_empty()) {
+            return Err("jobs holds an empty name".into());
+        }
+        Ok(())
+    }
 }
 
 /// `[repos.<repo>] quiet_close` (move.md section 4a). `days` is required;
@@ -2970,6 +3015,11 @@ impl Config {
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
+            if let Some(hold) = &repo.release_hold {
+                hold.check().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}.release_hold] {error}"))
+                })?;
+            }
             if let Some(patterns) = &repo.failed_test_pattern {
                 patterns.compile().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
@@ -3785,6 +3835,65 @@ mod tests {
         );
     }
 
+    /// Order O7: `release_hold` loads with its defaults, and each bad form
+    /// fails the load naming the key.
+    #[test]
+    fn release_hold_loads_with_its_defaults_and_a_bad_form_names_its_key() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].release_hold, None);
+
+        let with =
+            |table: &str| format!("{text}\n[repos.\"example/widgets\".release_hold]\n{table}");
+        let config = Config::parse(&with("workflow = \"release.yml\"\n"), Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].release_hold,
+            Some(ReleaseHold {
+                workflow: "release.yml".to_string(),
+                events: vec!["schedule".to_string(), "workflow_dispatch".to_string()],
+                jobs: Vec::new(),
+            })
+        );
+        let config = Config::parse(
+            &with("workflow = \"release.yml\"\nevents = [\"schedule\"]\njobs = [\"preflight\"]\n"),
+            Path::new(""),
+        )
+        .unwrap();
+        let hold = config.repos["example/widgets"]
+            .release_hold
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (hold.events, hold.jobs),
+            (vec!["schedule".to_string()], vec!["preflight".to_string()])
+        );
+
+        for (table, names) in [
+            ("events = [\"schedule\"]\n", "workflow"),
+            ("workflow = \"\"\n", "workflow"),
+            ("workflow = \"release.yml\"\nevents = []\n", "events"),
+            ("workflow = \"release.yml\"\nevents = [\"\"]\n", "events"),
+            (
+                "workflow = \"release.yml\"\njobs = [\"build\", \"\"]\n",
+                "jobs",
+            ),
+        ] {
+            let error = Config::parse(&with(table), Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(names), "{table}: {error}");
+            assert!(error.contains("release_hold"), "{table}: {error}");
+        }
+        // A key the table does not have is refused by name, with its line.
+        let error = Config::parse(
+            &with("workflow = \"release.yml\"\nbranch = \"main\"\n"),
+            Path::new(""),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("unknown field `branch`"), "{error}");
+    }
+
     #[test]
     fn ci_start_minutes_is_read_defaults_to_fifteen_and_rejects_zero() {
         let text = testing::text("yard.db");
@@ -4093,6 +4202,7 @@ mod tests {
             milestones: Vec::new(),
             import: Import::default(),
             export: Export::default(),
+            release_hold: None,
             lanes: None,
             builds: None,
             build_mem_gb: 0,

@@ -328,7 +328,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `waiting[].why` | object or null | Why it has not started: its open row of `ticket_waits`, `{reason, host, cause, detail, since}` as the ticket read's `waiting` gives it; null with none, as for a ready ticket before its first tick ("Not looked at yet") | ticket_waits |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
-| `mains[].note` | string or null | "main is red, so merges are held" while main is red; `null` while it is green | memory (red-main state) |
+| `mains[].note` | string or null | "main is red, so merges are held" while main is red; "the release run is red, so merges are held" while the repo's release run is red (order.md, Amendment 2026-12-09); "main is red and the release run is red, so merges are held" while both are; `null` while neither is | memory (red-main and release state) |
 | `conditions[].name` | string | An open wait condition (parks.md section 1): `github`, `github:<repo>`, `host:<name>`, `host:<name>:disk`, `host:<name>:memory`, `main:<repo>`, `ci:<repo>` or `ci-queued:<repo>` | conditions |
 | `conditions[].role` | string | The role its alert goes to | conditions.role |
 | `conditions[].since` | ms | When it opened | conditions.opened_at |
