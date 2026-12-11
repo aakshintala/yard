@@ -1,7 +1,7 @@
 //! Home (console-api.md Amendment (5), with Amendment 2026-12-06 (10)): the header, the Needs you
 //! card, Roles and Channels. Under 900 points it is a screen with the bottom bar; from 900 the
-//! same parts are the left column. System and a new thread open as stubs until their tickets
-//! merge; a channel and a thread open as themselves.
+//! same parts are the left column. A new thread opens as a stub until its ticket merges; System,
+//! a channel and a thread open as themselves.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -299,7 +299,7 @@ fn header(home: &Home, settings: bool, k: &Kit) -> El {
 }
 
 /// A row that opens what it names.
-fn press_row(key: String, label: String, open: impl Fn(&mut State) + 'static) -> El {
+pub(super) fn press_row(key: String, label: String, open: impl Fn(&mut State) + 'static) -> El {
     row()
         .key(key)
         .w_full()
@@ -402,17 +402,20 @@ fn card(lists: &Lists, k: &Kit) -> El {
             .child(needs_failed(k));
     };
     let owed = &needs.topics[..];
+    let recorded = needs::recorded(&lists.nav, k);
     let mut card = col()
         .key("needs-you")
         .w_full()
         .py(4.0)
         .radius(10.0)
-        .fill(if owed.is_empty() {
+        .fill(if owed.is_empty() && recorded.is_none() {
             k.c.bg_deep
         } else {
             k.c.warning.bg
         });
-    if owed.is_empty() {
+    if let Some(line) = recorded {
+        card = card.child(line);
+    } else if owed.is_empty() {
         return card.child(
             text("Nothing needs you")
                 .font(k.ty.ui)
@@ -671,7 +674,7 @@ fn bar(k: &Kit) -> El {
                 .center_y()
                 .child(bar_button("bar-home", "Home", go_home, k))
                 .child(el().grow(1.0))
-                .child(bar_button("bar-system", "System", open_stub("System".into()), k))
+                .child(bar_button("bar-system", "System", super::system::open, k))
                 .child(el().grow(1.0))
                 .child(
                     Button::new("New thread")
@@ -774,7 +777,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
                 .child(
-                    press_row("side-system".into(), "System".into(), open_stub("System".into()))
+                    press_row("side-system".into(), "System".into(), super::system::open)
                         .child(text("System").font(k.ty.ui).color(k.c.text_base)),
                 )
                 .child(
