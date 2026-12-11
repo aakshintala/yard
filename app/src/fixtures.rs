@@ -2,7 +2,7 @@
 //! serves them.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use crate::client::{Answer, Bytes, Fetch, Method, NoAnswer};
 
@@ -63,7 +63,15 @@ pub struct Fake {
     /// What a stored write changes: each body is served at its path from then on.
     after: Mutex<Vec<(String, String)>>,
     /// While set, a write is recorded but its answer is held back.
-    held: std::sync::atomic::AtomicBool,
+    writes_held: std::sync::atomic::AtomicBool,
+    /// Every upload: its URL, its `X-Yard-File-Name` and its bytes.
+    uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
+    /// The answer to every upload, or `None` to store each under the next id.
+    upload_answer: Mutex<Option<(u16, String)>>,
+    /// Uploads wait here, half sent, while it holds true.
+    held: (Mutex<bool>, Condvar),
+    /// How many uploads have reported half sent.
+    halfway: (Mutex<u32>, Condvar),
 }
 
 impl Fake {
@@ -77,8 +85,49 @@ impl Fake {
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
             after: Mutex::default(),
-            held: std::sync::atomic::AtomicBool::new(false),
+            writes_held: std::sync::atomic::AtomicBool::new(false),
+            uploads: Mutex::default(),
+            upload_answer: Mutex::default(),
+            held: (Mutex::new(false), Condvar::new()),
+            halfway: (Mutex::new(0), Condvar::new()),
         }
+    }
+
+    /// Serves `bytes` as file `id`.
+    pub fn file(&self, id: u64, bytes: &[u8]) {
+        self.pictures
+            .lock()
+            .unwrap()
+            .insert(format!("/api/files/{id}"), bytes.to_vec());
+    }
+
+    /// From now on, answer every upload with `status` and `body`; `None` stores each under the
+    /// next id.
+    pub fn answer_uploads(&self, answer: Option<(u16, &str)>) {
+        *self.upload_answer.lock().unwrap() = answer.map(|(s, b)| (s, b.to_owned()));
+    }
+
+    /// Holds every upload half sent until [`Fake::release_uploads`].
+    pub fn hold_uploads(&self) {
+        *self.held.0.lock().unwrap() = true;
+    }
+
+    /// Blocks until an upload has reported half sent: a condition, not a clock.
+    pub fn wait_for_half_sent(&self) {
+        let mut n = self.halfway.0.lock().unwrap();
+        while *n == 0 {
+            n = self.halfway.1.wait(n).unwrap();
+        }
+    }
+
+    pub fn release_uploads(&self) {
+        *self.held.0.lock().unwrap() = false;
+        self.held.1.notify_all();
+    }
+
+    /// Every upload: its URL, its encoded name and its bytes.
+    pub fn uploads(&self) -> Vec<(String, String, Vec<u8>)> {
+        self.uploads.lock().unwrap().clone()
     }
 
     /// From now on, serve `body` at `path` in place of its fixture.
@@ -111,12 +160,14 @@ impl Fake {
 
     /// Holds back the answer to every write, once it is recorded, until `release_writes`.
     pub fn hold_writes(&self) {
-        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.writes_held
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Lets the held answers go.
     pub fn release_writes(&self) {
-        self.held.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.writes_held
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// From now on, when a write is stored serve `body` at `path`, as the console's list would
@@ -238,10 +289,47 @@ impl Fetch for Fake {
         if lost.is_some() {
             return Err(NoAnswer);
         }
-        while self.held.load(std::sync::atomic::Ordering::SeqCst) {
+        while self.writes_held.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let (status, body) = self.writes.lock().unwrap().clone();
+        Ok(Answer { status, body })
+    }
+
+    fn upload(
+        &self,
+        url: &str,
+        name: &str,
+        body: &[u8],
+        sent: &(dyn Fn(u64) + Sync),
+    ) -> Result<Answer, NoAnswer> {
+        if matches!(*self.mode.lock().unwrap(), Mode::Silent)
+            || *self.lost.lock().unwrap() == Some(false)
+        {
+            return Err(NoAnswer);
+        }
+        sent(body.len() as u64 / 2);
+        *self.halfway.0.lock().unwrap() += 1;
+        self.halfway.1.notify_all();
+        let mut held = self.held.0.lock().unwrap();
+        while *held {
+            held = self.held.1.wait(held).unwrap();
+        }
+        drop(held);
+        sent(body.len() as u64);
+        let mut uploads = self.uploads.lock().unwrap();
+        uploads.push((url.to_owned(), name.to_owned(), body.to_vec()));
+        let (status, body) = match &*self.upload_answer.lock().unwrap() {
+            Some(answer) => answer.clone(),
+            None => (
+                200,
+                format!(
+                    r#"{{"id":{},"name":"{name}","kind":"png","size":{}}}"#,
+                    100 + uploads.len(),
+                    body.len()
+                ),
+            ),
+        };
         Ok(Answer { status, body })
     }
 }

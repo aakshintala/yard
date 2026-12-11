@@ -432,8 +432,9 @@ fn default_owner_after_minutes() -> u32 {
     60
 }
 
-/// `[tickets]`: who hears of a ticket whose filer is not a role.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// `[tickets]`: who hears of a ticket whose filer is not a role, and how
+/// long a title may be.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tickets {
     /// The role sent the missing-part note of a ticket whose filer is not
@@ -441,6 +442,27 @@ pub struct Tickets {
     /// default: a role's name is config, and an empty one fails the load.
     #[serde(default)]
     pub unknown_filer: String,
+    /// The longest title, in Unicode characters, that `yard ticket create`
+    /// and `yard ticket edit --title` take and yardd files
+    /// (`docs/design/descriptions.md`, section 7).
+    #[serde(default = "default_title_max")]
+    pub title_max: usize,
+}
+
+impl Default for Tickets {
+    fn default() -> Tickets {
+        Tickets {
+            unknown_filer: String::new(),
+            title_max: default_title_max(),
+        }
+    }
+}
+
+/// The default `[tickets] title_max`.
+pub const DEFAULT_TITLE_MAX: usize = 80;
+
+fn default_title_max() -> usize {
+    DEFAULT_TITLE_MAX
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -663,8 +685,9 @@ impl Grant {
 }
 
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
-/// ask), section 6.
-pub const PREAMBLE_MAX_BYTES: usize = 6000;
+/// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
+/// commands (harness.md H9).
+pub const PREAMBLE_MAX_BYTES: usize = 6500;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
@@ -2055,9 +2078,11 @@ pub struct Jobs {
     #[serde(default)]
     pub check_env: Vec<String>,
     /// The `PATH` model jobs and the check run with, and a bare harness
-    /// program is looked up on. Absent, yardd's own.
+    /// program is looked up on. Required and not empty: nothing of
+    /// `yardd`'s own `PATH` reaches a job (settings.md, "What a check runs
+    /// with"). Absent, the load fails with [`no_jobs_path`].
     #[serde(default)]
-    pub path: Option<String>,
+    pub path: String,
     /// How long a harness may give no output before it is
     /// stopped. At least 1.
     #[serde(default = "default_idle_secs")]
@@ -2349,6 +2374,33 @@ fn default_lease_secs() -> u64 {
     2 * 60 * 60
 }
 
+/// Why a config with no `PATH` for its jobs does not load: `key` names
+/// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
+/// message gives this process's own `PATH` as a line to copy in, since
+/// nothing falls back to it.
+pub fn no_jobs_path(key: &str) -> String {
+    let here = std::env::var_os("PATH").unwrap_or_default();
+    let line = path_line(&here.to_string_lossy());
+    format!(
+        "{key} is not set: it is the PATH every job and check runs with, and nothing \
+         falls back to this process's own. This process's PATH, to copy in: {line}"
+    )
+}
+
+/// `path = <path>` as a TOML line, quoted as the file needs it.
+pub fn path_line(path: &str) -> String {
+    let mut quoted = String::new();
+    for c in path.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", c as u32)),
+            c => quoted.push(c),
+        }
+    }
+    format!("path = \"{quoted}\"")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("config {path}: {source}")]
@@ -2366,7 +2418,7 @@ pub enum ConfigError {
 /// Names that are not roles: the owner, yardd's own uid and every
 /// addressee. A role name also lands in URL paths and identity names, so
 /// it is held to a plain charset.
-const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
+const RESERVED_NAMES: [&str; 4] = [crate::store::OWNER, "admin", "all", "yardd"];
 
 /// Why a job `yardd` starts as its own child has no network API to reach.
 pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
@@ -2774,6 +2826,9 @@ impl Config {
             }
         };
         config.standup = standup;
+        if config.jobs.path.is_empty() {
+            return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
+        }
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
             let mut listed = BTreeSet::new();
@@ -3043,6 +3098,14 @@ impl Config {
                     console.quota_warn_pct
                 )));
             }
+        }
+        // A fallback title is a word and `…`, so a limit under 2 cannot hold
+        // one (`docs/design/descriptions.md`, section 7).
+        if config.tickets.title_max < 2 {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] title_max is {}: it is at least 2",
+                config.tickets.title_max
+            )));
         }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
@@ -4144,6 +4207,43 @@ mod tests {
         assert!(error.contains("unknown field `delegate`"), "{error}");
     }
 
+    /// `[jobs] path` is required, and nothing falls back to `yardd`'s own
+    /// `PATH`: a file without it, or with it empty, does not load, and the
+    /// refusal names the key, the file and this process's `PATH` as a line
+    /// to copy in (D-268-1).
+    #[test]
+    fn a_config_without_jobs_path_is_refused_naming_the_key_the_file_and_this_path() {
+        let full = testing::text("yard.db");
+        let line = full
+            .lines()
+            .find(|line| line.starts_with("path = "))
+            .unwrap()
+            .to_string();
+        let here = std::env::var("PATH").unwrap();
+        let copy = path_line(&here);
+        for text in [
+            full.replacen(&line, "", 1),
+            full.replacen(&line, "path = \"\"", 1),
+        ] {
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[jobs] path is not set"), "{error}");
+            assert!(error.contains(&copy), "{error}");
+            let dir = std::env::temp_dir().join(format!("yard-no-path-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("yard.toml");
+            std::fs::write(&file, &text).unwrap();
+            let error = Config::load(&file).unwrap_err().to_string();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(error.contains(&file.display().to_string()), "{error}");
+            assert!(error.contains("[jobs] path is not set"), "{error}");
+        }
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(
+            config.jobs.path,
+            "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+        );
+    }
+
     #[test]
     fn an_idle_window_of_zero_fails() {
         for key in ["idle_secs", "tool_idle_secs"] {
@@ -4246,9 +4346,9 @@ mod tests {
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 36400\n"), dir.path()).unwrap_err();
+        let error = Config::parse(&table("subject_max_bytes = 35900\n"), dir.path()).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 36400"), "{error}");
+        assert!(error.contains("subject_max_bytes 35900"), "{error}");
         assert!(error.contains("headlines_max_bytes 3000"), "{error}");
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
         assert!(error.contains("journal_max_bytes 4000"), "{error}");
@@ -4256,7 +4356,7 @@ mod tests {
             error.contains("sum to 98400, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 36400\nbrief_max_bytes = 98400\n");
+        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98400\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).
@@ -5027,7 +5127,7 @@ mod tests {
         let config = Config::parse(&full, Path::new("")).unwrap();
         assert_eq!(config.tickets.unknown_filer, "surveyor");
         assert_eq!(config.park_routing().unknown_filer, "surveyor");
-        let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
+        let line = "[tickets]\nunknown_filer = \"surveyor\"\ntitle_max = 80\n";
         assert!(full.contains(line));
         let absent = full.replacen(line, "", 1);
         let error = Config::parse(&absent, Path::new(""))
@@ -5055,6 +5155,31 @@ mod tests {
         ) + "\n[roles.triage]\n";
         let config = Config::parse(&added, Path::new("")).unwrap();
         assert_eq!(config.park_routing().unknown_filer, "triage");
+    }
+
+    #[test]
+    fn tickets_title_max_loads_and_defaults_to_80() {
+        let full = testing::text("yard.db");
+        assert!(full.contains("\ntitle_max = 80\n"));
+        let absent = full.replacen("\ntitle_max = 80\n", "\n", 1);
+        let config = Config::parse(&absent, Path::new("")).unwrap();
+        assert_eq!(config.tickets.title_max, 80);
+        let set = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 60\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.tickets.title_max, 60);
+        for bad in ["0", "1"] {
+            let text = full.replacen("\ntitle_max = 80\n", &format!("\ntitle_max = {bad}\n"), 1);
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[tickets] title_max"), "{error}");
+        }
+        let two = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 2\n", 1);
+        assert_eq!(
+            Config::parse(&two, Path::new(""))
+                .unwrap()
+                .tickets
+                .title_max,
+            2
+        );
     }
 
     #[test]

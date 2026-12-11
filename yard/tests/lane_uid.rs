@@ -38,13 +38,28 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// `command` run as `user` through `sudo -n`.
-fn as_user(user: &str, command: &[&str]) -> Output {
+fn sudo(user: &str, command: &[&str]) -> Output {
     Command::new("sudo")
         .args(["-n", "-u", user, "--"])
         .args(command)
         .output()
         .unwrap()
+}
+
+/// `command` run as `user` through `sudo -n`. Tests read a failed command
+/// as a denial, so every call first runs a control that `user` is really reached: `id -un`
+/// as `user` succeeds and prints `user`. When it does not, sudo itself
+/// refused (a password asked, no rule) and no command ran as `user`, so the
+/// test fails rather than passing on denials nothing was denied.
+fn as_user(user: &str, command: &[&str]) -> Output {
+    let id = sudo(user, &["id", "-un"]);
+    let name = String::from_utf8_lossy(&id.stdout);
+    assert!(
+        id.status.success() && name.trim() == user,
+        "cannot run as {user}: {}",
+        String::from_utf8_lossy(&id.stderr).trim()
+    );
+    sudo(user, command)
 }
 
 fn text(output: &Output) -> String {
@@ -128,7 +143,7 @@ fn the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environm
         &worker_file,
         "yardd = \"127.0.0.1:7979\"\nhost = \"lane-host\"\ntoken_file = \"worker.token\"\n\
          yard = \"yard\"\nstate = \"lane/jobs\"\n\
-         check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\n",
+         check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\npath = \"/usr/bin:/bin\"\n",
     )
     .unwrap();
     let worker = WorkerConfig::load(&worker_file).unwrap();
@@ -357,7 +372,7 @@ fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_re
             "yardd = \"127.0.0.1:7979\"\nhost = \"worker:review\"\ntoken_file = \"review.token\"\n\
              yard = \"yard\"\nstate = \"review/jobs\"\n\
              check_tmp = \"review/tmp\"\nclones = \"review/clones\"\n\
-             worktrees = \"review/worktrees\"\nreview = true\nremote = \"{}\"\n",
+             worktrees = \"review/worktrees\"\npath = \"/usr/bin:/bin\"\nreview = true\nremote = \"{}\"\n",
             dir.join("remote").display()
         ),
     )
