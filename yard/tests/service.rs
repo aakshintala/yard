@@ -11030,7 +11030,7 @@ fn a_prompt_goes_from_the_supervisor_through_yardd_to_the_owner_and_back() {
             .unwrap(),
             handle: harness::Handle::default(),
             reason: Arc::new(Mutex::new("I need the build gone".to_string())),
-            give_up: Duration::from_secs(wait) + yard::ports::job_runner::permission::CUTOFF,
+            cutoff: yard::ports::job_runner::permission::CUTOFF,
         }
     };
     let waiting = |count: i64| {

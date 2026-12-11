@@ -138,6 +138,12 @@ fn ask_with(
     };
     let wait_ms = asked.value["expires_at"].as_i64().unwrap_or(0)
         - asked.value["asked_at"].as_i64().unwrap_or(0);
+    // `yard supervise` counts its cutoff from this line (`permission::STORED`).
+    eprintln!(
+        "{} {}",
+        crate::ports::job_runner::permission::STORED,
+        wait_ms.max(0)
+    );
     // From the reply, not from before the ask: `yardd` stored the request
     // and began its wait before the reply came back, so a slow ask must not
     // end the wait here before the stored deadline, while the owner can

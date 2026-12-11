@@ -157,7 +157,7 @@ pub fn run(
             redactor: redactor(&order, picked)?,
             handle: handle.clone(),
             reason: Arc::clone(&reason),
-            give_up: Duration::from_secs(permission.wait_secs) + permission::CUTOFF,
+            cutoff: permission::CUTOFF,
         };
         let socket = permission::listen(asker)?;
         let exe = std::env::current_exe()?;

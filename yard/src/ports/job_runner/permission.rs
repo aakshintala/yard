@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -40,8 +40,15 @@ pub const REASON_BYTES: usize = 300;
 pub const MARGIN: Duration = Duration::from_secs(60);
 /// Past the owner's wait, how long the supervisor lets the ask command run
 /// before it gives up on it and answers for itself. Under [`MARGIN`], so the
-/// answer reaches the MCP client before its timeout.
+/// answer reaches the MCP client before its timeout. The wait is counted
+/// from the stored request's deadline once the ask command says it stored
+/// one ([`STORED`]), and from its launch until then.
 pub const CUTOFF: Duration = Duration::from_secs(30);
+/// The line `yard activation permission ask` prints on stderr once `yardd`
+/// has stored the request, followed by the owner's wait in milliseconds, so
+/// the supervisor counts its cutoff from the stored deadline and not from
+/// the command's launch.
+pub const STORED: &str = "yard-permission-stored";
 
 /// What an activation's order says about permission prompts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,8 +126,8 @@ pub struct Asker {
     pub handle: harness::Handle,
     /// The model's last text, as the run's events show it.
     pub reason: Arc<Mutex<String>>,
-    /// How long the ask command may run: the owner's wait and [`CUTOFF`].
-    pub give_up: Duration,
+    /// Past the owner's wait, how long the ask command may run: [`CUTOFF`].
+    pub cutoff: Duration,
 }
 
 impl Asker {
@@ -167,22 +174,28 @@ impl Asker {
         }
     }
 
+    /// The ask command for the supervisor at `exe`. The supervisor is
+    /// `yardd supervise` when yardd launched it, and `activation permission
+    /// ask` is a command of the `yard` CLI beside it.
+    fn command(&self, exe: &Path) -> Vec<String> {
+        match &self.order.ask {
+            Some(command) => command.clone(),
+            None => vec![
+                crate::ports::git::live::cli_binary(exe)
+                    .display()
+                    .to_string(),
+                "activation".into(),
+                "permission".into(),
+                "ask".into(),
+                "--json".into(),
+            ],
+        }
+    }
+
     /// Run the ask command with `request` on stdin, and read the JSON it
     /// prints.
     fn ask(&self, request: &str) -> io::Result<Value> {
-        let command = match &self.order.ask {
-            Some(command) => command.clone(),
-            None => {
-                let exe = std::env::current_exe()?;
-                vec![
-                    exe.display().to_string(),
-                    "activation".into(),
-                    "permission".into(),
-                    "ask".into(),
-                    "--json".into(),
-                ]
-            }
-        };
+        let command = self.command(&std::env::current_exe()?);
         let (program, args) = command
             .split_first()
             .ok_or_else(|| io::Error::other("the ask command is empty"))?;
@@ -195,34 +208,73 @@ impl Asker {
             .process_group(0)
             .spawn()?;
         let pid = child.id() as libc::pid_t;
+        // Every wait on the command is on a thread: a command that never
+        // returns, or never reads its stdin, is ended at the cutoff and not
+        // waited on. A write that fails is the command's exit to report.
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(request.as_bytes())?;
+            let request = request.to_string();
+            thread::spawn(move || {
+                let _ = stdin.write_all(request.as_bytes());
+            });
         }
-        // Read on a thread: a command that never returns, such as one stuck
-        // on an unreachable `yardd`, is ended at `give_up` and not waited on.
-        let (done, output) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = done.send(child.wait_with_output());
+        let (progress, events) = mpsc::channel();
+        let stderr = child.stderr.take();
+        let stored = progress.clone();
+        let stderr = thread::spawn(move || {
+            let mut text = String::new();
+            for line in BufReader::new(stderr?).lines().map_while(Result::ok) {
+                match line.strip_prefix(STORED).map(|ms| ms.trim().parse::<u64>()) {
+                    Some(Ok(ms)) => {
+                        let _ = stored.send(Progress::Stored(Duration::from_millis(ms)));
+                    }
+                    _ => {
+                        text.push_str(&line);
+                        text.push('\n');
+                    }
+                }
+            }
+            Some(text)
         });
-        let output = match output.recv_timeout(self.give_up) {
-            Ok(output) => output?,
-            Err(_) => {
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
-                return Err(io::Error::other(format!(
-                    "the ask command did not return in {}s",
-                    self.give_up.as_secs()
-                )));
+        thread::spawn(move || {
+            let mut out = Vec::new();
+            let read = match child.stdout.take() {
+                Some(mut stdout) => io::Read::read_to_end(&mut stdout, &mut out).map(|_| ()),
+                None => Ok(()),
+            };
+            let done = read.and_then(|()| child.wait()).map(|status| {
+                let text = stderr.join().ok().flatten().unwrap_or_default();
+                (status, out, text)
+            });
+            let _ = progress.send(Progress::Done(done));
+        });
+        // Until the request is stored, the owner's wait is still to come.
+        let mut deadline = Instant::now() + Duration::from_secs(self.order.wait_secs) + self.cutoff;
+        let (status, out, text) = loop {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Progress::Stored(wait)) => deadline = Instant::now() + wait + self.cutoff,
+                Ok(Progress::Done(done)) => break done?,
+                Err(_) => {
+                    unsafe { libc::kill(-pid, libc::SIGKILL) };
+                    return Err(io::Error::other(format!(
+                        "the ask command did not return by its cutoff of {}s past the owner's wait",
+                        self.cutoff.as_secs()
+                    )));
+                }
             }
         };
-        if !output.status.success() {
-            return Err(io::Error::other(format!(
-                "{} {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
+        if !status.success() {
+            return Err(io::Error::other(format!("{status} {}", text.trim())));
         }
-        serde_json::from_slice(&output.stdout).map_err(io::Error::other)
+        serde_json::from_slice(&out).map_err(io::Error::other)
     }
+}
+
+/// What the threads that watch the ask command report.
+enum Progress {
+    /// `yardd` stored the request, with this wait on the owner.
+    Stored(Duration),
+    /// The command ended: its status, stdout and stderr.
+    Done(io::Result<(std::process::ExitStatus, Vec<u8>, String)>),
 }
 
 /// Listen on the job dir's [`ASK`] socket for the run's life: each
@@ -407,19 +459,21 @@ mod tests {
         dir
     }
 
-    fn asker(dir: &Path, script: &str, give_up: Duration) -> Asker {
+    fn asker(dir: &Path, script: &str, cutoff: Duration) -> Asker {
         let ask = dir.join("ask.sh");
         fs::write(&ask, script).unwrap();
         Asker {
             dir: dir.to_path_buf(),
             order: PermissionOrder {
-                wait_secs: 600,
+                // No wait to come: the cutoff is the whole deadline until
+                // the command says it stored the request.
+                wait_secs: 0,
                 ask: Some(vec!["sh".to_string(), ask.display().to_string()]),
             },
             redactor: Redactor::new(&session_log::LogRules::default(), Vec::new(), None).unwrap(),
             handle: harness::Handle::default(),
             reason: Arc::new(Mutex::new(String::new())),
-            give_up,
+            cutoff,
         }
     }
 
@@ -453,7 +507,7 @@ mod tests {
         assert!(!handle.held(), "the hold outlived the wait");
     }
 
-    /// An ask command that never returns is ended at `give_up` and the
+    /// An ask command that never returns is ended at its cutoff and the
     /// session is told the owner has not answered, which is a deny, in time
     /// for the MCP client.
     #[test]
@@ -466,10 +520,70 @@ mod tests {
         );
         let answer = asker.answer(&json!({"tool_name": "Bash", "input": {}}));
         assert_eq!(answer["behavior"], "deny");
-        assert_eq!(answer["message"], expired_message(600, Some(UNREACHED)));
+        assert_eq!(answer["message"], expired_message(0, Some(UNREACHED)));
         assert!(!asker.handle.held());
         let log = fs::read_to_string(dir.join("supervise.log")).unwrap();
         assert!(log.contains("did not return"), "{log}");
+    }
+
+    /// The cutoff counts from the stored request's deadline: the command
+    /// stores the request late, and an allow after the launch-based cutoff
+    /// but before the stored deadline still reaches the session.
+    #[test]
+    fn the_cutoff_counts_from_the_stored_deadline() {
+        let dir = scratch("stored");
+        let asker = asker(
+            &dir,
+            &format!(
+                "cat > /dev/null\nsleep 0.1\necho '{STORED} 2000' >&2\nsleep 0.7\n\
+                 echo '{{\"state\":\"allowed\"}}'\n"
+            ),
+            Duration::from_millis(300),
+        );
+        let answer = asker.answer(&json!({"tool_name": "Bash", "input": {}}));
+        assert_eq!(answer["behavior"], "allow", "{answer}");
+    }
+
+    /// A command that never reads a large input is ended at the cutoff, and
+    /// the supervisor does not block writing it.
+    #[test]
+    fn a_command_that_never_reads_its_stdin_is_denied_at_the_cutoff() {
+        let dir = scratch("stdin");
+        let asker = asker(
+            &dir,
+            "while true; do sleep 0.05; done\n",
+            Duration::from_millis(300),
+        );
+        let big = "x".repeat(4 << 20);
+        let answer = asker.answer(&json!({"tool_name": "Bash", "input": {"command": big}}));
+        assert_eq!(answer["behavior"], "deny");
+        assert!(!asker.handle.held());
+    }
+
+    /// Without an ask command in the order, the supervisor that yardd runs
+    /// asks through the `yard` CLI beside it.
+    #[test]
+    fn the_default_ask_command_is_the_yard_cli_beside_yardd() {
+        let dir = scratch("default");
+        let mut asker = asker(&dir, "", Duration::from_secs(1));
+        asker.order.ask = None;
+        let expect = |exe: &str| {
+            vec![
+                exe.to_string(),
+                "activation".into(),
+                "permission".into(),
+                "ask".into(),
+                "--json".into(),
+            ]
+        };
+        assert_eq!(
+            asker.command(Path::new("/opt/bin/yardd")),
+            expect("/opt/bin/yard")
+        );
+        assert_eq!(
+            asker.command(Path::new("/opt/bin/yard")),
+            expect("/opt/bin/yard")
+        );
     }
 
     /// A job dir too deep for a socket path is an error, so the activation
