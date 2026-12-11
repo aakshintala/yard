@@ -230,6 +230,17 @@ fn runner_socket() -> PathBuf {
     PathBuf::from(RUNNER_SOCKET)
 }
 
+/// How the worker logs a refusal. Before its token is proven yardd says
+/// only `refused` and logs why (contracts.md, the worker listener).
+fn refused_text(reason: &str) -> String {
+    match reason {
+        crate::service::workers::REFUSED => {
+            "yardd refused the register; the reason is in yardd's log".to_string()
+        }
+        reason => format!("yardd refused this worker: {reason}"),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerError {
     #[error("worker config {path}: {message}")]
@@ -244,7 +255,7 @@ pub enum WorkerError {
         addr: String,
         source: std::io::Error,
     },
-    #[error("yardd refused this worker: {0}")]
+    #[error("{}", refused_text(.0))]
     Refused(String),
     #[error("yardd: {0}")]
     Protocol(String),
@@ -1108,7 +1119,7 @@ impl Worker {
                 .tools
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
-            jobs,
+            jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
             },
