@@ -161,6 +161,13 @@ class Mirrors(unittest.TestCase):
         sh(self.clone, "git", "checkout", "-q", "-b", "feature")
         sh(self.clone, "git", "commit", "-q", "--allow-empty", "-m", "feature")
         self.feature = sh(self.clone, "git", "rev-parse", "HEAD")
+        # The pairs these tests make outside a draw take their pin from config's pins.
+        with open(os.path.join(HERE, "config")) as f:
+            cfg = json.load(f)
+        cfg["pins"] = {p: self.pinned for p in ("03", "07", "20")}
+        self.cfg = os.path.join(t, "config")
+        with open(self.cfg, "w") as f:
+            json.dump(cfg, f)
 
     def read(self):
         with open(self.state) as f:
@@ -174,12 +181,12 @@ class Mirrors(unittest.TestCase):
         err = io.StringIO()
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = m.main(list(argv))
+            code = m.main(["--config", self.cfg, *argv])
         return code, out.getvalue(), err.getvalue()
 
     def make(self, pair):
         code, out, err = self.run_cmd(
-            "make", "--product", PRODUCT, "--pair", pair, "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir
+            "make", "--product", PRODUCT, "--pair", pair, "--clone", self.clone, "--git-base", self.gitdir
         )
         self.assertEqual(code, 0, err)
         return json.loads(out)
@@ -241,7 +248,7 @@ class Mirrors(unittest.TestCase):
         st["repos"]["acme/widget-eval-03-yard"]["issues"].append({"number": 3, "title": "stray", "body": "", "state": "open"})
         self.write(st)
         code, _, err = self.run_cmd(
-            "make", "--product", PRODUCT, "--pair", "03", "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir
+            "make", "--product", PRODUCT, "--pair", "03", "--clone", self.clone, "--git-base", self.gitdir
         )
         self.assertEqual(code, m.SETUP_FAULT)
         self.assertIn("not a placeholder", err)
@@ -273,10 +280,10 @@ class Mirrors(unittest.TestCase):
             r["caches"] = (caches or {"old": ["k"], "yard": ["k"]})[arm]
         self.write(st)
 
-    CHECK = ("check", "--product", PRODUCT, "--pair", "20", "--commit", "PINNED", "--clone", "CLONE")
+    CHECK = ("check", "--product", PRODUCT, "--pair", "20", "--clone", "CLONE")
 
     def check(self):
-        return self.run_cmd(*[self.pinned if a == "PINNED" else self.clone if a == "CLONE" else a for a in self.CHECK])
+        return self.run_cmd(*[self.clone if a == "CLONE" else a for a in self.CHECK])
 
     def test_check_needs_green_required_checks_and_a_shared_cache_on_both(self):
         self.make("20")
@@ -367,7 +374,7 @@ class Mirrors(unittest.TestCase):
         st["repos"]["acme/widget-eval-03-old"]["issues"][0]["body"] = "text"
         self.write(st)
         code, _, err = self.run_cmd(
-            "make", "--product", PRODUCT, "--pair", "03", "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir
+            "make", "--product", PRODUCT, "--pair", "03", "--clone", self.clone, "--git-base", self.gitdir
         )
         self.assertEqual(code, m.SETUP_FAULT)
         self.assertIn("empty body", err)
@@ -397,6 +404,26 @@ class Mirrors(unittest.TestCase):
             m.gh("repo", "delete", "acme/widget-eval-20-old", "--yes")
         with self.assertRaises(ValueError):
             m.gh("api", "-X", "DELETE", "repos/acme/widget-eval-20-old")
+
+    def test_drawn_pairs_take_their_own_pins_from_the_draw_and_an_undrawn_pair_its_pin_from_config(self):
+        base = sh(self.clone, "git", "rev-parse", self.pinned + "^")
+        run = os.path.join(self.tmp.name, "run1")
+        os.mkdir(run)
+        with open(os.path.join(run, "draw.json"), "w") as f:
+            json.dump({"pairs": {"01": {"issue": 400, "pin": base}, "02": {"issue": 401, "pin": self.pinned}}}, f)
+        for pair in ("01", "02", "20"):
+            code, out, err = self.run_cmd("make", "--product", PRODUCT, "--pair", pair, "--dir", run, "--clone", self.clone, "--git-base", self.gitdir)
+            self.assertEqual(code, 0, err)
+        want = {"01": base, "02": self.pinned, "20": self.pinned}
+        for pair, commit in want.items():
+            for arm in m.ARMS:
+                bare = self.gitdir + "acme/widget-eval-%s-%s.git" % (pair, arm)
+                self.assertEqual(sh(bare, "git", "rev-parse", "refs/heads/main"), commit, (pair, arm))
+        self.assertNotEqual(want["01"], want["02"])
+        # A pair neither drawn nor pinned in config has no pin.
+        with self.assertRaises(SystemExit) as e:
+            self.run_cmd("make", "--product", PRODUCT, "--pair", "04", "--dir", run, "--clone", self.clone, "--git-base", self.gitdir)
+        self.assertIn("pair 04 has no pin", str(e.exception))
 
     def test_a_pair_outside_config_is_refused(self):
         with self.assertRaises(SystemExit):

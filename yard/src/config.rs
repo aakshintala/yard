@@ -1063,6 +1063,63 @@ pub struct Console {
     /// console's passkey (app.md, Sign-in). Empty, that path is 404.
     #[serde(default)]
     pub app_ids: Vec<String>,
+    /// The push services a notification subscription's endpoint may be on,
+    /// each a bare host name matched exactly (console-api.md, Amendment
+    /// 2026-12-05 (9)). Default Apple's, Google's and Mozilla's.
+    #[serde(default = "push_hosts", deserialize_with = "push_hosts_of")]
+    pub push_hosts: Vec<String>,
+    /// The contact the push services are told for the sender: a `mailto:`
+    /// address or an `https` URL. No default: setting it is the owner's
+    /// step, and notifications cannot be turned on until it is set.
+    #[serde(default, deserialize_with = "push_contact_of")]
+    pub push_contact: Option<String>,
+}
+
+/// `[console] push_hosts` when none is given.
+pub const DEFAULT_PUSH_HOSTS: &[&str] = &[
+    "web.push.apple.com",
+    "fcm.googleapis.com",
+    "updates.push.services.mozilla.com",
+];
+
+fn push_hosts() -> Vec<String> {
+    DEFAULT_PUSH_HOSTS
+        .iter()
+        .map(|host| host.to_string())
+        .collect()
+}
+
+fn push_hosts_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    use serde::de::Error;
+    let hosts = Vec::<String>::deserialize(deserializer)?;
+    for host in &hosts {
+        check_host_name(host).map_err(|why| {
+            D::Error::custom(format!(
+                "[console] push_hosts holds {host:?}, not a bare host name: {why}"
+            ))
+        })?;
+    }
+    Ok(hosts)
+}
+
+fn push_contact_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let contact = String::deserialize(deserializer)?;
+    let well_formed = match contact.split_once(':') {
+        Some(("mailto", rest)) => rest.contains('@') && !rest.contains(char::is_whitespace),
+        Some(("https", rest)) => rest.starts_with("//") && !rest.contains(char::is_whitespace),
+        _ => false,
+    };
+    if !well_formed {
+        return Err(D::Error::custom(format!(
+            "[console] push_contact is {contact:?}: give a mailto: address or an https URL"
+        )));
+    }
+    Ok(Some(contact))
 }
 
 fn file_max_bytes() -> u64 {
@@ -4341,6 +4398,7 @@ mod tests {
             .find(|line| line.starts_with("path = "))
             .unwrap()
             .to_string();
+        // hermetic: the refusal names this process's own PATH, and the test compares it.
         let here = std::env::var("PATH").unwrap();
         let copy = path_line(&here);
         for text in [
@@ -4350,7 +4408,7 @@ mod tests {
             let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
             assert!(error.contains("[jobs] path is not set"), "{error}");
             assert!(error.contains(&copy), "{error}");
-            let dir = std::env::temp_dir().join(format!("yard-no-path-{}", std::process::id()));
+            let dir = crate::testing::temp_path("no-path");
             std::fs::create_dir_all(&dir).unwrap();
             let file = dir.join("yard.toml");
             std::fs::write(&file, &text).unwrap();
@@ -5052,6 +5110,34 @@ mod tests {
     }
 
     #[test]
+    fn push_hosts_default_and_push_contact_is_a_mailto_or_https_or_nothing() {
+        let text = testing::text("yard.db");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let console = Config::parse(&on, Path::new("")).unwrap().console.unwrap();
+        assert_eq!(console.push_hosts, DEFAULT_PUSH_HOSTS);
+        assert_eq!(console.push_contact, None);
+        for good in ["mailto:ops@example.com", "https://example.com/contact"] {
+            let set = format!("{on}push_contact = {good:?}\npush_hosts = [\"push.example.com\"]\n");
+            let console = Config::parse(&set, Path::new("")).unwrap().console.unwrap();
+            assert_eq!(console.push_contact.as_deref(), Some(good));
+            assert_eq!(console.push_hosts, ["push.example.com"]);
+        }
+        for bad in [
+            "ops@example.com",
+            "http://example.com",
+            "mailto:nobody",
+            "mailto:a b@c.d",
+            "",
+        ] {
+            let set = format!("{on}push_contact = {bad:?}\n");
+            let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[console] push_contact"), "{bad:?}: {error}");
+        }
+        let hosts = format!("{on}push_hosts = [\"https://push.example.com\"]\n");
+        assert!(Config::parse(&hosts, Path::new("")).is_err());
+    }
+
+    #[test]
     fn the_upload_floor_is_the_service_hosts_not_a_workers() {
         let mut config = Config::parse(&testing::text("/data/yard.db"), Path::new("")).unwrap();
         let disk = |gb| crate::gauges::DiskFloor {
@@ -5179,7 +5265,7 @@ mod tests {
             "{error}"
         );
         // The same through `load`, which is what yardd and the CLI call.
-        let dir = std::env::temp_dir().join(format!("yard-enforce-{}", std::process::id()));
+        let dir = crate::testing::temp_path("enforce");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.toml");
         std::fs::write(&path, &on).unwrap();

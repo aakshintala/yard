@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn main_changes_are_recorded_once_each_and_survive_a_reopen() {
-        let dir = std::env::temp_dir().join(format!("yard-mains-{}", std::process::id()));
+        let dir = crate::testing::temp_path("mains");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
@@ -775,9 +775,7 @@ mod tests {
 
     #[test]
     fn a_backup_that_does_not_read_whole_fails_its_check() {
-        let dir = std::env::temp_dir().join(format!("yard-backup-check-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::TempDir::new("backup", "check");
         let (store, _) = store();
         let copy = dir.join("copy.db");
         store.backup_into(&copy).unwrap();
@@ -789,12 +787,11 @@ mod tests {
         let garbage = dir.join("garbage.db");
         std::fs::write(&garbage, "not a database at all, padded out to a page").unwrap();
         assert!(crate::store::check_backup(&garbage).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn backup_into_writes_a_database_that_opens() {
-        let dir = std::env::temp_dir().join(format!("yard-backup-{}", std::process::id()));
+        let dir = crate::testing::temp_path("backup");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (store, _) = store();

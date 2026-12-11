@@ -1904,6 +1904,8 @@ function systemHtml(d) {
   // started that triage left unplaced and untagged for an hour (ticket 16): one line each, at the top.
   const trouble = (d.trouble || []).map(t => t.kind === "untriaged"
     ? `<p class="held">${esc(nameOf(t.role))} has not placed <a href="#system/topic/${esc(t.topic)}">a thread you started at ${hm(t.since)}</a> or brought anyone in.</p>`
+    : t.kind === "push"
+    ? `<p class="held">Notifications to ${plural(t.count, "device", "devices")} have been failing since ${hm(t.since)}.</p>`
     : `<p class="held">${esc(nameOf(t.role))} has no daily budget: ${plural(t.count, "post", "posts")} to it since ${hm(t.since)} started nothing.</p>`).join("");
   const lede = on ? "Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look." : "Paused. Trouble still shows up as a thread under Needs you.";
   return `${banner}${heldLine}${trouble}<h2>System</h2><p class="lede">${lede}</p><div class="sysgrid">${cards.join("")}</div>`;

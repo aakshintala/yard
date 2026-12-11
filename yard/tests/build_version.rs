@@ -6,7 +6,9 @@
 mod build_script;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
 
 use build_script::Version;
 
@@ -15,7 +17,7 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let root = std::env::temp_dir().join(format!("yard-version-{name}-{}", std::process::id()));
+        let root = hermetic::temp_path(&format!("version-{name}"));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         Dir(root)
@@ -29,7 +31,7 @@ impl Drop for Dir {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = hermetic::command("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
