@@ -18,7 +18,8 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `src/time.rs` | Times in the device's zone |
 | `src/profile.rs` | The development profile in the app's own bundle, and the day it ends |
 | `src/ui.rs` | The About sheet, the list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
-| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Settings and the screens its rows open (`section.rs`, `setting.rs`, `passkey.rs`, and `act.rs` for the stopping controls, which send nothing until Confirm), Your picture, and the stub that stands for a screen not built yet |
+| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Settings and the screens its rows open (`section.rs`, `setting.rs`, `passkey.rs`, and `act.rs` for the stopping controls, which send nothing until Confirm), Your picture, System's "Answers recorded for you" with the confirm card (`system.rs`), and the stub that stands for a screen not built yet |
+| `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
 | `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
 | `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |

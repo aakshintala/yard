@@ -27,7 +27,8 @@
       "past": [
         "disk",
         "memory"
-      ]
+      ],
+      "worker_token": null
     },
     {
       "name": "mac",
@@ -37,7 +38,10 @@
       "builds": 1,
       "builds_busy": 0,
       "gauges": null,
-      "past": []
+      "past": [],
+      "worker_token": {
+        "state": "expired"
+      }
     }
   ],
   "launching": {

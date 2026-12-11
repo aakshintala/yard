@@ -24,8 +24,8 @@ enum Tab {
     Settings,
 }
 
-/// The tab the screen drawn belongs to: Settings and every screen opened from it, a stub that
-/// stands for System or the new-thread box, else Home.
+/// The tab the screen drawn belongs to: Settings and every screen opened from it, System, a stub
+/// that stands for the new-thread box, else Home.
 fn current(st: &State) -> Tab {
     match st.top() {
         Screen::Settings(_)
@@ -33,7 +33,7 @@ fn current(st: &State) -> Tab {
         | Screen::Setting(_)
         | Screen::Passkey(_)
         | Screen::Act(_) => Tab::Settings,
-        Screen::Stub(s) if s.name == "System" => Tab::System,
+        Screen::System(_) => Tab::System,
         Screen::Stub(s) if s.name == "New thread" => Tab::New,
         _ => Tab::Home,
     }
@@ -80,7 +80,7 @@ fn leave(st: &mut State, open: fn(&mut State)) {
 }
 
 fn open_system(st: &mut State) {
-    leave(st, |st| home::open_stub("System".into())(st));
+    leave(st, super::system::open);
 }
 
 fn open_new(st: &mut State) {

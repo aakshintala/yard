@@ -1085,11 +1085,17 @@ mod tests {
         click(&mut rt, "bar-settings");
         until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
         assert!(has(&rt, "settings"));
-        for (tab, stub) in [("bar-system", "System"), ("bar-new", "New thread")] {
+        for tab in ["bar-system", "bar-new"] {
             rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             click(&mut rt, tab);
-            assert!(matches!(rt.state.top(), Screen::Stub(s) if s.name == stub), "{tab}");
+            assert!(
+                match tab {
+                    "bar-system" => matches!(rt.state.top(), Screen::System(_)),
+                    _ => matches!(rt.state.top(), Screen::Stub(s) if s.name == "New thread"),
+                },
+                "{tab}"
+            );
         }
         // The address field has none: there is no console yet to go to.
         let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);

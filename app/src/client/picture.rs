@@ -98,11 +98,11 @@ pub(crate) fn write_with(
     let answer = fetch
         .send_with(method, url, body, headers)
         .map_err(|NoAnswer| WriteError::NoAnswer)?;
-    written(answer)
+    read_reply(answer)
 }
 
-/// What a write's answer says, as every console write answers: `ok` and `text`, or `error`.
-pub(crate) fn written(answer: super::Answer) -> Result<Written, WriteError> {
+/// What a write's answer says: `ok`, or the reason it was refused.
+pub(crate) fn read_reply(answer: super::Answer) -> Result<Written, WriteError> {
     let reply: Option<Reply> = serde_json::from_str(&answer.body).ok();
     // Only 401 `sign_in` asks for a sign-in: `assertion_required` and `challenge_required` are
     // 401 too, and signing in again does not answer them.

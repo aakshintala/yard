@@ -24,7 +24,8 @@
         "min_avail_mem_pct": 10,
         "max_mem_pressure": null
       },
-      "past": []
+      "past": [],
+      "worker_token": null
     },
     {
       "name": "mac",
@@ -34,7 +35,8 @@
       "builds": 0,
       "builds_busy": 0,
       "gauges": null,
-      "past": []
+      "past": [],
+      "worker_token": null
     }
   ],
   "launching": {

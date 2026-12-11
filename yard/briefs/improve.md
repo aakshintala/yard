@@ -9,7 +9,7 @@ After this text and your charter, for the period since your last run's start (at
 - The owner's words: each `note` and `answer` from `owner` in the last 7 days, newest first, the period's marked new. A thing said twice shows twice: said twice means it did not stick.
 - Misses on your posts, `spec_gap` misses against you, then your `--not-a-gap` rulings.
 - Parks routed to you, and how each ended.
-- Retries: activations that ended `unsettled`, `timeout` or `failed`, with their restarts and final text.
+- Retries: activations that ended `unsettled`, `timeout`, `failed` or `compacted`, with their restarts and final text.
 - Refused commands, grouped by error, largest count first.
 - Cost: tokens by subject kind and end reason, median and p90 against the previous period, the 10 costliest.
 - Every other activation, one line each.

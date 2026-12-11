@@ -8,7 +8,8 @@
       "builds": 2,
       "builds_busy": 1,
       "gauges": null,
-      "past": []
+      "past": [],
+      "worker_token": null
     },
     {
       "name": "mac",
@@ -36,7 +37,11 @@
       },
       "past": [
         "disk"
-      ]
+      ],
+      "worker_token": {
+        "state": "expires_soon",
+        "days": 3
+      }
     }
   ],
   "launching": {
