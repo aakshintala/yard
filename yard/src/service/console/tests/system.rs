@@ -774,3 +774,34 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     assert!(mac["since"].as_i64().unwrap() >= connected, "when it went");
     assert_eq!(mac["worker"], sent, "the last it sent");
 }
+
+#[test]
+fn api_system_keeps_the_last_worker_and_when_it_went_across_a_restart() {
+    let world = world("system-restart", Duration::from_secs(5));
+    let mut config = world.config.clone();
+    let mut mac = config.hosts["lane-host"].clone();
+    mac.worker_token = Some(std::path::PathBuf::from("mac.token"));
+    config.hosts.insert("mac".to_string(), mac);
+    // The worker registered, sent its threads and went; then yardd restarted,
+    // so the new run's Workers holds nothing of it.
+    world.store.worker_registered("mac", "9.9.9").unwrap();
+    world.store.worker_threads("mac", Some(3)).unwrap();
+    world.store.worker_gone("mac", 12_345).unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: Arc::new(crate::service::Shared::new(1)),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    let value = console.system().unwrap();
+    let mac = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "mac")
+        .unwrap();
+    assert_eq!(mac["connected"], false);
+    assert_eq!(mac["since"], 12_345);
+    assert_eq!(mac["worker"], json!({"version": "9.9.9", "threads": 3}));
+}

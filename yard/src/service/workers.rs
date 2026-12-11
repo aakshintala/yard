@@ -297,10 +297,12 @@ impl Listener {
             return refuse(format!("a worker for {host} is already connected"));
         }
         self.shared.workers.note_version(&host, &version);
+        self.keep_worker(|store| store.worker_registered(&host, &version));
         drop(registering);
         for message in early {
             if let Message::Capacity { test_threads, .. } = &message {
                 self.shared.workers.note_threads(&host, *test_threads);
+                self.keep_worker(|store| store.worker_threads(&host, *test_threads));
             }
             connection.receive(message);
         }
@@ -348,6 +350,7 @@ impl Listener {
                     let capacity = matches!(message, Message::Capacity { .. });
                     if let Message::Capacity { test_threads, .. } = &message {
                         self.shared.workers.note_threads(&host, *test_threads);
+                        self.keep_worker(|store| store.worker_threads(&host, *test_threads));
                     }
                     connection.receive(message);
                     if capacity && !review {
@@ -361,7 +364,20 @@ impl Listener {
                 Ok(None) | Err(_) => break,
             }
         }
-        self.shared.workers.remove(&connection);
+        if self.shared.workers.remove(&connection) {
+            let at = crate::ports::job_runner::remote::now_ms();
+            self.keep_worker(|store| store.worker_gone(&host, at));
+        }
+    }
+
+    /// Keep what a worker sent, or when it went, so a restart of yardd still
+    /// has it. A store that cannot be written is logged, not fatal.
+    fn keep_worker(&self, write: impl FnOnce(&Store) -> Result<(), crate::store::StoreError>) {
+        let result = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| write(&store));
+        if let Err(error) = result {
+            eprintln!("yardd: keeping a worker's state: {error}");
+        }
     }
 
     /// Store a `log.append` from `host`'s worker (`docs/design/harness.md`,

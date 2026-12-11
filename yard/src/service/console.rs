@@ -995,12 +995,19 @@ impl Console {
                 true => (
                     match connected {
                         true => workers.connected_since(name),
-                        false => workers.down_since(name),
+                        // After a restart of yardd the store has the last.
+                        false => match workers.down_since(name) {
+                            Some(at) => Some(at),
+                            None => store.host_worker(name)?.and_then(|kept| kept.down_at),
+                        },
                     },
-                    workers.sent(name).map_or(
-                        Value::Null,
-                        |sent| json!({"version": sent.version, "threads": sent.threads}),
-                    ),
+                    match workers.sent(name) {
+                        Some(sent) => json!({"version": sent.version, "threads": sent.threads}),
+                        None => store.host_worker(name)?.map_or(
+                            Value::Null,
+                            |kept| json!({"version": kept.version, "threads": kept.threads}),
+                        ),
+                    },
                 ),
             };
             let (held, running_here) = held_and_running(&store, &self.config, &self.shared, name)?;

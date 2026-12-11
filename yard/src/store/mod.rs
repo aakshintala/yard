@@ -27,6 +27,7 @@ mod flakes;
 mod github_calls;
 mod guard;
 mod handoffs;
+mod host_workers;
 mod import;
 mod improve;
 pub mod reviewer_forms;
@@ -146,6 +147,7 @@ pub use parks::{
     is_annotation, is_stop_event, is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
+pub use host_workers::HostWorker;
 pub use pickups::Pickup;
 #[cfg(test)]
 pub use pictures::samples as picture_samples;

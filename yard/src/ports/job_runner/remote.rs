@@ -558,7 +558,8 @@ impl Workers {
     }
 
     /// Drop `connection`, if it is still its host's.
-    pub fn remove(&self, connection: &Arc<Connection>) {
+    /// Whether it was the host's live connection (and so went away now).
+    pub fn remove(&self, connection: &Arc<Connection>) -> bool {
         connection.close();
         let mut by_host = self.lock();
         if by_host
@@ -567,7 +568,9 @@ impl Workers {
         {
             by_host.remove(&connection.host);
             self.lock_down().insert(connection.host.clone(), now_ms());
+            return true;
         }
+        false
     }
 }
 
