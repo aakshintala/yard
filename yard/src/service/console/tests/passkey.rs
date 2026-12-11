@@ -1460,3 +1460,151 @@ fn a_preflight_naming_authorization_is_granted_nothing() {
         );
     }
 }
+
+/// t-522 reproducer: the app's assertion carries `https://<rp_id>` with no
+/// port, the origin Apple writes for an app tied to the domain. With
+/// `[console] app_ids` set, a sign-in that asks for a token must verify.
+#[test]
+fn an_app_assertion_with_the_origin_without_a_port_signs_in_for_a_token() {
+    let world = world_with_passkeys("app-origin");
+    let mut config = world.config.clone();
+    config.console.as_mut().unwrap().app_ids = vec!["ABCDE12345.com.example.yard".to_string()];
+    let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    // The credential is made on the console's own origin (it has a port).
+    let phone = Authenticator::new(7);
+    code(&world, "abcde-12345", "phone");
+    let options = post(
+        addr,
+        "/auth/enrol/options",
+        &json!({ "code": "abcde-12345" }),
+    );
+    let credential = phone.create(&json_body(&options), &origin(world.addr));
+    let body = json!({"code": "abcde-12345", "credential": credential});
+    assert_eq!(status(&post(addr, "/auth/enrol", &body)), "200");
+    // The app signs in: origin `https://localhost`, no port.
+    let options = post(addr, "/auth/login/options", &json!({}));
+    let assertion = phone.get(&json_body(&options), "https://localhost");
+    let credential: Value = serde_json::from_slice(&STANDARD.decode(assertion).unwrap()).unwrap();
+    let answer = post(
+        addr,
+        "/auth/login",
+        &json!({ "credential": credential, "token": true }),
+    );
+    assert_eq!(status(&answer), "200", "{answer}");
+}
+
+/// A console like `world`'s, serving with `[console] app_ids` set, and a
+/// passkey enrolled and signed in on its own origin (it has a port).
+fn app_console(world: &World) -> (SocketAddr, String, Authenticator) {
+    let mut config = world.config.clone();
+    config.console.as_mut().unwrap().app_ids = vec!["ABCDE12345.com.example.yard".to_string()];
+    let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    // The page is the console's own origin, the world's address.
+    let page = origin(world.addr);
+    let mut phone = Authenticator::new(7);
+    code(world, "abcde-12345", "phone");
+    let options = post(
+        addr,
+        "/auth/enrol/options",
+        &json!({ "code": "abcde-12345" }),
+    );
+    let credential = phone.create(&json_body(&options), &page);
+    let body = json!({"code": "abcde-12345", "credential": credential});
+    assert_eq!(status(&post(addr, "/auth/enrol", &body)), "200");
+    let (answer, session) = login(addr, &assertion_from(addr, &phone, &page));
+    assert_eq!(status(&answer), "200", "{answer}");
+    phone.session = session.unwrap();
+    (addr, page, phone)
+}
+
+/// A sign-in refused because its assertion did not verify.
+fn unverified(answer: &str) {
+    assert_eq!(status(answer), "401", "{answer}");
+    assert!(body(answer).contains("did not verify"), "{answer}");
+}
+
+/// A sign-in assertion from `authenticator` made at `at`.
+fn assertion_from(addr: SocketAddr, authenticator: &Authenticator, at: &str) -> Value {
+    let options = post(addr, "/auth/login/options", &json!({}));
+    assert_eq!(status(&options), "200", "{options}");
+    let assertion = authenticator.get(&json_body(&options), at);
+    serde_json::from_slice(&STANDARD.decode(assertion).unwrap()).unwrap()
+}
+
+/// t-522, D-2608 (b): a page at `https://<rp_id>` gets no sign-in
+/// challenge while the console's origin has a port.
+#[test]
+fn a_sign_in_begin_request_from_the_origin_without_a_port_is_refused() {
+    let world = world_with_passkeys("app-origin-begin");
+    let (addr, _, _) = app_console(&world);
+    let head = "Origin: https://localhost\r\n";
+    let answer = raw(addr, "POST", "/auth/login/options", head, "{}");
+    assert_eq!(status(&answer), "403", "{answer}");
+}
+
+/// t-522, D-2608 (b): `https://<rp_id>` verifies only for a sign-in that
+/// asks for a token, only while `[console] app_ids` is set. A cookie
+/// sign-in and the step-up check stay held to `[console] origin`, and any
+/// other origin is refused as before.
+#[test]
+fn the_origin_without_a_port_verifies_only_for_a_token_sign_in_with_app_ids() {
+    let world = world_with_passkeys("app-origin-only");
+    let (addr, page, phone) = app_console(&world);
+    let app = "https://localhost";
+
+    // A cookie sign-in from the app's origin.
+    let credential = assertion_from(addr, &phone, app);
+    let (answer, session) = login(addr, &credential);
+    unverified(&answer);
+    assert_eq!(session, None);
+
+    // Any other origin, for a token.
+    let https_page = page.replace("http://", "https://");
+    for at in [
+        "https://evil.example",
+        "http://localhost",
+        https_page.as_str(),
+    ] {
+        let credential = assertion_from(addr, &phone, at);
+        let body = json!({ "credential": credential, "token": true });
+        unverified(&post(addr, "/auth/login", &body));
+    }
+
+    // The step-up check over a write.
+    let s = Some(phone.session.as_str());
+    let body = r#"{"text": "hi"}"#;
+    let options = ask(addr, &phone.session, TEST_WRITE, body);
+    let assertion = phone.get(&options, app);
+    let answer = request(addr, s, "POST", TEST_WRITE, body, Some(&assertion));
+    refused(&answer, "did not verify");
+
+    // With `[console] app_ids` unset, not even for a token.
+    let (plain, plain_phone) = enrolled("app-origin-unset");
+    let credential = assertion_from(plain.addr, &plain_phone, app);
+    let body = json!({ "credential": credential, "token": true });
+    unverified(&post(plain.addr, "/auth/login", &body));
+
+    // The app's origin, for a token, with app_ids set.
+    let credential = assertion_from(addr, &phone, app);
+    let body = json!({ "credential": credential, "token": true });
+    let answer = post(addr, "/auth/login", &body);
+    assert_eq!(status(&answer), "200", "{answer}");
+}

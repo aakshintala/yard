@@ -80,6 +80,23 @@ pub fn relying_party(console: &config::Console) -> Result<Option<Webauthn>, Stri
         })
 }
 
+/// The relying party a sign-in for a token is checked against: the one
+/// [`relying_party`] builds, also allowing `https://<rp_id>` with no port,
+/// the origin Apple's platform writes for an app tied to the domain
+/// (`docs/design/app.md`, Sign-in). `None` while `[console] app_ids` is
+/// unset, so only the app's sign-in, and only once it is named, takes it.
+pub fn app_relying_party(console: &config::Console) -> Option<Webauthn> {
+    if console.app_ids.is_empty() {
+        return None;
+    }
+    let rp_id = console.rp_id.as_ref()?;
+    let origin = Url::parse(console.origin.as_ref()?).ok()?;
+    let app = Url::parse(&format!("https://{rp_id}")).ok()?;
+    WebauthnBuilder::new(rp_id, &origin)
+        .and_then(|builder| builder.rp_name("Yard").append_allowed_origin(&app).build())
+        .ok()
+}
+
 /// What kind of authenticator holds a stored passkey, from the transports
 /// it reported at enrolment: `built_in` when they include `internal`,
 /// `separate` for any others (a phone over `hybrid` included), `unknown`
@@ -274,6 +291,10 @@ impl Console {
             .and_then(|console| relying_party(console).ok().flatten())
     }
 
+    fn app_webauthn(&self) -> Option<Webauthn> {
+        self.config.console.as_ref().and_then(app_relying_party)
+    }
+
     fn store(&self) -> Result<Store, StoreError> {
         Store::open_configured(&self.config, self.clock.clone())
     }
@@ -461,7 +482,10 @@ impl Console {
         let result = webauthn
             .finish_passkey_authentication(assertion, &state)
             .map_err(|error| {
-                eprintln!("yardd: console passkey: assertion refused: {error}");
+                eprintln!(
+                    "yardd: console passkey: assertion refused: {error} (its origin: {})",
+                    client["origin"]
+                );
                 refuse(UNVERIFIED)
             })?;
         let id = base64url(result.cred_id().as_ref());
@@ -671,6 +695,9 @@ impl Console {
                 .map_err(|_| bad("credential"))?;
             let refuse = |detail: &str| Refusal::new(401, detail);
             let store = self.store()?;
+            // Only a sign-in for a token may come from the app's origin.
+            let app = as_token.then(|| self.app_webauthn()).flatten();
+            let webauthn = app.as_ref().unwrap_or(webauthn);
             let signature = self.verify(&store, webauthn, &assertion, SIGN_IN, None, refuse)?;
             let value = new_session_value()?;
             let days = i64::from(self.session_days());
