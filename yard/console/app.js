@@ -21,7 +21,8 @@ const state = {
   everyone: new Set(),         // topics whose header lists every member, not only the active ones
   menu: null,                  // the post whose menu is open from 900px: { pid, keyed: when a key opened it }
   jump: null,                  // a post's address being opened: { topic, post }, until the thread is drawn
-  marked: null                 // the post a post's address opened, marked for 2 seconds: { id, until }
+  marked: null,                // the post a post's address opened, marked for 2 seconds: { id, until }
+  blockedAll: false            // System's "Blocked on a ticket" shows every row, not the first ten; the page's alone, never kept
 };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -916,8 +917,10 @@ function renderPane() {
     afterChat();
     return;
   }
+  const held = focusKey([col]);   // a rewrite of the pane (System's poll) keeps keyboard focus on the same control
   col.dataset.pane = d && chat ? state.view : ""; col.dataset.topic = "";
   col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : chatHtml(d);
+  restoreFocus(held, [col]);
   fitBox();
   if (d && chat) { standAfter(skey, chatSnap(d), was); afterChat(); }
 }
@@ -1870,6 +1873,7 @@ function systemHtml(d) {
   const rounds = data[ROUNDS];
   if (rounds) cards.push(`<div><h3>Fix rounds by cause, last 7 days</h3>${rounds.by_cause.length ? `<table><thead><tr><th>Cause</th><th>Rounds</th><th>Share</th></tr></thead><tbody>${rounds.by_cause.map(c => `<tr><td>${esc(causeWords(c.cause))}</td><td>${Number(c.rounds).toFixed(1)}</td><td>${Number(c.share)}%</td></tr>`).join("")}</tbody></table>` : `<p>${noCauses(rounds)}</p>`}<p class="note">Over ${plural(rounds.tickets, "ticket", "tickets")} merged.</p></div>`);
   if (rounds) cards.push(heldCard(rounds));
+  if (rounds) cards.push(blockedCard(rounds));
   if (rounds) cards.push(parksCard(rounds));
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
@@ -1928,6 +1932,21 @@ function heldCard(r) {
     ? `<table><thead><tr><th>Reason</th><th>Tickets</th><th>Total</th><th>Median</th><th>90th percentile</th><th>Most at once</th><th>Holding a lane</th></tr></thead><tbody>${rows}<tr><td>Not recorded</td><td></td><td>${unseen}</td><td></td><td></td><td></td><td></td></tr></tbody></table>`
     : `<p>No ticket waited in this window. Not recorded: ${unseen}.</p>`;
   return `<div><h3>Where waiting went, last 7 days${since}</h3>${table}<p class="note">Parked, held and blocked tickets are in <a href="#parks" data-jump="parks">the parks report</a>.</p></div>`;
+}
+/* Blocked time by the ticket that blocks, over the last 7 days (parks.md section 5a): ten rows, then "Show all <n>" opens
+   the rest in place from the rows already read, and "Show fewer" puts it back (D-343-1). */
+const BLOCKED_ROWS = 10;
+function blockedCard(r) {
+  const since = r.blocked_from > Date.now() - 7 * 864e5 ? ` (since ${day(r.blocked_from)})` : "";
+  const all = state.blockedAll, rows = all ? r.blocked : r.blocked.slice(0, BLOCKED_ROWS);
+  const body = rows.map(b => `<tr><td><a href="#system/t/${esc(b.ticket)}">${esc(b.ticket)}</a> ${esc(b.title)}</td><td>${esc(b.state)}</td><td>${Number(b.tickets)}</td><td>${secsWords(Number(b.total_secs))}</td><td>${secsWords(Number(b.sole_secs))}</td></tr>`).join("");
+  const table = r.blocked.length
+    ? `<table id="blocked-rows"><thead><tr><th>Blocking ticket</th><th>State</th><th>Tickets</th><th>Total</th><th>Only blocker (upper bound)</th></tr></thead><tbody>${body}</tbody></table>`
+    : "<p>None.</p>";
+  const more = r.blocked.length > BLOCKED_ROWS
+    ? `<button type="button" data-blocked-all aria-controls="blocked-rows" aria-expanded="${all}">${all ? "Show fewer" : `Show all ${r.blocked.length}`}</button>`
+    : "";
+  return `<div><h3>Blocked on a ticket, last 7 days${since}</h3>${table}${more}</div>`;
 }
 /* Unassisted merges, parks by reason and wait conditions over the last 7 days (parks.md section 5). */
 function parksCard(r) {
@@ -2800,6 +2819,12 @@ document.addEventListener("click", async e => {
   }
   const d = b.dataset;
   if (d.fold !== undefined) { toggleFold(b); return; }
+  if (d.blockedAll !== undefined) {
+    state.blockedAll = !state.blockedAll;
+    renderPane();
+    const c = $("[data-blocked-all]"); if (c) c.focus({ preventScroll: true });
+    return;
+  }
   if (d.go !== undefined) {
     if (d.go === "new-work" || d.go === "new-stream") { navigate(state.view, { kind: "new", id: d.go === "new-work" ? "work" : "stream" }); return; }
     const m = d.go.match(/^(.*)\/new\/thread$/);

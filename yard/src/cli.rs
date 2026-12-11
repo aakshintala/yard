@@ -78,6 +78,88 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The stack clap builds the root parser on. clap's derive emits one
+/// function for all of `Command`'s variants, and a debug build gives each
+/// builder temporary its own stack slot, so building the parser and one parse
+/// peak at about 1.6 MiB, most of a test thread's 2 MiB default. Each new
+/// variant adds to it. The network-API tests built it on their own stack; with
+/// the build on this thread they keep only their own frames.
+///
+/// Minimum `RUST_MIN_STACK` the test threads pass at, macOS arm64 debug
+/// (t-493; found by halving, so within 16 KiB, 64 KiB for the child run):
+///
+/// | test | before | after |
+/// | --- | --- | --- |
+/// | `the_network_api_answers_each_command_as_the_socket_does` | 1619 KiB | 349 KiB |
+/// | `a_remote_hosts_bundle_comes_back_over_the_network_api` | 1603 KiB | 238 KiB |
+/// | `no_live_check_test_starts_the_machines_sccache_server` (its child run) | 1614 KiB | 364 KiB |
+///
+/// "Before" runs the build on the caller's thread; "after" is this code. The
+/// parser thread itself needs 1593 KiB for the build and a parse, whichever
+/// test calls it; 32 MiB is reserved, not committed (only the pages the build
+/// touches are used), 20 times that. Not measured by hand: Linux, which this
+/// session had no host for. CI measures its margin instead: the test
+/// `the_overflowing_network_api_tests_pass_at_half_the_parser_stack` runs the
+/// three tests above with the parser thread at 16 MiB, half the reservation,
+/// and the test `the_command_tree_builds_in_a_quarter_of_the_parser_stack`
+/// fails if the tree outgrows 8 MiB, so a Linux debug peak above 16 MiB fails
+/// CI. To measure a peak, run the test binary with
+/// `RUST_MIN_STACK=<bytes> <binary> --exact <test> --test-threads 2` and halve
+/// the size until it aborts.
+const PARSER_STACK: usize = 32 << 20;
+
+/// Names the parser thread's stack, in bytes, for a test process another test
+/// runs. Read only by test builds.
+#[cfg(test)]
+const PARSER_STACK_TEST_VAR: &str = "YARD_TEST_PARSER_STACK";
+
+/// The stack the parser thread gets: [`PARSER_STACK`], or in a test build what
+/// [`PARSER_STACK_TEST_VAR`] names.
+fn parser_stack() -> usize {
+    #[cfg(test)]
+    if let Some(bytes) = std::env::var(PARSER_STACK_TEST_VAR)
+        .ok()
+        .and_then(|bytes| bytes.parse().ok())
+    {
+        return bytes;
+    }
+    PARSER_STACK
+}
+
+/// Runs `build` on a thread with [`PARSER_STACK`], so building the parser
+/// never draws on the caller's stack, whatever it has left.
+fn on_parser_stack<T: Send>(build: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("yard-cli-parser".into())
+            .stack_size(parser_stack())
+            .spawn_scoped(scope, build)
+            .unwrap_or_else(|error| panic!("start the parser thread: {error}"))
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// These shadow clap's `Parser::try_parse_from` and
+/// `CommandFactory::command`, so `Cli::try_parse_from(..)` and
+/// `Cli::command()` build the parser on [`on_parser_stack`].
+impl Cli {
+    /// Parses `args` as clap does, on the parser's own stack.
+    pub fn try_parse_from<I, T>(args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        on_parser_stack(move || <Self as Parser>::try_parse_from(args))
+    }
+
+    /// The root `clap::Command`, built on the parser's own stack.
+    pub fn command() -> clap::Command {
+        on_parser_stack(<Self as clap::CommandFactory>::command)
+    }
+}
+
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
@@ -6081,8 +6163,9 @@ fn flake_list(store: &Store) -> Result<Output, CliError> {
 }
 
 /// `yard waits`: `held[]` over the last `days` days, as `GET /api/rounds`
-/// gives it, with `unseen_secs` and `held_from`. A window longer than the
-/// record says since when it counts.
+/// gives it, with `unseen_secs` and `held_from`, then `blocked[]`, blocked
+/// time by the ticket that blocks, with `blocked_from`. A window longer than
+/// a record says since when it counts.
 fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     if !(1..=90).contains(&days) {
         return Err(CliError::Usage(format!(
@@ -6119,11 +6202,36 @@ fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
         );
     }
     text += &format!("\nnot recorded: {}", hours(report.unseen_secs));
+    let blocked = store.blocked_report(since)?;
+    text += &format!("\n\nblocked on a ticket, last {days} days");
+    if blocked.blocked_from > since {
+        text += &format!(
+            " (since {})",
+            &crate::store::format_at(blocked.blocked_from)[..10]
+        );
+    }
+    match blocked.blocked.is_empty() {
+        true => text += "\nno ticket was blocked by another",
+        false => text += "\nticket\tstate\ttickets\ttotal\tOnly blocker (upper bound)\ttitle",
+    }
+    for line in &blocked.blocked {
+        text += &format!(
+            "\n{}\t{}\t{}\t{}\t{}\t{}",
+            line.ticket,
+            line.state,
+            line.tickets,
+            hours(line.total_secs),
+            hours(line.sole_secs),
+            line.title,
+        );
+    }
     let value = json!({
         "days": days,
         "held": report.held,
         "unseen_secs": report.unseen_secs,
         "held_from": report.held_from.0,
+        "blocked": blocked.blocked,
+        "blocked_from": blocked.blocked_from.0,
     });
     Output::new(value, text)
 }
@@ -6283,6 +6391,25 @@ mod tests {
             .collect()
     }
 
+    /// Building the root parser takes about 1.6 MiB of stack in a debug build,
+    /// most of the 2 MiB a test thread has by default (t-493). `Cli::try_parse_from` and
+    /// `Cli::command` build it on their own thread, so a caller with a
+    /// 256 KiB stack, an eighth of a test thread's, parses and gets the
+    /// command; a new root `Command` variant grows only the parser's stack.
+    #[test]
+    fn the_parser_builds_on_its_own_stack_not_the_callers() {
+        let small = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(|| {
+                let cli = Cli::try_parse_from(["yard", "--config", "c", "ticket", "list"]).unwrap();
+                assert!(matches!(cli.command, Command::Ticket { .. }));
+                assert!(Cli::try_parse_from(["yard", "no-such-command"]).is_err());
+                assert!(Cli::command().find_subcommand("ticket").is_some());
+            })
+            .unwrap();
+        small.join().unwrap();
+    }
+
     /// Console 43: `post --file` stores the files and puts them on the post,
     /// a refused one posts nothing, and the client's chunked upload and
     /// `file get` carry the bytes whole.
@@ -6417,7 +6544,10 @@ mod tests {
             "where waiting went, last 1 days (since 1970-01-11)\n\
              job_cap on lane-host: 0.5h over 1 tickets, median 0.5h, p90 0.5h, \
              at most 1 at once, 0.5h holding a lane\n\
-             not recorded: 0.0h"
+             not recorded: 0.0h\n\
+             \n\
+             blocked on a ticket, last 1 days\n\
+             no ticket was blocked by another"
         );
         let value = world.value(&["waits", "--days", "1", "--json"]);
         assert_eq!(value["held"][0]["reason"], "job_cap");
@@ -6436,21 +6566,95 @@ mod tests {
         }
     }
 
-    /// Building clap's command tree takes little stack. Debug builds keep every
-    /// temporary of the derive's code in the frame, so the frame grows with each
-    /// argument of a variant written in place: the tests that parse a command
-    /// on a test thread (2 MiB) overflowed it on Linux when `flake` was added.
-    /// A variant with many arguments keeps them in an `Args` struct of its own.
-    /// The budget is the size the tree built in before that, less 0.2 MiB.
+    /// `yard waits`: the second table, blocked time by the ticket that
+    /// blocks, with since when it counts and `blocked[]` in `--json`.
     #[test]
-    fn the_command_tree_builds_in_a_small_stack() {
-        use clap::CommandFactory;
+    fn yard_waits_gives_blocked_time_by_the_ticket_that_blocks() {
+        let world = World::new("waits-blocked");
+        let blocker = crate::store::testing::ticket(&world.store, "blocker", &[]).id;
+        crate::store::testing::ticket(&world.store, "waiting", &[blocker]);
+        world.clock.advance(Duration::from_secs(3600));
+        let shown = world.yard(&["waits"]).unwrap().text;
+        let table = shown.split("\n\n").nth(1).unwrap();
+        assert_eq!(
+            table,
+            format!(
+                "blocked on a ticket, last 7 days (since 1970-01-01)\n\
+                 ticket\tstate\ttickets\ttotal\tOnly blocker (upper bound)\ttitle\n\
+                 {blocker}\topen\t1\t1.0h\t1.0h\tblocker"
+            )
+        );
+        let value = world.value(&["waits", "--json"]);
+        assert_eq!(value["blocked"][0]["ticket"], blocker.to_string());
+        assert_eq!(value["blocked"][0]["sole_secs"], 3600);
+        assert_eq!(value["blocked_from"], 1_000);
+    }
+
+    /// The root parser's own build fits in a quarter of [`PARSER_STACK`]. This
+    /// builds clap's tree with clap's own functions, not `Cli::command`, which
+    /// would build it on the 32 MiB thread, and parses on the same small stack.
+    /// It replaces the old budget of 1.8 MB, which guarded the caller's stack:
+    /// the callers no longer build the parser, so what needs guarding is the
+    /// margin of the reserved stack. Measured in a debug build (t-493): the
+    /// build and a parse peak at about 1.6 MiB, so a quarter is 5 times
+    /// that. When this overflows, the tree has grown past what 32 MiB is
+    /// meant to cover: raise [`PARSER_STACK`] with it.
+    #[test]
+    fn the_command_tree_builds_in_a_quarter_of_the_parser_stack() {
         std::thread::Builder::new()
-            .stack_size(1_800_000)
-            .spawn(|| Cli::command().debug_assert())
+            .stack_size(PARSER_STACK / 4)
+            .spawn(|| {
+                <Cli as clap::CommandFactory>::command().debug_assert();
+                let cli =
+                    <Cli as Parser>::try_parse_from(["yard", "--config", "c", "ticket", "list"])
+                        .unwrap();
+                assert!(matches!(cli.command, Command::Ticket { .. }));
+            })
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// The three tests that overflowed a Linux debug test thread (t-493) pass
+    /// with the parser thread at half its stack, 16 MiB, so the margin is
+    /// shown on every CI host, Linux included. Each runs alone in a child of
+    /// this test binary, with [`PARSER_STACK_TEST_VAR`] set. The control runs
+    /// one at 256 KiB, below the 1.6 MiB the build needs, and it must fail:
+    /// that shows the child honours the variable, so the passes above are at
+    /// 16 MiB and not at the default.
+    #[test]
+    fn the_overflowing_network_api_tests_pass_at_half_the_parser_stack() {
+        const TESTS: [&str; 3] = [
+            "service::console::tests::command::the_network_api_answers_each_command_as_the_socket_does",
+            "worker::tests::park_bundle::a_remote_hosts_bundle_comes_back_over_the_network_api",
+            "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
+        ];
+        let run = |test: &str, stack: usize| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--test-threads", "1"])
+                .env(PARSER_STACK_TEST_VAR, stack.to_string())
+                .env(
+                    crate::worker::tests::YARD_TEST_BINARY,
+                    crate::worker::tests::yard_binary(),
+                )
+                .output()
+                .unwrap()
+        };
+        let control = run(TESTS[1], 256 << 10);
+        assert!(
+            !control.status.success(),
+            "{} at 256 KiB passed, so the variable is not read",
+            TESTS[1]
+        );
+        for test in TESTS {
+            let output = run(test, PARSER_STACK / 2);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{test} at 16 MiB:\n{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     /// `yard flake list` gives each test seen flaky with its ticket, marked
@@ -11362,7 +11566,6 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
 
     #[test]
     fn the_help_of_every_by_says_it_is_checked_against_the_token() {
-        use clap::CommandFactory;
         let mut root = Cli::command();
         let ticket = |root: &mut clap::Command, name: &str| {
             let ticket = root.find_subcommand_mut("ticket").unwrap();
