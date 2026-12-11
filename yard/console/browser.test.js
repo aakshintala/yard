@@ -583,14 +583,14 @@ const spacingHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body 
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
 window.onerror = m => done("the harness threw: " + m);
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const shown = e => e && e.checkVisibility();
 const box = e => e.getBoundingClientRect();
 const prevShown = e => { for (let p = e.previousElementSibling; p; p = p.previousElementSibling) if (shown(p)) return p; return null; };
 const nextShown = e => { for (let n = e.nextElementSibling; n; n = n.nextElementSibling) if (shown(n)) return n; return null; };
-wait("the page", () => D().querySelector(${JSON.stringify(hash.includes("/topic/") ? "#posts > .day" : "#list .t")}) && (${w} < 900 || (D().querySelector(".work h2") && D().querySelector("#list .t"))), () => {
+wait("the page", () => D().querySelector("#list .t, #posts > .day, #thread #chat-posts .ew") && (${w} < 900 || D().querySelector(".work h2")), () => settled(W(), () => {
   const d = D(), cs = (e, pseudo) => W().getComputedStyle(e, pseudo);
   const heading = (h, around) => { const c = cs(h), p = prevShown(around), n = nextShown(around);
     return { text: h.textContent, size: c.fontSize, weight: c.fontWeight, color: c.color,
@@ -607,8 +607,8 @@ wait("the page", () => D().querySelector(${JSON.stringify(hash.includes("/topic/
     return { above: Math.round((Math.min(...kids.map(k => box(k).top)) - box(t).top - parseFloat(cs(t).borderTopWidth)) * 10) / 10,
       below: Math.round((box(t).bottom - Math.max(...kids.map(k => box(k).bottom))) * 10) / 10,
       mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, ...lineCut(last, lc) }; });
-  // A channel's chat entries (the channel beside an open thread): the starter's mark, the root's text.
-  out.chat = [...d.querySelectorAll("#list .ew")].filter(shown).map(ew => { const kids = [...ew.children].filter(shown), tx = ew.querySelector(".etext"), lc = cs(tx), mk = ew.querySelector(":scope > .mark"), eb = ew.querySelector(".eb"), inner = [...eb.children].filter(shown), pad = cs(ew);
+  // A channel's chat entries, beside an open thread and on the channel on its own: the starter's mark, the root's text.
+  out.chat = [...d.querySelectorAll("#list .ew, #thread #chat-posts .ew")].filter(shown).map(ew => { const kids = [...ew.children].filter(shown), tx = ew.querySelector(".etext"), lc = cs(tx), mk = ew.querySelector(":scope > .mark"), eb = ew.querySelector(".eb"), inner = [...eb.children].filter(shown), pad = cs(ew);
     const first = Math.min(...kids.map(k => box(k).top)), end = Math.max(...kids.map(k => k === eb ? Math.max(...inner.map(c => box(c).bottom)) : box(k).bottom));
     const r = { above: Math.round((first - box(ew).top) * 10) / 10, below: Math.round((box(ew).bottom - end) * 10) / 10, padding: [pad.paddingTop, pad.paddingBottom],
       mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, owed: !!ew.querySelector(".t.ask"), ...lineCut(tx, lc) };
@@ -619,7 +619,7 @@ wait("the page", () => D().querySelector(${JSON.stringify(hash.includes("/topic/
     const ev = mk("event", "an event"), d1 = mk("day", "Tomorrow"), c = mk("post cont", "<div></div><div>a post right after midnight</div>"), p2 = mk("post", "<div></div><div>last</div>"), d2 = mk("day", "Next day");
     out.synth = { eventToDay: Math.round((box(d1).top - box(ev).bottom) * 10) / 10, dayToCont: Math.round((box(c).top - box(d1).bottom) * 10) / 10, postToDay: Math.round((box(d2).top - box(p2).bottom) * 10) / 10 }; }
   done();
-});
+}, done));
 </script>`;
 
 /* A question's card (console-api.md Amendment 2026-12-07 (20)) at width w on thread `hash`. A folded card is measured as
@@ -1384,8 +1384,8 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px and 1280px a long post and a code excerpt open with Show less after their last line, and Show less brings Show more into view, scrolling only when it is not");
     // Spacing (Amendment 2026-12-07 (20)): section headings, day lines and channel entries at 1280px and 390px, and an
     // entry's text cut at three lines in a channel 560px wide or more (700px, where the list fills the window).
-    for (const [w, hash] of [[1280, "needs"], [390, "needs"], [700, "needs"], [1280, "w/flaky-tests/topic/50"], [390, "w/flaky-tests/topic/50"]]) {
-      const o = await dump(`${base}/spacing.html?w=${w}&hash=${encodeURIComponent(hash)}`, "--virtual-time-budget=20000");
+    for (const [w, hash] of [[1280, "needs"], [390, "needs"], [700, "needs"], [1280, "w/flaky-tests/topic/50"], [390, "w/flaky-tests/topic/50"], [1280, "w/identities"], [390, "w/identities"]]) {
+      const o = await dump(`${base}/spacing.html?w=${w}&hash=${encodeURIComponent(hash)}`, BUDGET);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], `${hash} at ${w}px: the spacing harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${hash} at ${w}px: `, show = " " + m[1];
@@ -1397,7 +1397,7 @@ function olderPage(d) {
         assert.deepEqual([h.size, h.weight, h.color], ["13px", "600", v.quietColor], at + `"${h.text}" is 13px, weight 600, in the quiet colour` + show);
         assert.deepEqual([h.above, h.below], [14, 6], at + `"${h.text}" has 14px above and 6px below` + show);
       }
-      if (hash !== "needs") {
+      if (hash.includes("/topic/")) {
         assert.equal(v.days.length, 2, at + "the thread has two day lines" + show);
         for (const d of v.days) {
           assert.equal(d.size, "12px", at + "a day line is 12px" + show);
@@ -1408,7 +1408,7 @@ function olderPage(d) {
         assert.equal(v.synth.dayToCont, 4, at + "a post continuing its writer's, right after a day line, is 4px below it" + show);
         assert.equal(v.days[1].above, 14, at + "14px between a post and the day line after it" + show);
       }
-      if (w >= 900 && hash !== "needs") {
+      if (hash === "w/identities" || (w >= 900 && hash.includes("/topic/"))) {
         assert.ok(v.chat.length >= 3, at + "the channel holds chat entries" + show);
         for (const e of v.chat) {
           assert.deepEqual(e.padding, ["10px", "10px"], at + "10px above and below an entry" + show);
@@ -1418,7 +1418,7 @@ function olderPage(d) {
           if (!e.owed) assert.ok(e.long.cut && Math.abs(e.long.lines - 8) < 0.05, at + "a long root is cut at eight lines, not three or two" + show);
         }
       }
-      if (hash === "needs") {   // a channel beside a thread draws chat entries, checked above
+      if (hash === "needs") {   // a channel on its own draws chat entries, checked above
         assert.ok(v.entries.length >= 3, at + "the list holds entries" + show);
         const lines = hash === "needs" && w === 700 ? 3 : 2;
         assert.ok(w !== 700 || v.listWidth >= 560, at + "the channel is 560px wide or more" + show);
