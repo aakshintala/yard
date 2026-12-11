@@ -25,6 +25,31 @@ pub struct JobEntry {
     pub tools: Option<String>,
 }
 
+/// The most bytes of job entries a `register` carries: well under yardd's
+/// 16 MiB line limit, so the line fits however many job dirs the worker holds.
+pub const REGISTER_JOBS_BUDGET: usize = 8 << 20;
+
+/// `jobs` cut to [`REGISTER_JOBS_BUDGET`] bytes. Every pending, running or
+/// lost entry stays; ended ones stay newest key first while they fit. An
+/// ended dir left out is one yardd has long had a result for.
+pub fn bounded_jobs(jobs: Vec<JobEntry>, budget: usize) -> Vec<JobEntry> {
+    let size = |job: &JobEntry| serde_json::to_string(job).map_or(0, |text| text.len() + 1);
+    let (mut kept, mut ended): (Vec<_>, Vec<_>) = jobs
+        .into_iter()
+        .partition(|job| job.state != JobDirState::Ended);
+    let mut used: usize = kept.iter().map(size).sum();
+    ended.sort_by(|a, b| b.key.cmp(&a.key));
+    for job in ended {
+        used += size(&job);
+        if used > budget {
+            break;
+        }
+        kept.push(job);
+    }
+    kept.sort_by(|a, b| a.key.cmp(&b.key));
+    kept
+}
+
 /// A tools version a host holds: its name and the deploy number `n` it was
 /// installed for (`docs/design/worker.md`, section 9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -759,6 +784,28 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
+    /// A register over any number of ended dirs stays under the budget and
+    /// keeps every unfinished one.
+    #[test]
+    fn bounded_jobs_keeps_unfinished_and_newest_ended() {
+        let entry = |n: usize, state| JobEntry {
+            key: format!("job-directory-key-{n:08}"),
+            state,
+            tools: None,
+        };
+        let mut jobs: Vec<JobEntry> = (0..5000).map(|n| entry(n, JobDirState::Ended)).collect();
+        jobs.push(entry(0, JobDirState::Running));
+        let bounded = bounded_jobs(jobs, 64 * 1024);
+        let bytes: usize = bounded
+            .iter()
+            .map(|job| serde_json::to_string(job).unwrap().len() + 1)
+            .sum();
+        assert!(bytes <= 64 * 1024, "{bytes}");
+        assert!(bounded.iter().any(|j| j.state == JobDirState::Running));
+        assert!(bounded.iter().any(|j| j.key.ends_with("00004999")));
+        assert!(bounded.len() < 5000);
+    }
+
     use super::*;
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;

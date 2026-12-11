@@ -327,11 +327,11 @@ impl Listener {
                 eprintln!("yardd: a worker's register was not read: {detail}");
                 return;
             }
-            Err(Unread::Refused(detail)) => {
+            Err(Unread::Refused { detail, reason }) => {
                 eprintln!("yardd: refused a worker: {detail}");
                 let connection = Connection::new("", writer);
                 let _ = connection.send(&Message::Refused {
-                    reason: REFUSED.to_string(),
+                    reason: reason.unwrap_or_else(|| REFUSED.to_string()),
                 });
                 connection.close();
                 return;
@@ -765,7 +765,7 @@ impl Listener {
                     Ok(more) => format!("{} bytes", MAX_REGISTER + more),
                     Err(_) => format!("over {MAX_REGISTER} bytes, how far over unknown"),
                 };
-                Unread::Refused(format!(
+                Unread::bare(format!(
                     "register line too long: {size}, the limit before its token is proven \
                      is {MAX_REGISTER}, and {why}"
                 ))
@@ -774,10 +774,16 @@ impl Listener {
                 return Err(too_long(reader, "its first part is not a register's head"));
             };
             if let Err(refusal) = self.check(&head) {
-                return Err(too_long(
+                let mut unread = too_long(
                     reader,
                     &format!("its head is refused: {}", refusal.detail),
-                ));
+                );
+                // A refusal after the token is proven names its reason, as
+                // it does for a short register.
+                if let (true, Unread::Refused { reason, .. }) = (refusal.proven, &mut unread) {
+                    *reason = Some(refusal.detail);
+                }
+                return Err(unread);
             }
             // The head proved the token: the rest has its own deadline, so
             // the time the check took is not the peer's.
@@ -790,14 +796,14 @@ impl Listener {
                 .map_err(quiet)?;
             line.extend_from_slice(&rest);
             if !line.ends_with(b"\n") && line.len() as u64 >= MAX_LINE {
-                return Err(Unread::Refused(format!(
+                return Err(Unread::bare(format!(
                     "register line too long: over the limit of {MAX_LINE} bytes"
                 )));
             }
         }
         serde_json::from_slice(&line)
             .map(Some)
-            .map_err(|error| Unread::Refused(format!("malformed register: {error}")))
+            .map_err(|error| Unread::bare(format!("malformed register: {error}")))
     }
 
     fn check(&self, message: &Message) -> Result<(String, Proof), Refusal> {
@@ -1029,7 +1035,21 @@ fn token_live(
 /// detail goes to yardd's log.
 enum Unread {
     Quiet(String),
-    Refused(String),
+    /// `reason` is what the peer is told: none says only `refused`, as
+    /// before its token is proven.
+    Refused {
+        detail: String,
+        reason: Option<String>,
+    },
+}
+
+impl Unread {
+    fn bare(detail: String) -> Unread {
+        Unread::Refused {
+            detail,
+            reason: None,
+        }
+    }
 }
 
 /// What a `register` line cut short in its `jobs` says before them: the
@@ -1267,6 +1287,26 @@ mod tests {
         stream.write_all(line.as_bytes()).unwrap();
         refused_and_closed(&mut BufReader::new(stream), "refusal of the long register");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A long register whose token is proven but whose version is skewed
+    /// is told the version, as a short one is.
+    #[test]
+    fn a_long_register_with_a_skewed_version_is_told_why() {
+        let (dir, addr) = listening("long-skew", TOKEN);
+        let line = long_register(TOKEN, 2000).replacen(
+            &format!("\"version\":\"{VERSION}\""),
+            "\"version\":\"0.0.0-skew\"",
+            1,
+        );
+        assert!(line.contains("0.0.0-skew"));
+        assert!(line.len() as u64 > MAX_REGISTER, "{}", line.len());
+        let mut stream = connect(&addr);
+        stream.write_all(line.as_bytes()).unwrap();
+        let answer = reply(&mut BufReader::new(stream), "refusal of the skewed register");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(answer.contains("\"type\":\"refused\""), "{answer}");
+        assert!(answer.contains("worker version 0.0.0-skew"), "{answer}");
     }
 
     /// A line over `MAX_REGISTER` that is no register at all is refused.
