@@ -24,6 +24,8 @@
     "coordinator",
     "owner"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 1,
   "last_from": "coordinator",
@@ -140,6 +142,7 @@
   ],
   "summary": null,
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "Create the 22 eval repos now?",

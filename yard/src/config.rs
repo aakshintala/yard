@@ -63,13 +63,15 @@ pub struct Config {
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
+    /// `[owner]`: how long an owner answer recorded in session holds
+    /// (`docs/design/identities.md`, section 4a), and how long, and how many,
+    /// permission requests wait on the owner (`docs/design/harness.md`,
+    /// Amendment 2026-12-05). Kept settings: read from this file only.
+    #[serde(default)]
+    pub owner: OwnerSettings,
     /// How long the store keeps what it records.
     #[serde(default)]
     pub store: StoreSettings,
-    /// `[owner]` (`docs/design/identities.md`, section 4a): how long an
-    /// owner answer recorded in session holds. A kept setting.
-    #[serde(default)]
-    pub owner: OwnerSettings,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -150,6 +152,42 @@ impl Default for Waits {
     }
 }
 
+/// `[owner]`: what waits on the owner (`docs/design/harness.md`, Amendment
+/// 2026-12-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSettings {
+    /// Seconds a permission request waits for the owner's answer before it
+    /// expires. Not above any activation's timeout: the wait counts toward it.
+    #[serde(default = "default_permission_wait_secs")]
+    pub permission_wait_secs: u64,
+    /// The most permission requests waiting at once, across every session.
+    #[serde(default = "default_permission_open")]
+    pub permission_open: u32,
+    /// Days a topic's `once` record holds, and a pending record waits for
+    /// the owner's confirmation, from when it was written: at least 1.
+    #[serde(default = "default_once_days")]
+    pub once_days: u32,
+}
+
+fn default_permission_wait_secs() -> u64 {
+    600
+}
+
+fn default_permission_open() -> u32 {
+    5
+}
+
+impl Default for OwnerSettings {
+    fn default() -> OwnerSettings {
+        OwnerSettings {
+            permission_wait_secs: default_permission_wait_secs(),
+            permission_open: default_permission_open(),
+            once_days: default_once_days(),
+        }
+    }
+}
+
 /// `[session_log]` (`docs/design/harness.md`, section 3).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,7 +236,8 @@ impl Default for SessionLog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreSettings {
-    /// Days a closed row of `ticket_waits` or `condition_spans` is kept:
+    /// Days a closed row of `ticket_waits`, `condition_spans` or
+    /// `ticket_blocks` is kept:
     /// from 1 to 90, the longest window `GET /api/rounds` takes.
     #[serde(default = "default_wait_days")]
     pub wait_days: u32,
@@ -208,24 +247,6 @@ impl Default for StoreSettings {
     fn default() -> StoreSettings {
         StoreSettings {
             wait_days: default_wait_days(),
-        }
-    }
-}
-
-/// `[owner]` (`docs/design/settings.md`, kept).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OwnerSettings {
-    /// Days a topic's `once` record holds, and a pending record waits for
-    /// the owner's confirmation, from when it was written: at least 1.
-    #[serde(default = "default_once_days")]
-    pub once_days: u32,
-}
-
-impl Default for OwnerSettings {
-    fn default() -> OwnerSettings {
-        OwnerSettings {
-            once_days: default_once_days(),
         }
     }
 }
@@ -685,8 +706,9 @@ impl Grant {
 }
 
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
-/// ask), section 6.
-pub const PREAMBLE_MAX_BYTES: usize = 6000;
+/// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
+/// commands (harness.md H9).
+pub const PREAMBLE_MAX_BYTES: usize = 6500;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
@@ -1462,6 +1484,24 @@ pub struct Repo {
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
     pub receipt_days: u32,
+    /// Where a build a job runs through `yard slot run` keeps its output
+    /// (repos.md section 3): `slot`, the slot's directory through
+    /// `check_env`; `worktree`, the lane's worktree, taking only the slot.
+    #[serde(default)]
+    pub job_build_dir: JobBuildDir,
+    /// The most a slot directory (`{slot_dir}`) may hold, in GB: one over it
+    /// is removed before the next build in it. Unset: no cap.
+    #[serde(default)]
+    pub cache_max_gb: Option<u64>,
+}
+
+/// `[repos.<name>] job_build_dir`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobBuildDir {
+    #[default]
+    Slot,
+    Worktree,
 }
 
 fn default_receipt_days() -> u32 {
@@ -2078,9 +2118,11 @@ pub struct Jobs {
     #[serde(default)]
     pub check_env: Vec<String>,
     /// The `PATH` model jobs and the check run with, and a bare harness
-    /// program is looked up on. Absent, yardd's own.
+    /// program is looked up on. Required and not empty: nothing of
+    /// `yardd`'s own `PATH` reaches a job (settings.md, "What a check runs
+    /// with"). Absent, the load fails with [`no_jobs_path`].
     #[serde(default)]
-    pub path: Option<String>,
+    pub path: String,
     /// How long a harness may give no output before it is
     /// stopped. At least 1.
     #[serde(default = "default_idle_secs")]
@@ -2372,6 +2414,33 @@ fn default_lease_secs() -> u64 {
     2 * 60 * 60
 }
 
+/// Why a config with no `PATH` for its jobs does not load: `key` names
+/// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
+/// message gives this process's own `PATH` as a line to copy in, since
+/// nothing falls back to it.
+pub fn no_jobs_path(key: &str) -> String {
+    let here = std::env::var_os("PATH").unwrap_or_default();
+    let line = path_line(&here.to_string_lossy());
+    format!(
+        "{key} is not set: it is the PATH every job and check runs with, and nothing \
+         falls back to this process's own. This process's PATH, to copy in: {line}"
+    )
+}
+
+/// `path = <path>` as a TOML line, quoted as the file needs it.
+pub fn path_line(path: &str) -> String {
+    let mut quoted = String::new();
+    for c in path.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", c as u32)),
+            c => quoted.push(c),
+        }
+    }
+    format!("path = \"{quoted}\"")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("config {path}: {source}")]
@@ -2389,7 +2458,7 @@ pub enum ConfigError {
 /// Names that are not roles: the owner, yardd's own uid and every
 /// addressee. A role name also lands in URL paths and identity names, so
 /// it is held to a plain charset.
-const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
+const RESERVED_NAMES: [&str; 4] = [crate::store::OWNER, "admin", "all", "yardd"];
 
 /// Why a job `yardd` starts as its own child has no network API to reach.
 pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
@@ -2797,6 +2866,9 @@ impl Config {
             }
         };
         config.standup = standup;
+        if config.jobs.path.is_empty() {
+            return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
+        }
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
             let mut listed = BTreeSet::new();
@@ -2849,6 +2921,23 @@ impl Config {
                 config.standup.chair,
                 moved.len()
             )));
+        }
+        // The wait counts toward the activation's timeout, so it must fit in
+        // every role's (harness.md, Amendment 2026-12-05).
+        let wait = config.owner.permission_wait_secs;
+        if wait == 0 {
+            return Err(serde::de::Error::custom(
+                "[owner] permission_wait_secs must be at least 1",
+            ));
+        }
+        for (name, role) in config.roles.iter().flatten() {
+            if wait > role.activation_max_minutes * 60 {
+                return Err(serde::de::Error::custom(format!(
+                    "[owner] permission_wait_secs {wait} is above role {name}'s activation \
+                     timeout of {} minutes: a permission wait counts toward it",
+                    role.activation_max_minutes
+                )));
+            }
         }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
@@ -3299,6 +3388,50 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("standup_wait_minutes"), "{error}");
+    }
+
+    /// `[owner]`: a permission request waits 600 seconds and five may wait
+    /// by default; a wait above a role's activation timeout is refused at
+    /// load (harness.md, Amendment 2026-12-05).
+    #[test]
+    fn owner_permission_settings_default_and_must_fit_the_activation_timeout() {
+        let dir = Path::new("/tmp");
+        let with = |extra: &str| format!("{}\n{extra}", testing::text("yard.db"));
+        let config = Config::parse(&with(""), dir).unwrap();
+        assert_eq!(config.owner, OwnerSettings::default());
+        assert_eq!(
+            (
+                config.owner.permission_wait_secs,
+                config.owner.permission_open
+            ),
+            (600, 5)
+        );
+        let config = Config::parse(
+            &with("[owner]\npermission_wait_secs = 120\npermission_open = 2\n"),
+            dir,
+        )
+        .unwrap();
+        assert_eq!(config.owner.permission_wait_secs, 120);
+        assert_eq!(config.owner.permission_open, 2);
+        let error = Config::parse(
+            &with(
+                "[owner]\npermission_wait_secs = 601\n\n\
+                 [roles.surveyor]\nactivation_max_minutes = 10\n",
+            ),
+            dir,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("permission_wait_secs 601"), "{error}");
+        assert!(error.contains("surveyor"), "{error}");
+        Config::parse(
+            &with(
+                "[owner]\npermission_wait_secs = 600\n\n\
+                 [roles.surveyor]\nactivation_max_minutes = 10\n",
+            ),
+            dir,
+        )
+        .unwrap();
     }
 
     /// A limit pattern that does not compile fails config load, naming
@@ -3867,6 +4000,8 @@ mod tests {
             build_mem_gb: 0,
             build_free_gb: 0,
             receipt_days: 3,
+            job_build_dir: JobBuildDir::Slot,
+            cache_max_gb: None,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -4175,6 +4310,43 @@ mod tests {
         assert!(error.contains("unknown field `delegate`"), "{error}");
     }
 
+    /// `[jobs] path` is required, and nothing falls back to `yardd`'s own
+    /// `PATH`: a file without it, or with it empty, does not load, and the
+    /// refusal names the key, the file and this process's `PATH` as a line
+    /// to copy in (D-268-1).
+    #[test]
+    fn a_config_without_jobs_path_is_refused_naming_the_key_the_file_and_this_path() {
+        let full = testing::text("yard.db");
+        let line = full
+            .lines()
+            .find(|line| line.starts_with("path = "))
+            .unwrap()
+            .to_string();
+        let here = std::env::var("PATH").unwrap();
+        let copy = path_line(&here);
+        for text in [
+            full.replacen(&line, "", 1),
+            full.replacen(&line, "path = \"\"", 1),
+        ] {
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[jobs] path is not set"), "{error}");
+            assert!(error.contains(&copy), "{error}");
+            let dir = std::env::temp_dir().join(format!("yard-no-path-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("yard.toml");
+            std::fs::write(&file, &text).unwrap();
+            let error = Config::load(&file).unwrap_err().to_string();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(error.contains(&file.display().to_string()), "{error}");
+            assert!(error.contains("[jobs] path is not set"), "{error}");
+        }
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(
+            config.jobs.path,
+            "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+        );
+    }
+
     #[test]
     fn an_idle_window_of_zero_fails() {
         for key in ["idle_secs", "tool_idle_secs"] {
@@ -4277,9 +4449,9 @@ mod tests {
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 36400\n"), dir.path()).unwrap_err();
+        let error = Config::parse(&table("subject_max_bytes = 35900\n"), dir.path()).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 36400"), "{error}");
+        assert!(error.contains("subject_max_bytes 35900"), "{error}");
         assert!(error.contains("headlines_max_bytes 3000"), "{error}");
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
         assert!(error.contains("journal_max_bytes 4000"), "{error}");
@@ -4287,7 +4459,7 @@ mod tests {
             error.contains("sum to 98400, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 36400\nbrief_max_bytes = 98400\n");
+        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98400\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).

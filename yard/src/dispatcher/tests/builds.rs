@@ -263,7 +263,13 @@ fn a_tick_clears_a_guarded_host_with_no_pass_running() {
     // waiting lane in.
     let row = rig.store.ticket(waiting).unwrap();
     assert!(matches!(
-        placement(&rig.store, &rig.dispatcher.config, &rig.shared, &row),
+        placement(
+            &rig.store,
+            &rig.dispatcher.config,
+            &rig.shared,
+            &row,
+            &mut |_| Fit::Fits
+        ),
         Ok(Err(_))
     ));
     assert!(
@@ -315,7 +321,13 @@ fn a_tick_clears_a_host_held_above_clear_below_gb() {
     // guard.
     let row = rig.store.ticket(ready).unwrap();
     assert!(matches!(
-        placement(&rig.store, &rig.dispatcher.config, &rig.shared, &row),
+        placement(
+            &rig.store,
+            &rig.dispatcher.config,
+            &rig.shared,
+            &row,
+            &mut |_| Fit::Fits
+        ),
         Ok(Err(_))
     ));
     let (launched, cleared) = rig.tick();
