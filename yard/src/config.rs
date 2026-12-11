@@ -921,6 +921,9 @@ fn default_role_token_days() -> u32 {
     90
 }
 
+/// The shortest `[identity] worker_token_days` a config may set.
+pub const MIN_WORKER_TOKEN_DAYS: u32 = 14;
+
 fn default_worker_token_days() -> u32 {
     30
 }
@@ -3169,6 +3172,15 @@ impl Config {
             .hosts
             .get(&config.service.host)
             .is_none_or(|host| host.worker_token.is_none());
+        // A worker rotates its token with fewer than 7 days left: a token of
+        // under 14 would rotate within a week of each rotate.
+        if config.identity.worker_token_days < MIN_WORKER_TOKEN_DAYS {
+            return Err(serde::de::Error::custom(format!(
+                "[identity] worker_token_days = {} is under {MIN_WORKER_TOKEN_DAYS}: a worker \
+                 rotates its token with 7 days left",
+                config.identity.worker_token_days
+            )));
+        }
         if config.identity.enforce == Enforce::On && in_process {
             return Err(serde::de::Error::custom(format!(
                 "[identity] enforce = \"on\" while yardd runs jobs and checks as its own \
@@ -4939,10 +4951,15 @@ mod tests {
         let warn = with("[identity]\nenforce = \"warn\"\nrole_token_days = 7\n").unwrap();
         assert_eq!(warn.identity.enforce, Enforce::Warn);
         assert_eq!(warn.identity.role_token_days, 7);
+        let fortnight = with("[identity]\nworker_token_days = 14\n").unwrap();
+        assert_eq!(fortnight.identity.worker_token_days, 14);
+        let short = with("[identity]\nworker_token_days = 13\n").unwrap_err();
+        assert!(short.to_string().contains("under 14"), "{short}");
         for bad in [
             "enforce = \"strict\"",
             "enforce = \"Off\"",
             "token_days = 3",
+            "worker_token_days = 13",
         ] {
             assert!(with(&format!("[identity]\n{bad}\n")).is_err(), "{bad}");
         }
