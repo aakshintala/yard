@@ -187,6 +187,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `waiting.cause` | string or null | What within the reason held it, such as `t-12 priority` or `memory` | ticket_waits.cause |
 | `waiting.detail` | string or null | The refusal's own words | ticket_waits.detail |
 | `waiting.since` | ms | When the row opened | ticket_waits.started_at |
+| `merge_hold` | object or null | The ticket's merge hold (move.md, section 3), `{by, why, since}` with `since` in ms; `null` with none. The page does not draw it yet | merge_holds |
 
 The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review, with the fix-round count (`rounds`, apart from the review round) and each finding's first line, its cause and the round it was raised in, and the round it closed in or "open"; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
 
@@ -306,6 +307,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` 
 | `hosts[].builds_busy` | integer | Build slots in use | memory: the build cap's count |
 | `hosts[].gauges` | object or null | The host's latest reading of its guarded disks (`disks[]`: `path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`), its memory (`memory`: `total_mb`, `avail_mb`), `mem_pressure`, and its floors (`min_avail_mem_pct`, `max_mem_pressure`); `null` before its first reading | memory: the worker's heartbeat, or yardd's own reading for a host that runs in process (repos.md section 5) |
 | `hosts[].past` | string[] | The guards the host is past by that reading, `disk` and `memory`: it takes no new ticket and starts no build | memory: the reading against its floors |
+| `hosts[].worker_token` | object or null | The host's worker token, when it needs saying: `state` is `not_issued`, `expires_soon` or `expired`, and `days`, the whole days left, comes with `expires_soon` only. `null` when a token is issued with more than 7 days left, and for a host that runs in process. The System page's host row shows one line: "Worker token not issued", "Worker token expires in <n> days" or "Worker token expired", the last in the warning colour | tokens: the `worker:<host>` rows (identities.md, amendment 2026-12-06) |
 | `launching.on` | bool | Launching is on | memory (pause state) |
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
@@ -320,7 +322,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` 
 | `waiting[].since` | ms | When the park was written, or when the ticket was filed for a blocker | the park's run of stops, tickets.created_at |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
-| `mains[].note` | string or null | "main is red, so merges are held" while main is red; `null` while it is green | memory (red-main state) |
+| `mains[].note` | string or null | "main is red, so merges are held" while main is red; "the release run is red, so merges are held" while the repo's release run is red (order.md, Amendment 2026-12-09); "main is red and the release run is red, so merges are held" while both are; `null` while neither is | memory (red-main and release state) |
 | `conditions[].name` | string | An open wait condition (parks.md section 1): `github`, `github:<repo>`, `host:<name>`, `host:<name>:disk`, `host:<name>:memory`, `main:<repo>`, `ci:<repo>` or `ci-queued:<repo>` | conditions |
 | `conditions[].role` | string | The role its alert goes to | conditions.role |
 | `conditions[].since` | ms | When it opened | conditions.opened_at |

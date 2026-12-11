@@ -545,7 +545,7 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
     });
     let key = key_file("command-parity");
     // The new body `unpark --body` sends, read by the client from a file.
-    let body = std::env::temp_dir().join(format!("command-parity-body-{}", std::process::id()));
+    let body = crate::testing::temp_path("command-parity-body");
     std::fs::write(&body, "The new body\n").unwrap();
     let body: &'static str = Box::leak(body.to_string_lossy().into_owned().into_boxed_str());
     let with_body: &'static [&'static str] =
@@ -903,9 +903,8 @@ fn a_role_token_is_refused_over_the_network_whatever_enforce_says() {
 /// The `yard` binary with no config, reaching yardd by `YARD_URL` alone.
 fn yard_by_url(world: &World, token: &str, args: &[&str], stdin: &str) -> std::process::Output {
     use std::io::Write as _;
-    let mut child = std::process::Command::new(crate::worker::tests::yard_binary())
+    let mut child = crate::testing::command(crate::testing::yard_binary())
         .args(args)
-        .env_remove("YARD_CONFIG")
         .env("YARD_URL", url(world))
         .env("YARD_TOKEN", token)
         .stdin(std::process::Stdio::piped())
@@ -1026,10 +1025,9 @@ fn a_job_given_yardds_environment_ends_as_its_lane_over_the_network_api() {
     let config = world.dir.join("yard.toml");
     std::fs::write(&config, crate::config::testing::text("yard.db")).unwrap();
 
-    let mut command = std::process::Command::new(crate::worker::tests::yard_binary());
+    let mut command = crate::testing::command(crate::testing::yard_binary());
     command
         .env("YARD_CONFIG", &config)
-        .env_remove("YARD_URL")
         .env("YARD_TOKEN", LANE)
         .env("YARD_JOB", &job.key);
     crate::ports::job_runner::live::reach_at(&mut command, &address);
@@ -1136,7 +1134,7 @@ fn a_token_yardd_issued_for_a_host_registers_and_gets_git_tokens_over_the_networ
         &text,
     );
     tokens(&world);
-    let dir = std::env::temp_dir().join(format!("yard-mac-token-{}", std::process::id()));
+    let dir = crate::testing::temp_path("mac-token");
     std::fs::create_dir_all(&dir).unwrap();
     let issued = dir.join("mac-worker.token");
     std::fs::write(&issued, format!("{WORKER}\n")).unwrap();
@@ -1197,11 +1195,8 @@ fn a_loopback_http_url_ignores_the_environments_proxy() {
     let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     proxy.set_nonblocking(true).unwrap();
     let address = format!("http://{}", proxy.local_addr().unwrap());
-    let mut child = std::process::Command::new(crate::worker::tests::yard_binary())
+    let mut child = crate::testing::command(crate::testing::yard_binary())
         .args(["status"])
-        .env_remove("YARD_CONFIG")
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy")
         .env("YARD_URL", url(&world))
         .env("YARD_TOKEN", LANE)
         .env("HTTP_PROXY", &address)
@@ -1239,9 +1234,8 @@ fn a_plain_http_url_to_another_host_is_refused_before_the_token_is_sent() {
         matches!(&refused, Err(CliError::Usage(message)) if message.contains("not loopback")),
         "{refused:?}"
     );
-    let out = std::process::Command::new(crate::worker::tests::yard_binary())
+    let out = crate::testing::command(crate::testing::yard_binary())
         .args(["status"])
-        .env_remove("YARD_CONFIG")
         .env("YARD_URL", "http://192.0.2.1:9")
         .env("YARD_TOKEN", LANE)
         .output()
@@ -1367,9 +1361,8 @@ fn an_activation_asks_the_owner_and_waits_for_the_answer() {
     assert!(!out.status.success());
     assert!(world.store.permission_request(1).is_err());
 
-    let mut asking = std::process::Command::new(crate::worker::tests::yard_binary())
+    let mut asking = crate::testing::command(crate::testing::yard_binary())
         .args(["activation", "permission", "ask", "--json"])
-        .env_remove("YARD_CONFIG")
         .env("YARD_URL", url(&world))
         .env("YARD_TOKEN", token)
         .stdin(std::process::Stdio::piped())

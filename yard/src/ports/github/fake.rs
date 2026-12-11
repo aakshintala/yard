@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use super::{
     BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
     IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt,
+    ReviewStatus, RunAttempt, RunJob, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -32,6 +32,10 @@ pub struct FakeGitHub {
     fail_body: Cell<bool>,
     fail_remove_label: Cell<bool>,
     before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    before_merge: RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether the merge call that runs `before_merge` waits for the merge
+    /// lock's keeper to give up the lock.
+    await_loss: Cell<bool>,
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
     die_after_rerun: Cell<bool>,
@@ -66,6 +70,14 @@ pub struct FakeGitHub {
     base_runs: Cell<Option<u32>>,
     /// Each `since` [`GitHub::base_runs_since`] was asked with.
     base_runs_asked: RefCell<Vec<Timestamp>>,
+    /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
+    workflow_runs: RefCell<Vec<(String, WorkflowRun)>>,
+    /// The jobs [`GitHub::run_jobs`] answers, by run and attempt.
+    run_jobs: RefCell<Vec<(RunAttempt, Vec<RunJob>)>>,
+    /// Whether both reads fail, as GitHub not answering does.
+    fail_workflow_reads: Cell<bool>,
+    /// How many times either read was asked.
+    workflow_reads: Cell<u32>,
 }
 
 fn failed(message: String) -> PortError {
@@ -90,6 +102,8 @@ impl FakeGitHub {
             fail_body: Cell::new(false),
             fail_remove_label: Cell::new(false),
             before_open: RefCell::new(None),
+            before_merge: RefCell::new(None),
+            await_loss: Cell::new(false),
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
             die_after_rerun: Cell::new(false),
@@ -115,7 +129,45 @@ impl FakeGitHub {
             reopened: RefCell::new(Vec::new()),
             base_runs: Cell::new(Some(0)),
             base_runs_asked: RefCell::new(Vec::new()),
+            workflow_runs: RefCell::new(Vec::new()),
+            run_jobs: RefCell::new(Vec::new()),
+            fail_workflow_reads: Cell::new(false),
+            workflow_reads: Cell::new(0),
         }
+    }
+
+    /// Add run `run` of `workflow`, or replace the one with its id: a run
+    /// that completes or is rerun is the same run, changed.
+    pub fn put_workflow_run(&self, workflow: &str, run: WorkflowRun) {
+        let mut runs = self.workflow_runs.borrow_mut();
+        runs.retain(|(_, listed)| listed.id != run.id);
+        runs.push((workflow.to_string(), run));
+    }
+
+    /// What [`GitHub::run_jobs`] answers for `run`.
+    pub fn set_run_jobs(&self, run: RunAttempt, jobs: &[(&str, &str)]) {
+        let jobs = jobs
+            .iter()
+            .map(|(name, conclusion)| RunJob {
+                name: name.to_string(),
+                conclusion: Some(conclusion.to_string()),
+            })
+            .collect();
+        let mut all = self.run_jobs.borrow_mut();
+        all.retain(|(listed, _)| *listed != run);
+        all.push((run, jobs));
+    }
+
+    /// Make [`GitHub::workflow_runs`] and [`GitHub::run_jobs`] fail, or
+    /// answer again.
+    pub fn fail_workflow_reads(&self, fail: bool) {
+        self.fail_workflow_reads.set(fail);
+    }
+
+    /// How many times [`GitHub::workflow_runs`] or [`GitHub::run_jobs`] was
+    /// asked.
+    pub fn workflow_reads(&self) -> u32 {
+        self.workflow_reads.get()
     }
 
     /// The issues yard opened again, in order.
@@ -420,6 +472,21 @@ impl FakeGitHub {
         self.before_open.replace(Some(Box::new(act)));
     }
 
+    /// Run `act` as the next `merge` call begins and hold it there until
+    /// `act` returns: a merge call that is slow, with the caller inside it.
+    pub fn before_next_merge(&self, act: impl FnOnce() + Send + 'static) {
+        self.before_merge.replace(Some(Box::new(act)));
+    }
+
+    /// [`FakeGitHub::before_next_merge`] for a merge call that holds a lock:
+    /// after `act` the call waits until the lock's keeper has given up on the
+    /// lock, as a real request takes the time the keeper needs, then answers
+    /// that the lock was lost.
+    pub fn lose_lock_in_next_merge(&self, act: impl FnOnce() + Send + 'static) {
+        self.before_next_merge(act);
+        self.await_loss.set(true);
+    }
+
     pub fn fail_next_close_issue(&self) {
         self.fail_close.set(true);
     }
@@ -571,7 +638,39 @@ impl GitHub for FakeGitHub {
         Ok(())
     }
 
+    /// The hook of [`FakeGitHub::before_next_merge`] runs first, as time
+    /// passes inside a real call, and the flag is read after it.
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: &std::sync::Arc<crate::types::LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        if let Some(act) = self.before_merge.take() {
+            act();
+            if self.await_loss.take() {
+                // The keeper's thread is not ours to step: wait on its flag.
+                let start = std::time::Instant::now();
+                while !lost.lost() {
+                    assert!(
+                        start.elapsed() < std::time::Duration::from_secs(10),
+                        "the merge lock's keeper never gave up the lock"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+        if lost.lost() {
+            return Err(PortError::LockLost { port: "github" });
+        }
+        self.merge(repo, pr, head)
+    }
+
     fn merge(&self, _repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        if let Some(act) = self.before_merge.take() {
+            act();
+        }
         let index = self.index(pr)?;
         let mut prs = self.prs.borrow_mut();
         let snapshot = &mut prs[index];
@@ -759,6 +858,42 @@ impl GitHub for FakeGitHub {
         let logs = self.failed_logs.borrow();
         let on = logs.iter().filter(|(on, _)| on == commit);
         Ok(on.map(|(_, log)| log.clone()).collect())
+    }
+
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<WorkflowRun>, PortError> {
+        self.workflow_reads.set(self.workflow_reads.get() + 1);
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        let mut runs: Vec<WorkflowRun> = self
+            .workflow_runs
+            .borrow()
+            .iter()
+            .filter(|(named, run)| named == workflow && run.branch == branch)
+            .map(|(_, run)| run.clone())
+            .collect();
+        runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.id)));
+        runs.truncate(super::WORKFLOW_RUNS);
+        Ok(runs)
+    }
+
+    fn run_jobs(&self, _repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
+        self.workflow_reads.set(self.workflow_reads.get() + 1);
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        Ok(self
+            .run_jobs
+            .borrow()
+            .iter()
+            .find(|(listed, _)| *listed == run)
+            .map(|(_, jobs)| jobs.clone())
+            .unwrap_or_default())
     }
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {

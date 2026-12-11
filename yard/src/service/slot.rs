@@ -786,7 +786,7 @@ mod tests {
         };
         // The command's group lives on after its leader is gone: the id
         // recorded is of a process that no longer exists.
-        let mut leader = std::process::Command::new("sh");
+        let mut leader = crate::testing::command("sh");
         leader.args(["-c", "sleep 300 &"]);
         std::os::unix::process::CommandExt::process_group(&mut leader, 0);
         let mut leader = leader.spawn().unwrap();
@@ -841,9 +841,7 @@ mod tests {
 
     #[test]
     fn cache_clear_is_refused_while_a_build_of_the_repo_runs_and_removes_the_cache_after() {
-        let root = std::env::temp_dir().join(format!("yard-cache-clear-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        crate::testing::remove_at_exit(&root);
+        let root = crate::testing::TempDir::new("slot", "cache-clear");
         let config = config(&root);
         let (store, _) = store();
         let shared = Shared::new(1);

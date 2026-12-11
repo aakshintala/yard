@@ -2,8 +2,11 @@
 //! is ended as not started, so the next pass runs it again and the ticket
 //! does not park for it.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -60,7 +63,7 @@ fn yardd_started_ends_a_job_its_runner_never_started_as_not_started() {
     let run = store.start_run(ticket, &config.service.host).unwrap();
     store.new_job(run, ticket, JobKind::Build).unwrap();
 
-    let child = Command::new(env!("CARGO_BIN_EXE_yardd"))
+    let child = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .arg("--config")
         .arg(dir.join("yard.toml"))
         .stdout(Stdio::null())
@@ -94,7 +97,7 @@ fn yardd_stops_at_start_on_a_script_host_that_is_not_a_bare_host_name() {
     let text = include_str!("../yard.example.toml").to_string()
         + "\n[console]\nlisten = \"127.0.0.1:0\"\nfile_script_hosts = [\"localhost\"]\n";
     std::fs::write(dir.join("yard.toml"), &text).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_yardd"))
+    let out = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .arg("--config")
         .arg(dir.join("yard.toml"))
         .stdin(Stdio::null())
@@ -129,7 +132,7 @@ fn yardd_refuses_to_start_on_a_time_zone_the_system_lacks() {
     std::fs::write(dir.join("yard.toml"), &text).unwrap();
     yard::config::Config::parse(&text, &dir).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_yardd"))
+    let out = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .arg("--config")
         .arg(dir.join("yard.toml"))
         .output()

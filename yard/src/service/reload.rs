@@ -117,7 +117,7 @@ fn checked(config: &Config, store: &Store) -> Result<Vec<String>, String> {
         crate::service::console::relying_party(console)?;
     }
     let keys = super::load_keys(config)?;
-    super::workers::check_tokens(config)?;
+    super::workers::check_tokens(config, store)?;
     if store.review_trusted().map_err(|error| error.to_string())?
         && let Some(why) = config.review_trust_refusal()
     {

@@ -56,6 +56,8 @@ const BY_USAGE: &str = "--by takes no --for, --ticket, --repo or --topic";
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
 pub const EXIT_PARK: u8 = 20;
+/// `yard wait` whose `--timeout` ran out while `yardd` could not be reached.
+pub const EXIT_UNREACHABLE: u8 = 3;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -119,6 +121,7 @@ const PARSER_STACK_TEST_VAR: &str = "YARD_TEST_PARSER_STACK";
 /// [`PARSER_STACK_TEST_VAR`] names.
 fn parser_stack() -> usize {
     #[cfg(test)]
+    // hermetic: a test sets it for the child test process it runs
     if let Some(bytes) = std::env::var(PARSER_STACK_TEST_VAR)
         .ok()
         .and_then(|bytes| bytes.parse().ok())
@@ -256,39 +259,7 @@ pub enum Command {
     },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
-    Answer {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The role answering. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-        /// The answer.
-        #[arg(
-            long,
-            required_unless_present_any = ["text_file", "owner_said"],
-            conflicts_with_all = ["text_file", "owner_said"]
-        )]
-        text: Option<String>,
-        /// A file holding the answer, or `-` for stdin.
-        #[arg(long, conflicts_with = "owner_said")]
-        text_file: Option<PathBuf>,
-        /// The owner's answer, given in this role's session: their words,
-        /// quoted, with nothing added. Recorded as the owner's answer
-        /// (kind `owner_session`), with the caller as `recorded_by`. A role
-        /// only.
-        #[arg(long)]
-        owner_said: Option<String>,
-        /// When the owner said it: RFC 3339 with an offset, or Unix
-        /// milliseconds. Default: now.
-        #[arg(long, requires = "owner_said")]
-        said_at: Option<String>,
-        /// For a job's `question` park: the earlier job node of the
-        /// ticket's pipeline to run next, as when the answer shows the
-        /// diagnosis was wrong. Default: the node that asked runs again.
-        #[arg(long)]
-        then: Option<String>,
-    },
+    Answer(AnswerArgs),
     /// Record a decision.
     Decision {
         #[command(subcommand)]
@@ -480,24 +451,7 @@ pub enum Command {
     /// Full-text search over the text of posts, decisions, journal lines,
     /// lessons and commitments, newest first (roles.md, section 10). A
     /// role finds only its own journal lines. Not for a lane.
-    Search {
-        /// The words; a record matches when it holds every one.
-        #[arg(required = true)]
-        words: Vec<String>,
-        #[arg(long, value_parser = ["post", "decision", "journal", "lesson", "commitment"])]
-        kind: Option<String>,
-        /// Records written by this role: a post's sender, a decision's maker.
-        #[arg(long)]
-        role: Option<String>,
-        #[arg(long, value_parser = parse_ticket)]
-        ticket: Option<TicketId>,
-        /// Only records written within `<n>h` or `<n>d`.
-        #[arg(long, value_parser = parse_since)]
-        since: Option<i64>,
-        /// At most this many. Default 50.
-        #[arg(long)]
-        limit: Option<usize>,
-    },
+    Search(SearchArgs),
     /// Run one read-only SELECT over the tables `--schema` lists: at most
     /// 500 rows and 5 seconds (roles.md, section 10). A role reads its
     /// journal lines through the view `journal_own`. Not for a lane.
@@ -1172,6 +1126,299 @@ pub enum TokenCommand {
     Rotate,
 }
 
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketCommand {
+    /// Create a ticket.
+    #[command(visible_alias = "file")]
+    New(NewArgs),
+    /// Print one ticket and the open tickets that block it.
+    Show {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+    },
+    /// Print every ticket, or those that carry every `--label` and the
+    /// `--milestone`. Exact matches.
+    List {
+        /// A label the ticket carries. Repeat for several: all must match.
+        #[arg(long)]
+        label: Vec<String>,
+        #[arg(long)]
+        milestone: Option<String>,
+    },
+    /// Add a label to a ticket, or take it off with --remove.
+    Label {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        label: String,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Set a ticket's milestone, or clear it with --clear.
+    Milestone {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        milestone: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Hold a ticket off the ready list until a condition that ends by
+    /// itself. --clear alone removes every such hold; with a kind, that one.
+    /// --merge-only instead lets every step run and holds the merge until
+    /// --merge-only --clear; a plain --clear leaves it.
+    Hold(HoldArgs),
+    /// Rule on a `cause_not_found` park that more evidence is needed
+    /// (`docs/design/move.md`, section 4a): file an internal task for the
+    /// change that captures it, whose PR says `Refs` the ticket's issue and
+    /// closes none, and hold the ticket until the next sighting, when it
+    /// diagnoses again. Refused, writing nothing, unless the ticket's open
+    /// park is `cause_not_found`.
+    Capture {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The capture ticket's title.
+        #[arg(long)]
+        title: String,
+        /// A file holding the capture ticket's body, or `-` for stdin: what
+        /// to capture and why. yardd adds the ticket's id, `Refs #<issue>`
+        /// and what the diagnoses ruled out.
+        #[arg(long, required = true)]
+        body_file: Option<PathBuf>,
+        /// The role ruling. Checked against the caller's token: it must be
+        /// the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Print the ready list: open tickets with no open blocker and no live claim.
+    Ready,
+    /// Send a ticket back to the old tools (`docs/design/move.md`, section
+    /// 6): its saved head pushed to its branch, one comment on its issue with
+    /// its blockers, park, decisions and notes, a process label put back and
+    /// the trial label taken off. Then the ticket closes, reason `returned`;
+    /// its issue stays open. Refused on a running ticket and one with no
+    /// issue.
+    Return {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Why it goes back. Written into the comment.
+        #[arg(long, value_parser = parse_why)]
+        why: String,
+        /// The role sending it back. Checked against the caller's token: it
+        /// must be the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Ask for a ticket to close with no merge, and drop any claim on it.
+    /// The next `yard run` posts the note on the issue and closes it.
+    Close {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Why it closes: won't-do, duplicate, split, abandoned.
+        #[arg(long, value_parser = parse_note)]
+        note: String,
+        /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Set a ticket's review tier. The conductor may raise it to deep later,
+    /// when the diff touches a deep path; a tier here never lowers that.
+    Tier {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// small, normal or deep.
+        #[arg(value_parser = parse_tier)]
+        tier: Tier,
+        /// The role setting the tier. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Change an open ticket's title or body. Any role or admin may, whoever
+    /// filed it; the event keeps the text it replaced. Blockers, holds and
+    /// marks keep their own commands.
+    Edit(EditArgs),
+    /// Set a ticket's priority: urgent starts before every ticket that is
+    /// not, low only when no other ticket of its repo is ready. A level the
+    /// owner set is changed only by the owner.
+    Priority {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// urgent, normal or low.
+        #[arg(value_parser = parse_priority)]
+        level: Priority,
+        /// Why, one line of at most 200 bytes. Required for urgent.
+        #[arg(long)]
+        why: Option<String>,
+        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Mark a ticket as the fix for its repo's red main, or clear the mark.
+    /// While main is red a marked ticket is urgent, starts, and merges in
+    /// spite of the hold; while main is green the mark adds nothing. The
+    /// mark is cleared when the ticket closes.
+    FixesMain {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Clear the mark instead of setting it.
+        #[arg(long)]
+        clear: bool,
+        /// Why, one line of at most 200 bytes. Required when setting.
+        #[arg(long)]
+        why: Option<String>,
+        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Mark a ticket for the one host it runs on, `host:<name>`, replacing
+    /// any host mark it had; `host --clear` removes it. A marked ticket runs
+    /// on no other host, and a host whose worker sets `only_marked` takes
+    /// only tickets marked for it whose text came from inside the team. A
+    /// host not in [hosts], one that does not list the ticket's repo, and an
+    /// `outside` ticket for an `only_marked` host are refused.
+    ///
+    /// `not-harness:<name>` keeps every job of the ticket, reviews and
+    /// verifies included, off the model list entries whose `harness` is that
+    /// name; with none left the ticket waits. A name no entry carries is
+    /// refused. `--clear` removes it from the ticket, and `--clear
+    /// not-harness:<name> --all <repo>` from every ticket of the repo.
+    ///
+    /// `run` marks a ticket roles work by hand: it is never placed, no job
+    /// of it starts, and it closes only by hand. Refused while a job of it
+    /// has not ended; setting it releases the ticket's claim and lane.
+    /// `run --clear` puts it back on the ready list.
+    Mark(MarkArgs),
+    /// Make a ticket wait on another. Refuses a cycle.
+    Block {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The ticket that must close first.
+        #[arg(long, value_parser = parse_ticket)]
+        by: TicketId,
+    },
+    /// Remove a ticket's wait on another.
+    Unblock {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        #[arg(long, value_parser = parse_ticket)]
+        by: TicketId,
+    },
+}
+
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct PostArgs {
+    /// Who writes it: a name.
+    #[arg(long)]
+    pub from: String,
+    /// Who it is for: a name, or `all`. A reply or answer goes to the
+    /// other party of its topic, so needs none; when given it must be
+    /// that party. `lane` with `--kind note --ticket <id>` is a note for
+    /// the job doing the ticket's work now: sent to it while it runs, or
+    /// put in the next author-side job's brief, once. A role or the
+    /// owner writes one, never a lane.
+    #[arg(long)]
+    pub to: Option<String>,
+    /// question, answer, decision, alert, report, note or reply.
+    #[arg(long, value_parser = parse_post_kind)]
+    pub kind: PostKind,
+    /// The ticket it is about.
+    #[arg(long, value_parser = parse_ticket)]
+    pub ticket: Option<TicketId>,
+    /// The post it replies to. A reply must name a post in a topic, and
+    /// an answer one in a question's topic.
+    #[arg(long)]
+    pub reply_to: Option<i64>,
+    /// The body, in Markdown: a diagram, a table aligned by spaces or a
+    /// command goes inside a ``` fence.
+    #[arg(
+        long,
+        required_unless_present = "text_file",
+        conflicts_with = "text_file"
+    )]
+    pub text: Option<String>,
+    /// A file holding the body, or `-` for stdin. The body is Markdown: a
+    /// diagram, a table aligned by spaces or a command goes inside a ```
+    /// fence.
+    #[arg(long, conflicts_with = "text")]
+    pub text_file: Option<PathBuf>,
+    /// A decision's reach: ticket (default), which settles its ticket,
+    /// or repo, a rule every ticket in the repo must follow.
+    #[arg(long, value_parser = parse_reach)]
+    pub reach: Option<ReachKind>,
+    /// A repo decision's repo, `owner/name`. Default: the ticket's.
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// The document a repo decision's rule belongs in, from the repo
+    /// root. Required with --reach repo.
+    #[arg(long)]
+    pub doc: Option<String>,
+    /// The open ticket whose PR writes the rule into --doc. Without it,
+    /// yardd files one.
+    #[arg(long, value_parser = parse_ticket)]
+    pub doc_ticket: Option<TicketId>,
+    /// The decision this one supersedes, `P-<n>`.
+    #[arg(long, value_parser = lessons::parse_post)]
+    pub replaces: Option<i64>,
+    /// A major decision: it takes effect when the role --to names
+    /// ratifies it. A repo decision and a charter diff are major
+    /// without it. With no --to, the default ratifier of roles.md
+    /// section 2b, when the author has one.
+    #[arg(long)]
+    pub major: bool,
+    /// Tag a configured role or `owner`: it must answer, and becomes a
+    /// member of the topic. Repeat for each. Only a role or the owner,
+    /// as a member, may tag; nothing in the body tags.
+    #[arg(long = "tag")]
+    pub tags: Vec<String>,
+    /// Copy in a configured role or `owner`: it becomes a member and owes
+    /// nothing. Repeat for each.
+    #[arg(long = "cc")]
+    pub cc: Vec<String>,
+    /// On a topic root: the piece of work or stream, by slug, the topic
+    /// opens in, current or finished.
+    #[arg(long)]
+    pub work: Option<String>,
+    /// With `--work` naming a stream: what the thread is about, such as
+    /// a test id or a PR number. Refused while the stream holds an open
+    /// thread with the same key, which the refusal names.
+    #[arg(long)]
+    pub key: Option<String>,
+    /// One line of at most 140 bytes saying in plain words what the post
+    /// changes for its reader. Needed on a role's post unless the body
+    /// is one such line. A question's headline is its title, and the
+    /// owner's posts carry none: both refuse it.
+    #[arg(long)]
+    pub headline: Option<String>,
+    /// A reply that asks nothing: addressed to `all`, it makes no one
+    /// owe and starts no one. Only a role's `--kind reply`, with no
+    /// `--tag`, not to a question, and not while a question to the
+    /// writer in the topic is unanswered.
+    #[arg(long)]
+    pub quiet: bool,
+    /// A file to put on the post: an image or PDF, or UTF-8 text such as
+    /// HTML, SVG, Markdown, CSV or JSON. Repeat for each, at most 10.
+    /// Each is uploaded first; the post is written only if every one
+    /// was taken.
+    #[arg(long = "file")]
+    #[serde(default)]
+    pub files: Vec<PathBuf>,
+    /// Uploads to put on the post, by id: what `--file` becomes once its
+    /// files are sent.
+    #[arg(long = "file-id", hide = true)]
+    #[serde(default)]
+    pub file_ids: Vec<i64>,
+    /// An earlier post of the same thread that this one answers, shown
+    /// above it as a quote line. Only for a post inside a thread; use it
+    /// when the post answered is not the latest in a long thread.
+    #[arg(long)]
+    #[serde(default)]
+    pub quote: Option<i64>,
+}
+
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct UnparkArgs {
     #[arg(value_parser = parse_ticket)]
@@ -1182,8 +1429,13 @@ pub struct UnparkArgs {
     pub by: Option<String>,
     /// The ruling the ticket goes on with: recorded as a `role` decision
     /// the briefs and the PR body carry, naming the open `spec_gap`
-    /// findings it answers. Required on a `spec_gap` park. At most 2,000
-    /// characters. `--note` is its older name.
+    /// findings it answers. Required on a `spec_gap` park. On a `surveyor`
+    /// park it also closes the open findings held for
+    /// surveyor whose text starts `UNDECIDED:`, as `yard settle` does: no
+    /// fix round runs for them and the ticket goes on. A ruling that needs a
+    /// code change is kept as the decision; send the ticket back to fix
+    /// citing it, as from any park. Other open findings stay open. At most
+    /// 2,000 characters. `--note` is its older name.
     #[arg(long, visible_alias = "note", conflicts_with = "ruling_file")]
     pub ruling: Option<String>,
     /// A file holding the ruling, or `-` for stdin. `--note-file` is its
@@ -1204,7 +1456,8 @@ pub struct UnparkArgs {
     /// On a `spec_gap` park: `--doc` already settled the question, so it
     /// was no gap and the review gave the wrong cause. The findings take
     /// cause `implementation`, and the miss counts against the review.
-    /// Needs `--doc`, a file on the repo's base branch.
+    /// Needs `--doc`, a file on the repo's base branch. Refused on a
+    /// `surveyor` park: rule it with `--ruling` alone.
     #[arg(long, requires = "doc")]
     pub not_a_gap: bool,
     /// On a `no_ci_job` park: the CI job whose `success` on the head
@@ -1328,7 +1581,7 @@ pub struct ReadArgs {
     pub since: Option<Since>,
     /// One post by id, unfiltered.
     #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
-    id: Option<i64>,
+    pub id: Option<i64>,
     /// The topic this post is in: a line with its root, state and who
     /// owes the next post, then the root and every reply in order. With
     /// `--decisions`: every owner answer on that topic, console or in
@@ -1340,358 +1593,144 @@ pub struct ReadArgs {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-pub struct PostArgs {
-    /// Who writes it: a name.
+pub struct AnswerArgs {
+    #[arg(value_parser = parse_ticket)]
+    pub ticket: TicketId,
+    /// The role answering. Checked against the caller's token: it must be the caller's own name.
+    /// Default: the caller.
     #[arg(long)]
-    pub from: String,
-    /// Who it is for: a name, or `all`. A reply or answer goes to the
-    /// other party of its topic, so needs none; when given it must be
-    /// that party. `lane` with `--kind note --ticket <id>` is a note for
-    /// the job doing the ticket's work now: sent to it while it runs, or
-    /// put in the next author-side job's brief, once. A role or the
-    /// owner writes one, never a lane.
-    #[arg(long)]
-    pub to: Option<String>,
-    /// question, answer, decision, alert, report, note or reply.
-    #[arg(long, value_parser = parse_post_kind)]
-    pub kind: PostKind,
-    /// The ticket it is about.
-    #[arg(long, value_parser = parse_ticket)]
-    pub ticket: Option<TicketId>,
-    /// The post it replies to. A reply must name a post in a topic, and
-    /// an answer one in a question's topic.
-    #[arg(long)]
-    pub reply_to: Option<i64>,
-    /// The body, in Markdown: a diagram, a table aligned by spaces or a
-    /// command goes inside a ``` fence.
+    pub by: Option<String>,
+    /// The answer.
     #[arg(
         long,
-        required_unless_present = "text_file",
-        conflicts_with = "text_file"
+        required_unless_present_any = ["text_file", "owner_said"],
+        conflicts_with_all = ["text_file", "owner_said"]
     )]
     pub text: Option<String>,
-    /// A file holding the body, or `-` for stdin. The body is Markdown: a
-    /// diagram, a table aligned by spaces or a command goes inside a ```
-    /// fence.
-    #[arg(long, conflicts_with = "text")]
+    /// A file holding the answer, or `-` for stdin.
+    #[arg(long, conflicts_with = "owner_said")]
     pub text_file: Option<PathBuf>,
-    /// A decision's reach: ticket (default), which settles its ticket,
-    /// or repo, a rule every ticket in the repo must follow.
-    #[arg(long, value_parser = parse_reach)]
-    pub reach: Option<ReachKind>,
-    /// A repo decision's repo, `owner/name`. Default: the ticket's.
+    /// The owner's answer, given in this role's session: their words,
+    /// quoted, with nothing added. Recorded as the owner's answer
+    /// (kind `owner_session`), with the caller as `recorded_by`. A role
+    /// only.
     #[arg(long)]
-    pub repo: Option<String>,
-    /// The document a repo decision's rule belongs in, from the repo
-    /// root. Required with --reach repo.
+    pub owner_said: Option<String>,
+    /// When the owner said it: RFC 3339 with an offset, or Unix
+    /// milliseconds. Default: now.
+    #[arg(long, requires = "owner_said")]
+    pub said_at: Option<String>,
+    /// For a job's `question` park: the earlier job node of the
+    /// ticket's pipeline to run next, as when the answer shows the
+    /// diagnosis was wrong. Default: the node that asked runs again.
     #[arg(long)]
-    pub doc: Option<String>,
-    /// The open ticket whose PR writes the rule into --doc. Without it,
-    /// yardd files one.
-    #[arg(long, value_parser = parse_ticket)]
-    pub doc_ticket: Option<TicketId>,
-    /// The decision this one supersedes, `P-<n>`.
-    #[arg(long, value_parser = lessons::parse_post)]
-    pub replaces: Option<i64>,
-    /// A major decision: it takes effect when the role --to names
-    /// ratifies it. A repo decision and a charter diff are major
-    /// without it. With no --to, the default ratifier of roles.md
-    /// section 2b, when the author has one.
-    #[arg(long)]
-    pub major: bool,
-    /// Tag a configured role or `owner`: it must answer, and becomes a
-    /// member of the topic. Repeat for each. Only a role or the owner,
-    /// as a member, may tag; nothing in the body tags.
-    #[arg(long = "tag")]
-    pub tags: Vec<String>,
-    /// Copy in a configured role or `owner`: it becomes a member and owes
-    /// nothing. Repeat for each.
-    #[arg(long = "cc")]
-    pub cc: Vec<String>,
-    /// On a topic root: the piece of work or stream, by slug, the topic
-    /// opens in, current or finished.
-    #[arg(long)]
-    pub work: Option<String>,
-    /// With `--work` naming a stream: what the thread is about, such as
-    /// a test id or a PR number. Refused while the stream holds an open
-    /// thread with the same key, which the refusal names.
-    #[arg(long)]
-    pub key: Option<String>,
-    /// One line of at most 140 bytes saying in plain words what the post
-    /// changes for its reader. Needed on a role's post unless the body
-    /// is one such line. A question's headline is its title, and the
-    /// owner's posts carry none: both refuse it.
-    #[arg(long)]
-    pub headline: Option<String>,
-    /// A reply that asks nothing: addressed to `all`, it makes no one
-    /// owe and starts no one. Only a role's `--kind reply`, with no
-    /// `--tag`, not to a question, and not while a question to the
-    /// writer in the topic is unanswered.
-    #[arg(long)]
-    pub quiet: bool,
-    /// A file to put on the post: an image or PDF, or UTF-8 text such as
-    /// HTML, SVG, Markdown, CSV or JSON. Repeat for each, at most 10.
-    /// Each is uploaded first; the post is written only if every one
-    /// was taken.
-    #[arg(long = "file")]
-    #[serde(default)]
-    pub files: Vec<PathBuf>,
-    /// Uploads to put on the post, by id: what `--file` becomes once its
-    /// files are sent.
-    #[arg(long = "file-id", hide = true)]
-    #[serde(default)]
-    pub file_ids: Vec<i64>,
-    /// An earlier post of the same thread that this one answers, shown
-    /// above it as a quote line. Only for a post inside a thread; use it
-    /// when the post answered is not the latest in a long thread.
-    #[arg(long)]
-    #[serde(default)]
-    pub quote: Option<i64>,
+    pub then: Option<String>,
 }
 
-#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TicketCommand {
-    /// Create a ticket.
-    #[command(visible_alias = "file")]
-    New(NewArgs),
-    /// Print one ticket and the open tickets that block it.
-    Show {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-    },
-    /// Print every ticket, or those that carry every `--label` and the
-    /// `--milestone`. Exact matches.
-    List {
-        /// A label the ticket carries. Repeat for several: all must match.
-        #[arg(long)]
-        label: Vec<String>,
-        #[arg(long)]
-        milestone: Option<String>,
-    },
-    /// Add a label to a ticket, or take it off with --remove.
-    Label {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        label: String,
-        #[arg(long)]
-        remove: bool,
-    },
-    /// Set a ticket's milestone, or clear it with --clear.
-    Milestone {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
-        milestone: Option<String>,
-        #[arg(long)]
-        clear: bool,
-    },
-    /// Hold a ticket off the ready list until a condition that ends by
-    /// itself. --clear alone removes every hold; with a kind, that one.
-    Hold {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// Until 00:00 UTC of this day, YYYY-MM-DD; replaces any date hold.
-        /// With --clear, no day.
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
-        until: Option<String>,
-        /// Until a sighting comment lands on the ticket's issue.
-        #[arg(long)]
-        sighting: bool,
-        /// Until this issue of the repo closes. Repeat for several.
-        #[arg(long)]
-        issue: Vec<i64>,
-        #[arg(long)]
-        clear: bool,
-    },
-    /// Rule on a `cause_not_found` park that more evidence is needed
-    /// (`docs/design/move.md`, section 4a): file an internal task for the
-    /// change that captures it, whose PR says `Refs` the ticket's issue and
-    /// closes none, and hold the ticket until the next sighting, when it
-    /// diagnoses again. Refused, writing nothing, unless the ticket's open
-    /// park is `cause_not_found`.
-    Capture {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The capture ticket's title.
-        #[arg(long)]
-        title: String,
-        /// A file holding the capture ticket's body, or `-` for stdin: what
-        /// to capture and why. yardd adds the ticket's id, `Refs #<issue>`
-        /// and what the diagnoses ruled out.
-        #[arg(long, required = true)]
-        body_file: Option<PathBuf>,
-        /// The role ruling. Checked against the caller's token: it must be
-        /// the caller's own name. Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
-    /// Print the ready list: open tickets with no open blocker and no live claim.
-    Ready,
-    /// Send a ticket back to the old tools (`docs/design/move.md`, section
-    /// 6): its saved head pushed to its branch, one comment on its issue with
-    /// its blockers, park, decisions and notes, a process label put back and
-    /// the trial label taken off. Then the ticket closes, reason `returned`;
-    /// its issue stays open. Refused on a running ticket and one with no
-    /// issue.
-    Return {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// Why it goes back. Written into the comment.
-        #[arg(long, value_parser = parse_why)]
-        why: String,
-        /// The role sending it back. Checked against the caller's token: it
-        /// must be the caller's own name. Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
-    /// Ask for a ticket to close with no merge, and drop any claim on it.
-    /// The next `yard run` posts the note on the issue and closes it.
-    Close {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// Why it closes: won't-do, duplicate, split, abandoned.
-        #[arg(long, value_parser = parse_note)]
-        note: String,
-        /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
-    /// Set a ticket's review tier. The conductor may raise it to deep later,
-    /// when the diff touches a deep path; a tier here never lowers that.
-    Tier {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// small, normal or deep.
-        #[arg(value_parser = parse_tier)]
-        tier: Tier,
-        /// The role setting the tier. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
-    /// Change an open ticket's title or body. Any role or admin may, whoever
-    /// filed it; the event keeps the text it replaced. Blockers, holds and
-    /// marks keep their own commands.
-    #[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work"])))]
-    Edit {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The revision the edit was written from, as `yard ticket show`
-        /// prints it. Required: an edit from another revision, or with none,
-        /// is refused, and the refusal names the current one.
-        #[arg(long)]
-        at: Option<i64>,
-        /// The new title.
-        #[arg(long)]
-        title: Option<String>,
-        /// A file holding the new body, or `-` for stdin.
-        #[arg(long)]
-        body_file: Option<PathBuf>,
-        /// Edit while a job of the ticket runs. That job keeps the brief it
-        /// started with; the next job reads the new text.
-        #[arg(long)]
-        running: bool,
-        /// Put the ticket in this piece of work, by slug (console-api.md,
-        /// Amendment 13). Alone, it changes no text and needs no --at.
-        #[arg(long)]
-        #[serde(default)]
-        work: Option<String>,
-        /// The role editing it. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
-    /// Set a ticket's priority: urgent starts before every ticket that is
-    /// not, low only when no other ticket of its repo is ready. A level the
-    /// owner set is changed only by the owner.
-    Priority {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// urgent, normal or low.
-        #[arg(value_parser = parse_priority)]
-        level: Priority,
-        /// Why, one line of at most 200 bytes. Required for urgent.
-        #[arg(long)]
-        why: Option<String>,
-        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
-    /// Mark a ticket as the fix for its repo's red main, or clear the mark.
-    /// While main is red a marked ticket is urgent, starts, and merges in
-    /// spite of the hold; while main is green the mark adds nothing. The
-    /// mark is cleared when the ticket closes.
-    FixesMain {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// Clear the mark instead of setting it.
-        #[arg(long)]
-        clear: bool,
-        /// Why, one line of at most 200 bytes. Required when setting.
-        #[arg(long)]
-        why: Option<String>,
-        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
-    /// Mark a ticket for the one host it runs on, `host:<name>`, replacing
-    /// any host mark it had; `host --clear` removes it. A marked ticket runs
-    /// on no other host, and a host whose worker sets `only_marked` takes
-    /// only tickets marked for it whose text came from inside the team. A
-    /// host not in [hosts], one that does not list the ticket's repo, and an
-    /// `outside` ticket for an `only_marked` host are refused.
-    ///
-    /// `not-harness:<name>` keeps every job of the ticket, reviews and
-    /// verifies included, off the model list entries whose `harness` is that
-    /// name; with none left the ticket waits. A name no entry carries is
-    /// refused. `--clear` removes it from the ticket, and `--clear
-    /// not-harness:<name> --all <repo>` from every ticket of the repo.
-    ///
-    /// `run` marks a ticket roles work by hand: it is never placed, no job
-    /// of it starts, and it closes only by hand. Refused while a job of it
-    /// has not ended; setting it releases the ticket's claim and lane.
-    /// `run --clear` puts it back on the ready list.
-    Mark {
-        /// The ticket, then the mark: `host:<name>`, `host` with --clear,
-        /// `not-harness:<name>` or `run`. With --all, the mark alone.
-        #[arg(required = true, num_args = 1..=2, value_names = ["TICKET", "MARK"])]
-        args: Vec<String>,
-        /// Remove the mark.
-        #[arg(long)]
-        clear: bool,
-        /// On a placed ticket: move it even though its last job's work is not
-        /// saved, giving that work up. The new host starts from the pushed
-        /// branch, else the newest save, else fresh from the base.
-        #[arg(long, conflicts_with = "clear")]
-        from_branch: bool,
-        /// With --clear and a `not-harness:` mark: remove it from every
-        /// ticket of this repo.
-        #[arg(long, requires = "clear", value_name = "REPO")]
-        all: Option<String>,
-        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
-    /// Make a ticket wait on another. Refuses a cycle.
-    Block {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The ticket that must close first.
-        #[arg(long, value_parser = parse_ticket)]
-        by: TicketId,
-    },
-    /// Remove a ticket's wait on another.
-    Unblock {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        #[arg(long, value_parser = parse_ticket)]
-        by: TicketId,
-    },
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct SearchArgs {
+    /// The words; a record matches when it holds every one.
+    #[arg(required = true)]
+    pub words: Vec<String>,
+    #[arg(long, value_parser = ["post", "decision", "journal", "lesson", "commitment"])]
+    pub kind: Option<String>,
+    /// Records written by this role: a post's sender, a decision's maker.
+    #[arg(long)]
+    pub role: Option<String>,
+    #[arg(long, value_parser = parse_ticket)]
+    pub ticket: Option<TicketId>,
+    /// Only records written within `<n>h` or `<n>d`.
+    #[arg(long, value_parser = parse_since)]
+    pub since: Option<i64>,
+    /// At most this many. Default 50.
+    #[arg(long)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work"])))]
+pub struct EditArgs {
+    #[arg(value_parser = parse_ticket)]
+    pub ticket: TicketId,
+    /// The revision the edit was written from, as `yard ticket show`
+    /// prints it. Required: an edit from another revision, or with none,
+    /// is refused, and the refusal names the current one.
+    #[arg(long)]
+    pub at: Option<i64>,
+    /// The new title.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// A file holding the new body, or `-` for stdin.
+    #[arg(long)]
+    pub body_file: Option<PathBuf>,
+    /// Edit while a job of the ticket runs. That job keeps the brief it
+    /// started with; the next job reads the new text.
+    #[arg(long)]
+    pub running: bool,
+    /// Put the ticket in this piece of work, by slug (console-api.md,
+    /// Amendment 13). Alone, it changes no text and needs no --at.
+    #[arg(long)]
+    #[serde(default)]
+    pub work: Option<String>,
+    /// The role editing it. Checked against the caller's token: it must be the caller's own name.
+    /// Default: the caller.
+    #[arg(long)]
+    pub by: Option<String>,
+}
+
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct MarkArgs {
+    /// The ticket, then the mark: `host:<name>`, `host` with --clear,
+    /// `not-harness:<name>` or `run`. With --all, the mark alone.
+    #[arg(required = true, num_args = 1..=2, value_names = ["TICKET", "MARK"])]
+    pub args: Vec<String>,
+    /// Remove the mark.
+    #[arg(long)]
+    pub clear: bool,
+    /// On a placed ticket: move it even though its last job's work is not
+    /// saved, giving that work up. The new host starts from the pushed
+    /// branch, else the newest save, else fresh from the base.
+    #[arg(long, conflicts_with = "clear")]
+    pub from_branch: bool,
+    /// With --clear and a `not-harness:` mark: remove it from every
+    /// ticket of this repo.
+    #[arg(long, requires = "clear", value_name = "REPO")]
+    pub all: Option<String>,
+    /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+    /// Default: the caller.
+    #[arg(long)]
+    pub by: Option<String>,
+}
+
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct HoldArgs {
+    #[arg(value_parser = parse_ticket)]
+    pub ticket: TicketId,
+    /// Until 00:00 UTC of this day, YYYY-MM-DD; replaces any date hold.
+    /// With --clear, no day.
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    pub until: Option<String>,
+    /// Until a sighting comment lands on the ticket's issue.
+    #[arg(long)]
+    pub sighting: bool,
+    /// Until this issue of the repo closes. Repeat for several.
+    #[arg(long)]
+    pub issue: Vec<i64>,
+    #[arg(long)]
+    pub clear: bool,
+    /// Hold the merge only: jobs, checks, reviews and fix rounds run, and
+    /// the ticket waits at merge until --merge-only --clear. Takes
+    /// --why when set; may be set on a running ticket.
+    #[arg(long, conflicts_with_all = ["until", "sighting", "issue"])]
+    pub merge_only: bool,
+    /// Why the merge waits, one line of at most 200 bytes. With
+    /// --merge-only only.
+    #[arg(long)]
+    pub why: Option<String>,
+    /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+    /// Default: the caller.
+    #[arg(long)]
+    pub by: Option<String>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
@@ -2141,6 +2180,32 @@ pub enum ActivationCommand {
         #[arg(value_parser = parse_activation)]
         id: i64,
     },
+    /// Print the instruction the harness's summary follows at a compaction
+    /// (roles.md, section 10). Run by the `PreCompact` hook yardd writes.
+    CompactNote,
+    /// After a compaction: print the brief as built now, with the subject
+    /// header in place of part 6 and its newest posts, and record the
+    /// compaction. Run by the `SessionStart` hook yardd writes, from the
+    /// activation, with the hook's input on stdin.
+    Restore,
+    /// Record the compaction `restore` printed the brief for. Run by
+    /// `yard activation restore` itself once its text is out, so a restore
+    /// that never reached the harness is not recorded as one that did.
+    #[command(hide = true)]
+    Restored {
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long)]
+        after: Option<u64>,
+        #[arg(long)]
+        mark: Option<String>,
+        /// The store sequence number the printed brief was built at.
+        #[arg(long)]
+        shown_seq: i64,
+        /// The hash of the fixed part the printed brief carried.
+        #[arg(long)]
+        fixed_hash: Option<String>,
+    },
     /// Per role and UTC day: the activations' tokens, wall time and cost,
     /// the count of unprompted notes, and the long session's recorded day
     /// beside them.
@@ -2184,7 +2249,7 @@ fn parse_activation(text: &str) -> Result<i64, String> {
 
 /// One line of `yard activation cost`: the activations' figures, then the
 /// long session's recorded day. An unknown figure prints as `-`.
-fn cost_line(day: &crate::store::CostDay) -> String {
+pub fn cost_line(day: &crate::store::CostDay) -> String {
     let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
     let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
     let session = match &day.session {
@@ -2200,15 +2265,51 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         ),
         None => "none recorded".to_string(),
     };
+    let late = match day.late_wakes.as_slice() {
+        [] => "none".to_string(),
+        wakes => wakes
+            .iter()
+            .map(|wake| format!("A-{} cache write {}", wake.activation, n(wake.cache_write)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let kinds = match day.cost_by_kind.is_empty() {
+        true => "-".to_string(),
+        false => day
+            .cost_by_kind
+            .iter()
+            .map(|(kind, cost)| format!("{kind} ${cost:.2}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let by_session = match day.compactions_by_session.as_slice() {
+        [] => String::new(),
+        each => format!(
+            " ({})",
+            each.iter()
+                .map(|each| match each.session {
+                    Some(session) => format!("session {session}: {}", each.compactions),
+                    None => format!("no session: {}", each.compactions),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let park = day
+        .park_answer_median_ms
+        .map_or("-".to_string(), |ms| format!("{:.0} s", ms / 1000.0));
     let per = match day.activations {
         0 => "-".to_string(),
         n => format!("{:.1}", day.journal_lines as f64 / n as f64),
     };
     format!(
         "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
+         helpers {} tokens in {} jobs ({} with no usage)\t\
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
          journal {} lines, {per} per activation, {} activations wrote none\t\
          lookups {} searches, {} queries, {} found nothing, {} session shows\t\
+         compactions {} in {} sessions{by_session}\tlate wakes {late}\tcost by kind {kinds}\t\
+         park to answer median {park}\t\
          improve runs {} tokens, stand-up {} tokens\t\
          long session: {session}",
         day.role,
@@ -2219,6 +2320,9 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         n(day.cache_write),
         n(day.tokens_out),
         n(day.wall_ms),
+        n(day.delegated_tokens),
+        day.delegated_jobs,
+        day.delegated_missing,
         usd(day.cost_usd),
         day.cost_missing,
         day.unprompted_notes,
@@ -2230,6 +2334,8 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         day.queries,
         day.lookups_empty,
         day.session_shows,
+        day.compactions,
+        day.sessions,
         day.improve_tokens,
         day.standup_tokens,
     )
@@ -2332,6 +2438,61 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
     )
 }
 
+/// `yard activation restore`: for the caller's activation, the brief put
+/// back after a compaction. `stdin` is the hook's input, or the caller's
+/// reading of it (see [`request`]).
+fn restore_command(
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let id = store.caller_activation().ok_or_else(|| {
+        CliError::Usage("yard activation restore runs from an activation's token".to_string())
+    })?;
+    let mut input = String::new();
+    stdin.read_to_string(&mut input).map_err(CliError::Body)?;
+    let hook: Value = match input.trim() {
+        "" => Value::Null,
+        text => serde_json::from_str(text)
+            .map_err(|error| CliError::Usage(format!("the hook's input is not JSON: {error}")))?,
+    };
+    let (text, shown_seq, fixed_hash) =
+        crate::activations::restore(store, config, id).map_err(CliError::Usage)?;
+    // What the caller records once the text is out: `yardd` records nothing
+    // until then (see [`restored_after`]).
+    let (before, after, mark) = crate::activations::compaction_of(&hook);
+    Output::raw(
+        json!({ "brief": text, "brief_bytes": text.len(), "shown_seq": shown_seq,
+                "fixed_hash": fixed_hash, "before": before, "after": after, "mark": mark }),
+        text,
+    )
+}
+
+/// After `yard activation restore` printed its text: the command that
+/// records the compaction, built from what `yardd` answered with.
+pub fn restored_after(cli: &Cli, output: &Output) -> Option<Cli> {
+    let Command::Activation {
+        command: ActivationCommand::Restore,
+    } = &cli.command
+    else {
+        return None;
+    };
+    Some(Cli {
+        config: cli.config.clone(),
+        json: cli.json,
+        direct: cli.direct,
+        command: Command::Activation {
+            command: ActivationCommand::Restored {
+                before: output.value["before"].as_u64(),
+                after: output.value["after"].as_u64(),
+                mark: output.value["mark"].as_str().map(str::to_string),
+                shown_seq: output.value["shown_seq"].as_i64()?,
+                fixed_hash: output.value["fixed_hash"].as_str().map(str::to_string),
+            },
+        },
+    })
+}
+
 fn activation_command(
     command: &ActivationCommand,
     store: &Store,
@@ -2382,6 +2543,29 @@ fn activation_command(
             let mut lines: Vec<String> = rows.iter().map(cost_line).collect();
             lines.extend(github_budget_lines(&store.github_budgets()?));
             return Output::new(rows, lines.join("\n"));
+        }
+        ActivationCommand::CompactNote => {
+            let text = crate::brief::COMPACT_NOTE.trim_end().to_string();
+            return Output::raw(json!({ "note": text }), text);
+        }
+        ActivationCommand::Restore => {
+            return restore_command(store, config, &mut std::io::empty());
+        }
+        ActivationCommand::Restored {
+            before,
+            after,
+            mark,
+            shown_seq,
+            fixed_hash,
+        } => {
+            let id = store.caller_activation().ok_or_else(|| {
+                CliError::Usage("a compaction is recorded from an activation's token".to_string())
+            })?;
+            let hook = json!({ "before": before, "after": after, "mark": mark });
+            let added =
+                crate::activations::restored(store, id, &hook, *shown_seq, fixed_hash.as_deref())
+                    .map_err(CliError::Usage)?;
+            return Output::new(json!({ "recorded": added }), String::new());
         }
         ActivationCommand::Show { id } => {
             let row = store.activation(*id)?;
@@ -2569,6 +2753,17 @@ pub enum CliError {
     NoHost(String),
     #[error("{0}")]
     Service(String),
+    /// `yardd` gave no answer: the connection was refused, broke, or closed
+    /// with nothing said, as when it restarts.
+    #[error("{0}")]
+    Unreachable(String),
+    /// `yardd` was reached and gave no answer in the time the caller allowed,
+    /// as a wait does at its `--timeout`.
+    #[error("{0}")]
+    TimedOut(String),
+    /// `yard wait` gave up at its `--timeout` with `yardd` unreachable.
+    #[error("{0}")]
+    WaitUnreachable(String),
     #[error("{0} needs yardd: run it without --direct")]
     NeedsService(&'static str),
     #[error("{0}")]
@@ -2577,6 +2772,17 @@ pub enum CliError {
     Import(#[from] crate::import::ImportError),
     #[error(transparent)]
     Export(#[from] crate::export::ExportError),
+}
+
+impl CliError {
+    /// The exit code: 1, but [`EXIT_UNREACHABLE`] for a wait that never
+    /// reached `yardd` by its timeout.
+    pub fn code(&self) -> u8 {
+        match self {
+            CliError::WaitUnreachable(_) => EXIT_UNREACHABLE,
+            _ => 1,
+        }
+    }
 }
 
 /// What a command prints, and the exit code.
@@ -2772,6 +2978,14 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     }
     let mut request = request(&cli.command)?;
     request.token = token;
+    if let Command::Wait { .. } = &cli.command {
+        return wait_retrying(
+            &Pace::real(),
+            &request,
+            &mut |request, within| send_within(config.as_ref(), request, within),
+            &mut |line| eprintln!("yard: {line}"),
+        );
+    }
     let output = send(config.as_ref(), &request)?;
     match &cli.command {
         Command::Park {
@@ -2815,10 +3029,19 @@ pub fn write_bundle(mut output: Output, out: &Path) -> Result<Output, CliError> 
 /// Send `request` to `yardd`: to the network API at [`api_url`], else on the
 /// config's socket.
 fn send(config: Option<&Config>, request: &Request) -> Result<Output, CliError> {
+    send_within(config, request, None)
+}
+
+/// [`send`], giving up on an answer that takes longer than `within`.
+fn send_within(
+    config: Option<&Config>,
+    request: &Request,
+    within: Option<Duration>,
+) -> Result<Output, CliError> {
     let env = std::env::var("YARD_URL").ok();
     match (api_url(config, &request.command, env), config) {
-        (Some(url), _) => server::ask_url(&url, request),
-        (None, Some(config)) => server::ask(&config.service.socket, request),
+        (Some(url), _) => server::ask_url_within(&url, request, within),
+        (None, Some(config)) => server::ask_within(&config.service.socket, request, within),
         (None, None) => Err(CliError::Usage(
             "name the config with --config or YARD_CONFIG, or the network API with YARD_URL"
                 .to_string(),
@@ -3083,6 +3306,20 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         *path = PathBuf::from("-");
         stdin = base64::engine::general_purpose::STANDARD.encode(bytes);
     }
+    // A compaction's hook input names the transcript, which only the
+    // caller can read: what yardd records is read from it here.
+    if let Command::Activation {
+        command: ActivationCommand::Restore,
+    } = &command
+    {
+        let mut input = String::new();
+        std::io::stdin()
+            .read_to_string(&mut input)
+            .map_err(CliError::Body)?;
+        let hook: Value = serde_json::from_str(input.trim()).unwrap_or(Value::Null);
+        let (before, after, mark) = crate::activations::compaction_of(&hook);
+        stdin = json!({ "before": before, "after": after, "mark": mark }).to_string();
+    }
     // A bundle comes back in the answer and the caller writes it: yardd is
     // told no path.
     if let Command::Park {
@@ -3097,11 +3334,11 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         } => Some(&mut new.body_file),
         Command::Ticket {
             command:
-                TicketCommand::Edit { body_file, .. } | TicketCommand::Capture { body_file, .. },
+                TicketCommand::Edit(EditArgs { body_file, .. })
+                | TicketCommand::Capture { body_file, .. },
         } => Some(body_file),
-        Command::Answer { text_file, .. } | Command::Post(PostArgs { text_file, .. }) => {
-            Some(text_file)
-        }
+        Command::Answer(AnswerArgs { text_file, .. })
+        | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
         Command::Job {
             command: JobCommand::End { form, .. },
         } => Some(form),
@@ -3240,6 +3477,7 @@ pub fn live_ports(
         milestones: Vec::new(),
         import: crate::config::Import::default(),
         export: crate::config::Export::default(),
+        release_hold: None,
         lanes: None,
         builds: None,
         build_mem_gb: 0,
@@ -3573,14 +3811,14 @@ pub fn execute_store_on(
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
         Command::Ledger { command } => ledger::ledger_command(command, store),
-        Command::Search {
+        Command::Search(SearchArgs {
             words,
             kind,
             role,
             ticket,
             since,
             limit,
-        } => {
+        }) => {
             let filter = crate::store::SearchFilter {
                 kind: kind.clone(),
                 role: role.clone(),
@@ -3591,6 +3829,9 @@ pub fn execute_store_on(
             search::search(store, &words.join(" "), &filter)
         }
         Command::Query { select, schema } => search::query(store, select.as_deref(), *schema),
+        Command::Activation {
+            command: ActivationCommand::Restore,
+        } => restore_command(store, config, stdin),
         Command::Activation { command } => activation_command(command, store, config, stdin),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
@@ -3673,301 +3914,8 @@ pub fn execute_store_on(
                 text,
             )
         }
-        Command::Post(PostArgs {
-            from,
-            to,
-            kind,
-            ticket,
-            reply_to,
-            text,
-            text_file,
-            reach,
-            repo,
-            doc,
-            doc_ticket,
-            replaces,
-            major,
-            tags,
-            cc,
-            work,
-            key,
-            headline,
-            quiet,
-            files,
-            file_ids,
-            quote,
-        }) => {
-            // A quote is a post of the reply's own thread; a new root has
-            // none (D-289-1, 2).
-            if quote.is_some() && reply_to.is_none() {
-                return Err(CliError::Usage(
-                    "--quote needs --reply-to: a post quotes only one of its own thread, \
-                     and a new thread has none"
-                        .into(),
-                ));
-            }
-            if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
-                return Err(CliError::Usage(format!(
-                    "a post takes at most {} files",
-                    crate::store::FILES_PER_POST
-                )));
-            }
-            let body = match (text, text_file.as_deref()) {
-                (Some(text), _) => text.clone(),
-                (None, Some(path)) => read_text(path, stdin)?,
-                (None, None) => return Err(CliError::Usage("give --text or --text-file".into())),
-            };
-            if *kind == PostKind::Question {
-                QuestionBody::parse_new(&body).map_err(|error| {
-                    CliError::Usage(format!(
-                        "a question's body is a JSON object with topic, keep_list, title, \
-                             context, options (key, label, recommended, and body, the option's \
-                             prose as paragraphs) and recommendation: {error}"
-                    ))
-                })?;
-            }
-            let asked = (reach.is_some()
-                || *major
-                || repo.is_some()
-                || doc.is_some()
-                || doc_ticket.is_some()
-                || replaces.is_some())
-            .then(|| NewReach {
-                reach: *reach,
-                repo: repo.clone(),
-                doc: doc.clone(),
-                doc_ticket: *doc_ticket,
-                replaces: *replaces,
-                major: *major,
-                repos: config.repos.keys().cloned().collect(),
-            });
-            let new = NewPost {
-                sender: from.clone(),
-                addressee: to.clone(),
-                kind: *kind,
-                ticket: *ticket,
-                reply_to: *reply_to,
-                body,
-            };
-            // `--direct` stores the files here; through yardd the client
-            // uploaded them first and sends their ids.
-            let mut ids = file_ids.clone();
-            for path in files {
-                let bytes = std::fs::read(path)
-                    .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let row = store
-                    .add_file(&name, &bytes, from, &config.file_limits())
-                    .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
-                ids.push(row.id);
-            }
-            // The quote is checked in the post's transaction: a refused one
-            // leaves no post behind.
-            let post = store.joined(|| {
-                let post = store.write_post(
-                    &new,
-                    tags,
-                    cc,
-                    headline.as_deref(),
-                    (work.as_deref(), key.as_deref()),
-                    asked.as_ref(),
-                    *quiet,
-                )?;
-                store.attach_files(post.id, &ids, from)?;
-                if let Some(quoted) = quote {
-                    store.quote_post(&post, *quoted)?;
-                }
-                Ok::<_, CliError>(post)
-            })?;
-            let mut notes: Vec<String> = store
-                .post_activations(&post)
-                .into_iter()
-                .filter_map(|activation| match activation {
-                    crate::store::PostActivation::Unbudgeted(role) => Some(format!(
-                        "{role} was not started: it has activations on and no \
-                         max_tokens_per_day in [roles.{role}]; it reads this post when \
-                         something else starts it"
-                    )),
-                    crate::store::PostActivation::Starts(_) => None,
-                })
-                .collect();
-            notes.extend(plain_text_layout(&post.body));
-            // A reply that asks the owner something tags the owner
-            // (console-api.md): a question mark is not always a question, so
-            // this only says so.
-            if post.kind == PostKind::Reply
-                && !post.quiet
-                && post.body.contains('?')
-                && !post.tags.iter().any(|tag| tag == OWNER)
-                && config.role_names().contains(&post.sender.as_str())
-                && let Some(root) = post.topic
-                && store.members(root)?.iter().any(|name| name == OWNER)
-            {
-                notes.push(
-                    "this reply holds a question mark and does not tag the owner, so the \
-                     owner will not be shown as owing an answer; if it asks the owner \
-                     anything, post it with --tag owner"
-                        .to_string(),
-                );
-            }
-            let text = post.id.to_string();
-            Ok(Output {
-                notes,
-                ..Output::new(post, text)?
-            })
-        }
-        Command::Read(ReadArgs {
-            for_name,
-            after,
-            kind,
-            open_questions,
-            open_topics,
-            work,
-            decisions,
-            ticket,
-            repo,
-            by,
-            since,
-            id,
-            topic,
-        }) => match (id, topic, for_name) {
-            (None, None, name) if let Some(slug) = work => {
-                let mut topics = store.open_topics_in(slug)?;
-                let name = name.as_deref().unwrap_or_default();
-                topics.sort_by_key(|topic| !topic.owed_by(name));
-                let text = topics
-                    .iter()
-                    .map(|topic| open_topic_line(topic, name))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Output::new(topics, text)
-            }
-            (Some(id), _, _) => {
-                let post = store.post(*id)?;
-                store.pick_up_as_caller(&[post.id])?;
-                let text = post.body.clone();
-                let id = post.id;
-                file::with_files(store, Output::raw(post, text)?, &[id])
-            }
-            (None, Some(_), _) if by.is_some() => Err(CliError::Usage(BY_USAGE.into())),
-            (None, None, None) if let Some(role) = by => {
-                // The socket skips clap's `requires` and conflicts.
-                if ticket.is_some() || repo.is_some() {
-                    return Err(CliError::Usage(BY_USAGE.into()));
-                }
-                let from = since.map_or(Timestamp(0), |since| since.from(store.now()));
-                if !*decisions {
-                    // What a headline's left-out line names (roles.md,
-                    // section 10).
-                    let writes = store.role_writes_since(role, from)?;
-                    let now = store.now();
-                    let text = writes
-                        .iter()
-                        .map(|write| crate::brief::write_line(write, now))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    return Output::new(writes, text);
-                }
-                // The read and the move of `seen_at` stand or fall together.
-                store.atomically(|| {
-                    let listed = store.decisions_by(role, from)?;
-                    let new = new_decisions(store)?;
-                    let text = new
-                        .iter()
-                        .cloned()
-                        .chain(
-                            listed
-                                .iter()
-                                .map(|decision| crate::brief::role_decision_line(role, decision)),
-                        )
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let mut value = serde_json::to_value(&listed)?;
-                    if let Value::Array(items) = &mut value {
-                        items.splice(..0, new.into_iter().map(Value::String));
-                    }
-                    Output::new(value, text)
-                })
-            }
-            (None, topic, None)
-                if *decisions && (ticket.is_some() || repo.is_some() || topic.is_some()) =>
-            {
-                // What is asked is read first and the new decisions after, in
-                // one transaction: a read that fails moves nothing.
-                store.atomically(|| {
-                    let mut lines = Vec::new();
-                    if let Some(ticket) = ticket {
-                        lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
-                    }
-                    if let Some(repo) = repo {
-                        lines.extend(crate::brief::repo_decision_lines(store, repo)?);
-                    }
-                    if let Some(topic) = topic {
-                        lines.extend(crate::brief::topic_decision_lines(store, *topic)?);
-                    }
-                    lines.splice(..0, new_decisions(store)?);
-                    let text = lines.join("\n");
-                    Output::new(lines, text)
-                })
-            }
-            (None, Some(id), _) => {
-                let topic = store.topic(*id)?;
-                let ids: Vec<i64> = std::iter::once(&topic.root)
-                    .chain(&topic.replies)
-                    .map(|post| post.id)
-                    .collect();
-                store.pick_up_as_caller(&ids)?;
-                let text = topic_lines(&topic);
-                file::with_files(store, Output::new(topic, text)?, &ids)
-            }
-            (None, None, Some(name)) if *decisions => store.atomically(|| {
-                let answers = store.owner_answers(name)?;
-                let session = store.session_answers(name)?;
-                let new = new_decisions(store)?;
-                let lines = new.iter().cloned().chain(answers.iter().map(|answer| {
-                    let signed = answer.how();
-                    let passkey = answer.passkey.as_deref().unwrap_or("-");
-                    let holds = if answer.holds { "holds" } else { "replaced" };
-                    format!("{}\t{signed}\t{passkey}\t{holds}", post_line(&answer.post))
-                }));
-                let text = lines
-                    .chain(session.iter().map(session_answer_line))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let mut value = serde_json::to_value(&answers)?;
-                if let Value::Array(items) = &mut value {
-                    items.splice(..0, new.into_iter().map(Value::String));
-                    items.extend(session.iter().map(|answer| json!(answer)));
-                }
-                Output::new(value, text)
-            }),
-            (None, None, Some(name)) if *open_topics => {
-                let mut topics = store.open_topics(name)?;
-                // The ones the name owes in first.
-                topics.sort_by_key(|topic| !topic.owed_by(name));
-                let text = topics
-                    .iter()
-                    .map(|topic| open_topic_line(topic, name))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Output::new(topics, text)
-            }
-            (None, None, Some(name)) => {
-                let posts = store.read_posts(&PostFilter {
-                    addressee: name,
-                    after: after.unwrap_or(0),
-                    kind: *kind,
-                    open_questions: *open_questions,
-                })?;
-                let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
-                store.pick_up_for(name, &ids)?;
-                file::with_files(store, Output::new(posts.clone(), post_lines(&posts))?, &ids)
-            }
-            (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
-        },
+        Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
+        Command::Read(ReadArgs { .. }) => read_command(command, store),
         Command::Close { id, by, text } => {
             let post = store.close_topic(*id, by, text.as_deref())?;
             let text = post.id.to_string();
@@ -4201,91 +4149,7 @@ pub fn execute_store_on(
                 guard,
             )
         }
-        Command::Unpark(UnparkArgs {
-            ticket,
-            by,
-            ruling,
-            ruling_file,
-            doc,
-            body,
-            not_a_gap,
-            ci_job,
-            waive_proof,
-            recheck,
-            ..
-        }) => {
-            let by = named(by)?;
-            check_unpark_flags(command)?;
-            if let Some(doc) = doc {
-                doc_path(doc)?;
-            }
-            both_stdin(ruling_file.as_deref(), body.as_deref())?;
-            if *not_a_gap && ruling.is_none() && ruling_file.is_none() {
-                return Err(CliError::Usage("--not-a-gap needs --ruling".to_string()));
-            }
-            let ruling = match (ruling, ruling_file.as_deref()) {
-                (Some(ruling), _) => ruling.clone(),
-                (None, Some(path)) => read_text(path, stdin)?,
-                (None, None) if doc.is_some() => {
-                    return Err(CliError::Usage("--doc needs --ruling".to_string()));
-                }
-                (None, None) => {
-                    let row = store.unpark_rechecking(*ticket, by, *recheck, guard)?;
-                    let text = event_line(&row);
-                    return Output::new(row, text);
-                }
-            };
-            // The limit is on the text as given, whitespace included.
-            if ruling.chars().count() > NOTE_MAX {
-                return Err(CliError::Service(format!(
-                    "the ruling is over {NOTE_MAX} characters"
-                )));
-            }
-            let ruling = ruling.trim();
-            if ruling.is_empty() {
-                return Err(CliError::Service("the ruling is blank".to_string()));
-            }
-            let body = match body {
-                Some(path) => {
-                    let body = read_text(path, stdin)?;
-                    if body.trim().is_empty() {
-                        return Err(CliError::Service("the new body is blank".to_string()));
-                    }
-                    Some(body)
-                }
-                None => None,
-            };
-            // The document must have settled the question before the
-            // ticket's change: a file on the base branch, not the lane's.
-            if *not_a_gap {
-                let doc = doc.as_deref().unwrap_or_default();
-                let repo = store.ticket(*ticket)?.repo;
-                if !on_base(&repo, doc)? {
-                    return Err(CliError::Service(format!(
-                        "--not-a-gap: {doc} is not a file on {repo}'s base branch, \
-                         so it did not settle the question before this change"
-                    )));
-                }
-            }
-            // After a brake or a CI failure, one fix round runs with the
-            // ruling; on a `spec_gap` park it answers the open gaps.
-            let ruled = crate::store::Ruled {
-                kind: crate::store::DecisionKind::Role,
-                ruling,
-                doc: doc.as_deref(),
-                body: body.as_deref(),
-                not_a_gap: *not_a_gap,
-                proof: match (ci_job, waive_proof) {
-                    (Some(job), _) => Some(crate::store::Proof::CiJob(job)),
-                    (None, true) => Some(crate::store::Proof::Waived),
-                    (None, false) => None,
-                },
-            };
-            let decision =
-                store.unpark_with_ruling_rechecking(*ticket, by, ruled, *recheck, guard)?;
-            let text = format!("{} recorded; {ticket} may run again", decision.name());
-            Output::new(decision, text)
-        }
+        Command::Unpark(UnparkArgs { .. }) => unpark_command(command, store, stdin, guard, on_base),
         Command::Diagnose {
             command: DiagnoseCommand::Again { ticket, by },
         } => {
@@ -4317,84 +4181,8 @@ pub fn execute_store_on(
             Output::new(row, text)
         }
         Command::Decision {
-            command:
-                DecisionCommand::Record {
-                    owner_said,
-                    said_at,
-                    asked,
-                    covers,
-                    life,
-                    ends_when,
-                    keep_list,
-                    for_roles,
-                    title,
-                    ticket,
-                    topic,
-                    by,
-                },
-        } => {
-            let by = named(by)?;
-            let said_at = owner_said_at(store, config, by, said_at)?;
-            let (life, until) = parse_life(life).map_err(CliError::Usage)?;
-            if ends_when.is_some() && life != crate::store::Life::Standing {
-                return Err(CliError::Usage(
-                    "--ends-when goes with --life standing only".into(),
-                ));
-            }
-            for (flag, text) in [("--asked", asked), ("--covers", covers)] {
-                if text.trim().is_empty() {
-                    return Err(CliError::Usage(format!("{flag} is blank")));
-                }
-            }
-            let roles = config.role_names();
-            if let Some(role) = for_roles
-                .iter()
-                .find(|role| !roles.contains(&role.as_str()))
-            {
-                return Err(CliError::Usage(format!(
-                    "--for {role}: not a role; the roles are {}",
-                    roles.join(", ")
-                )));
-            }
-            let keep_list = keep_list
-                .as_deref()
-                .map(crate::store::KeepItem::parse)
-                .transpose()
-                .map_err(CliError::Usage)?;
-            let mut named_roles: Vec<String> = Vec::new();
-            for role in for_roles {
-                if !named_roles.contains(role) {
-                    named_roles.push(role.clone());
-                }
-            }
-            let decision = store.record_owner_said_with(
-                &OwnerSaid {
-                    ticket: *ticket,
-                    topic: *topic,
-                    text: owner_said,
-                    recorded_by: by,
-                    said_at,
-                },
-                &crate::store::Terms {
-                    asked: Some(asked),
-                    covers: Some(covers),
-                    life,
-                    until,
-                    ends_when: ends_when.as_deref(),
-                    keep_list,
-                    for_roles: named_roles,
-                    title: title.as_deref(),
-                },
-            )?;
-            let answer = store.session_answer(decision)?;
-            let text = format!(
-                "{} recorded as the owner's answer: {}, {}",
-                answer.decision.name(),
-                answer.record.life_line(),
-                answer.state.word()
-            );
-            Output::new(answer, text)
-        }
+            command: DecisionCommand::Record { .. },
+        } => decision_record(command, store, config),
         Command::Decision {
             command: DecisionCommand::Use { id, did, by },
         } => {
@@ -4411,216 +4199,722 @@ pub fn execute_store_on(
             let text = format!("{} ended", done.decision);
             Output::new(done, text)
         }
-        Command::Answer {
-            ticket,
-            by,
-            text,
-            text_file,
-            owner_said,
-            said_at,
-            then,
-        } => {
-            let by = named(by)?;
-            let said = match owner_said {
-                Some(words) => Some((words, owner_said_at(store, config, by, said_at)?)),
-                None => None,
-            };
-            let answer = match (text, text_file.as_deref(), &said) {
-                (Some(text), _, _) => text.clone(),
-                (None, Some(path), _) => read_text(path, stdin)?,
-                (None, None, Some((words, _))) => (*words).clone(),
-                (None, None, None) => String::new(),
-            };
-            if answer.trim().is_empty() {
-                return Err(CliError::Service("the answer is blank".to_string()));
-            }
-            // Only a ticket whose last record is the question pass's park,
-            // or a job's `question` park, takes an answer: the park and
-            // `questions.done` go in together, so an answer cannot land
-            // between them and be parked over.
-            let last_park = |rows: &[EventRow]| match crate::store::last_record(rows)
-                .map(Event::from_row)
-            {
-                Some(Ok(Event::Parked(report)))
-                    if matches!(report.reason, ParkReason::Questions | ParkReason::Question) =>
-                {
-                    Ok(report.reason)
-                }
-                _ => Err(format!(
-                    "{ticket} has no unanswered questions: its last record is not a questions \
-                     or question park"
-                )),
-            };
-            let reason = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
-            // A default answer runs the node that asked again: it is
-            // recorded as that node, so a head an earlier send-back left
-            // standing cannot read the node as done.
-            let mut then = then.clone();
-            if let (None, ParkReason::Question) = (&then, reason) {
-                let asked = store
-                    .newest_question(*ticket)?
-                    .map_or_else(String::new, |asked| asked.node);
-                let pipeline = crate::conductor::Pipeline::default_pipeline();
-                if !asked.is_empty() && pipeline.refuse_then(&asked, &asked).is_none() {
-                    then = Some(asked);
-                }
-            }
-            if let Some(then) = &then {
-                if reason != ParkReason::Question {
-                    return Err(CliError::Service(format!(
-                        "`--then {then}`: only a job's `question` park sends the ticket to \
-                         another node"
-                    )));
-                }
-                let asked = store
-                    .newest_question(*ticket)?
-                    .map_or_else(String::new, |asked| asked.node);
-                let pipeline = crate::conductor::Pipeline::default_pipeline();
-                if let Some(refused) = pipeline.refuse_then(then, &asked) {
-                    return Err(CliError::Service(refused));
-                }
-            }
-            let answered = match reason {
-                ParkReason::Question => Event::QuestionAnswered {
-                    by: by.to_string(),
-                    then,
-                },
-                _ => Event::QuestionsAnswered { by: by.to_string() },
-            }
-            .to_row()?;
-            let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-            // Checked again in the write's transaction: the park read above
-            // may have been released since.
-            let before = |rows: &[EventRow]| match last_park(rows) {
-                Ok(now) if now == reason => Ok(Vec::new()),
-                Ok(_) => Err(format!(
-                    "{ticket}'s park changed while the answer was written"
-                )),
-                Err(error) => Err(error),
-            };
-            let events = |_: &crate::store::Decision| vec![answered, unparked];
-            let decision = match said {
-                Some((_, said_at)) => store.record_owner_answer(
-                    &OwnerSaid {
-                        ticket: Some(*ticket),
-                        topic: None,
-                        text: &answer,
-                        recorded_by: by,
-                        said_at,
-                    },
-                    before,
-                    events,
-                )?,
-                None => store.record_answer(
-                    *ticket,
-                    crate::store::DecisionKind::Role,
-                    by,
-                    answer.trim(),
-                    before,
-                    events,
-                )?,
-            };
-            let text = format!("{} recorded; {ticket} may run again", decision.name());
-            Output::new(decision, text)
+        Command::Answer(AnswerArgs { .. }) => answer_command(command, store, config, stdin),
+        Command::Settle { .. } => settle_command(command, store),
+    }
+}
+
+/// What a function split out of [`execute_store_on`]'s match returns when
+/// handed a command it does not run: a bug in the dispatch, not the caller.
+pub(crate) fn not_this_command(command: &Command) -> CliError {
+    CliError::Service(format!("internal: no handler for {command:?}"))
+}
+// EXTRACT-HERE
+
+fn post_command(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let Command::Post(PostArgs {
+        from,
+        to,
+        kind,
+        ticket,
+        reply_to,
+        text,
+        text_file,
+        reach,
+        repo,
+        doc,
+        doc_ticket,
+        replaces,
+        major,
+        tags,
+        cc,
+        work,
+        key,
+        headline,
+        quiet,
+        files,
+        file_ids,
+        quote,
+    }) = command
+    else {
+        return Err(not_this_command(command));
+    };
+    // A quote is a post of the reply's own thread; a new root has
+    // none (D-289-1, 2).
+    if quote.is_some() && reply_to.is_none() {
+        return Err(CliError::Usage(
+            "--quote needs --reply-to: a post quotes only one of its own thread, \
+             and a new thread has none"
+                .into(),
+        ));
+    }
+    if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
+        return Err(CliError::Usage(format!(
+            "a post takes at most {} files",
+            crate::store::FILES_PER_POST
+        )));
+    }
+    let body = match (text, text_file.as_deref()) {
+        (Some(text), _) => text.clone(),
+        (None, Some(path)) => read_text(path, stdin)?,
+        (None, None) => return Err(CliError::Usage("give --text or --text-file".into())),
+    };
+    if *kind == PostKind::Question {
+        QuestionBody::parse_new(&body).map_err(|error| {
+            CliError::Usage(format!(
+                "a question's body is a JSON object with topic, keep_list, title, \
+                     context, options (key, label, recommended, and body, the option's \
+                     prose as paragraphs) and recommendation: {error}"
+            ))
+        })?;
+    }
+    let asked = (reach.is_some()
+        || *major
+        || repo.is_some()
+        || doc.is_some()
+        || doc_ticket.is_some()
+        || replaces.is_some())
+    .then(|| NewReach {
+        reach: *reach,
+        repo: repo.clone(),
+        doc: doc.clone(),
+        doc_ticket: *doc_ticket,
+        replaces: *replaces,
+        major: *major,
+        repos: config.repos.keys().cloned().collect(),
+    });
+    let new = NewPost {
+        sender: from.clone(),
+        addressee: to.clone(),
+        kind: *kind,
+        ticket: *ticket,
+        reply_to: *reply_to,
+        body,
+    };
+    // `--direct` stores the files here; through yardd the client
+    // uploaded them first and sends their ids.
+    let mut ids = file_ids.clone();
+    for path in files {
+        let bytes = std::fs::read(path)
+            .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let row = store
+            .add_file(&name, &bytes, from, &config.file_limits())
+            .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
+        ids.push(row.id);
+    }
+    // The quote is checked in the post's transaction: a refused one
+    // leaves no post behind.
+    let post = store.joined(|| {
+        let post = store.write_post(
+            &new,
+            tags,
+            cc,
+            headline.as_deref(),
+            (work.as_deref(), key.as_deref()),
+            asked.as_ref(),
+            *quiet,
+        )?;
+        store.attach_files(post.id, &ids, from)?;
+        if let Some(quoted) = quote {
+            store.quote_post(&post, *quoted)?;
         }
-        Command::Settle {
-            ticket,
-            by,
-            findings,
-            text,
-        } => {
-            if text.trim().is_empty() {
-                return Err(CliError::Service("the ruling is blank".to_string()));
+        Ok::<_, CliError>(post)
+    })?;
+    let mut notes: Vec<String> = store
+        .post_activations(&post)
+        .into_iter()
+        .filter_map(|activation| match activation {
+            crate::store::PostActivation::Unbudgeted(role) => Some(format!(
+                "{role} was not started: it has activations on and no \
+                 max_tokens_per_day in [roles.{role}]; it reads this post when \
+                 something else starts it"
+            )),
+            crate::store::PostActivation::Starts(_) => None,
+        })
+        .collect();
+    notes.extend(plain_text_layout(&post.body));
+    // A reply that asks the owner something tags the owner
+    // (console-api.md): a question mark is not always a question, so
+    // this only says so.
+    if post.kind == PostKind::Reply
+        && !post.quiet
+        && post.body.contains('?')
+        && !post.tags.iter().any(|tag| tag == OWNER)
+        && config.role_names().contains(&post.sender.as_str())
+        && let Some(root) = post.topic
+        && store.members(root)?.iter().any(|name| name == OWNER)
+    {
+        notes.push(
+            "this reply holds a question mark and does not tag the owner, so the \
+             owner will not be shown as owing an answer; if it asks the owner \
+             anything, post it with --tag owner"
+                .to_string(),
+        );
+    }
+    let text = post.id.to_string();
+    Ok(Output {
+        notes,
+        ..Output::new(post, text)?
+    })
+}
+
+fn read_command(command: &Command, store: &Store) -> Result<Output, CliError> {
+    let Command::Read(ReadArgs {
+        for_name,
+        after,
+        kind,
+        open_questions,
+        open_topics,
+        work,
+        decisions,
+        ticket,
+        repo,
+        by,
+        since,
+        id,
+        topic,
+    }) = command
+    else {
+        return Err(not_this_command(command));
+    };
+    match (id, topic, for_name) {
+        (None, None, name) if let Some(slug) = work => {
+            let mut topics = store.open_topics_in(slug)?;
+            let name = name.as_deref().unwrap_or_default();
+            topics.sort_by_key(|topic| !topic.owed_by(name));
+            let text = topics
+                .iter()
+                .map(|topic| open_topic_line(topic, name))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Output::new(topics, text)
+        }
+        (Some(id), _, _) => {
+            let post = store.post(*id)?;
+            store.pick_up_as_caller(&[post.id])?;
+            let text = post.body.clone();
+            let id = post.id;
+            file::with_files(store, Output::raw(post, text)?, &[id])
+        }
+        (None, Some(_), _) if by.is_some() => Err(CliError::Usage(BY_USAGE.into())),
+        (None, None, None) if let Some(role) = by => {
+            // The socket skips clap's `requires` and conflicts.
+            if ticket.is_some() || repo.is_some() {
+                return Err(CliError::Usage(BY_USAGE.into()));
             }
-            let findings: Vec<FindingId> = findings.iter().copied().map(FindingId).collect();
-            let by = named(by)?;
-            let event = Event::FindingsSettled {
-                findings: findings.clone(),
-                by: by.to_string(),
-                cause: Some(crate::store::Cause::Disputed),
-            };
-            let settled = event.to_row()?;
-            let settle = event;
-            // A settle that leaves no open finding lifts a `round_limit` or
-            // `surveyor` park, and one that leaves no stuck finding a
-            // `finding_stuck` park (D-129-1): `unparked` by `by` follows the
-            // settle, so the dispatcher runs the ticket again from where its
-            // events put it. Any other stop stays the last record. `held`
-            // says what still holds a stop the settle does not lift.
-            let mut held: Option<String> = None;
-            let mut lifted = false;
-            let stop = |rows: &[EventRow], left: bool| {
-                // The latest stop with no release after it, as the dispatcher
-                // reads it: a `tier.set` or an ack after the park leaves it
-                // parked.
-                let Some(last) = crate::dispatcher::stopped(rows).and_then(|_| {
-                    rows.iter()
-                        .rev()
-                        .find(|row| crate::dispatcher::STOPS.contains(&row.name.as_str()))
-                }) else {
-                    return Ok(None);
-                };
-                let event =
-                    Event::from_row(last).map_err(|error| format!("{ticket}'s record: {error}"))?;
-                let kept = Some((last.name.clone(), last.payload.clone()));
-                let Event::Parked(report) = event else {
-                    held = Some(format!("{ticket} stays stopped by {}", last.name));
-                    return Ok(kept);
-                };
-                let reason = last.payload["reason"].as_str().unwrap_or("?").to_string();
-                let still = match report.reason {
-                    ParkReason::RoundLimit | ParkReason::Surveyor => {
-                        left.then_some("an open finding is left")
-                    }
-                    ParkReason::FindingStuck | ParkReason::SpecGap => {
-                        let mut events: Vec<Event> = rows
+            let from = since.map_or(Timestamp(0), |since| since.from(store.now()));
+            if !*decisions {
+                // What a headline's left-out line names (roles.md,
+                // section 10).
+                let writes = store.role_writes_since(role, from)?;
+                let now = store.now();
+                let text = writes
+                    .iter()
+                    .map(|write| crate::brief::write_line(write, now))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Output::new(writes, text);
+            }
+            // The read and the move of `seen_at` stand or fall together.
+            store.atomically(|| {
+                let listed = store.decisions_by(role, from)?;
+                let new = new_decisions(store)?;
+                let text = new
+                    .iter()
+                    .cloned()
+                    .chain(
+                        listed
                             .iter()
-                            .map(|row| {
-                                Event::from_row(row).unwrap_or_else(|_| Event::Other {
-                                    name: row.name.clone(),
-                                    payload: row.payload.clone(),
-                                })
-                            })
-                            .collect();
-                        events.push(settle.clone());
-                        let facts = conductor::Facts::fold(&events);
-                        if report.reason == ParkReason::SpecGap {
-                            (!facts.spec_gaps().is_empty()).then_some("a spec gap is left")
-                        } else {
-                            (!facts.stuck().is_empty()).then_some("a stuck finding is left")
-                        }
-                    }
-                    _ => Some("a settle does not release this park"),
-                };
-                match still {
-                    Some(why) => {
-                        held = Some(format!("{ticket} stays parked {reason}: {why}"));
-                        Ok(kept)
-                    }
-                    None => {
-                        lifted = true;
-                        let unparked = json!({ "by": by });
-                        Ok(Some((crate::dispatcher::UNPARKED.to_string(), unparked)))
-                    }
+                            .map(|decision| crate::brief::role_decision_line(role, decision)),
+                    )
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let mut value = serde_json::to_value(&listed)?;
+                if let Value::Array(items) = &mut value {
+                    items.splice(..0, new.into_iter().map(Value::String));
                 }
-            };
-            let decision = store.settle_findings_with_ruling(
-                *ticket,
-                &findings,
-                stop,
-                text.trim(),
-                by,
-                &settled,
-            )?;
-            let mut text = format!("{} recorded; findings settled on {ticket}", decision.name());
-            if lifted {
-                text.push_str(&format!("; {ticket} may run again"));
-            } else if let Some(held) = held {
-                text.push_str(&format!("; {held}"));
+                Output::new(value, text)
+            })
+        }
+        (None, topic, None)
+            if *decisions && (ticket.is_some() || repo.is_some() || topic.is_some()) =>
+        {
+            // What is asked is read first and the new decisions after, in
+            // one transaction: a read that fails moves nothing.
+            store.atomically(|| {
+                let mut lines = Vec::new();
+                if let Some(ticket) = ticket {
+                    lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
+                }
+                if let Some(repo) = repo {
+                    lines.extend(crate::brief::repo_decision_lines(store, repo)?);
+                }
+                if let Some(topic) = topic {
+                    lines.extend(crate::brief::topic_decision_lines(store, *topic)?);
+                }
+                lines.splice(..0, new_decisions(store)?);
+                let text = lines.join("\n");
+                Output::new(lines, text)
+            })
+        }
+        (None, Some(id), _) => {
+            let topic = store.topic(*id)?;
+            let ids: Vec<i64> = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .map(|post| post.id)
+                .collect();
+            store.pick_up_as_caller(&ids)?;
+            let text = topic_lines(&topic);
+            file::with_files(store, Output::new(topic, text)?, &ids)
+        }
+        (None, None, Some(name)) if *decisions => store.atomically(|| {
+            let answers = store.owner_answers(name)?;
+            let session = store.session_answers(name)?;
+            let new = new_decisions(store)?;
+            let lines = new.iter().cloned().chain(answers.iter().map(|answer| {
+                let signed = answer.how();
+                let passkey = answer.passkey.as_deref().unwrap_or("-");
+                let holds = if answer.holds { "holds" } else { "replaced" };
+                format!("{}\t{signed}\t{passkey}\t{holds}", post_line(&answer.post))
+            }));
+            let text = lines
+                .chain(session.iter().map(session_answer_line))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut value = serde_json::to_value(&answers)?;
+            if let Value::Array(items) = &mut value {
+                items.splice(..0, new.into_iter().map(Value::String));
+                items.extend(session.iter().map(|answer| json!(answer)));
             }
-            Output::new(decision, text)
+            Output::new(value, text)
+        }),
+        (None, None, Some(name)) if *open_topics => {
+            let mut topics = store.open_topics(name)?;
+            // The ones the name owes in first.
+            topics.sort_by_key(|topic| !topic.owed_by(name));
+            let text = topics
+                .iter()
+                .map(|topic| open_topic_line(topic, name))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Output::new(topics, text)
+        }
+        (None, None, Some(name)) => {
+            let posts = store.read_posts(&PostFilter {
+                addressee: name,
+                after: after.unwrap_or(0),
+                kind: *kind,
+                open_questions: *open_questions,
+            })?;
+            let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
+            store.pick_up_for(name, &ids)?;
+            file::with_files(store, Output::new(posts.clone(), post_lines(&posts))?, &ids)
+        }
+        (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
+    }
+}
+
+fn unpark_command(
+    command: &Command,
+    store: &Store,
+    stdin: &mut dyn Read,
+    guard: Guard<'_>,
+    on_base: OnBase<'_>,
+) -> Result<Output, CliError> {
+    let Command::Unpark(UnparkArgs {
+        ticket,
+        by,
+        ruling,
+        ruling_file,
+        doc,
+        body,
+        not_a_gap,
+        ci_job,
+        waive_proof,
+        recheck,
+        ..
+    }) = command
+    else {
+        return Err(not_this_command(command));
+    };
+    let by = named(by)?;
+    check_unpark_flags(command)?;
+    if let Some(doc) = doc {
+        doc_path(doc)?;
+    }
+    both_stdin(ruling_file.as_deref(), body.as_deref())?;
+    if *not_a_gap && ruling.is_none() && ruling_file.is_none() {
+        return Err(CliError::Usage("--not-a-gap needs --ruling".to_string()));
+    }
+    let ruling = match (ruling, ruling_file.as_deref()) {
+        (Some(ruling), _) => ruling.clone(),
+        (None, Some(path)) => read_text(path, stdin)?,
+        (None, None) if doc.is_some() => {
+            return Err(CliError::Usage("--doc needs --ruling".to_string()));
+        }
+        (None, None) => {
+            let row = store.unpark_rechecking(*ticket, by, *recheck, guard)?;
+            let text = event_line(&row);
+            return Output::new(row, text);
+        }
+    };
+    // The limit is on the text as given, whitespace included.
+    if ruling.chars().count() > NOTE_MAX {
+        return Err(CliError::Service(format!(
+            "the ruling is over {NOTE_MAX} characters"
+        )));
+    }
+    let ruling = ruling.trim();
+    if ruling.is_empty() {
+        return Err(CliError::Service("the ruling is blank".to_string()));
+    }
+    let body = match body {
+        Some(path) => {
+            let body = read_text(path, stdin)?;
+            if body.trim().is_empty() {
+                return Err(CliError::Service("the new body is blank".to_string()));
+            }
+            Some(body)
+        }
+        None => None,
+    };
+    // The document must have settled the question before the
+    // ticket's change: a file on the base branch, not the lane's.
+    if *not_a_gap {
+        let doc = doc.as_deref().unwrap_or_default();
+        let repo = store.ticket(*ticket)?.repo;
+        if !on_base(&repo, doc)? {
+            return Err(CliError::Service(format!(
+                "--not-a-gap: {doc} is not a file on {repo}'s base branch, \
+                 so it did not settle the question before this change"
+            )));
         }
     }
+    // After a brake or a CI failure, one fix round runs with the
+    // ruling; on a `spec_gap` park it answers the open gaps.
+    let ruled = crate::store::Ruled {
+        kind: crate::store::DecisionKind::Role,
+        ruling,
+        doc: doc.as_deref(),
+        body: body.as_deref(),
+        not_a_gap: *not_a_gap,
+        proof: match (ci_job, waive_proof) {
+            (Some(job), _) => Some(crate::store::Proof::CiJob(job)),
+            (None, true) => Some(crate::store::Proof::Waived),
+            (None, false) => None,
+        },
+    };
+    let decision = store.unpark_with_ruling_rechecking(*ticket, by, ruled, *recheck, guard)?;
+    let text = format!("{} recorded; {ticket} may run again", decision.name());
+    Output::new(decision, text)
+}
+
+fn decision_record(command: &Command, store: &Store, config: &Config) -> Result<Output, CliError> {
+    let Command::Decision {
+        command:
+            DecisionCommand::Record {
+                owner_said,
+                said_at,
+                asked,
+                covers,
+                life,
+                ends_when,
+                keep_list,
+                for_roles,
+                title,
+                ticket,
+                topic,
+                by,
+            },
+    } = command
+    else {
+        return Err(not_this_command(command));
+    };
+    let by = named(by)?;
+    let said_at = owner_said_at(store, config, by, said_at)?;
+    let (life, until) = parse_life(life).map_err(CliError::Usage)?;
+    if ends_when.is_some() && life != crate::store::Life::Standing {
+        return Err(CliError::Usage(
+            "--ends-when goes with --life standing only".into(),
+        ));
+    }
+    for (flag, text) in [("--asked", asked), ("--covers", covers)] {
+        if text.trim().is_empty() {
+            return Err(CliError::Usage(format!("{flag} is blank")));
+        }
+    }
+    let roles = config.role_names();
+    if let Some(role) = for_roles
+        .iter()
+        .find(|role| !roles.contains(&role.as_str()))
+    {
+        return Err(CliError::Usage(format!(
+            "--for {role}: not a role; the roles are {}",
+            roles.join(", ")
+        )));
+    }
+    let keep_list = keep_list
+        .as_deref()
+        .map(crate::store::KeepItem::parse)
+        .transpose()
+        .map_err(CliError::Usage)?;
+    let mut named_roles: Vec<String> = Vec::new();
+    for role in for_roles {
+        if !named_roles.contains(role) {
+            named_roles.push(role.clone());
+        }
+    }
+    let decision = store.record_owner_said_with(
+        &OwnerSaid {
+            ticket: *ticket,
+            topic: *topic,
+            text: owner_said,
+            recorded_by: by,
+            said_at,
+        },
+        &crate::store::Terms {
+            asked: Some(asked),
+            covers: Some(covers),
+            life,
+            until,
+            ends_when: ends_when.as_deref(),
+            keep_list,
+            for_roles: named_roles,
+            title: title.as_deref(),
+        },
+    )?;
+    let answer = store.session_answer(decision)?;
+    let text = format!(
+        "{} recorded as the owner's answer: {}, {}",
+        answer.decision.name(),
+        answer.record.life_line(),
+        answer.state.word()
+    );
+    Output::new(answer, text)
+}
+
+fn answer_command(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let Command::Answer(AnswerArgs {
+        ticket,
+        by,
+        text,
+        text_file,
+        owner_said,
+        said_at,
+        then,
+    }) = command
+    else {
+        return Err(not_this_command(command));
+    };
+    let by = named(by)?;
+    let said = match owner_said {
+        Some(words) => Some((words, owner_said_at(store, config, by, said_at)?)),
+        None => None,
+    };
+    let answer = match (text, text_file.as_deref(), &said) {
+        (Some(text), _, _) => text.clone(),
+        (None, Some(path), _) => read_text(path, stdin)?,
+        (None, None, Some((words, _))) => (*words).clone(),
+        (None, None, None) => String::new(),
+    };
+    if answer.trim().is_empty() {
+        return Err(CliError::Service("the answer is blank".to_string()));
+    }
+    // Only a ticket whose last record is the question pass's park,
+    // or a job's `question` park, takes an answer: the park and
+    // `questions.done` go in together, so an answer cannot land
+    // between them and be parked over.
+    let last_park = |rows: &[EventRow]| match crate::store::last_record(rows).map(Event::from_row) {
+        Some(Ok(Event::Parked(report)))
+            if matches!(report.reason, ParkReason::Questions | ParkReason::Question) =>
+        {
+            Ok(report.reason)
+        }
+        _ => Err(format!(
+            "{ticket} has no unanswered questions: its last record is not a questions \
+             or question park"
+        )),
+    };
+    let reason = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
+    // A default answer runs the node that asked again: it is
+    // recorded as that node, so a head an earlier send-back left
+    // standing cannot read the node as done.
+    let mut then = then.clone();
+    if let (None, ParkReason::Question) = (&then, reason) {
+        let asked = store
+            .newest_question(*ticket)?
+            .map_or_else(String::new, |asked| asked.node);
+        let pipeline = crate::conductor::Pipeline::default_pipeline();
+        if !asked.is_empty() && pipeline.refuse_then(&asked, &asked).is_none() {
+            then = Some(asked);
+        }
+    }
+    if let Some(then) = &then {
+        if reason != ParkReason::Question {
+            return Err(CliError::Service(format!(
+                "`--then {then}`: only a job's `question` park sends the ticket to \
+                 another node"
+            )));
+        }
+        let asked = store
+            .newest_question(*ticket)?
+            .map_or_else(String::new, |asked| asked.node);
+        let pipeline = crate::conductor::Pipeline::default_pipeline();
+        if let Some(refused) = pipeline.refuse_then(then, &asked) {
+            return Err(CliError::Service(refused));
+        }
+    }
+    let answered = match reason {
+        ParkReason::Question => Event::QuestionAnswered {
+            by: by.to_string(),
+            then,
+        },
+        _ => Event::QuestionsAnswered { by: by.to_string() },
+    }
+    .to_row()?;
+    let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
+    // Checked again in the write's transaction: the park read above
+    // may have been released since.
+    let before = |rows: &[EventRow]| match last_park(rows) {
+        Ok(now) if now == reason => Ok(Vec::new()),
+        Ok(_) => Err(format!(
+            "{ticket}'s park changed while the answer was written"
+        )),
+        Err(error) => Err(error),
+    };
+    let events = |_: &crate::store::Decision| vec![answered, unparked];
+    let decision = match said {
+        Some((_, said_at)) => store.record_owner_answer(
+            &OwnerSaid {
+                ticket: Some(*ticket),
+                topic: None,
+                text: &answer,
+                recorded_by: by,
+                said_at,
+            },
+            before,
+            events,
+        )?,
+        None => store.record_answer(
+            *ticket,
+            crate::store::DecisionKind::Role,
+            by,
+            answer.trim(),
+            before,
+            events,
+        )?,
+    };
+    let text = format!("{} recorded; {ticket} may run again", decision.name());
+    Output::new(decision, text)
+}
+
+fn settle_command(command: &Command, store: &Store) -> Result<Output, CliError> {
+    let Command::Settle {
+        ticket,
+        by,
+        findings,
+        text,
+    } = command
+    else {
+        return Err(not_this_command(command));
+    };
+    if text.trim().is_empty() {
+        return Err(CliError::Service("the ruling is blank".to_string()));
+    }
+    let findings: Vec<FindingId> = findings.iter().copied().map(FindingId).collect();
+    let by = named(by)?;
+    let event = Event::FindingsSettled {
+        findings: findings.clone(),
+        by: by.to_string(),
+        cause: Some(crate::store::Cause::Disputed),
+    };
+    let settled = event.to_row()?;
+    let settle = event;
+    // A settle that leaves no open finding lifts a `round_limit` or
+    // `surveyor` park, and one that leaves no stuck finding a
+    // `finding_stuck` park (D-129-1): `unparked` by `by` follows the
+    // settle, so the dispatcher runs the ticket again from where its
+    // events put it. Any other stop stays the last record. `held`
+    // says what still holds a stop the settle does not lift.
+    let mut held: Option<String> = None;
+    let mut lifted = false;
+    let stop = |rows: &[EventRow], left: bool| {
+        // The latest stop with no release after it, as the dispatcher
+        // reads it: a `tier.set` or an ack after the park leaves it
+        // parked.
+        let Some(last) = crate::dispatcher::stopped(rows).and_then(|_| {
+            rows.iter()
+                .rev()
+                .find(|row| crate::dispatcher::STOPS.contains(&row.name.as_str()))
+        }) else {
+            return Ok(None);
+        };
+        let event = Event::from_row(last).map_err(|error| format!("{ticket}'s record: {error}"))?;
+        let kept = Some((last.name.clone(), last.payload.clone()));
+        let Event::Parked(report) = event else {
+            held = Some(format!("{ticket} stays stopped by {}", last.name));
+            return Ok(kept);
+        };
+        let reason = last.payload["reason"].as_str().unwrap_or("?").to_string();
+        let still = match report.reason {
+            ParkReason::RoundLimit | ParkReason::Surveyor => {
+                left.then_some("an open finding is left")
+            }
+            ParkReason::FindingStuck | ParkReason::SpecGap => {
+                let mut events: Vec<Event> = rows
+                    .iter()
+                    .map(|row| {
+                        Event::from_row(row).unwrap_or_else(|_| Event::Other {
+                            name: row.name.clone(),
+                            payload: row.payload.clone(),
+                        })
+                    })
+                    .collect();
+                events.push(settle.clone());
+                let facts = conductor::Facts::fold(&events);
+                if report.reason == ParkReason::SpecGap {
+                    (!facts.spec_gaps().is_empty()).then_some("a spec gap is left")
+                } else {
+                    (!facts.stuck().is_empty()).then_some("a stuck finding is left")
+                }
+            }
+            _ => Some("a settle does not release this park"),
+        };
+        match still {
+            Some(why) => {
+                held = Some(format!("{ticket} stays parked {reason}: {why}"));
+                Ok(kept)
+            }
+            None => {
+                lifted = true;
+                let unparked = json!({ "by": by });
+                Ok(Some((crate::dispatcher::UNPARKED.to_string(), unparked)))
+            }
+        }
+    };
+    let decision =
+        store.settle_findings_with_ruling(*ticket, &findings, stop, text.trim(), by, &settled)?;
+    let mut text = format!("{} recorded; findings settled on {ticket}", decision.name());
+    if lifted {
+        text.push_str(&format!("; {ticket} may run again"));
+    } else if let Some(held) = held {
+        text.push_str(&format!("; {held}"));
+    }
+    Output::new(decision, text)
 }
 
 /// For an activation's `yard read --decisions`, in any form: the `repo`
@@ -4896,7 +5190,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Export {
             command: ExportCommand::Github { by, .. },
         }
-        | Command::Answer { by, .. }
+        | Command::Answer(AnswerArgs { by, .. })
         | Command::Settle { by, .. }
         | Command::Decision {
             command:
@@ -4924,11 +5218,12 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 TicketCommand::Close { by, .. }
                 | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
-                | TicketCommand::Edit { by, .. }
+                | TicketCommand::Edit(EditArgs { by, .. })
                 | TicketCommand::Capture { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
-                | TicketCommand::Mark { by, .. },
+                | TicketCommand::Hold(HoldArgs { by, .. })
+                | TicketCommand::Mark(MarkArgs { by, .. }),
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
@@ -5312,6 +5607,90 @@ impl Pace<'static> {
             clock: &SystemClock,
             sleep: &std::thread::sleep,
         }
+    }
+}
+
+/// One ask of `yardd`: the request and how long the answer may take.
+type Ask<'a> = dyn FnMut(&Request, Option<Duration>) -> Result<Output, CliError> + 'a;
+
+/// The first pause before `yard wait` asks `yardd` again, and the longest.
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// How long the one ask of a `--timeout 0` wait may take: that wait has no
+/// time left to bound it, and is asked once so that it returns a post that is
+/// there already.
+const ASK_ZERO: Duration = Duration::from_secs(1);
+
+/// `yard wait` through `yardd`, asked again while `yardd` gives no answer
+/// ([`CliError::Unreachable`]), as across a restart: after 1 s, doubling to
+/// 30 s, with one line to `warn` per retry. Each ask keeps `--after`, so no
+/// post is skipped or given twice. `--timeout` bounds the whole wait: the
+/// first ask carries it as given, each retry what is left of it (rounded down
+/// to a whole second), no ask starts once it has run out, and `ask` is given
+/// only the time left to take in all, so a `yardd` that accepts and says
+/// nothing, or answers a byte at a time, does not hold the wait past it. An
+/// ask that is cut off at the deadline ([`CliError::TimedOut`]) reached
+/// `yardd`: the wait ends empty, and an answer that comes after the cut is
+/// never read. When the time runs out and the last ask did not reach `yardd`,
+/// the wait fails with [`CliError::WaitUnreachable`]. Any other error is
+/// returned at once.
+fn wait_retrying(
+    pace: &Pace<'_>,
+    request: &Request,
+    ask: &mut Ask<'_>,
+    warn: &mut dyn FnMut(&str),
+) -> Result<Output, CliError> {
+    let deadline = match &request.command {
+        // A timeout too long to count from now sets no deadline here:
+        // `yardd` refuses it, and that answer is returned as it is.
+        Command::Wait { timeout, .. } => timeout.and_then(|secs| {
+            pace.clock
+                .monotonic()
+                .checked_add(Duration::from_secs(secs))
+        }),
+        _ => None,
+    };
+    let mut request = request.clone();
+    let mut pause = RETRY_FIRST;
+    // When the first failed ask ended, and what the last one said.
+    let mut down: Option<(Duration, String)> = None;
+    loop {
+        let now = pace.clock.monotonic();
+        let left = deadline.map(|deadline| deadline.saturating_sub(now));
+        if let (Some(Duration::ZERO), Some((since, error))) = (left, &down) {
+            return Err(CliError::WaitUnreachable(format!(
+                "yardd was unreachable for {}s when --timeout ran out: {error}",
+                now.saturating_sub(*since).as_secs()
+            )));
+        }
+        if let (Some(left), Some(_), Command::Wait { timeout, .. }) =
+            (left, &down, &mut request.command)
+        {
+            *timeout = Some(left.as_secs());
+        }
+        let within = left.map(|left| match (left.is_zero(), &down) {
+            (true, None) => ASK_ZERO,
+            _ => left,
+        });
+        let error = match ask(&request, within) {
+            Err(CliError::Unreachable(error)) => error,
+            // Cut off at the deadline while `yardd` held the wait: the wait
+            // ended with nothing for the waiter, as `yardd` would have ended it.
+            Err(CliError::TimedOut(_)) => return Output::new(Vec::<Post>::new(), String::new()),
+            answer => return answer,
+        };
+        let now = pace.clock.monotonic();
+        let since = down.as_ref().map_or(now, |(since, _)| *since);
+        down = Some((since, error.clone()));
+        let left = deadline.map(|deadline| deadline.saturating_sub(now));
+        if left == Some(Duration::ZERO) {
+            continue;
+        }
+        let sleep = left.map_or(pause, |left| left.min(pause));
+        warn(&format!("{error}; asking again in {sleep:?}"));
+        (pace.sleep)(sleep);
+        pause = (pause * 2).min(RETRY_MAX);
     }
 }
 
@@ -5804,13 +6183,25 @@ fn ticket_command(
             store.set_milestone(*ticket, milestone.as_deref())?;
             show(store, *ticket)
         }
-        TicketCommand::Hold {
+        TicketCommand::Hold(HoldArgs {
+            ticket,
+            clear,
+            merge_only: true,
+            why,
+            by,
+            ..
+        }) => merge_hold(store, *ticket, *clear, why.as_deref(), named(by)?),
+        TicketCommand::Hold(HoldArgs { why: Some(_), .. }) => Err(CliError::Usage(
+            "--why goes with --merge-only: a start hold needs no reason".to_string(),
+        )),
+        TicketCommand::Hold(HoldArgs {
             ticket,
             until,
             sighting,
             issue,
             clear,
-        } => {
+            ..
+        }) => {
             hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
             show(store, *ticket)
         }
@@ -5879,7 +6270,7 @@ fn ticket_command(
             let text = format!("{ticket} tier set to {tier} by {by}");
             Output::new(row, text)
         }
-        TicketCommand::Edit {
+        TicketCommand::Edit(EditArgs {
             ticket,
             at,
             title,
@@ -5887,7 +6278,7 @@ fn ticket_command(
             running,
             work,
             by,
-        } => {
+        }) => {
             if let Some(title) = title {
                 title_fits(title, config)?;
             }
@@ -5950,7 +6341,7 @@ fn ticket_command(
         }
         // Whether the host lists the repo and takes outside text is known
         // to yardd only.
-        TicketCommand::Mark { .. } => Err(CliError::NeedsService("ticket mark")),
+        TicketCommand::Mark(MarkArgs { .. }) => Err(CliError::NeedsService("ticket mark")),
         TicketCommand::Block { ticket, by } => {
             store.block(*ticket, *by)?;
             show(store, *ticket)
@@ -6089,6 +6480,7 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            merge_lock_lease: env.config.merge_lock_lease(),
             check_timeout: env.config.repos.get(&repo).map_or_else(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
@@ -6138,8 +6530,12 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
         Wait::PrNotRead => "the PR was not read".to_string(),
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
+        Wait::MergeHeld(held) => format!("a merge hold, {held}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
+        Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {
+            format!("{holder} holds {repo}'s merge lock: one merge at a time")
+        }
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
         Wait::NoTools(host) => {
@@ -6221,6 +6617,30 @@ fn hold(
     Ok(())
 }
 
+/// `yard ticket hold --merge-only`: set the ticket's merge hold, or clear
+/// it with `clear` (move.md, section 3). Setting one on a `fixes_main`
+/// ticket warns that main stays red until it is cleared.
+fn merge_hold(
+    store: &Store,
+    ticket: TicketId,
+    clear: bool,
+    why: Option<&str>,
+    by: &str,
+) -> Result<Output, CliError> {
+    store.set_merge_hold(ticket, !clear, by, why)?;
+    let mut output = show(store, ticket)?;
+    output.text = match clear {
+        true => format!("{ticket}'s merge hold cleared by {by}\n{}", output.text),
+        false => format!("{ticket}'s merge held by {by}\n{}", output.text),
+    };
+    if !clear && store.ticket(ticket)?.fixes_main {
+        output.notes.push(format!(
+            "{ticket} is marked as fixing main: while its merge is held, a red main stays red"
+        ));
+    }
+    Ok(output)
+}
+
 /// A hold as `yard ticket show` prints it.
 fn hold_line(hold: &Hold) -> String {
     match hold {
@@ -6297,6 +6717,15 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     for hold in &holds {
         text += &format!("\nheld {}", hold_line(hold));
     }
+    let merge_hold = store.merge_hold(id)?;
+    if let Some(hold) = &merge_hold {
+        text += &format!(
+            "\nmerge held by {} since {}: {}",
+            hold.by,
+            format_at(hold.since),
+            hold.why
+        );
+    }
     // Why it waits now (worker.md section 6b).
     let waiting = store.open_wait(id)?;
     if let Some(waiting) = &waiting {
@@ -6331,6 +6760,7 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
     value["holds"] = json!(holds);
+    value["merge_hold"] = json!(merge_hold);
     value["spent"] = json!(spent);
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
@@ -6609,6 +7039,37 @@ mod tests {
     use crate::testing::TempDir;
     use crate::types::Timestamp;
 
+    /// Clap builds the whole command tree on every parse, and a debug build
+    /// gives each derived builder a frame as large as all its flags: before
+    /// t-470 `Command`'s and `TicketCommand`'s took 1.8 MiB of a test
+    /// thread's 2 MiB. `clippy::large_stack_frames` does not see derived
+    /// code, so this holds the parse to 1.5 MiB. A variant with many flags
+    /// keeps them in an `Args` struct, as `PostArgs` does, whose builder is
+    /// a frame of its own. Over budget, the thread overflows and aborts the
+    /// test binary, naming this thread.
+    #[test]
+    fn a_ticket_command_parses_in_a_bounded_stack() {
+        const BUDGET: usize = 1536 * 1024;
+        let parsed = std::thread::Builder::new()
+            .name("cli parse stack budget".to_string())
+            .stack_size(BUDGET)
+            .spawn(|| {
+                // The trait method, not `Cli::try_parse_from`: that one hops to
+                // `on_parser_stack`'s own thread and would dodge the budget.
+                <Cli as clap::Parser>::try_parse_from(["yard", "ticket", "show", "t-1"])
+                    .map(|cli| cli.command)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(matches!(
+            parsed,
+            Ok(Command::Ticket {
+                command: TicketCommand::Show { .. }
+            })
+        ));
+    }
+
     /// A quote of a line that still shows each of `open`, as a Verifier
     /// that keeps them open gives (D-203-1).
     fn quoted(open: &[FindingId]) -> Vec<(FindingId, crate::ports::job_runner::Quote)> {
@@ -6863,12 +7324,12 @@ mod tests {
             "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
         ];
         let run = |test: &str, stack: usize| {
-            std::process::Command::new(std::env::current_exe().unwrap())
+            crate::testing::command(std::env::current_exe().unwrap())
                 .args(["--exact", test, "--test-threads", "1"])
                 .env(PARSER_STACK_TEST_VAR, stack.to_string())
                 .env(
-                    crate::worker::tests::YARD_TEST_BINARY,
-                    crate::worker::tests::yard_binary(),
+                    crate::testing::YARD_TEST_BINARY,
+                    crate::testing::handed(crate::testing::yard_binary()),
                 )
                 .output()
                 .unwrap()
@@ -10403,6 +10864,39 @@ mod tests {
                 "{bad:?}"
             );
         }
+
+        // A merge hold leaves the ticket ready and shows who set it and why.
+        world.value(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--merge-only",
+            "--why",
+            "measure first",
+            "--by",
+            "flywheel",
+        ]);
+        assert_eq!(ready(), 0);
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+        assert!(shown.contains("\nmerge held by flywheel since "), "{shown}");
+        assert!(shown.contains(": measure first"), "{shown}");
+        // A merge hold takes no start-hold kind, and --why needs it.
+        for bad in [
+            &["ticket", "hold", "t-1", "--merge-only", "--sighting"][..],
+            &[
+                "ticket",
+                "hold",
+                "t-1",
+                "--merge-only",
+                "--until",
+                "2026-12-25",
+            ],
+        ] {
+            let args = ["yard", "--config", "c"].iter().chain(bad);
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
+        let bad = ["ticket", "hold", "t-1", "--why", "x", "--sighting"];
+        assert!(matches!(world.yard(&bad), Err(CliError::Usage(_))));
     }
 
     #[test]
@@ -11334,7 +11828,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
 "#;
 
     fn git(dir: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
+        let status = crate::testing::command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -11725,7 +12219,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(events[5]["payload"]["model"], "model-a");
         assert_eq!(events[12]["payload"]["pr"], 1);
         let pushed = events[11]["payload"]["commit"].as_str().unwrap();
-        let remote = std::process::Command::new("git")
+        let remote = crate::testing::command("git")
             .args([
                 "-C",
                 dir.join("remote.git").to_str().unwrap(),
@@ -11737,7 +12231,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
         // The check job's save is on the remote at the wip ref.
         let saved = events[9]["payload"]["commit"].as_str().unwrap();
-        let wip = std::process::Command::new("git")
+        let wip = crate::testing::command("git")
             .args(["-C", dir.join("remote.git").to_str().unwrap()])
             .args(["rev-parse", "refs/yard/wip/yard/t-1"])
             .output()
@@ -11751,11 +12245,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The `yard` binary, which runs the job supervisor, built if a filtered
-    /// test run left it out.
-    fn yard_binary() -> PathBuf {
-        crate::testing::yard_binary()
-    }
+    use crate::testing::yard_binary;
 
     #[test]
     fn bad_arguments_are_refused_before_the_store_is_touched() {
@@ -11861,6 +12351,65 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             });
         }
         body
+    }
+
+    #[test]
+    fn compact_note_prints_the_summary_instruction_and_restore_puts_the_brief_back() {
+        let mut world = World::new("activation-restore");
+        world.activate_flywheel();
+        world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let note = world.yard(&["activation", "compact-note"]).unwrap();
+        assert!(note.text.contains("<yard-fixed>"), "{}", note.text);
+        assert!(
+            note.text
+                .contains("Keep every item the session said it is holding")
+        );
+        let id = world.activation();
+        let restored = world
+            .yard_in(id, "flywheel", &["activation", "restore"])
+            .unwrap();
+        assert!(
+            restored.text.starts_with("<yard-fixed>\n"),
+            "{}",
+            restored.text
+        );
+        assert!(
+            restored
+                .text
+                .contains("### The newest posts on the subject\n")
+        );
+        // The text alone records nothing: the caller records the compaction
+        // once the text is out, with what the answer carried.
+        assert_eq!(world.store.compactions_recorded(id).unwrap(), 0);
+        let cli = Cli::parse_from(["yard", "activation", "restore"]);
+        let next = restored_after(&cli, &restored).unwrap();
+        let Command::Activation {
+            command: ActivationCommand::Restored { shown_seq, .. },
+        } = &next.command
+        else {
+            panic!("{:?}", next.command)
+        };
+        assert_eq!(restored.value["shown_seq"], *shown_seq);
+        world
+            .yard_in(
+                id,
+                "flywheel",
+                &[
+                    "activation",
+                    "restored",
+                    "--shown-seq",
+                    &shown_seq.to_string(),
+                    "--mark",
+                    "m1",
+                ],
+            )
+            .unwrap();
+        assert_eq!(world.store.compactions_recorded(id).unwrap(), 1);
+        let refused = world.yard(&["activation", "restore"]).unwrap_err();
+        assert!(
+            refused.to_string().contains("activation's token"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -12416,7 +12965,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(topic.replies.len(), 1);
         // A closed topic is refused too, and keeps its title.
         let id = root.parse().unwrap();
-        world.store.close_topic(id, "flywheel", None).unwrap();
+        world.store.close_topic(id, "owner", None).unwrap();
         let error = rename("flywheel", "Again").unwrap_err().to_string();
         assert!(error.contains("closed"), "{error}");
         assert_eq!(world.store.topic(id).unwrap().title(), "Greeting");
@@ -13117,7 +13666,11 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             .unwrap();
         assert_eq!(wait(root.id), vec![reply.clone()]);
         let closed = store.close_topic(root.id, "surveyor", None).unwrap();
-        assert_eq!(wait(reply.id), vec![closed]);
+        // The close is followed by the event that the role marked it done.
+        let waited = wait(reply.id);
+        assert_eq!(waited.len(), 2, "{waited:?}");
+        assert_eq!(waited[0], closed);
+        assert_eq!(waited[1].body, "Surveyor marked this thread done");
     }
 
     #[test]
@@ -13264,6 +13817,198 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             board_wait(&store, &clock, &idle, Some(Duration::ZERO)).unwrap(),
             vec![made]
         );
+    }
+
+    /// What `wait_retrying` did against a `yardd` that answers as `answers`
+    /// says, one per ask (the last one repeats): the `--timeout` and the
+    /// transport limit of each ask, the pauses, the stderr lines, the clock
+    /// at each ask, and the result. An ask takes `took` of the clock.
+    struct Retried {
+        asked: Vec<(Option<u64>, Option<Duration>, Duration)>,
+        slept: Vec<Duration>,
+        lines: Vec<String>,
+        result: Result<Output, CliError>,
+    }
+
+    fn retried(
+        timeout: Option<u64>,
+        took: Duration,
+        answers: &[fn() -> Result<Output, CliError>],
+    ) -> Retried {
+        use std::cell::RefCell;
+        let clock = FakeClock::new(Timestamp(0));
+        let slept = RefCell::new(Vec::new());
+        let sleep = |pause: Duration| {
+            slept.borrow_mut().push(pause);
+            clock.advance(pause);
+        };
+        let pace = Pace {
+            clock: &clock,
+            sleep: &sleep,
+        };
+        let request = Request {
+            command: Command::Wait {
+                for_name: "surveyor".to_string(),
+                after: 7,
+                timeout,
+            },
+            stdin: String::new(),
+            token: None,
+        };
+        let mut asked = Vec::new();
+        let mut lines = Vec::new();
+        let result = wait_retrying(
+            &pace,
+            &request,
+            &mut |request, within| {
+                let Command::Wait { after, timeout, .. } = &request.command else {
+                    panic!("not a wait");
+                };
+                assert_eq!(*after, 7, "a retry keeps --after");
+                let at = clock.monotonic();
+                asked.push((*timeout, within, at));
+                clock.advance(took);
+                answers[(asked.len() - 1).min(answers.len() - 1)]()
+            },
+            &mut |line| lines.push(line.to_string()),
+        );
+        Retried {
+            asked,
+            slept: slept.into_inner(),
+            lines,
+            result,
+        }
+    }
+
+    fn down() -> Result<Output, CliError> {
+        Err(CliError::Unreachable("no answer".to_string()))
+    }
+
+    fn up() -> Result<Output, CliError> {
+        Output::new(Vec::<Post>::new(), String::new())
+    }
+
+    #[test]
+    fn a_wait_asks_again_after_1_s_doubling_to_30_s_and_says_so_once_per_retry() {
+        let secs = Duration::from_secs;
+        let mut answers: Vec<fn() -> Result<Output, CliError>> = vec![down; 8];
+        answers.push(up);
+        let got = retried(None, Duration::ZERO, &answers);
+        assert!(got.result.is_ok());
+        assert_eq!(
+            got.slept,
+            [1, 2, 4, 8, 16, 30, 30, 30].map(secs),
+            "1 s doubling to a 30 s cap"
+        );
+        assert_eq!(got.lines.len(), 8, "one line per retry: {:?}", got.lines);
+        assert!(got.lines[0].contains("no answer; asking again in 1s"));
+        assert_eq!(got.asked.len(), 9);
+        assert!(
+            got.asked
+                .iter()
+                .all(|(timeout, within, _)| timeout.is_none() && within.is_none())
+        );
+    }
+
+    #[test]
+    fn a_wait_that_answers_the_first_time_writes_no_line() {
+        let got = retried(Some(5), Duration::ZERO, &[up]);
+        assert!(got.result.is_ok());
+        assert!(got.lines.is_empty());
+        assert!(got.slept.is_empty());
+    }
+
+    #[test]
+    fn the_first_ask_carries_the_timeout_as_given_and_a_retry_what_is_left_rounded_down() {
+        let secs = Duration::from_secs;
+        // The first ask takes 0.4 s before it fails.
+        let got = retried(Some(10), Duration::from_millis(400), &[down, up]);
+        assert!(got.result.is_ok());
+        assert_eq!(
+            got.asked[0].0,
+            Some(10),
+            "no second is lost on the first ask"
+        );
+        assert_eq!(got.asked[0].1, Some(secs(10)), "no time past the deadline");
+        // 0.4 s for the first ask and 1 s of pause have gone.
+        assert_eq!(got.asked[1].0, Some(8), "8.6 s left rounds down to 8");
+        assert_eq!(got.asked[1].1, Some(Duration::from_millis(8_600)));
+    }
+
+    #[test]
+    fn a_wait_asks_no_more_once_its_timeout_has_run_out_and_ends_unreachable() {
+        let secs = Duration::from_secs;
+        // Asks at 0, 1 and 3 s fail; the last pause, 1 s, ends at the deadline.
+        let got = retried(Some(4), Duration::ZERO, &[down]);
+        assert_eq!(got.slept, [1, 2, 1].map(secs));
+        assert_eq!(
+            got.asked.len(),
+            3,
+            "no ask is made at the deadline, though one would answer: {:?}",
+            got.asked
+        );
+        let error = got.result.unwrap_err();
+        assert_eq!(error.code(), EXIT_UNREACHABLE);
+        assert!(
+            error.to_string().contains("yardd was unreachable for 4s"),
+            "{error}"
+        );
+        assert_eq!(got.lines.len(), 3);
+    }
+
+    #[test]
+    fn a_wait_with_no_time_asks_once_and_ends_unreachable_without_a_pause() {
+        let got = retried(Some(0), Duration::ZERO, &[down, up]);
+        assert_eq!(got.asked.len(), 1);
+        assert!(got.slept.is_empty());
+        assert!(got.lines.is_empty());
+        assert_eq!(got.result.unwrap_err().code(), EXIT_UNREACHABLE);
+    }
+
+    fn cut_off() -> Result<Output, CliError> {
+        Err(CliError::TimedOut("no answer in time".to_string()))
+    }
+
+    #[test]
+    fn an_ask_cut_off_at_the_deadline_ends_the_wait_empty_with_no_more_asks() {
+        let secs = Duration::from_secs;
+        // The first ask fails to connect; the retry, at 1 s, is given the 4 s
+        // left and is cut off at the deadline by the transport.
+        let got = retried(Some(5), Duration::ZERO, &[down, cut_off, up]);
+        assert_eq!(got.asked.len(), 2, "{:?}", got.asked);
+        assert_eq!(got.asked[1].1, Some(secs(4)));
+        let output = got.result.unwrap();
+        assert_eq!(output.code, 0);
+        assert!(output.text.is_empty());
+        assert_eq!(output.value, serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_wait_with_no_time_is_given_a_second_for_its_one_ask() {
+        let got = retried(Some(0), Duration::ZERO, &[up]);
+        assert_eq!(got.asked[0].1, Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_connect_that_fails_at_the_deadline_ends_unreachable_and_never_asks_again() {
+        let secs = Duration::from_secs;
+        // The ask itself takes up the whole time and fails to connect; the
+        // listener that would answer a next ask is never asked.
+        let got = retried(Some(5), secs(5), &[down, up]);
+        assert_eq!(got.asked.len(), 1, "{:?}", got.asked);
+        assert_eq!(got.result.unwrap_err().code(), EXIT_UNREACHABLE);
+    }
+
+    #[test]
+    fn a_real_error_ends_the_wait_at_once() {
+        fn refused() -> Result<Output, CliError> {
+            Err(CliError::Service("unknown role".to_string()))
+        }
+        let got = retried(Some(30), Duration::ZERO, &[refused, up]);
+        assert_eq!(got.asked.len(), 1);
+        assert!(got.lines.is_empty());
+        let error = got.result.unwrap_err();
+        assert_eq!(error.code(), 1);
     }
 
     #[test]
@@ -14140,6 +14885,69 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             budget[0].starts_with("GitHub API budget of App agents: 4320 requests left as of ")
         );
         assert!(budget[1].starts_with("GitHub API budget of App switchyard: 77 requests left"));
+    }
+
+    /// roles.md section 3, "An activation delegates": `yard activation
+    /// cost` reports a day's helper tokens beside the activation's own,
+    /// and `-` when a helper gave no usage.
+    #[test]
+    fn activation_cost_reports_the_days_helper_tokens() {
+        let mut world = World::new("cost-helpers");
+        world.activate_flywheel();
+        // An activation whose helper reported its usage ends, then one
+        // whose helper gave none.
+        let end_with_helper = |world: &World, usage: Option<u64>| {
+            let id = world.activation();
+            let store = Store::open(&world.config.database, world.clock.clone())
+                .unwrap()
+                .with_activation(id, "flywheel");
+            world.jobs.use_tokens(usage);
+            let helper = crate::activations::run_helper(
+                &store,
+                &world.config,
+                &world.jobs,
+                "model-a",
+                "Read the diff.",
+                None,
+            )
+            .unwrap();
+            let helper = crate::activations::wait_helper(
+                &store,
+                &world.jobs,
+                helper.id,
+                "flywheel",
+                &mut || false,
+            )
+            .unwrap();
+            assert_eq!(helper.tokens, usage.map(|tokens| tokens as i64));
+            store
+                .end_activation(
+                    id,
+                    crate::store::Exit::Job { succeeded: true },
+                    &crate::store::Ended {
+                        tokens_in: Some(8),
+                        tokens_out: Some(12),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        end_with_helper(&world, Some(100));
+        let out = world.yard(&["activation", "cost", "--days", "1"]).unwrap();
+        assert!(
+            out.text
+                .contains("helpers 100 tokens in 1 jobs (0 with no usage)"),
+            "{}",
+            out.text
+        );
+        end_with_helper(&world, None);
+        let out = world.yard(&["activation", "cost", "--days", "1"]).unwrap();
+        assert!(
+            out.text
+                .contains("helpers - tokens in 2 jobs (1 with no usage)"),
+            "{}",
+            out.text
+        );
     }
 
     #[test]

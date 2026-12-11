@@ -236,6 +236,13 @@ pub struct TicketEdit<'a> {
 /// The filer of a ticket filed before `filed_by`, or with no caller named.
 pub const UNKNOWN_FILER: &str = "unknown";
 
+/// The cause of a `main.hold_passed` for a merge through a red main.
+pub const HOLD_MAIN: &str = "main";
+
+/// The cause of a `main.hold_passed` for a merge through a red release run
+/// (order.md, Amendment 2026-12-09).
+pub const HOLD_RELEASE: &str = "release";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTicket {
     pub github_issue: Option<IssueNumber>,
@@ -303,7 +310,7 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
 
 /// Why `why` is not a priority's reason: more than one line, or over
 /// [`PRIORITY_WHY_MAX`] bytes.
-fn bad_why(why: &str) -> Option<String> {
+pub(super) fn bad_why(why: &str) -> Option<String> {
     if why.contains(['\n', '\r']) {
         return Some("--why is one line".to_string());
     }
@@ -405,6 +412,11 @@ impl Store {
             "UPDATE tickets SET labels = ?2 WHERE id = ?1",
             params![id.0, labels_text(&ticket.labels)?],
         )?;
+        let action = match remove {
+            true => format!("label {label} removed"),
+            false => format!("label {label} added"),
+        };
+        self.note_ticket_action(id, &action)?;
         let ticket = self.ticket(id)?;
         tx.commit()?;
         Ok(ticket)
@@ -422,6 +434,7 @@ impl Store {
             "UPDATE tickets SET milestone = ?2 WHERE id = ?1",
             params![id.0, milestone],
         )?;
+        self.note_ticket_action(id, "milestone set")?;
         let ticket = self.ticket(id)?;
         tx.commit()?;
         Ok(ticket)
@@ -472,6 +485,7 @@ impl Store {
                 expires_at,
             });
         }
+        self.note_ticket_action(id, "hold set")?;
         self.insert_hold(id, hold)
     }
 
@@ -496,6 +510,7 @@ impl Store {
     /// Removing a hold the ticket lacks changes nothing.
     pub fn clear_hold(&self, id: TicketId, hold: Option<&Hold>) -> Result<(), StoreError> {
         self.ticket(id)?;
+        self.note_ticket_action(id, "hold cleared")?;
         match hold {
             None => self
                 .conn
@@ -1077,6 +1092,19 @@ impl Store {
         id: TicketId,
         step: &str,
     ) -> Result<Option<EventRow>, StoreError> {
+        self.record_hold_passed_for(id, step, HOLD_MAIN)
+    }
+
+    /// [`Store::record_hold_passed`] for the hold `cause` names: [`HOLD_MAIN`]
+    /// for a red main, [`HOLD_RELEASE`] for a red release run (order.md,
+    /// Amendment 2026-12-09). The record carries the cause, and the report
+    /// says which hold the merge went through.
+    pub fn record_hold_passed_for(
+        &self,
+        id: TicketId,
+        step: &str,
+        cause: &str,
+    ) -> Result<Option<EventRow>, StoreError> {
         let tx = self.join()?;
         let ticket = self.ticket(id)?;
         if !ticket.fixes_main || ticket.fixes_main_at.is_none() {
@@ -1107,7 +1135,7 @@ impl Store {
         let row = self.append_event(
             id,
             "main.hold_passed",
-            &serde_json::json!({ "ticket": id, "step": step }),
+            &serde_json::json!({ "ticket": id, "step": step, "cause": cause }),
         )?;
         if !reported {
             let event = match step {
@@ -1122,7 +1150,13 @@ impl Store {
                 kind: super::PostKind::Report,
                 ticket: Some(id),
                 reply_to: None,
-                body: format!("{id} {event} while main is red, as its fix (marked by {by}: {why})"),
+                body: format!(
+                    "{id} {event} while {}, as its fix (marked by {by}: {why})",
+                    match cause {
+                        HOLD_RELEASE => "the release run is red",
+                        _ => "main is red",
+                    }
+                ),
             })?;
         }
         if let Some(tx) = tx {
@@ -1134,7 +1168,10 @@ impl Store {
     /// The [`Effective`] priority of every open ticket.
     pub fn effective_priorities(&self) -> Result<BTreeMap<TicketId, Effective>, StoreError> {
         let open = text(&TicketState::Open)?;
-        let red = self.red_mains()?;
+        // A red release run holds as a red main does: a marked ticket is
+        // urgent while either is on (order.md, Amendment 2026-12-09).
+        let mut red = self.red_mains()?;
+        red.extend(self.release_held()?);
         let mut own: BTreeMap<TicketId, (Priority, Option<Timestamp>)> = BTreeMap::new();
         // The tickets whose `fixes_main` mark is in effect, with its time.
         let mut fixing: BTreeMap<TicketId, Timestamp> = BTreeMap::new();
@@ -1625,6 +1662,7 @@ impl Store {
             [ticket.0, by.0],
         )?;
         self.open_block(ticket, by)?;
+        self.note_ticket_action(ticket, &format!("blocked by {by}"))?;
         // A blocked ticket waits on no limit (worker.md section 6b).
         if blocker.state == TicketState::Open {
             self.end_open_wait(ticket)?;
@@ -1643,7 +1681,9 @@ impl Store {
                 "DELETE FROM deps WHERE ticket_id = ?1 AND blocked_by = ?2",
                 [ticket.0, by.0],
             )?;
-            self.end_block(ticket, by)
+            self.end_block(ticket, by)?;
+            self.note_ticket_action(ticket, &format!("unblocked from {by}"))?;
+            Ok(())
         })
     }
 
@@ -1691,6 +1731,9 @@ impl Store {
              WHERE id = ?1",
             [id.0],
         )?;
+        // So does a merge hold (move.md, section 3).
+        tx.execute("DELETE FROM merge_holds WHERE ticket_id = ?1", [id.0])?;
+        tx.execute("DELETE FROM merge_attempts WHERE ticket_id = ?1", [id.0])?;
         // A ticket that ends parked (a settled round-limit park merges with
         // no `unparked`) has no park left to take.
         self.close_park(id, "closed: the ticket closed")?;

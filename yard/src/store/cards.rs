@@ -790,6 +790,7 @@ pub fn ended_words(reason: &str) -> &'static str {
         "unsettled" => "without settling what it was started for",
         "timeout" => "out of time",
         "failed" => "with an error",
+        "compacted" => "compacted without its state put back",
         _ => "badly",
     }
 }
@@ -808,6 +809,116 @@ pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &st
         detail: None,
         key: None,
     }
+}
+
+/// The most of an activation's writes the evidence line of its alert lists;
+/// a longer list is whole under the detail, since the card's text is cut
+/// to fit its post.
+const WRITES_LINE_MAX: usize = 1000;
+
+/// The lines of a compacted activation's alert that list its writes
+/// (`docs/design/roles.md`, section 10): what it wrote between the
+/// compaction and the stop is among them. A list too long for the line has
+/// its first writes there and all of them in [`writes_detail`].
+pub fn writes_evidence(id: i64, writes: &[String]) -> String {
+    let joined = writes.join(", ");
+    match (writes.is_empty(), joined.len() <= WRITES_LINE_MAX) {
+        (true, _) => format!("A-{id} wrote nothing to the store"),
+        (false, true) => format!("A-{id} wrote: {joined}"),
+        (false, false) => {
+            let mut shown = 0;
+            let mut size = 0;
+            for write in writes {
+                size += write.len() + 2;
+                if size > WRITES_LINE_MAX {
+                    break;
+                }
+                shown += 1;
+            }
+            format!(
+                "A-{id} wrote (every write is listed under the detail): {}, and {} more",
+                writes[..shown].join(", "),
+                writes.len() - shown
+            )
+        }
+    }
+}
+
+/// Every write of a list [`writes_evidence`] cut, one to a line, for the
+/// card's detail; none for a list that line holds whole. `room` is what
+/// the detail may take of the post ([`fit_detail`] cuts the rest): a list
+/// longer than it is grouped by what was written, with runs of consecutive
+/// numbers as `P-5..P-9`, so that no write is cut.
+pub fn writes_detail(id: i64, writes: &[String], room: usize) -> Option<String> {
+    if writes.join(", ").len() <= WRITES_LINE_MAX {
+        return None;
+    }
+    let lines = writes.join("\n");
+    if lines.len() + 32 <= room {
+        return Some(format!("A-{id} wrote:\n{lines}"));
+    }
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for write in writes {
+        let (what, ident) = write.rsplit_once(' ').unwrap_or(("", write));
+        match groups.iter_mut().find(|(seen, _)| *seen == what) {
+            Some((_, idents)) => idents.push(ident),
+            None => groups.push((what, vec![ident])),
+        }
+    }
+    let lines: Vec<String> = groups
+        .iter()
+        .map(|(what, idents)| format!("{what} {}", runs(idents)).trim().to_string())
+        .collect();
+    Some(format!("A-{id} wrote, grouped:\n{}", lines.join("\n")))
+}
+
+/// `idents` joined by commas, each run of three or more consecutive numbers
+/// with one prefix (`P-5`, `P-6`, `P-7`) as `P-5..P-7`.
+fn runs(idents: &[&str]) -> String {
+    let split = |ident: &str| {
+        let (prefix, number) = ident.rsplit_once('-')?;
+        Some((prefix.to_string(), number.parse::<u64>().ok()?))
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < idents.len() {
+        let mut end = at;
+        if let Some((prefix, first)) = split(idents[at]) {
+            while idents.get(end + 1).and_then(|next| split(next))
+                == Some((prefix.clone(), first + (end - at) as u64 + 1))
+            {
+                end += 1;
+            }
+        }
+        match end - at >= 2 {
+            true => out.push(format!("{}..{}", idents[at], idents[end])),
+            false => out.extend(idents[at..=end].iter().map(|ident| ident.to_string())),
+        }
+        at = end + 1;
+    }
+    out.join(", ")
+}
+
+/// An activation was stopped because its session was compacted without
+/// its state put back, and was started again fresh. `doing` is what it was
+/// doing in words; `writes` its writes.
+pub fn compacted_card(role: &str, id: i64, doing: Vec<Part>, writes: &[String]) -> Card {
+    let mut parts = vec![fill(cap(role)), words(" was compacted on ")];
+    parts.extend(doing);
+    parts.push(words(" and was started again fresh"));
+    let mut card = Card {
+        first: first_line(&parts),
+        means: "What it wrote after the compaction may rest on context it had lost.".to_string(),
+        act: vec![format!("{} checks each write listed below.", cap(role))],
+        evidence: vec![
+            "The harness compacted its session and yard activation restore did not run".to_string(),
+            writes_evidence(id, writes),
+        ],
+        detail: None,
+        key: None,
+    };
+    card.detail = writes_detail(id, writes, POST_MAX_BYTES.saturating_sub(card.body().len()));
+    card
 }
 
 /// A role recorded an answer in the owner's name.
@@ -833,6 +944,33 @@ pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timest
 mod tests {
     use super::*;
     use crate::store::OWNER;
+
+    #[test]
+    fn a_list_over_the_details_room_is_grouped_and_loses_no_write() {
+        // 6000 writes at 12 bytes a line are 72 KB, over the post's room.
+        let writes: Vec<String> = (0..6000)
+            .map(|n| format!("post P-{}", 1000 + 2 * n))
+            .collect();
+        assert!(writes.join("\n").len() > POST_MAX_BYTES);
+        let card = compacted_card("surveyor", 7, vec![words("t-1")], &writes);
+        let stored = card.stored_detail();
+        assert!(card.body().len() + stored.len() <= POST_MAX_BYTES);
+        assert!(!stored.contains('…'), "the detail was cut");
+        let listed: std::collections::HashSet<&str> = stored
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .collect();
+        for write in &writes {
+            let ident = write.rsplit(' ').next().unwrap();
+            assert!(listed.contains(ident), "{ident} missing from the detail");
+        }
+    }
+
+    #[test]
+    fn consecutive_writes_are_a_range_in_a_grouped_detail() {
+        let writes: Vec<String> = (1..=9000).map(|n| format!("post P-{n}")).collect();
+        let detail = writes_detail(1, &writes, 20_000).unwrap();
+        assert_eq!(detail, "A-1 wrote, grouped:\npost P-1..P-9000");
+    }
 
     #[test]
     fn a_line_that_fits_is_left_whole() {

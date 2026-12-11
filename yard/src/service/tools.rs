@@ -1357,7 +1357,7 @@ mod tests {
         use crate::ports::clock::fake::FakeClock;
         let mut config = config();
         config.roles = Some(std::collections::BTreeMap::new());
-        let path = std::env::temp_dir().join(format!("yard-retool-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("retool.db");
         let _ = std::fs::remove_file(&path);
         for suffix in ["", "-wal", "-shm"] {
             crate::testing::remove_at_exit(std::path::Path::new(&format!(
