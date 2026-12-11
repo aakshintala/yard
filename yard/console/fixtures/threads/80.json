@@ -92,6 +92,7 @@
   ],
   "summary": null,
   "continues": null,
+  "ci_failed": null,
   "continued_in": [
     {
       "id": 85,
