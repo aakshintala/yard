@@ -1012,6 +1012,10 @@ impl Console {
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
                 "past": guards["past"],
+                "worker_token": match self.config.remote(name) {
+                    true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
+                    false => Value::Null,
+                },
             }));
         }
         let mains: Vec<Value> = self

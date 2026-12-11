@@ -1,6 +1,7 @@
 //! Holding merges while a repo's main is red, or its release run is
 //! (`docs/design/order.md`, section 4 and Amendment 2026-12-09).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::Shared;
@@ -9,7 +10,7 @@ use crate::ports::github::{
     BaseCi, Check, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
 };
 use crate::store::Store;
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
+use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timestamp};
 
 /// What a repo's release run reads (order.md, Amendment 2026-12-09).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,37 +52,27 @@ pub struct HoldMerges<'a> {
     pub pass: Option<(&'a Store, TicketId)>,
 }
 
-impl GitHub for HoldMerges<'_> {
-    fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
-        self.github.open_pr(request)
-    }
-
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
-        self.github.find_pr(repo, branch)
-    }
-
-    fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
-        self.github.fetch_pr(repo, pr)
-    }
-
-    fn post_status(
+impl HoldMerges<'_> {
+    fn send_merge(
         &self,
         repo: &str,
-        commit: &CommitSha,
-        status: ReviewStatus,
-    ) -> Result<(), PortError> {
-        self.github.post_status(repo, commit, status)
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: Option<&Arc<LockWatch>>,
+    ) -> Result<CommitSha, PortError> {
+        match lost {
+            Some(lost) => self.github.merge_unless_lost(repo, pr, head, lost),
+            None => self.github.merge(repo, pr, head),
+        }
     }
 
-    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
-        self.github.set_pr_body(repo, pr, body)
-    }
-
-    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
-        self.github.set_pr_title(repo, pr, title)
-    }
-
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    fn merge_held(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: Option<&Arc<LockWatch>>,
+    ) -> Result<CommitSha, PortError> {
         // The pass's ticket merges through a red main, or a red release run,
         // when it is marked as the fix and no earlier-marked ticket of the
         // repo is still open. The mark is checked and the record written
@@ -101,7 +92,7 @@ impl GitHub for HoldMerges<'_> {
                 false => crate::store::HOLD_RELEASE,
             };
             match store.record_hold_passed_for(ticket, "merge", cause) {
-                Ok(Some(_)) => return self.github.merge(repo, pr, head),
+                Ok(Some(_)) => return self.send_merge(repo, pr, head, lost),
                 Ok(None) => {}
                 Err(error) => {
                     eprintln!("yardd: recording {ticket}'s merge through a hold: {error}");
@@ -118,7 +109,7 @@ impl GitHub for HoldMerges<'_> {
                 .ticket(ticket)
                 .and_then(|read| Ok(read.fixes_main && !store.marked_earlier(&read)?));
             match marked {
-                Ok(true) => return self.github.merge(repo, pr, head),
+                Ok(true) => return self.send_merge(repo, pr, head, lost),
                 Ok(false) => {}
                 Err(error) => eprintln!("yardd: reading {ticket}'s mark: {error}"),
             }
@@ -163,7 +154,52 @@ impl GitHub for HoldMerges<'_> {
             });
         }
         drop(state);
-        self.github.merge(repo, pr, head)
+        self.send_merge(repo, pr, head, lost)
+    }
+}
+
+impl GitHub for HoldMerges<'_> {
+    fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        self.github.open_pr(request)
+    }
+
+    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+        self.github.find_pr(repo, branch)
+    }
+
+    fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        self.github.fetch_pr(repo, pr)
+    }
+
+    fn post_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        status: ReviewStatus,
+    ) -> Result<(), PortError> {
+        self.github.post_status(repo, commit, status)
+    }
+
+    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
+        self.github.set_pr_body(repo, pr, body)
+    }
+
+    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
+        self.github.set_pr_title(repo, pr, title)
+    }
+
+    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        self.merge_held(repo, pr, head, None)
+    }
+
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: &Arc<LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        self.merge_held(repo, pr, head, Some(lost))
     }
 
     fn post_resolution(
