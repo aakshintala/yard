@@ -1,9 +1,8 @@
-home "" 0 0 390 844 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 14 283 21 bg=#e0e0e0 ink=#202020
-home-settings "" 299 12 75 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 311 14 51 20 bg=#e0e0e0 ink=#202020
+home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 14 325 21 bg=#e0e0e0 ink=#202020
+- "⚙" 353 14 9 20 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 38 358 12 bg=#e0e0e0 ink=#806000
-home-list "" 0 58 390 733 bg=#e0e0e0 ink=#202020
+home-list "" 0 58 390 720 bg=#e0e0e0 ink=#202020
 needs-you "" 12 62 366 214 bg=#e0e0e0 ink=#202020
 needs-recorded "" 12 66 366 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 28 74 334 40 bg=#e0e0e0 ink=#202020
@@ -39,9 +38,16 @@ needs-recorded "" 12 66 366 56 bg=#e0e0e0 ink=#202020 label="An answer a role re
 - "Release notes" 48 682 326 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 718 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 718 326 20 bg=#e0e0e0 ink=#202020
-about-row "" 16 762 61 24 bg=#e0e0e0 ink=#202020 label="About"
-- "About" 28 764 37 20 bg=#e0e0e0 ink=#202020
-home-bar "" 0 792 390 52 bg=#e0e0e0 ink=#202020
-- "Home" 28 808 37 20 bg=#e0e0e0 ink=#202020
-- "System" 154 808 46 20 bg=#e0e0e0 ink=#202020
-- "New thread" 290 808 72 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
+bar-system "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 146 792 9 21 bg=#e0e0e0 ink=#202020
+- "System" 131 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 235 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 210 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 308 813 42 12 bg=#e0e0e0 ink=#606060

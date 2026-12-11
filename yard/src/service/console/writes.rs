@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError, check_title,
+    DecisionKind, NewPost, NewWork, PostKind, Pressed, QuestionBody, Store, StoreError,
+    SummaryLimits, check_title,
 };
 use crate::types::TicketId;
 
@@ -42,6 +43,8 @@ pub enum Target {
     ParkMove(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
+    /// `POST /api/topics/{id}/summary`: Summarise.
+    Summary(String),
     /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
     /// record; `id` is the decision's name. Signed, as an answer to a
     /// keep-list question is.
@@ -90,6 +93,7 @@ impl Target {
             ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "title") => Some(Target::Title(id)),
             ("topics", "close") => Some(Target::Close(id)),
+            ("topics", "summary") => Some(Target::Summary(id)),
             ("topics", "reopen") => Some(Target::Reopen(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
@@ -315,6 +319,11 @@ struct Mute {
     muted: bool,
 }
 
+/// `POST /api/topics/{id}/summary` takes an empty object.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Summarise {}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Seen {
@@ -463,6 +472,7 @@ pub fn run(
     triage: &str,
     target: &Target,
     body: &[u8],
+    limits: SummaryLimits,
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
         Target::Picture => Err(Refusal::new(
@@ -473,6 +483,40 @@ pub fn run(
         Target::Open => open_write(store, roles, triage, body),
         Target::Works => works_write(store, roles, body),
         Target::Place(id) => place_write(store, id, body),
+        Target::Summary(id) => {
+            let Summarise {} = parse(body)?;
+            let id = post_id(id)?;
+            let pressed = store
+                .press_summary(id, limits)
+                .map_err(|error| match error {
+                    StoreError::NoPost(_) | StoreError::NotInTopic(_) => {
+                        Refusal::new(404, format!("topic {id} does not exist"))
+                    }
+                    error => error.into(),
+                })?;
+            let (view, text) = match pressed {
+                Pressed::Current(view) => (view, "The summary is current"),
+                Pressed::Started(view) => (view, "Summarising"),
+                Pressed::Joined(view) => (view, "Already summarising"),
+                Pressed::Capped { used, per_day, .. } => {
+                    return Err(Refusal::coded(
+                        429,
+                        "summary_cap",
+                        &format!(
+                            "summaries may use {per_day} tokens a day and {used} are taken; \
+                             the day ends at 00:00 UTC"
+                        ),
+                    ));
+                }
+            };
+            let reply = json!({
+                "ok": true,
+                "text": text,
+                "job": view.pending,
+                "summary": super::topics::summary_json(&view),
+            });
+            Ok((reply, None))
+        }
         Target::Title(id) => {
             let Title { title } = parse(body)?;
             check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;
