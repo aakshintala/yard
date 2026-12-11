@@ -2176,7 +2176,7 @@ fn cost_line(day: &crate::store::CostDay) -> String {
     };
     format!(
         "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
-         helpers {} tokens in {} jobs\t\
+         helpers {} tokens in {} jobs ({} with no usage)\t\
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
          journal {} lines, {per} per activation, {} activations wrote none\t\
          lookups {} searches, {} queries, {} found nothing, {} session shows\t\
@@ -2192,6 +2192,7 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         n(day.wall_ms),
         n(day.delegated_tokens),
         day.delegated_jobs,
+        day.delegated_missing,
         usd(day.cost_usd),
         day.cost_missing,
         day.unprompted_notes,
@@ -14134,14 +14135,14 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         end_with_helper(&world, Some(100));
         let out = world.yard(&["activation", "cost", "--days", "1"]).unwrap();
         assert!(
-            out.text.contains("helpers 100 tokens in 1 jobs"),
+            out.text.contains("helpers 100 tokens in 1 jobs (0 with no usage)"),
             "{}",
             out.text
         );
         end_with_helper(&world, None);
         let out = world.yard(&["activation", "cost", "--days", "1"]).unwrap();
         assert!(
-            out.text.contains("helpers - tokens in 2 jobs"),
+            out.text.contains("helpers - tokens in 2 jobs (1 with no usage)"),
             "{}",
             out.text
         );

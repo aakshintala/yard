@@ -111,6 +111,9 @@ pub struct CostDay {
     /// started one.
     pub delegated_jobs: i64,
     pub delegated_tokens: Option<i64>,
+    /// How many of those helpers gave no usage (roles.md section 3,
+    /// D-223-1): the count beside an unknown `delegated_tokens`.
+    pub delegated_missing: i64,
     /// The sum of one cost per harness session, as the job records give it
     /// (D-170-1, 2; P-467): a resumed run whose figure is the session's total
     /// adds only what it grew by. `None` when no run gave a cost.
@@ -458,6 +461,7 @@ impl Store {
                     wall_ms: None,
                     delegated_jobs: 0,
                     delegated_tokens: Some(0),
+                    delegated_missing: 0,
                     cost_usd: None,
                     cost_missing: 0,
                     unprompted_notes: 0,
@@ -518,6 +522,7 @@ impl Store {
                 let entry = &mut out[at];
                 entry.delegated_jobs = row.get(2)?;
                 let missing: i64 = row.get(4)?;
+                entry.delegated_missing = missing;
                 entry.delegated_tokens = match missing {
                     0 => row.get(3)?,
                     _ => None,
