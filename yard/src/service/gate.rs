@@ -29,13 +29,14 @@ pub fn takes_a_slot(kind: JobKind) -> bool {
 
 /// The kinds that run a model session for a ticket, and so take a job slot
 /// (worker.md section 6a). A check runs no model; a role's activation is
-/// not a ticket's job and runs under its own limits; the console's summary
+/// not a ticket's job and runs under its own limits, as do the helper jobs
+/// it starts, which count against its role's day; the console's summary
 /// is outside the cap too (D-340-1): the owner waits for it, it is short,
 /// and its own daily cap bounds what it spends.
 pub fn takes_a_job(kind: JobKind) -> bool {
     !matches!(
         kind,
-        JobKind::Check | JobKind::Activation | JobKind::Summarise
+        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise
     )
 }
 
@@ -276,6 +277,9 @@ struct Taken {
     /// What the host last read of its disks and memory; `None` before its
     /// first reading, and then nothing is guarded.
     gauges: Option<Gauges>,
+    /// Bytes cleared since `gauges` were read, short of the next whole GB
+    /// [`BuildSlots::freed`] has not yet counted in them.
+    freed_bytes: u64,
     /// A worker registered and has sent no reading since: nothing starts
     /// and no ticket is placed on the host until its first one arrives.
     unread: bool,
@@ -597,6 +601,24 @@ impl BuildSlots {
             taken.unread = false;
         }
         taken.gauges = gauges;
+        taken.freed_bytes = 0;
+        drop(taken);
+        self.changed.notify_all();
+    }
+
+    /// Count `bytes` more free on the host's lanes disk, as after a clear,
+    /// on top of the latest reading, which a heartbeat that arrives meanwhile
+    /// has already replaced; the next reading supersedes it. Bytes short of a
+    /// whole GB are kept for the next clear. Builds waiting on the disk look
+    /// again.
+    pub fn freed(&self, bytes: u64) {
+        let mut taken = self.lock();
+        taken.freed_bytes += bytes;
+        let whole = taken.freed_bytes / 1_000_000_000;
+        taken.freed_bytes %= 1_000_000_000;
+        if let Some(gauges) = taken.gauges.as_mut() {
+            gauges.freed_gb(whole);
+        }
         drop(taken);
         self.changed.notify_all();
     }
@@ -606,6 +628,7 @@ impl BuildSlots {
     pub fn await_gauges(&self) {
         let mut taken = self.lock();
         taken.gauges = None;
+        taken.freed_bytes = 0;
         taken.unread = true;
         drop(taken);
         self.changed.notify_all();
@@ -981,6 +1004,10 @@ pub struct Gated<'a> {
     /// reads, before each slot is taken: a ceiling lowered, or a worker that
     /// connected, since the last tick or the pass's start holds at once.
     pub apply_caps: &'a dyn Fn() -> Result<(), StoreError>,
+    /// Clear idle worktrees' build output on the host while its disk is
+    /// under `clear_below_gb`, called before a build waits for its slot, so
+    /// the disk guard decides on what the clears left (repos.md section 5).
+    pub clear: &'a dyn Fn(),
     /// What a build of a ticket needs of the host: its repo's settings.
     pub need: &'a dyn Fn(TicketId) -> Need,
     pub store: &'a Store,
@@ -1029,7 +1056,14 @@ impl Gated<'_> {
     /// Fail as a lost claim when the ticket's record shows a park or a spend
     /// stop with no release after it, as the owner's Stop leaves it: the pass
     /// finds the ticket stopped, with no park of its own and no error count.
+    /// A ticket marked `run` starts no job either (parks.md, "Tickets no
+    /// lane works").
     fn not_stopped(&self, ticket: TicketId) -> Result<(), PortError> {
+        match self.store.ticket(ticket) {
+            Ok(row) if row.run_mark => return Err(self.lost(ticket)),
+            Ok(_) => {}
+            Err(error) => return Err(failed(format!("reading the ticket: {error}"))),
+        }
         match self.store.events(ticket) {
             Ok(events) if stopped(&events).is_none() => Ok(()),
             Ok(_) => Err(self.lost(ticket)),
@@ -1040,13 +1074,31 @@ impl Gated<'_> {
     /// A new lane token for the job `key` of `ticket`, stored under the
     /// holder's live claim on it and naming the job. The store keeps only its
     /// hash; the job gets the token.
-    fn lane_token(&self, ticket: TicketId, key: &str) -> Result<LaneToken, PortError> {
-        let token = actor::generate(actor::Kind::Lane)
+    ///
+    /// A review, behaviour review or verify job gets a reviewer job's token
+    /// instead (`docs/design/pipeline.md`, section 2): good for `yard job
+    /// end` on that job and nothing else.
+    fn lane_token(
+        &self,
+        ticket: TicketId,
+        key: &str,
+        kind: JobKind,
+    ) -> Result<LaneToken, PortError> {
+        let reviewer = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
+        let token_kind = match reviewer {
+            true => actor::Kind::Reviewer,
+            false => actor::Kind::Lane,
+        };
+        let token = actor::generate(token_kind)
             .map_err(|_| failed("no random bytes for a lane token".to_string()))?;
-        match self
-            .store
-            .issue_job_token(ticket, self.holder, &actor::hash(&token), key)
-        {
+        let hash = actor::hash(&token);
+        let issued = match reviewer {
+            true => self
+                .store
+                .issue_reviewer_token(ticket, self.holder, &hash, key),
+            false => self.store.issue_job_token(ticket, self.holder, &hash, key),
+        };
+        match issued {
             Ok(_) => Ok(LaneToken(token)),
             Err(StoreError::ClaimLost { .. }) => Err(self.lost(ticket)),
             Err(error) => Err(failed(format!("minting a lane token: {error}"))),
@@ -1165,8 +1217,12 @@ impl JobRunner for Gated<'_> {
         })
     }
 
-    fn ends_through_tool(&self) -> bool {
-        self.jobs.ends_through_tool()
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.jobs.ends_through_tool(kind)
+    }
+
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.jobs.reads_result(kind)
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
@@ -1308,6 +1364,9 @@ impl Gated<'_> {
             waited.set(true);
             self.note_build_wait(spec.ticket, why);
         };
+        if slot {
+            (self.clear)();
+        }
         if slot
             && let Err(why) =
                 self.slots
@@ -1395,10 +1454,13 @@ impl Gated<'_> {
             ready.and_then(|()| {
                 // Minted only now, past the brake, the slot and the fence: a
                 // start refused or queued above leaves no token or audit row.
-                let token = self.lane_token(spec.ticket, key)?;
+                let token = self.lane_token(spec.ticket, key, spec.kind)?;
                 go(
                     &JobSpec {
                         token: Some(token),
+                        // The cap `apply_caps` set above, as placement reads
+                        // it: a check divides its host's cores by it.
+                        builds: slot.then(|| self.slots.cap()),
                         ..spec.clone()
                     },
                     route,
@@ -1508,6 +1570,7 @@ mod tests {
         /// Every start fails as the worker's connection dropping under it.
         down: AtomicBool,
         heads: Mutex<Vec<Option<crate::types::CommitSha>>>,
+        builds: Mutex<Vec<Option<u32>>>,
     }
 
     impl Held {
@@ -1551,6 +1614,7 @@ mod tests {
             }
             let _ended = self.ended.lock().unwrap();
             self.heads.lock().unwrap().push(spec.head.clone());
+            self.builds.lock().unwrap().push(spec.builds);
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most.fetch_max(now, Ordering::SeqCst);
             self.changed.notify_all();
@@ -1591,9 +1655,11 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
+            builds: None,
             token: None,
             ticket: crate::types::TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,
@@ -1636,6 +1702,7 @@ mod tests {
             review_slots: None,
             starts: &STARTS,
             apply_caps: &|| Ok(()),
+            clear: &|| {},
             need: &|_| Need::default(),
             store,
             holder: HOLDER,
@@ -1875,6 +1942,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// parks.md, "Tickets no lane works": once a ticket is marked `run`, the
+    /// gate starts no job of it, of any kind, though the pass began before
+    /// the mark.
+    #[test]
+    fn a_ticket_marked_run_starts_no_job_of_any_kind() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(4);
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        store.set_run_mark(id, false, "surveyor").unwrap();
+        // The pass's claim is live: only the mark can stop each start. (A
+        // close claim is the one the mark leaves alone.)
+        store.claim_for_close(id, HOLDER, LEASE).unwrap();
+        assert!(store.holds_claim(id, HOLDER).unwrap());
+        let gate = gate(&jobs, &slots, &store, FOREVER);
+        for kind in [
+            JobKind::Diagnose,
+            JobKind::Questions,
+            JobKind::Build,
+            JobKind::Check,
+            JobKind::Review,
+            JobKind::Behaviour,
+            JobKind::Fix,
+            JobKind::Verify,
+        ] {
+            let lost = gate.start("k", &spec(kind)).unwrap_err();
+            assert!(
+                matches!(lost, PortError::ClaimLost { .. }),
+                "{kind}: {lost:?}"
+            );
+        }
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
+        assert_eq!(slots.in_use(), 0);
+    }
+
     /// The gate passes the runner's model through, so a job started behind
     /// it still records the model and family it runs on.
     #[test]
@@ -1905,6 +2007,7 @@ mod tests {
             mem_pressure: None,
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            clear_below_gb: 0,
         }
     }
 
@@ -2015,6 +2118,49 @@ mod tests {
             slots.take("s1", Duration::ZERO, &need("small", 0, 0)),
             Ok(())
         );
+    }
+
+    /// The clear runs before a build waits for its slot, and the disk guard
+    /// then decides on the reading it left; a review takes no slot and clears
+    /// nothing.
+    #[test]
+    fn a_build_clears_idle_worktrees_before_it_waits_on_the_disk() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(2);
+        slots.set_gauges(Some(reading(20_000, 10)));
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        store.claim(id, HOLDER, LEASE).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let clear = || {
+            calls.set(calls.get() + 1);
+            slots.freed(15_000_000_000);
+        };
+        let gate = Gated {
+            clear: &clear,
+            need: &|_| need("small", 0, 0),
+            ..gate(&jobs, &slots, &store, Duration::ZERO)
+        };
+        gate.start("r1", &spec(JobKind::Review)).unwrap();
+        assert_eq!(calls.get(), 0);
+        gate.start("b1", &spec(JobKind::Build)).unwrap();
+        assert_eq!(calls.get(), 1);
+    }
+
+    /// Bytes freed are added to the reading in force, so a newer heartbeat is
+    /// not written over, and parts of a GB are kept until they make one.
+    #[test]
+    fn freed_bytes_add_to_the_latest_reading_and_keep_their_fractions() {
+        let slots = BuildSlots::new(1);
+        slots.set_gauges(Some(reading(20_000, 15)));
+        slots.set_gauges(Some(reading(20_000, 5)));
+        slots.freed(600_000_000);
+        assert_eq!(slots.gauges().unwrap().disks[0].free_gb, 5);
+        slots.freed(600_000_000);
+        assert_eq!(slots.gauges().unwrap().disks[0].free_gb, 6);
+        slots.set_gauges(Some(reading(20_000, 9)));
+        slots.freed(400_000_000);
+        assert_eq!(slots.gauges().unwrap().disks[0].free_gb, 9);
     }
 
     /// A worker that registered and has sent no reading yet: no build
@@ -2593,6 +2739,22 @@ mod tests {
         // The build slot frees: the first ticket's job starts.
         slots.free_key("held-build");
         assert!(try_job(&gate, first));
+    }
+
+    /// A check starts with the host's build cap in effect, which its runner
+    /// divides the cores by (repos.md section 5).
+    #[test]
+    fn a_check_starts_with_the_build_cap_in_effect() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(5);
+        let (store, ids) = claimed(1);
+        let gate = gate(&jobs, &slots, &store, Duration::ZERO);
+        let check = JobSpec {
+            ticket: ids[0],
+            ..spec(JobKind::Check)
+        };
+        gate.start("c1", &check).unwrap();
+        assert_eq!(*jobs.builds.lock().unwrap(), [Some(5)]);
     }
 
     /// A check takes no job slot, so its ticket is not waiting for one.

@@ -292,6 +292,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The state if no one holds it now, for a test that checks the lock is
+    /// held across a read.
+    #[cfg(test)]
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+        self.state.try_lock().ok()
+    }
+
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
@@ -387,8 +394,9 @@ pub trait Lanes: Send + Sync {
 
     /// Whether `host` can run no harness entry of `ticket`'s `kind` job at
     /// `tier` under the ticket's `not-harness` marks now (D-164-1), read the
-    /// way a pick reads it. `None` where it cannot be read: lanes with no job
-    /// runner, or one that fails.
+    /// way a pick reads it. Lanes with no job runner refuse no harness, so
+    /// there is no gap; `None` is a read that failed, which no caller takes
+    /// for a fit.
     fn harness_gap(
         &self,
         _ticket: TicketId,
@@ -396,7 +404,21 @@ pub trait Lanes: Send + Sync {
         _kind: crate::ports::job_runner::JobKind,
         _tier: crate::types::Tier,
     ) -> Option<bool> {
-        None
+        Some(false)
+    }
+
+    /// [`Lanes::pick`] as placement reads it: on `host`'s own job runner,
+    /// whatever review routing sends the job elsewhere (models.md M6: fit is
+    /// the candidate host's refusals alone).
+    fn fit_pick(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.pick(ticket, host, kind, tier, quota)
     }
 
     /// The pick `host` makes for `ticket`'s `kind` job at `tier` with the
@@ -413,6 +435,21 @@ pub trait Lanes: Send + Sync {
         _quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
         None
+    }
+
+    /// Give the running job `job` of `ticket`, or the running activation
+    /// `job` when `ticket` is none, the message `text` through the runner
+    /// its passes use, and return its supervisor's answer
+    /// (`docs/design/harness.md` section 2). Lanes that start no job answer
+    /// `ended`.
+    fn send(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let _ = (ticket, job, text);
+        Ok(harness::Sent::Ended)
     }
 
     /// The job runner activations start on: `[service] host`'s
@@ -454,6 +491,15 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::Failed {
             port: "git",
             message: format!("this yardd has no git, so cannot delete {ticket}'s saved work"),
+        }))
+    }
+
+    /// Delete the build output in the ticket's worktree through the git of
+    /// the ticket's host ([`Git::clear_build`]); the bytes freed.
+    fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no git, so cannot clear {ticket}'s build"),
         }))
     }
 
@@ -559,12 +605,29 @@ pub fn run_pass(
     };
     let repo = ports.store.ticket(ticket)?.repo;
     let need = |id: TicketId| gate::Need::of(config, &repo, id);
+    let clear_one = |ticket: TicketId| {
+        let repo = ports.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+        ports
+            .git
+            .clear_build(&repo, ticket)
+            .map_err(|e| e.to_string())
+    };
+    let clear = || {
+        dispatcher::builds::Clearing {
+            store: ports.store,
+            config,
+            shared,
+            clear: &clear_one,
+        }
+        .low_disk(host);
+    };
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
         review_slots: Some(&review_slots),
         starts: &shared.starts,
         apply_caps: &apply_caps,
+        clear: &clear,
         need: &need,
         store: ports.store,
         holder: &held_by,
@@ -616,6 +679,15 @@ pub fn run_pass(
             docs,
             merge,
             receipt_days: config.repos.get(&repo).map_or(0, |repo| repo.receipt_days),
+            merge_check: config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.merge_check.clone()),
+            check_timeout: config.repos.get(&repo).map_or_else(
+                || config.check_timeout(),
+                |repo| config.repo_check_timeout(repo),
+            ),
+            title_max: config.tickets.title_max,
         },
     };
     conductor.run(ticket)
@@ -645,7 +717,8 @@ pub fn run_pass(
 /// the call: a live job must never go without its slot.
 ///
 /// For a worker host, `listed` is the job dirs its `register` named: a job
-/// is found when it is listed and not `pending`, without a call per job.
+/// is found when it is listed and not `pending`, without a call per job. One
+/// listed `lost` holds no slot and is not stopped: its wait ends it `lost`.
 pub fn reserve_unfinished(
     store: &Store,
     config: &Config,
@@ -661,6 +734,13 @@ pub fn reserve_unfinished(
             .any(|entry| entry.key == key && entry.state != JobDirState::Pending)
             .then(|| JobHandle(key.to_string()))),
         None => jobs.find(key),
+    };
+    let lost = |key: &str| {
+        listed.is_some_and(|listed| {
+            listed
+                .iter()
+                .any(|entry| entry.key == key && entry.state == JobDirState::Lost)
+        })
     };
     // What the build was promised when it started, so it counts against its
     // repo's build ceiling and the host's memory and disk as it did.
@@ -684,6 +764,10 @@ pub fn reserve_unfinished(
         }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
+        } else if lost(&job.key) {
+            // Its supervisor died with no `exit`: nothing runs to hold a
+            // slot for. The wait on it ends it as `lost`.
+            continue;
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
                 slots.reserve_with(&job.key, Some(&handle), need(&job)?);
@@ -847,7 +931,8 @@ impl Lanes for LiveLanes {
         known(&self.config, host)?;
         live.jobs = live
             .jobs
-            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host));
+            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host))
+            .with_test_threads(crate::config::Host::test_threads_of(&self.config, host));
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
@@ -1004,7 +1089,7 @@ impl Lanes for LiveLanes {
         tier: crate::types::Tier,
     ) -> Option<bool> {
         // The gap reads the list, the host's refusals and the marks only.
-        self.pick(ticket, host, kind, tier, &Default::default())
+        self.pick_via(ticket, host, kind, tier, &Default::default(), false)
             .map(|pick| pick.harness_gap)
     }
 
@@ -1016,40 +1101,18 @@ impl Lanes for LiveLanes {
         tier: crate::types::Tier,
         quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock)).ok()?;
-        let ticket = store.ticket(ticket).ok()?;
-        let live = live_ports(&self.config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
-        let jobs = self.jobs(host, live.jobs).ok()?;
-        // Read through the router the passes launch by, so a review or
-        // verify the review worker serves is judged on its list.
-        let routed = ReviewRouter {
-            lanes: &*jobs,
-            review: self.review_jobs(&ticket.repo).ok()?,
-            store: &store,
-        };
-        let jobs = &routed as &dyn JobRunner;
-        let spec = crate::ports::job_runner::JobSpec {
-            ticket: ticket.id,
-            ticket_kind: ticket.kind,
-            kind,
-            worktree: std::path::PathBuf::new(),
-            brief: String::new(),
-            revision: ticket.revision,
-            findings: Vec::new(),
-            authors: Vec::new(),
-            builder: None,
-            tier,
-            repair: None,
-            conflict: None,
-            merge_review: None,
-            activation: None,
-            docs: String::new(),
-            not_harness: ticket.not_harness,
-            quota: quota.clone(),
-            head: None,
-            token: None,
-        };
-        jobs.pick(&spec)
+        self.pick_via(ticket, host, kind, tier, quota, true)
+    }
+
+    fn fit_pick(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.pick_via(ticket, host, kind, tier, quota, false)
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
@@ -1094,6 +1157,44 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = ticket_host(&store, &self.config, ticket)?;
         Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
+    }
+
+    fn send(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let store_error = |error: StoreError| PortError::Failed {
+            port: "job_runner",
+            message: error.to_string(),
+        };
+        let Some(ticket) = ticket else {
+            return self.activation_jobs()?.send(job, text);
+        };
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .map_err(store_error)?
+            .with_held_tokens(self.tokens.clone());
+        let repo = store.ticket(ticket).map_err(store_error)?.repo;
+        let live =
+            live_ports(&self.config, &self.yard, Some(&repo), &self.tokens).map_err(store_error)?;
+        let host = &ticket_host(&store, &self.config, ticket).map_err(store_error)?;
+        let lanes = self.jobs(host, live.jobs)?;
+        // A review job on the review worker is reached there.
+        let routed = ReviewRouter {
+            lanes: &*lanes,
+            review: self.review_jobs(&repo).map_err(store_error)?,
+            store: &store,
+        };
+        routed.send(job, text)
+    }
+
+    fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = ticket_host(&store, &self.config, ticket)?;
+        Ok(self.git(&host, live.git)?.clear_build(&repo, ticket)?)
     }
 
     fn park_bundle(
@@ -1186,6 +1287,60 @@ fn live_ports(
 }
 
 impl LiveLanes {
+    /// The pick on `host`'s own job runner, or through the router the passes
+    /// launch by when `by_trust`: a review the review worker serves is then
+    /// judged on its list. Fit is the host's alone (models.md M6).
+    fn pick_via(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+        by_trust: bool,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock)).ok()?;
+        let ticket = store.ticket(ticket).ok()?;
+        let live = live_ports(&self.config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
+        let jobs = self.jobs(host, live.jobs).ok()?;
+        let routed = match by_trust {
+            true => Some(ReviewRouter {
+                lanes: &*jobs,
+                review: self.review_jobs(&ticket.repo).ok()?,
+                store: &store,
+            }),
+            false => None,
+        };
+        let jobs = match &routed {
+            Some(routed) => routed as &dyn JobRunner,
+            None => &*jobs,
+        };
+        let spec = crate::ports::job_runner::JobSpec {
+            command: None,
+            ticket: ticket.id,
+            ticket_kind: ticket.kind,
+            kind,
+            worktree: std::path::PathBuf::new(),
+            brief: String::new(),
+            revision: ticket.revision,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            not_harness: ticket.not_harness,
+            quota: quota.clone(),
+            head: None,
+            builds: None,
+            token: None,
+        };
+        jobs.pick(&spec)
+    }
+
     /// The store a pass writes through. An alert it raises (GitHub down, a
     /// check queued too long) is routed by whether the job runner on
     /// `[service] host` is connected, so it is told as the dispatcher's is.
@@ -1249,7 +1404,8 @@ impl LiveLanes {
                 send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
             }),
             false => Box::new(
-                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host)),
+                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host))
+                    .with_test_threads(crate::config::Host::test_threads_of(&self.config, host)),
             ),
         })
     }
@@ -1485,6 +1641,13 @@ pub fn main() -> Result<(), ServiceError> {
             .and_then(|console| console.time_zone.as_deref()),
     )
     .map_err(ServiceError::TimeZone)?;
+    // `yardd`'s own git, and anything it starts, find their programs on
+    // `[jobs] path` and on nothing of the PATH it was started with
+    // (settings.md, "What a check runs with"). Jobs and checks are given
+    // it explicitly as well.
+    // SAFETY: called from `main` before a thread starts, so nothing else
+    // reads or writes the environment while it changes.
+    unsafe { std::env::set_var("PATH", &config.jobs.path) };
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
@@ -1560,6 +1723,15 @@ pub fn main() -> Result<(), ServiceError> {
         };
         std::thread::spawn(move || console.serve(tcp));
     }
+    // Decisions, notes and subject posts reach running sessions
+    // (`docs/design/harness.md` section 2).
+    let deliverer = crate::sends::Deliverer {
+        config: config.clone(),
+        clock: clock.clone(),
+        lanes: lanes.clone(),
+        busy: Default::default(),
+    };
+    std::thread::spawn(move || deliverer.run());
     let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
     std::thread::spawn(move || dispatcher.run());
     let server = server::Server {

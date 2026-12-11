@@ -46,6 +46,11 @@ pub struct FakeJobRunner {
     on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
     check_command: RefCell<Option<Vec<String>>>,
     through_tool: std::cell::Cell<bool>,
+    /// The kinds that end through the tool, when not every author's.
+    tool_kinds: RefCell<Option<Vec<JobKind>>>,
+    /// The kinds whose result this runner cannot give, as a `--direct`
+    /// run's live runner cannot.
+    unread: RefCell<Vec<JobKind>>,
     /// The files this runner wrote under the temp dir, removed when it drops.
     written: RefCell<Vec<std::path::PathBuf>>,
 }
@@ -55,11 +60,27 @@ impl FakeJobRunner {
     /// runner's do: a build must then record its result through it.
     pub fn through_tool(&self) {
         self.through_tool.set(true);
+        *self.tool_kinds.borrow_mut() = None;
+    }
+
+    /// As [`FakeJobRunner::through_tool`], for jobs of `kinds` only: the
+    /// others end as the runner reads them, as a test scripts.
+    pub fn through_tool_for(&self, kinds: &[JobKind]) {
+        self.through_tool.set(true);
+        *self.tool_kinds.borrow_mut() = Some(kinds.to_vec());
+    }
+
+    /// Say that this runner cannot give the result of jobs of `kinds`, as
+    /// a `--direct` run's runner cannot for a review, verify or diagnose.
+    pub fn unread(&self, kinds: &[JobKind]) {
+        *self.unread.borrow_mut() = kinds.to_vec();
     }
 
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
             through_tool: std::cell::Cell::new(false),
+            tool_kinds: RefCell::new(None),
+            unread: RefCell::new(Vec::new()),
             written: RefCell::new(Vec::new()),
             scripted: RefCell::new(HashMap::new()),
             errors: RefCell::new(HashMap::new()),
@@ -376,6 +397,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
@@ -389,14 +411,25 @@ fn default_output(kind: JobKind) -> JobOutput {
             command: None,
             local: true,
             ci_job: None,
+            written: false,
+            test_patch: None,
         }),
         _ => JobOutput::None,
     }
 }
 
 impl JobRunner for FakeJobRunner {
-    fn ends_through_tool(&self) -> bool {
+    fn reads_result(&self, kind: JobKind) -> bool {
+        !self.unread.borrow().contains(&kind)
+    }
+
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.through_tool.get()
+            && self
+                .tool_kinds
+                .borrow()
+                .as_ref()
+                .is_none_or(|kinds| kinds.contains(&kind))
     }
 
     fn check_command(&self) -> Option<Vec<String>> {

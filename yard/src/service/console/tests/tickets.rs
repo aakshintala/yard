@@ -208,6 +208,7 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
         report: None,
         findings: ids[..2].to_vec(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     };
     let (name, payload) = fixed.to_row().unwrap();
@@ -615,6 +616,20 @@ fn a_ticket_waiting_for_a_harness_says_so_and_the_system_lists_the_wait() {
     world.store.condition_release(&name, id).unwrap();
     let one = json_of(&world, &format!("/api/tickets/{id}"));
     assert_ne!(one["position"], "waits for a harness on mac");
+}
+
+/// parks.md, "Tickets no lane works": a ticket marked `run` says so in its
+/// detail as `run: true`; an unmarked one carries no `run` key.
+#[test]
+fn a_ticket_marked_run_says_so_in_its_detail() {
+    let world = world("tickets-run-mark", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "By hand", "", None);
+    let path = format!("/api/tickets/{id}");
+    assert!(json_of(&world, &path).get("run").is_none());
+    world.store.set_run_mark(id, false, "surveyor").unwrap();
+    assert_eq!(json_of(&world, &path)["run"], true);
+    world.store.set_run_mark(id, true, "surveyor").unwrap();
+    assert!(json_of(&world, &path).get("run").is_none());
 }
 
 /// worker.md 6b: a ticket's detail gives its open wait row as `waiting`,

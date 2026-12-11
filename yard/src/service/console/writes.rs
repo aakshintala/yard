@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::topics::OWNER;
+use crate::store::OWNER;
 use crate::store::{
     DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError, check_title,
 };
@@ -34,7 +34,7 @@ pub enum Target {
     Title(String),
     Reply(String),
     Close(String),
-    /// `POST /api/topics/{id}/reopen`: Unarchive.
+    /// `POST /api/topics/{id}/reopen`: Reopen, and Done's Undo.
     Reopen(String),
     Answer(String),
     Note(String),
@@ -42,6 +42,13 @@ pub enum Target {
     ParkMove(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
+    /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
+    /// record; `id` is the decision's name. Signed, as an answer to a
+    /// keep-list question is.
+    Confirm(String),
+    /// `POST /api/decisions/{id}/end`: the owner ends a record that holds;
+    /// `id` is the decision's name. A session write.
+    End(String),
     /// `POST` or `DELETE /api/picture`: the owner's picture. Its body is
     /// bytes, so `Console::picture_write` answers it, not [`run`].
     Picture,
@@ -84,6 +91,8 @@ impl Target {
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
+            ("decisions", "confirm") => Some(Target::Confirm(id)),
+            ("decisions", "end") => Some(Target::End(id)),
             _ => None,
         }
     }
@@ -303,6 +312,17 @@ struct Close {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Nothing {}
+
+/// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct End {
+    #[serde(default)]
+    why: Option<String>,
+}
+
+/// The reason recorded on `decision.ended` when the owner gives none.
+const ENDED_ON_THE_CONSOLE: &str = "the owner ended it on the console";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -649,6 +669,16 @@ pub fn run(
                 files,
             } = parse(body)?;
             let id = post_id(id)?;
+            // `reply_to` is named only after the Reply control, so it is the
+            // post the owner chose to quote; without it the reply answers the
+            // root and quotes nothing (console-cards.md, A quoted post).
+            let quote = reply_to;
+            // The owner's reply to a done thread reopens it first, in this
+            // write's transaction: the event, then the reply
+            // (console-api.md, Amendment 2026-12-06 (10)).
+            if !store.topic(id)?.open {
+                store.reopen_topic(id, OWNER, None)?;
+            }
             let reply_to = match reply_to {
                 None => id,
                 Some(quoted) => {
@@ -663,20 +693,27 @@ pub fn run(
                 }
             };
             // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
-            let post = store.new_post_files(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: None,
-                    kind: PostKind::Reply,
-                    ticket: None,
-                    reply_to: Some(reply_to),
-                    body: text,
-                },
-                &tags,
-                &cc,
-                &files,
-                OWNER,
-            )?;
+            // The quote is stored in the reply's transaction.
+            let post = store.joined(|| -> Result<_, StoreError> {
+                let post = store.new_post_files(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: None,
+                        kind: PostKind::Reply,
+                        ticket: None,
+                        reply_to: Some(reply_to),
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                    &files,
+                    OWNER,
+                )?;
+                if let Some(quoted) = quote {
+                    store.quote_post(&post, quoted)?;
+                }
+                Ok(post)
+            })?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),
@@ -692,7 +729,7 @@ pub fn run(
         Target::Reopen(id) => {
             let Nothing {} = parse(body)?;
             let event = store.reopen_topic(post_id(id)?, OWNER, None)?;
-            Ok((json!({ "ok": true, "text": "Unarchived" }), Some(event.id)))
+            Ok((json!({ "ok": true, "text": "Reopened" }), Some(event.id)))
         }
         Target::Answer(id) => {
             let Choice {
@@ -858,5 +895,66 @@ pub fn run(
             });
             Ok((reply, None))
         }
+        Target::Confirm(name) => {
+            let Nothing {} = parse(body)?;
+            let confirmed = store
+                .confirm_decision(name, OWNER)
+                .map_err(|error| match error {
+                    StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+                        Refusal::new(404, reason)
+                    }
+                    StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+                    error => error.into(),
+                })?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} confirmed"),
+                "state": confirmed.state,
+            });
+            Ok((reply, None))
+        }
+        Target::End(name) => {
+            let End { why } = parse(body)?;
+            let why = why
+                .map(|why| why.trim().to_string())
+                .filter(|why| !why.is_empty())
+                .unwrap_or_else(|| ENDED_ON_THE_CONSOLE.to_string());
+            // `yard decision end` also takes a replaced record; the owner's
+            // "End" is only for one that holds.
+            let decision = store.decision_named(name).map_err(decision_refusal)?;
+            if decision.kind == crate::store::DecisionKind::OwnerSession {
+                let state = store.answer_state(&decision)?;
+                if state != crate::store::LifeState::Holds {
+                    return Err(Refusal::new(
+                        409,
+                        format!(
+                            "{name} is {}: only a record that holds is ended",
+                            state.word()
+                        ),
+                    ));
+                }
+            }
+            let ended = store
+                .end_decision(name, OWNER, &why)
+                .map_err(decision_refusal)?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} ended"),
+                "state": ended.state,
+            });
+            Ok((reply, None))
+        }
+    }
+}
+
+/// A refusal for a decision write: 404 for no such decision, 409 for one
+/// the write does not take.
+fn decision_refusal(error: StoreError) -> Refusal {
+    match error {
+        StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+            Refusal::new(404, reason)
+        }
+        StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+        error => error.into(),
     }
 }

@@ -2,7 +2,7 @@
 
 Your task: this is how a conflict with the base branch was resolved; report where the resolution drops or changes behaviour from either side, reintroduces anything the base branch removed, or adds anything else.
 
-You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
+You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job: run `yard job end` once, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
 Read only the resolution below: each file the merge names, the merge commit against the merge git makes of its two parents, and, where a file conflicted, the merge commit against each parent. A file resolved as one parent's version shows no change against that parent and the whole of the other side's change against the other: judge whether dropping it is right. The rest of the branch was reviewed already.
 
@@ -14,6 +14,8 @@ Each finding names the file and line and what goes wrong, and carries a cause: `
 
 {{resolution}}
 
+The author's claims, at the end of the ticket, are what the author says it changed, how to check it, what it left out and which tests it weakened. Run and read them: they are not facts. A claim the branch does not bear out is a finding.
+
 {{docs}}
 ## Ticket
 
@@ -21,8 +23,12 @@ The ticket ends with its amendments, which override its text.
 
 {{brief}}
 
-Write no other `yard-review` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. Only your last message is read: put the block and the `STATUS:` line together in that one message, not in separate messages. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with, with one object per finding, and an empty list when you approve:
+## How to end
 
-```yard-review
+End by running `yard job end <outcome> --form -` once, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
+
+The form has one field, `findings`: one object per finding, with its `text` and its `cause`. End with `approved` and an empty list when you approve, and with `findings` when there is one. For example:
+
+```json
 {"findings": [{"text": "src/widget.rs:42: drops the base branch's retry on a timeout", "cause": "implementation"}]}
 ```

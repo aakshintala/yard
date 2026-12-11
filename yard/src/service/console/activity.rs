@@ -11,15 +11,12 @@ use serde_json::{Value, json};
 use super::tickets::{park_reason, repo_name, start_of_day};
 use crate::conductor::Event;
 use crate::dispatcher::{SPEND_STOPPED, UNPARKED};
-use crate::store::{Post, PostKind, Store, StoreError, Ticket};
+use crate::store::{OWNER, Post, PostKind, Store, StoreError, Ticket};
 use crate::types::{TicketId, Timestamp};
-
-/// The owner's name on the board.
-const OWNER: &str = "owner";
 
 /// `GET /api/activity`. Pushes and CI results are left out unless `all`.
 pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let mut tickets = BTreeMap::new();
     let mut items: Vec<(Timestamp, Value)> = Vec::new();
     for row in store.events_since(today)? {

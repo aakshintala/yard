@@ -86,6 +86,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
         jobs: &jobs,
         git: &git,
         config: Config {
+            merge_check: None,
             quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
@@ -100,6 +101,8 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             docs: Default::default(),
             merge: Default::default(),
             receipt_days: 0,
+            check_timeout: std::time::Duration::from_secs(1800),
+            title_max: 80,
         },
     };
     let outcome = conductor.run(ticket).unwrap().outcome;

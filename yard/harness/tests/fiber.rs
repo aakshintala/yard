@@ -260,7 +260,17 @@ fn a_clean_end() {
     assert!(done.cost_estimated);
     assert!(matches!(events[0], Event::Told(_)));
     assert_eq!(events[1], Event::Session(SESSION.into()));
-    assert!(events.contains(&Event::Usage(done.usage)));
+    // The usage came as the hub reported it, and sums to the run's.
+    let mut given = Usage::default();
+    let mut gave = 0;
+    for event in &events {
+        if let Event::Usage(more) = event {
+            given.add(more);
+            gave += 1;
+        }
+    }
+    assert_eq!(given, done.usage);
+    assert!(gave >= 1);
     // The model's text and the tool call with its result, as they happened.
     let said_and_run: Vec<&Event> = events
         .iter()
@@ -642,6 +652,37 @@ fn usage_seen_before_the_hub_was_lost_is_kept() {
     );
 }
 
+/// Usage the hub recorded is given as it arrives, not when the attempt
+/// returns: a run killed while the hub still holds its turn (t-456: a
+/// supervisor that died mid-attempt) has already given what it incurred.
+#[test]
+fn usage_is_given_while_the_turn_is_still_running() {
+    let all = stream("fiber-clean-end");
+    // turn_started, usage_recorded, tool_call_requested: the hub then holds.
+    let lines = vec![all[0].clone(), all[3].clone(), all[2].clone()];
+    let h = hub(vec![Turn::Hold(lines)]);
+    let handle = Handle::default();
+    let mut given = Usage::default();
+    let done = harness::run(&spec(&h), &handle, &mut |event| {
+        if let Event::Usage(more) = event {
+            given.add(more);
+            // Only a usage given mid-turn reaches here: the hub holds the
+            // turn until this stop.
+            handle.stop();
+        }
+    });
+    assert_eq!(done.last.ended, Ended::Stopped);
+    assert_eq!(
+        given,
+        Usage {
+            input: 5542,
+            output: 88,
+            cache_read: 0,
+            cache_write: 0
+        }
+    );
+}
+
 /// harness.md section 2, H5: the daemon's steer request against the real
 /// hub, through this crate's driver. A message sent while a tool call runs
 /// is answered `sent` once the hub applies the steer, and the model acts on
@@ -696,4 +737,36 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
     assert_eq!(sent, harness::Sent::Sent);
     assert!(done.last.text.contains("PELICAN"), "{}", done.last.text);
     assert_eq!(handle.send("after the end"), harness::Sent::Ended);
+}
+
+/// The hub gives a session its own environment, so the host's
+/// `RUST_TEST_THREADS` reaches a Fiber job as a line of its prompt; a job
+/// whose environment sets none gets none.
+#[test]
+fn the_hosts_test_threads_reach_the_session_in_its_prompt() {
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&h);
+    s.env.push(("RUST_TEST_THREADS".into(), "4".into()));
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE", "{:?}", done.last);
+    let cmds = commands(&h);
+    let prompt = named(&cmds, "prompt")[0]["args"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(prompt.starts_with("do it"), "{prompt}");
+    assert!(
+        prompt.contains("RUST_TEST_THREADS=4 cargo test"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("STATUS: NEEDS_CONTEXT."), "{prompt}");
+
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    harness::run(&spec(&h), &Handle::default(), &mut |_| {});
+    let cmds = commands(&h);
+    let prompt = named(&cmds, "prompt")[0]["args"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!prompt.contains("RUST_TEST_THREADS"), "{prompt}");
 }

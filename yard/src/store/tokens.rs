@@ -328,6 +328,16 @@ impl Store {
         self.live_tokens_in(&self.conn)
     }
 
+    /// Whether `role` has a live token bound to a uid other than `own`, so
+    /// its sessions reach the socket as the role and not as `admin`.
+    pub fn role_has_own_uid(&self, role: &str, own: u32) -> Result<bool, StoreError> {
+        let identity = format!("role:{role}");
+        Ok(self.live_tokens()?.iter().any(|token| {
+            (token.identity == identity || token.identity == role)
+                && token.bind_uid.is_some_and(|uid| uid != own)
+        }))
+    }
+
     /// [`Store::live_tokens`], with a `token.list` audit row in the same
     /// transaction.
     pub fn list_tokens(&self, actor: &str) -> Result<Vec<Token>, StoreError> {
@@ -418,12 +428,41 @@ impl Store {
         self.issue_lane_token_scoped(ticket, holder, hash, serde_json::json!({ "job": job }))
     }
 
+    /// A reviewer job's token, minted as its launch goes out
+    /// (`docs/design/pipeline.md`, section 2): identity `reviewer:<ticket>`,
+    /// bound to the claim as a lane token is, its scope naming the job
+    /// started under `job`. It permits `yard job end` on that one job and
+    /// nothing else, and dies when the job ends.
+    pub fn issue_reviewer_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        job: &str,
+    ) -> Result<Token, StoreError> {
+        let scope = serde_json::json!({ "job": job });
+        self.issue_claim_token(ticket, holder, hash, scope, &format!("reviewer:{ticket}"))
+    }
+
     fn issue_lane_token_scoped(
         &self,
         ticket: TicketId,
         holder: &str,
         hash: &str,
         scope: Value,
+    ) -> Result<Token, StoreError> {
+        self.issue_claim_token(ticket, holder, hash, scope, &format!("lane:{ticket}"))
+    }
+
+    /// A token for `identity`, bound to the `gen` of `holder`'s live claim
+    /// on `ticket`.
+    fn issue_claim_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        scope: Value,
+        identity: &str,
     ) -> Result<Token, StoreError> {
         let tx = self.join()?;
         let now = self.now();
@@ -442,7 +481,7 @@ impl Store {
             });
         };
         let new = NewToken {
-            identity: format!("lane:{ticket}"),
+            identity: identity.to_string(),
             hash: hash.to_string(),
             scope,
             bind_uid: None,

@@ -6,23 +6,32 @@
 mod activations;
 pub mod alerts;
 mod archive;
+mod blocks;
 mod brief_facts;
 pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
+mod decision_life;
+pub use decision_life::{
+    AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
+    KeepItem, Life, LifeEvent, LifeState, OLD_RECORDS_HEADLINE, ONCE_DAYS, SessionRecord, Terms,
+};
 mod decisions;
 mod descriptions;
 mod events;
 mod experiment;
 mod files;
 mod filings;
+pub use filings::{FLAKY_TITLE, FlakeLine};
 mod flakes;
 mod github_calls;
 mod guard;
 mod handoffs;
+mod helpers;
 mod import;
 mod improve;
+pub mod reviewer_forms;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod issue_sync;
 mod journal;
@@ -48,6 +57,7 @@ mod roles;
 mod rounds;
 mod runs;
 mod search;
+mod sends;
 mod service;
 mod session_log;
 mod session_read;
@@ -56,6 +66,11 @@ pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
+mod standup;
+pub use standup::{
+    ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
+    ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
+};
 mod tickets;
 mod tokens;
 mod tools;
@@ -84,6 +99,7 @@ pub use activations::{
     WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
+pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
@@ -92,7 +108,7 @@ pub use commitments::{
 };
 pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
 pub use decisions::{
-    Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
+    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
 pub use experiment::{
@@ -105,7 +121,11 @@ pub use files::{
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
-pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
+pub use handoffs::{
+    AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, reviewer_claims,
+    validate,
+};
+pub use helpers::{CANCELLED, Delegated, Helper};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 #[cfg(test)]
@@ -126,8 +146,8 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation,
-    is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED,
+    is_annotation, is_stop_event, is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -157,14 +177,18 @@ pub use search::{
     IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
     SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
 };
+pub use sends::{
+    LANE, MESSAGE_DELIVERED, QueuedSend, RunningJob, author_side, frame, takes_decisions,
+};
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
 pub use slots::Caps;
 pub use tickets::{
     Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
-    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, Ticket,
-    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
+    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED,
+    TICKET_RUN_MARKED, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
+    run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -417,6 +441,9 @@ pub struct Store {
     /// dispatcher last said: an alert to a role it cannot start is not
     /// reachable through an activation ([`Store::set_runner_up`]).
     runner_up: std::cell::Cell<bool>,
+    /// Whether the post being written keeps configured host names: set
+    /// around an alert whose subject is the hosts.
+    keep_hosts: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -451,6 +478,9 @@ pub struct Store {
     /// what a lane's reads of the session log are held to (harness.md
     /// section 3).
     caller_job: Option<String>,
+    /// `[owner] once_days`: how long a topic's `once` record, or a pending
+    /// one, holds from when it was written.
+    once_days: i64,
 }
 
 impl Store {
@@ -502,6 +532,7 @@ impl Store {
             .with_environment_hints(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
+            .with_once_days(config.owner.once_days)
             // Until a caller that hears the workers says otherwise, a host
             // that runs through a worker is taken to take only marked
             // tickets, as `dispatcher::only_marked` takes one not heard from.
@@ -514,6 +545,7 @@ impl Store {
                     .collect(),
             );
         store.route_backfilled()?;
+        store.alert_old_records()?;
         Ok(store)
     }
 
@@ -553,6 +585,7 @@ impl Store {
             clock,
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: ParkRouting::default(),
             hints: Default::default(),
             redactor: None,
@@ -563,6 +596,7 @@ impl Store {
             activation: None,
             caller: None,
             caller_job: None,
+            once_days: i64::from(decision_life::ONCE_DAYS),
         };
         store.migrate()?;
         Ok(store)
@@ -596,6 +630,9 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
+                if *name == blocks::MIGRATION {
+                    self.backfill_blocks()?;
+                }
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],
@@ -718,6 +755,11 @@ impl Store {
     /// The store's clock: the one time source a pass reads, so tests control it.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    /// Milliseconds the store's clock's time zone is ahead of UTC at `at`.
+    pub fn utc_offset_ms(&self, at: Timestamp) -> i64 {
+        self.clock.utc_offset_ms(at)
     }
 }
 
@@ -1140,6 +1182,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -1150,6 +1193,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            once_days: 7,
         };
         store
             .conn
@@ -1468,6 +1512,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -1478,6 +1523,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            once_days: 7,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

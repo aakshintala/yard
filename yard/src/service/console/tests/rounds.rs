@@ -89,6 +89,8 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             "held": [],
             "unseen_secs": 7 * DAY / 1000,
             "held_from": 1_000_000 + DAY,
+            "blocked": [],
+            "blocked_from": 1_000_000 + DAY,
         })
     );
     // A wider window takes in the old ticket's note.
@@ -113,12 +115,38 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             "held": [],
             "unseen_secs": 30 * DAY / 1000,
             "held_from": 1_000_000 + 8 * DAY - 30 * DAY,
+            // The blocked record starts when its table was added.
+            "blocked": [],
+            "blocked_from": 1_000_000,
         })
     );
     for bad in ["days=0", "days=91", "days=x"] {
         let answer = get(world.addr, &format!("/api/rounds?{bad}"));
         assert_eq!(status(&answer), "400", "{bad}");
     }
+}
+
+#[test]
+fn the_rounds_report_gives_blocked_time_by_the_ticket_that_blocks() {
+    let world = world("rounds-blocked", Duration::from_secs(5));
+    const MINUTE: i64 = 60 * 1000;
+    let blocker = filed(&world, "flywheel", "Blocker");
+    let waiting = filed(&world, "flywheel", "Waiting");
+    world.store.block(waiting, blocker).unwrap();
+    at(&world, 1_000_000 + 90 * MINUTE);
+    let report = json_of(&world, "/api/rounds");
+    assert_eq!(
+        report["blocked"],
+        json!([{
+            "ticket": blocker.to_string(),
+            "title": "Blocker",
+            "state": "open",
+            "tickets": 1,
+            "total_secs": 90 * 60,
+            "sole_secs": 90 * 60,
+        }])
+    );
+    assert_eq!(report["blocked_from"], 1_000_000);
 }
 
 /// A review on `id` that records one finding per cause, under a claim the
@@ -260,6 +288,9 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
     world.store.condition_hold("github", stuck).unwrap();
     // A ticket refused a job slot, holding its lane, 15 minutes at the read.
     let queued = filed(&world, "surveyor", "Queued");
+    // `queued` is blocked by `stuck` from here to the read: 30 minutes, all
+    // of it with `stuck` the only open blocker.
+    world.store.block(queued, stuck).unwrap();
     at(&world, start + 35 * MINUTE);
     let job_cap = crate::store::Waiting::new(crate::store::Reason::JobCap)
         .on("box")
@@ -287,6 +318,11 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
              "total_secs": 900, "median_secs": 900, "p90_secs": 900,
              "peak_tickets": 1, "lane_secs": 900},
         ])
+    );
+    assert_eq!(
+        report["blocked"],
+        json!([{"ticket": stuck.to_string(), "title": "Stuck", "state": "open",
+                "tickets": 1, "total_secs": 1800, "sole_secs": 1800}])
     );
     assert_eq!(report["unseen_secs"], 0);
     assert_eq!(report["held_from"], start + 50 * MINUTE - 7 * DAY);
@@ -360,6 +396,7 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
             report: None,
             findings: sent.to_vec(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         };
         append(&world, id, &[fixed]);
@@ -402,6 +439,7 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
                 reading: None,
                 unquoted: Vec::new(),
                 node: None,
+                warning: None,
             }
             .to_row()
         })
@@ -462,6 +500,7 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
         report: None,
         findings: found.clone(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     };
     append(&world, id, &[fixed]);
@@ -502,6 +541,7 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
                         reading: None,
                         unquoted: Vec::new(),
                         node: None,
+                        warning: None,
                     }
                     .to_row()
                 })
