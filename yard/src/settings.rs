@@ -371,6 +371,8 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
     let mut config = Config::parse_with(&file.file.0, &file.file.1, &sets)
         .map_err(|error| (None, error.to_string().trim().to_string()))?;
     config.source = file.source.clone();
+    // Read from the template files at load; a reparse cannot see them.
+    config.templates = file.templates.clone();
     Ok(config)
 }
 
@@ -978,6 +980,26 @@ mod tests {
             "w",
         ));
         assert!(why.contains("not in the file's [repos]"), "{why}");
+    }
+
+    #[test]
+    fn a_set_value_keeps_the_loaded_templates() {
+        let (store, _) = store();
+        let mut file = file("");
+        file.templates.pr = crate::templates::PrTemplate::parse("{link}\n\n{changed}\n").unwrap();
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "flywheel",
+            "slow",
+        )
+        .unwrap();
+        let config = in_force(&file, &store).unwrap();
+        assert_eq!(config.waits.ci_minutes, 30);
+        assert_eq!(config.templates, file.templates);
+        assert_ne!(config.templates, crate::templates::Templates::default());
     }
 
     #[test]

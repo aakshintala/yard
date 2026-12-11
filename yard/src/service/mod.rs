@@ -768,6 +768,7 @@ pub fn run_pass(
                 || config.check_timeout(),
                 |repo| config.repo_check_timeout(repo),
             ),
+            pr_template: config.templates.pr(&repo).clone(),
             title_max: config.tickets.title_max,
         },
     };

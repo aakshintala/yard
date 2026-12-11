@@ -183,6 +183,11 @@ key_path = "keys/reviewer.pem"
 state = "jobs"
 # The brief templates, one <kind>.md per model job kind (yard/briefs).
 briefs = "briefs"
+# The directory of ticket.md and pr.md, the parts a ticket opens with and the
+# PR body's shape (yard/templates; docs/design/descriptions.md, section 7).
+# Unset: templates/ beside this file, and the shipped file for one not there.
+# A repo may name its own with ticket_template and pr_template in its table.
+# templates = "templates"
 # The root of the per-lane temp dirs the check runs with.
 check_tmp = "tmp"
 # How long a check may run before it is killed and fails, in seconds.
