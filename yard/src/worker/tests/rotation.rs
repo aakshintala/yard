@@ -238,6 +238,33 @@ fn a_failed_rotate_is_tried_again() {
     assert_eq!(rig.calls.load(Ordering::SeqCst), 3);
 }
 
+/// A rotate writes `.next`, but yardd refuses the register with it; the
+/// register with `token_file` then succeeds. That ends the rotate as failed:
+/// `.next` is removed, nothing is `registering`, and the pause before another
+/// try is honoured.
+#[test]
+fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
+    let rig = Rig::new("rotate-refused", 3);
+    let counted = rig.calls.clone();
+    // A token yardd never issued: its register is refused.
+    *rig.worker.rotate_with.lock().unwrap() = Some(Box::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok("yard_worker_lane-host-never-issued-token".to_string())
+    }));
+    rig.serve();
+    rig.settled_on(OLD);
+    assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
+    {
+        let rotation = rig.worker.rotation.lock().unwrap();
+        assert!(!rotation.registering, "still registering after the fallback");
+        assert!(rotation.failed.is_some(), "the failed rotate was not recorded");
+    }
+    // The ack's expiry is still under seven days, but the pause holds.
+    let soon = i64::try_from(epoch_ms(SystemTime::now())).unwrap() + DAY;
+    rig.worker.consider_rotate(0, soon);
+    assert_eq!(rig.worker.rotates_begun.load(Ordering::SeqCst), 1);
+}
+
 /// Files a rotate left, as if the worker died at that step: `token_file`
 /// holds `OLD`, `.next` holds `NEXT`, rotated in the store; with `used`,
 /// yardd had registered `NEXT` already.
