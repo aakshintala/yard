@@ -2480,3 +2480,35 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
     let newest = direct["topics"][0]["last_at"].clone();
     assert_eq!(last_at("surveyor"), newest, "{direct}");
 }
+
+/// t-439: a General thread whose one tag is the triage role adds no member,
+/// since the triage role is already its addressee; the root's tag still keeps
+/// it in General and out of Direct.
+#[test]
+fn a_general_thread_tagging_only_the_triage_role_stays_in_general() {
+    let (world, phone) = enrolled_with("threads-tag-triage", false);
+    let start = |body: Value| {
+        ok(&world, &phone, "/api/topics", body)["topic"]
+            .as_i64()
+            .unwrap()
+    };
+    let tagged =
+        start(json!({"text": "Surveyor, a look?", "work": null, "to": null, "tags": ["surveyor"]}));
+    let untagged = start(json!({"text": "Where does this go?"}));
+    // Sent `to` the role and tagging it, as the Direct composer does when the
+    // owner picks its own role: not a triage note, so still Direct.
+    let explicit = start(json!({"text": "Hi", "to": "surveyor", "tags": ["surveyor"]}));
+    let read = json_of(&world, &format!("/api/topics/{tagged}"));
+    assert_eq!(read["members"], json!(["owner", "surveyor"]));
+    assert_eq!(read["root_tags"], json!(["surveyor"]));
+    assert_eq!(read["triage_note"], true);
+    assert_eq!(ids(&json_of(&world, "/api/topics?general=1")), [tagged]);
+    let mut direct = ids(&json_of(&world, "/api/direct/surveyor"));
+    direct.sort();
+    assert_eq!(
+        direct,
+        [untagged, explicit],
+        "the untagged and the explicitly addressed threads are still Direct"
+    );
+    assert_eq!(json_of(&world, "/api/nav")["general"]["open"], 1);
+}

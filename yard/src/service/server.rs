@@ -31,7 +31,7 @@ use crate::cli::{
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{self, admit, held_and_running, lanes_in_use, parked, pass};
+use crate::dispatcher::{self, admit, host_lanes, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
 use crate::ports::github::redact::{Redacting, Redactor};
@@ -664,6 +664,7 @@ impl Server {
                 })
             }
             Command::Status { role: None, .. } => self.status(),
+            Command::Settings => self.settings(),
             Command::Job {
                 command: JobCommand::End { outcome, job, .. },
             } => {
@@ -700,6 +701,75 @@ impl Server {
                     raw: false,
                     notes: Vec::new(),
                 })
+            }
+            Command::Job {
+                command: JobCommand::Run { model, cwd, .. },
+            } => {
+                let mut store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_caller(&caller.actor.name());
+                // Only the activation behind the token starts one: a lane's
+                // token, and a role's of no activation, carry none.
+                if let Presented::Valid(token) = &caller.token
+                    && let Some(activation) = token.activation_id
+                {
+                    let role = actor::role_of(&token.identity).unwrap_or(&token.identity);
+                    store = store.with_activation(activation, role);
+                }
+                let jobs = self
+                    .lanes
+                    .activation_jobs()
+                    .map_err(|error| CliError::Service(error.to_string()))?;
+                let helper = crate::activations::run_helper(
+                    &store,
+                    &self.config,
+                    &*jobs,
+                    model,
+                    &request.stdin,
+                    cwd.as_deref(),
+                )
+                .map_err(CliError::Service)?;
+                Ok(Output {
+                    value: serde_json::to_value(&helper)?,
+                    text: helper.id.0.to_string(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Job {
+                command: JobCommand::Wait { job },
+            } => {
+                let name = caller.actor.name();
+                // Only an activation waits (harness.md, section 1): a role's
+                // token of no activation is refused, as `job run` refuses it.
+                let role = match (&caller.actor, &caller.token) {
+                    (actor::Actor::Identity(identity), Presented::Valid(token))
+                        if token.activation_id.is_some() =>
+                    {
+                        actor::role_of(identity)
+                    }
+                    _ => None,
+                };
+                let Some(role) = role else {
+                    return Err(CliError::Service(format!(
+                        "{name} may not wait for a helper job: only the activation of the role \
+                         that started it does, with the activation's own token"
+                    )));
+                };
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let jobs = self
+                    .lanes
+                    .activation_jobs()
+                    .map_err(|error| CliError::Service(error.to_string()))?;
+                let helper = crate::activations::wait_helper(
+                    &store,
+                    &*jobs,
+                    crate::types::JobId(*job),
+                    role,
+                    gone,
+                )
+                .map_err(CliError::Service)?;
+                crate::activations::helper_output(&helper).map_err(CliError::Service)
             }
             Command::Job {
                 command: JobCommand::Stop { ticket, by, why },
@@ -848,6 +918,7 @@ impl Server {
                             .map_err(|error| CliError::Usage(error.to_string()))?;
                         match mark.strip_prefix("not-harness:") {
                             Some(harness) => self.mark_not_harness(id, harness, *clear, by),
+                            None if mark == "run" => self.mark_run(id, *clear, by),
                             None => self.mark(id, mark, *clear, *from_branch, by),
                         }
                     }
@@ -1121,6 +1192,27 @@ impl Server {
         })
     }
 
+    /// `yard ticket mark <id> run`, or with `clear` its removal (parks.md,
+    /// "Tickets no lane works"). Held under the ticket's start fence, as the
+    /// console's Stop is, so no job start already past its read of the
+    /// record races the mark.
+    fn mark_run(&self, id: TicketId, clear: bool, by: &str) -> Result<Output, CliError> {
+        let _fence = self.shared.starts.stop(id);
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let row = store.set_run_mark(id, clear, by)?;
+        let text = match clear {
+            false => format!("{id} marked run by {by}: roles work it by hand, no lane"),
+            true => format!("{id} mark run cleared by {by}"),
+        };
+        Ok(Output {
+            value: serde_json::to_value(row).map_err(StoreError::from)?,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
     /// `yard ticket mark --clear not-harness:<name> --all <repo>`: the mark
     /// removed from every ticket of the repo (move.md section 9).
     fn clear_not_harness_all(&self, mark: &str, repo: &str, by: &str) -> Result<Output, CliError> {
@@ -1208,6 +1300,17 @@ impl Server {
 
     fn status(&self) -> Result<Output, CliError> {
         let (value, text) = status(&self.config, &self.clock, &self.shared)?;
+        Ok(Output {
+            value,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
+    fn settings(&self) -> Result<Output, CliError> {
+        let (value, text) = settings(&self.config, &self.shared);
         Ok(Output {
             value,
             text,
@@ -1317,9 +1420,86 @@ fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> Option<u32> 
         .and_then(|capacity| capacity.test_threads)
 }
 
+/// The `yard settings` payload and its text: per host in the config's
+/// order, then the review worker while it is connected, whether it runs in
+/// `yardd` or is connected, its worker's version and ceilings as its
+/// `register` and latest `capacity` gave them, and its `test_threads`
+/// (`docs/design/settings.md`, "Worker files"). A worker not connected has
+/// no version or ceilings to show.
+pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
+    let count = |n: Option<u32>| n.map_or("none".to_string(), |n| n.to_string());
+    let mut hosts = Vec::new();
+    let mut lines = Vec::new();
+    let review = crate::store::REVIEW_WORKER;
+    let names = config
+        .host_order()
+        .into_iter()
+        .map(String::as_str)
+        .chain(shared.workers.get(review).map(|_| review));
+    for name in names {
+        let test_threads = test_threads_of(config, shared, name);
+        let threads = test_threads.map_or("unknown".to_string(), |n| n.to_string());
+        if name != review && !config.remote(name) {
+            hosts.push(json!({
+                "name": name,
+                "in_process": true,
+                "connected": true,
+                "version": crate::worker::protocol::VERSION,
+                "test_threads": test_threads,
+            }));
+            lines.push(format!(
+                "host {name}: runs in yardd, version {}; test_threads {threads}",
+                crate::worker::protocol::VERSION
+            ));
+            continue;
+        }
+        let Some(connection) = shared.workers.get(name) else {
+            hosts.push(json!({
+                "name": name,
+                "in_process": false,
+                "connected": false,
+                "test_threads": test_threads,
+            }));
+            lines.push(format!(
+                "host {name}: not connected; test_threads {threads}"
+            ));
+            continue;
+        };
+        let version = connection.version();
+        let capacity = connection.capacity();
+        let ceilings = capacity
+            .as_ref()
+            .map(|c| json!({"lanes": c.lanes, "builds": c.builds, "jobs": c.jobs}));
+        hosts.push(json!({
+            "name": name,
+            "in_process": false,
+            "connected": true,
+            "version": version,
+            "ceilings": ceilings,
+            "test_threads": test_threads,
+        }));
+        let ceilings = match &capacity {
+            Some(c) => format!(
+                "ceilings lanes {}, builds {}, jobs {}",
+                count(c.lanes),
+                count(c.builds),
+                count(c.jobs)
+            ),
+            None => "ceilings not yet sent".to_string(),
+        };
+        lines.push(format!(
+            "host {name}: connected, worker version {}; {ceilings}; test_threads {threads}",
+            version.as_deref().unwrap_or("unknown"),
+        ));
+    }
+    (json!({"hosts": hosts}), lines.join("\n"))
+}
+
 /// The `yard status` payload and its text: launching, red mains, running
-/// tickets, `parked` (the ids this host holds that are stopped), `parks`
-/// (every parked ticket with its reason, taker and since when), builds and
+/// tickets, `parked` (the ids this host holds that are stopped; the text
+/// line `holding a lane while parked: <ids>`, left out when there are
+/// none), `parks` (every parked ticket with its reason, taker and since
+/// when; the text line `parked: <n>` counts them), builds and
 /// `conditions` (every open wait condition: name, role, since when, the
 /// tickets waiting, whether it alerted, and what its alert names).
 /// `GET /api/status` returns the same payload.
@@ -1347,8 +1527,7 @@ pub fn status(
         }
     }
     let conditions = store.open_conditions()?;
-    let (here, running) = held_and_running(&store, config, shared, &config.service.host)?;
-    let lanes = lanes_in_use(&store, &here, &running, None)?;
+    let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
     let slots = shared.slots(&config.service.host);
@@ -1374,8 +1553,7 @@ pub fn status(
     for name in config.host_order() {
         let caps = dispatcher::caps(&store, config, shared, name)?;
         let host_slots = shared.slots(name);
-        let (held_here, running_here) = held_and_running(&store, config, shared, name)?;
-        let taking = lanes_in_use(&store, &held_here, &running_here, None)?.taking;
+        let taking = host_lanes(&store, config, shared, name)?.taking;
         let in_use = taking.len();
         let waiting_here = waiting(&taking, &host_slots);
         let job_cap_here = dispatcher::job_caps(&store, config, shared, name, caps.lanes)?.cap;
@@ -1503,8 +1681,14 @@ pub fn status(
     );
     let running = state.running.iter().map(ToString::to_string).collect();
     text += &format!("\nrunning: {}", list(running));
-    let parked = parked.iter().map(ToString::to_string).collect();
-    text += &format!("\nparked: {}", list(parked));
+    text += &match parks.len() {
+        0 => "\nparked: none".to_string(),
+        count => format!("\nparked: {count}"),
+    };
+    if !parked.is_empty() {
+        let held: Vec<String> = parked.iter().map(ToString::to_string).collect();
+        text += &format!("\nholding a lane while parked: {}", held.join(", "));
+    }
     let ids = merge_held.iter().map(|(ticket, _)| ticket.to_string());
     text += &format!("\nmerge held: {}", list(ids.collect()));
     if !merge_held.is_empty() {
@@ -1518,8 +1702,13 @@ pub fn status(
     for (ticket, (repo, why)) in &state.unplaced {
         text += &format!("\nunplaced: {ticket} ({repo}): {why}");
     }
-    for (step, count) in &costless {
-        text += &format!("\njobs_without_cost: {step}\t{count}");
+    for (step, runners) in &costless {
+        for (runner, jobs) in runners {
+            text += &format!(
+                "\njobs_without_cost: {step}\t{runner}\t{} without cost ({} before cost_source)",
+                jobs.count, jobs.before_source
+            );
+        }
     }
     for (step, count) in &at_zero {
         text += &format!("\njobs_at_zero: {step}\t{count}");
@@ -1598,7 +1787,7 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
         ));
     }
     match claimed_name(command) {
-        Some(name) if name == "owner" || (board && name == "admin") => {
+        Some(name) if name == crate::store::OWNER || (board && name == "admin") => {
             Err(CliError::Service(format!(
                 "yardd takes no {} from {name} on the socket; the owner writes from the console",
                 command_word(command)
@@ -1679,6 +1868,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "form"),
+        Command::Job {
+            command: JobCommand::Run { prompt_file, .. },
+        } => prompt_file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "prompt_file"),
         Command::Claim { .. }
         | Command::Export { .. }
         | Command::Decision { .. }
@@ -1693,6 +1888,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Pause { .. }
         | Command::Resume { .. }
         | Command::Caps { .. }
+        | Command::Settings
         | Command::Status { .. }
         | Command::Read(_)
         | Command::Close { .. }
@@ -1739,7 +1935,7 @@ fn resume_line(
     role: bool,
     why: Option<&str>,
 ) -> Result<String, CliError> {
-    if role && paused_by == "owner" {
+    if role && paused_by == crate::store::OWNER {
         return Err(CliError::Service(
             "the owner paused launching: a role does not lift it; ask the owner".to_string(),
         ));
@@ -2132,7 +2328,6 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use clap::Parser;
 
     #[test]
     fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {

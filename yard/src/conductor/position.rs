@@ -1220,6 +1220,8 @@ impl Facts {
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
                 | Event::SightingFiled { .. }
+                // A smell is for a reader: no step reads it.
+                | Event::PipelineSmell { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
@@ -1270,7 +1272,7 @@ pub struct Shape {
 
 impl Shape {
     /// Whether the ticket gets the diagnose step before its build.
-    pub(super) fn diagnoses(self) -> bool {
+    pub(crate) fn diagnoses(self) -> bool {
         self.kind == TicketKind::Bug || self.diagnose_first
     }
 
@@ -1936,6 +1938,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -2473,6 +2476,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2715,6 +2719,7 @@ mod tests {
         Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -2858,6 +2863,7 @@ mod tests {
         Event::Verified {
             unquoted: ids(unquoted),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&format!("f{round}")),
@@ -3902,6 +3908,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -4054,6 +4061,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -4094,6 +4102,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -4179,6 +4188,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),

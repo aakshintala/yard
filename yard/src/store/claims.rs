@@ -151,7 +151,10 @@ impl Store {
         }
         // A claim is taken only once the last one lapsed: the pass that
         // wrote a merge call's record is gone, and the record with it.
-        tx.execute("DELETE FROM merge_attempts WHERE ticket_id = ?1", [ticket.0])?;
+        tx.execute(
+            "DELETE FROM merge_attempts WHERE ticket_id = ?1",
+            [ticket.0],
+        )?;
         let generation = tx.query_row(
             "UPDATE counters SET value = value + 1 WHERE name = 'claim_gen' RETURNING value",
             [],
@@ -278,7 +281,10 @@ impl Store {
         draining: bool,
     ) -> Result<(), StoreError> {
         let ticket = row.id;
+        // A ticket roles work by hand is claimed by no pass, on any host
+        // (parks.md, "Tickets no lane works").
         let bar = match holder.strip_prefix("run@") {
+            _ if row.run_mark => super::run_bar(row),
             Some(host) => super::mark_bar(row, host, self.only_marked.contains(host), draining),
             None => row.host_mark.as_ref().map(|marked| {
                 format!("{ticket} is marked for host {marked}: it is claimed only as run@{marked}")

@@ -6,6 +6,7 @@
 mod activations;
 pub mod alerts;
 mod archive;
+mod blocks;
 mod brief_facts;
 pub mod cards;
 mod claims;
@@ -27,6 +28,7 @@ mod flakes;
 mod github_calls;
 mod guard;
 mod handoffs;
+mod helpers;
 mod import;
 mod improve;
 pub mod reviewer_forms;
@@ -99,6 +101,7 @@ pub use activations::{
     WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
+pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
@@ -124,6 +127,7 @@ pub use handoffs::{
     AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, reviewer_claims,
     validate,
 };
+pub use helpers::{CANCELLED, Delegated, Helper};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 #[cfg(test)]
@@ -184,8 +188,9 @@ pub use service::{
 pub use slots::Caps;
 pub use tickets::{
     Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
-    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, Ticket,
-    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
+    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED,
+    TICKET_RUN_MARKED, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
+    run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -438,6 +443,9 @@ pub struct Store {
     /// dispatcher last said: an alert to a role it cannot start is not
     /// reachable through an activation ([`Store::set_runner_up`]).
     runner_up: std::cell::Cell<bool>,
+    /// Whether the post being written keeps configured host names: set
+    /// around an alert whose subject is the hosts.
+    keep_hosts: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -579,6 +587,7 @@ impl Store {
             clock,
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: ParkRouting::default(),
             hints: Default::default(),
             redactor: None,
@@ -623,6 +632,9 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
+                if *name == blocks::MIGRATION {
+                    self.backfill_blocks()?;
+                }
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],
@@ -1172,6 +1184,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -1501,6 +1514,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
