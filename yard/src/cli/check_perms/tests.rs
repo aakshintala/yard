@@ -47,7 +47,7 @@ impl Accounts for Fake {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("yard-perms-{}-{name}", std::process::id()));
+    let dir = crate::testing::temp_path(&format!("perms-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     // On macOS a new file takes its directory's group, not the process's; the
@@ -91,7 +91,7 @@ fn the_box(dir: &Path) -> (Config, WorkerConfig, PathBuf) {
     let worker = WorkerConfig::parse(
         "yardd = \"127.0.0.1:7979\"\nhost = \"lane-host\"\ntoken_file = \"worker.token\"\n\
          yard = \"yard\"\nstate = \"lane/jobs\"\n\
-         check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\n",
+         check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\npath = \"/usr/bin:/bin\"\n",
         dir,
     )
     .unwrap();

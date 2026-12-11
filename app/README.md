@@ -12,20 +12,25 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `rust-toolchain.toml` | The Rust version Rune names at that commit |
 | `src/address.rs` | The address typed at the field, read down to its origin |
 | `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
-| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`, `tickets.rs`, `topics.rs`), `settings.rs`, which also holds the writes Settings makes, `picture.rs`, which reads a picture's bytes and sets or clears the owner's, and `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`) |
+| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`, `tickets.rs`, `topics.rs`), `settings.rs`, which also holds the writes Settings makes, `picture.rs`, which reads a picture's bytes and sets or clears the owner's, `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`), and `files.rs`, a file's fields, its bytes and its upload (`Fetch::upload`) |
 | `src/pictures.rs` | Pictures: kept by hash in `pictures/` beside the settings, decoded to draw, and fitted before upload as the console fits them (1024 pixels a side, 512 KB) |
-| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker, from the photo library on iPhone and the open panel on the Mac; tests answer Rune's scripted dialog |
+| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker and the files picker, from the photo library or the Files picker on iPhone and the open panel on the Mac, opening a page in the browser, and the passkey prompt (`passkey.rs`); tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`) |
 | `src/time.rs` | Times in the device's zone |
 | `src/profile.rs` | The development profile in the app's own bundle, and the day it ends |
 | `src/ui.rs` | The About sheet, the list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
 | `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Settings and the screens its rows open (`section.rs`, `setting.rs`, `passkey.rs`, and `act.rs` for the stopping controls, which send nothing until Confirm), Your picture, and the stub that stands for a screen not built yet |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
+| `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
+| `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
+| `src/ui/attach.rs` | Files attached to a draft: kept in `attached/` beside the settings with the draft, uploaded on Send with progress on each chip, and where a drop goes |
+| `src/ui/image.rs` | Files on a post: images in a wrapping row and at full size on a screen of their own, and a row for any other kind |
 | `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
 | `src/main.rs` | Starts the app |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
 | `screens/` | The kept drawings, one file per screen |
+| `tests/fonts/` | Tests only: the monospace face the kept drawings measure code with, and its licence (SIL OFL 1.1). Not in the app's bundle |
 | `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
 | `install.py`, `signing.example.toml` | Build, sign and install the app on the Mac or an iPhone, from a settings file outside the repository |
 | `tests/install.rs` | The install script's preflight, run with no Mac |
@@ -57,6 +62,8 @@ The tests open no window, so they run on any lane host and in CI.
 
 Each screen has a test in `src/ui_tests.rs` that renders it with no window, from the console's fixtures, and compares its drawing with the one kept in `screens/<name>.txt`. A drawing lists each of the app's keyed elements and each text, with its place and size in points and the colours rendered there: the one most common (the background) and the one furthest from it (the ink), so text drawn in its background's colour shows as a diff.
 
+A drawing is the same file on the Mac and on Linux: the tests load no font from the machine. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests.rs`). A test that fails prints the first line that differs.
+
 When a change moves a screen on purpose, rewrite the kept drawings and read the diff before committing it:
 
 ```sh
@@ -81,7 +88,7 @@ bash app/run-mac.sh
 
 It builds, wraps the binary in `target/Yard.app`, signs it ad hoc for this Mac only, and opens it. `PROFILE=release` builds the release app, which starts much faster.
 
-Pictures are served to a signed-in session only, and set or cleared by one. Until the app's own sign-in (ticket 3) keeps a token in the Keychain, the client sends the console session token named by `YARD_SESSION_TOKEN` as `Authorization: Bearer` on those requests (and only those) and on starting a thread; with none, pictures stay as marks and a set, a clear or a send says "sign in to Yard first".
+Pictures are served to a signed-in session only, and set or cleared by one. The app signs in with the passkey (`src/client/auth.rs`, `src/ui/signin.rs`; app.md, Sign-in) and keeps the session's token in the Keychain, sent as `Authorization: Bearer` on every request. A write answered 401 `sign_in` opens the sign-in sheet; with no session, pictures stay as marks.
 
 In the iPhone simulator:
 

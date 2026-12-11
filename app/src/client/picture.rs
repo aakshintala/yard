@@ -84,18 +84,35 @@ pub(crate) fn write(
     url: &str,
     body: &[u8],
 ) -> Result<Written, WriteError> {
+    write_with(fetch, method, url, body, &[])
+}
+
+/// As [`write`], with `headers` added: a signed write's challenge or assertion.
+pub(crate) fn write_with(
+    fetch: &dyn Fetch,
+    method: Method,
+    url: &str,
+    body: &[u8],
+    headers: &[(&str, &str)],
+) -> Result<Written, WriteError> {
     let answer = fetch
-        .send(method, url, body)
+        .send_with(method, url, body, headers)
         .map_err(|NoAnswer| WriteError::NoAnswer)?;
     written(answer)
 }
 
 /// What a write's answer says, as every console write answers: `ok` and `text`, or `error`.
 pub(crate) fn written(answer: super::Answer) -> Result<Written, WriteError> {
-    if answer.status == 401 {
+    let reply: Option<Reply> = serde_json::from_str(&answer.body).ok();
+    // Only 401 `sign_in` asks for a sign-in: `assertion_required` and `challenge_required` are
+    // 401 too, and signing in again does not answer them.
+    if answer.status == 401
+        && reply
+            .as_ref()
+            .is_some_and(|r| r.error.as_deref() == Some("sign_in"))
+    {
         return Err(WriteError::SignIn);
     }
-    let reply: Option<Reply> = serde_json::from_str(&answer.body).ok();
     match reply {
         Some(r) if answer.status == 200 && r.ok => Ok(Written {
             text: r.text.unwrap_or_default(),
@@ -217,6 +234,23 @@ mod tests {
         );
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
         assert_eq!(set(&fake, ORIGIN, b"x"), Err(WriteError::SignIn));
+        // The other 401s are refusals, not a request to sign in.
+        for code in ["assertion_required", "challenge_required"] {
+            fake.answer_writes(
+                401,
+                &format!(r#"{{"ok":false,"error":"{code}","detail":"this needs your passkey"}}"#),
+            );
+            assert_eq!(
+                set(&fake, ORIGIN, b"x"),
+                Err(WriteError::Refused("this needs your passkey".into())),
+                "{code}"
+            );
+        }
+        fake.answer_writes(401, "<html>");
+        assert_eq!(
+            set(&fake, ORIGIN, b"x"),
+            Err(WriteError::Refused("Yard answered 401".into()))
+        );
         fake.answer_writes(502, "<html>");
         assert_eq!(
             clear(&fake, ORIGIN),

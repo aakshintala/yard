@@ -5,6 +5,9 @@
 //! (the boundaries are unit tests in `process.rs`); one test uses real time
 //! and asserts only that its window fires eventually.
 
+#[path = "../../src/testing/hermetic.rs"]
+mod hermetic;
+
 use harness::{Clock, Driver, Ended, Handle, Spec, Usage};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -23,11 +26,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 /// `$PROBE` to `N.env`, then
 /// runs `N.sh` when there is one.
 fn fake() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "harness-run-{}-{}",
-        std::process::id(),
-        rand_suffix()
-    ));
+    let dir = hermetic::temp_path("harness-run");
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("fake-claude");
     std::fs::write(
@@ -50,13 +49,6 @@ exit 0
     dir
 }
 
-fn rand_suffix() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-}
-
 fn spec(dir: &Path) -> Spec {
     Spec {
         driver: Driver::Claude,
@@ -71,6 +63,7 @@ fn spec(dir: &Path) -> Spec {
         tool_idle: Duration::from_secs(30),
         deadline: None,
         grace: Duration::from_secs(2),
+        prompt_tool: None,
     }
 }
 
@@ -111,6 +104,18 @@ fn a_clean_run_reports_the_harness_cost_and_carries_the_env() {
     let stdin = prompt_of(&dir, 1);
     assert!(stdin.starts_with("do it"), "{stdin}");
     assert!(stdin.contains("STATUS: NEEDS_CONTEXT."), "{stdin}");
+}
+
+/// A run that reported no usage has no cost: its zero counts are not priced
+/// into an estimate of $0, though its model has a price.
+#[test]
+fn a_run_with_no_usage_has_no_cost() {
+    let _serial = serial();
+    let dir = fake();
+    let done = harness::run(&spec(&dir), &Handle::default(), &mut |_| {});
+    assert_eq!(done.usage, Usage::default());
+    assert_eq!(done.cost_usd, None);
+    assert!(!done.cost_estimated);
 }
 
 /// A brief longer than an argument can be reaches the harness whole, and
@@ -347,4 +352,113 @@ fn a_missing_program_is_an_error() {
     let done = harness::run(&s, &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "ERROR");
     assert!(done.last.error.unwrap().contains("no-such-harness"));
+}
+
+/// A clock that counts its reads, so a test can tell the watchdog has read
+/// the time again after the test moved it.
+struct Counting {
+    fake: Fake,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl harness::Clock for Counting {
+    fn now(&self) -> Instant {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.fake.now()
+    }
+}
+
+/// A call waiting on the owner holds the idle windows: the clock passes
+/// both, the stand-in stays alive until the watchdog has read the advanced
+/// clock twice (so a whole check of it ran), and the run then ends when the
+/// harness exits. The hold goes with its guard, so a later silence is idle
+/// again.
+#[test]
+fn a_hold_keeps_the_idle_windows_from_firing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), session_line()).unwrap();
+    // Alive until the test says the advanced clock was checked.
+    std::fs::write(
+        dir.join("1.sh"),
+        "while [ ! -e \"$d/release\" ]; do sleep 0.05; done\n",
+    )
+    .unwrap();
+    let handle = Handle::default();
+    let hold = handle.hold();
+    let clock = Counting {
+        fake: Fake::new(),
+        reads: AtomicUsize::new(0),
+    };
+    // Reads at the advance, plus one: 0 until the advance happens.
+    let advanced_at = AtomicUsize::new(0);
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let done = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // Two reads past the advance: the first is a check of the
+            // advanced clock, the second is the next one, so the first is
+            // over.
+            while !over.load(Ordering::SeqCst)
+                && (advanced_at.load(Ordering::SeqCst) == 0
+                    || clock.reads.load(Ordering::SeqCst) < advanced_at.load(Ordering::SeqCst) + 2)
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::fs::write(dir.join("release"), "").unwrap();
+        });
+        let done = harness::run_with_clock(&spec(&dir), &handle, &clock, &mut |event| {
+            if matches!(event, harness::Event::Session(_)) {
+                clock.fake.advance(Duration::from_secs(31));
+                advanced_at.store(clock.reads.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
+            }
+        });
+        over.store(true, Ordering::SeqCst);
+        done
+    });
+    assert_eq!(done.last.ended, Ended::Exited);
+    drop(hold);
+
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), session_line()).unwrap();
+    std::fs::write(dir.join("1.sh"), HOLD).unwrap();
+    let done = run_then_advance(&spec(&dir), Duration::from_secs(31));
+    assert_eq!(done.last.ended, Ended::Idle);
+}
+
+/// A run with a prompt tool names it and its MCP config on argv, and sets
+/// the MCP client's timeout; a run without one has neither.
+#[test]
+fn a_prompt_tool_goes_on_argv_with_its_timeout() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    std::fs::write(
+        dir.join("1.sh"),
+        "printf '%s' \"$MCP_TOOL_TIMEOUT\" > \"$d/1.timeout\"\n",
+    )
+    .unwrap();
+    let mut s = spec(&dir);
+    s.prompt_tool = Some(harness::PromptTool {
+        mcp_config: r#"{"mcpServers":{}}"#.into(),
+        name: "mcp__yard__permission".into(),
+        timeout: Duration::from_secs(660),
+    });
+    harness::run(&s, &Handle::default(), &mut |_| {});
+    let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
+    assert!(
+        argv.contains(
+            "--mcp-config\n{\"mcpServers\":{}}\n--permission-prompt-tool\nmcp__yard__permission\n"
+        ),
+        "{argv}"
+    );
+    let timeout = std::fs::read_to_string(dir.join("1.timeout")).unwrap();
+    assert_eq!(timeout, "660000");
+
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    harness::run(&spec(&dir), &Handle::default(), &mut |_| {});
+    let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
+    assert!(!argv.contains("--permission-prompt-tool"), "{argv}");
+    assert!(!argv.contains("--mcp-config"), "{argv}");
 }

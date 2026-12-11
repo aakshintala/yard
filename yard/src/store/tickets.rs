@@ -68,6 +68,10 @@ pub struct Ticket {
     /// <id> not-harness:<name>` (move.md section 9), sorted; empty when
     /// unmarked.
     pub not_harness: Vec<String>,
+    /// Roles work the ticket by hand, from `yard ticket mark <id> run`
+    /// (parks.md, "Tickets no lane works"): it is never placed and no job
+    /// of it starts. It closes by hand.
+    pub run_mark: bool,
     /// Who filed the ticket (`docs/design/descriptions.md`, section 3): the
     /// caller of `yard ticket new`, `yardd` for a ticket the conductor filed,
     /// `unknown` for one filed before the column or with no caller named.
@@ -158,6 +162,9 @@ pub const TICKET_EDITED: &str = "ticket.edited";
 /// section 6, D-166-1).
 pub const RETURNED: &str = "returned";
 
+/// The event a ticket's close appends, marking where it falls in the record.
+pub const TICKET_CLOSED: &str = "ticket.closed";
+
 /// The event `yard ticket return` appends beside its `close.requested`:
 /// `by`, `why` and the process label it put back.
 pub const TICKET_RETURNED: &str = "ticket.returned";
@@ -175,6 +182,21 @@ pub const TICKET_MARKED: &str = "ticket.marked";
 /// not_harness, cleared}`. Its own name, so a host's drain reads host marks
 /// only ([`Store::drains`]).
 pub const TICKET_NOT_HARNESS: &str = "ticket.not_harness";
+/// Appended by `yard ticket mark <id> run`: `{by, cleared}`. Its own name,
+/// so readers of `ticket.marked` keep reading host marks only.
+pub const TICKET_RUN_MARKED: &str = "ticket.run_marked";
+
+/// Why no job of `ticket` may start, or `None` when it may: it is marked
+/// `run`, worked by roles by hand (parks.md, "Tickets no lane works").
+pub fn run_bar(ticket: &Ticket) -> Option<String> {
+    let id = ticket.id;
+    ticket.run_mark.then(|| {
+        format!(
+            "{id} is marked run: roles work it by hand; clear the mark to start a job \
+             (`yard ticket mark {id} run --clear`)"
+        )
+    })
+}
 
 /// Why `ticket` may not be claimed as host `host`'s pass under the host marks
 /// (identities.md section 3), or `None` when it may: a ticket marked for a
@@ -230,7 +252,7 @@ pub struct NewTicket {
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
      rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
-     fixes_main_at, outside, host_mark, not_harness, activation";
+     fixes_main_at, outside, host_mark, not_harness, activation, run_mark";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -275,12 +297,13 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
             rusqlite::Error::FromSqlConversionFailure(27, rusqlite::types::Type::Text, error.into())
         })?,
         activation: row.get(28)?,
+        run_mark: row.get(29)?,
     })
 }
 
 /// Why `why` is not a priority's reason: more than one line, or over
 /// [`PRIORITY_WHY_MAX`] bytes.
-fn bad_why(why: &str) -> Option<String> {
+pub(super) fn bad_why(why: &str) -> Option<String> {
     if why.contains(['\n', '\r']) {
         return Some("--why is one line".to_string());
     }
@@ -563,6 +586,7 @@ impl Store {
                 "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
                 [ticket.id.0, blocker.0],
             )?;
+            self.open_block(ticket.id, *blocker)?;
         }
         // Made in yard and not internal: it gets an issue on the next sync
         // (`docs/design/move.md`, section 5).
@@ -932,6 +956,52 @@ impl Store {
         Ok(cleared)
     }
 
+    /// Set or clear a ticket's `run` mark (parks.md, "Tickets no lane
+    /// works"). Refused while a job of it has not ended. Setting it releases
+    /// every claim on the ticket in the same transaction, so its lane is
+    /// free and its open wait row ends; a park stays open, and the worktree
+    /// and branch stay as they are.
+    pub fn set_run_mark(
+        &self,
+        id: TicketId,
+        clear: bool,
+        by: &str,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.join()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        if !clear && let Some(job) = self.unfinished_jobs(id)?.first() {
+            return Err(StoreError::Refused {
+                ticket: id,
+                reason: format!(
+                    "{id} not marked run: job {} has not ended; cancel it first with \
+                     `yard job cancel`",
+                    job.id.0
+                ),
+            });
+        }
+        self.conn.execute(
+            "UPDATE tickets SET run_mark = ?1 WHERE id = ?2",
+            params![!clear, id.0],
+        )?;
+        if !clear {
+            self.conn
+                .execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
+            // No pass visits it again to end the row its last tick wrote.
+            self.end_open_wait(id)?;
+        }
+        let row = self.append_event(
+            id,
+            TICKET_RUN_MARKED,
+            &serde_json::json!({ "by": by, "cleared": clear }),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
     fn write_not_harness(
         &self,
         ticket: &Ticket,
@@ -1290,15 +1360,17 @@ impl Store {
     /// order the dispatcher starts them (`docs/design/order.md`, section
     /// 3): effective priority, then among `urgent` tickets those whose
     /// `fixes_main` mark is in effect, by the time each was marked (section
-    /// 4), then the time `urgent` was set, earliest first, then the
-    /// effective milestone's position in its repo's list in `milestones`
-    /// (a ticket with none comes after every listed one), then id.
+    /// 4), then the time `urgent` was set, earliest first, then a
+    /// [started](Store::started) ticket before an unstarted one (the
+    /// amendment of 2026-12-10 (2)), then the effective milestone's position in its repo's list in
+    /// `milestones` (a ticket with none comes after every listed one), then id.
     pub fn ready_ordered(
         &self,
         milestones: &Milestones,
     ) -> Result<Vec<(Ticket, Effective)>, StoreError> {
         let effective = self.effective_priorities()?;
         let positions = self.effective_milestones(milestones)?;
+        let started = self.started()?;
         let mut ready: Vec<(Ticket, Effective)> = self
             .ready_by_id()?
             .into_iter()
@@ -1318,11 +1390,30 @@ impl Store {
                 effective.fixes_main_at.is_none(),
                 effective.fixes_main_at,
                 effective.urgent_at,
+                !started.contains(&ticket.id),
                 positions.get(&ticket.id).copied().unwrap_or(usize::MAX),
                 ticket.id,
             )
         });
         Ok(ready)
+    }
+
+    /// The open tickets that are started: their build has finished, so they
+    /// have a `build.done` event (`docs/design/order.md`, amendment
+    /// 2026-12-10 (2)).
+    pub fn started(&self) -> Result<BTreeSet<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM tickets
+             WHERE state = ?1
+               AND EXISTS (SELECT 1 FROM events
+                   WHERE ticket_id = tickets.id AND name = 'build.done')",
+        )?;
+        let ids = statement
+            .query_map(params![text(&TicketState::Open)?], |row| {
+                Ok(TicketId(row.get(0)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
     }
 
     /// The ready list, oldest first.
@@ -1332,6 +1423,7 @@ impl Store {
                 "SELECT {COLUMNS} FROM tickets
              WHERE state = ?1
                AND NOT {HELD}
+               AND run_mark = 0
                AND NOT EXISTS (
                    SELECT 1 FROM deps
                    JOIN tickets blocker ON blocker.id = deps.blocked_by
@@ -1532,6 +1624,7 @@ impl Store {
             "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
             [ticket.0, by.0],
         )?;
+        self.open_block(ticket, by)?;
         // A blocked ticket waits on no limit (worker.md section 6b).
         if blocker.state == TicketState::Open {
             self.end_open_wait(ticket)?;
@@ -1543,13 +1636,15 @@ impl Store {
     /// Remove the edge "`ticket` is blocked by `by`". Removing an edge that
     /// does not exist changes nothing.
     pub fn unblock(&self, ticket: TicketId, by: TicketId) -> Result<(), StoreError> {
-        self.ticket(ticket)?;
-        self.ticket(by)?;
-        self.conn.execute(
-            "DELETE FROM deps WHERE ticket_id = ?1 AND blocked_by = ?2",
-            [ticket.0, by.0],
-        )?;
-        Ok(())
+        self.joined(|| {
+            self.ticket(ticket)?;
+            self.ticket(by)?;
+            self.conn.execute(
+                "DELETE FROM deps WHERE ticket_id = ?1 AND blocked_by = ?2",
+                [ticket.0, by.0],
+            )?;
+            self.end_block(ticket, by)
+        })
     }
 
     /// Finish a merged ticket: close it, append the event `event` builds from
@@ -1585,16 +1680,25 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NoTicket(id));
         }
+        // Where a flake ticket's close falls among the events: its later
+        // sightings count from here (`file_seen_before`).
+        if self.ticket(id)?.title.starts_with(super::FLAKY_TITLE) {
+            self.append_event(id, TICKET_CLOSED, &serde_json::json!({}))?;
+        }
         // The `fixes_main` mark ends with the ticket (order.md, section 4).
         tx.execute(
             "UPDATE tickets SET fixes_main_by = NULL, fixes_main_why = NULL, fixes_main_at = NULL
              WHERE id = ?1",
             [id.0],
         )?;
+        // So does a merge hold (move.md, section 3).
+        tx.execute("DELETE FROM merge_holds WHERE ticket_id = ?1", [id.0])?;
+        tx.execute("DELETE FROM merge_attempts WHERE ticket_id = ?1", [id.0])?;
         // A ticket that ends parked (a settled round-limit park merges with
         // no `unparked`) has no park left to take.
         self.close_park(id, "closed: the ticket closed")?;
         self.end_open_wait(id)?;
+        self.end_blocks_of(id)?;
         let unblocked = {
             let mut statement = tx.prepare(
                 "SELECT deps.ticket_id FROM deps
@@ -2126,6 +2230,67 @@ mod tests {
         in_milestone(&store, first, "v1");
         urgent(&store, fix);
         assert_eq!(ready_in(&store, &["v1", "v2"]), vec![fix, first]);
+    }
+
+    fn build_done(store: &Store, id: TicketId) {
+        store
+            .append_event(id, "build.done", &serde_json::json!({}))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_started_ticket_of_a_later_milestone_goes_before_an_unstarted_one_of_an_earlier() {
+        let (store, _) = store();
+        let fresh = ticket(&store, "fresh in v1", &[]).id;
+        let started = ticket(&store, "started in v2", &[]).id;
+        in_milestone(&store, fresh, "v1");
+        in_milestone(&store, started, "v2");
+        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![fresh, started]);
+        build_done(&store, started);
+        assert_eq!(store.started().unwrap(), BTreeSet::from([started]));
+        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![started, fresh]);
+    }
+
+    #[test]
+    fn urgency_and_a_red_main_fix_still_go_before_a_started_ticket() {
+        let (store, clock) = store();
+        let started = ticket(&store, "started", &[]).id;
+        let pressing = ticket(&store, "urgent", &[]).id;
+        let fix = ticket(&store, "fix", &[]).id;
+        build_done(&store, started);
+        urgent(&store, pressing);
+        assert_eq!(ready_in(&store, &[]), vec![pressing, started, fix]);
+
+        // A fix for red main goes first, though it was marked later and
+        // neither it nor the urgent one is started.
+        store
+            .record_main(&store.ticket(fix).unwrap().repo, true)
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        store
+            .set_fixes_main(fix, true, "surveyor", Some("main fails"))
+            .unwrap();
+        assert_eq!(ready_in(&store, &[]), vec![fix, pressing, started]);
+    }
+
+    #[test]
+    fn started_tickets_keep_milestone_order_then_id() {
+        let (store, _) = store();
+        let unstarted = ticket(&store, "unstarted in v1", &[]).id;
+        let late = ticket(&store, "started in v2", &[]).id;
+        let early = ticket(&store, "started in v1", &[]).id;
+        let early_too = ticket(&store, "also started in v1", &[]).id;
+        in_milestone(&store, unstarted, "v1");
+        in_milestone(&store, late, "v2");
+        in_milestone(&store, early, "v1");
+        in_milestone(&store, early_too, "v1");
+        for id in [early_too, late, early] {
+            build_done(&store, id);
+        }
+        assert_eq!(
+            ready_in(&store, &["v1", "v2"]),
+            vec![early, early_too, late, unstarted]
+        );
     }
 
     #[test]

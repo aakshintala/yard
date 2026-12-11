@@ -2,55 +2,57 @@ channel "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "Identities" 79 14 295 21 bg=#e0e0e0 ink=#202020
-channel-list "" 0 49 390 600 bg=#e0e0e0 ink=#202020
+channel-list "" 0 49 390 599 bg=#e0e0e0 ink=#202020
 - "2 Dec" 180 -88 30 12 empty
 mark-owner "" 16 -64 28 28 empty
 - "Y" 26 -56 8 12 empty
 - "You" 54 -64 24 20 empty
 - "needs you" 92 -60 55 12 empty
 - "11:10" 160 -60 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 54 -40 320 40 bg=#e0e0e0 ink=#e0e0e0
-- "8 replies" 66 7 45 12 bg=#e0e0e0 ink=#e0e0e0
-- "Last reply 12:06" 183 7 83 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 16 37 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 45 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 37 24 20 bg=#e0e0e0 ink=#202020
-- "11:50" 86 41 26 12 bg=#e0e0e0 ink=#808080
-- "If I answer in two places, which counts?" 54 61 320 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 54 87 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 12:01" 126 87 80 12 bg=#e0e0e0 ink=#808080
-- "29 Nov" 176 121 38 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 16 145 28 28 bg=#e0e0e0 ink=#808080
-- "Y" 26 153 8 12 bg=#e0e0e0 ink=#808080
-- "You" 54 145 24 20 bg=#e0e0e0 ink=#808080
-- "Done" 86 149 28 12 bg=#e0e0e0 ink=#a0a0a0
-- "18:20" 121 149 28 12 bg=#e0e0e0 ink=#c0c0c0
-- "The sign-in page reads like a legal notice." 54 169 320 20 bg=#e0e0e0 ink=#808080
-- "2 replies" 54 195 44 12 bg=#e0e0e0 ink=#a0a0a0
-- "Last reply 18:40" 126 195 82 12 bg=#e0e0e0 ink=#c0c0c0
-- "2 Dec" 180 229 30 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 16 253 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 261 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 253 24 20 bg=#e0e0e0 ink=#202020
-- "12:40" 86 257 28 12 bg=#e0e0e0 ink=#808080
-- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 54 277 320 340 bg=#e0e0e0 ink=#202020
-- "Show more" 54 621 320 12 bg=#e0e0e0 ink=#606060
-new-replies "" 106 653 177 24 bg=#e0e0e0 ink=#202020 label="1 thread with new replies"
-- "1 thread with new replies" 118 655 153 20 bg=#e0e0e0 ink=#202020
-compose-panel "" 12 683 366 44 bg=#e0e0e0 ink=#202020
-- "Surveyor" 24 695 277 20 bg=#e0e0e0 ink=#202020
-- "Copy" 321 695 33 20 bg=#e0e0e0 ink=#202020
-compose "" 12 733 366 34 bg=#e0e0e0 ink=#202020
-compose-text "" 12 733 302 34 bg=#e0e0e0 ink=#202020
-- "#identities @sur" 20 741 286 18 bg=#e0e0e0 ink=#202020 label="New thread"
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 54 -40 320 40 empty
+- "8 replies" 66 6 45 12 bg=#e0e0e0 ink=#e0e0e0
+- "Last reply 12:06" 183 6 83 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 16 36 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 44 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 36 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 86 40 26 12 bg=#e0e0e0 ink=#808080
+- "If I answer in two places, which counts?" 54 60 320 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 54 86 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 12:01" 126 86 80 12 bg=#e0e0e0 ink=#808080
+- "29 Nov" 176 120 38 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 16 144 28 28 bg=#e0e0e0 ink=#808080
+- "Y" 26 152 8 12 bg=#e0e0e0 ink=#808080
+- "You" 54 144 24 20 bg=#e0e0e0 ink=#808080
+- "Done" 86 148 28 12 bg=#e0e0e0 ink=#a0a0a0
+- "18:20" 121 148 28 12 bg=#e0e0e0 ink=#c0c0c0
+- "The sign-in page reads like a legal notice." 54 168 320 20 bg=#e0e0e0 ink=#808080
+- "2 replies" 54 194 44 12 bg=#e0e0e0 ink=#a0a0a0
+- "Last reply 18:40" 126 194 82 12 bg=#e0e0e0 ink=#c0c0c0
+- "2 Dec" 180 228 30 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 16 252 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 260 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 252 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 86 256 28 12 bg=#e0e0e0 ink=#808080
+- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 54 276 320 340 bg=#e0e0e0 ink=#202020
+- "Show more" 54 620 320 12 bg=#e0e0e0 ink=#606060
+new-replies "" 106 652 177 24 bg=#e0e0e0 ink=#202020 label="1 thread with new replies"
+- "1 thread with new replies" 118 654 153 20 bg=#e0e0e0 ink=#202020
+compose-panel "" 12 682 366 44 bg=#e0e0e0 ink=#202020
+- "Surveyor" 24 694 277 20 bg=#e0e0e0 ink=#202020
+- "Copy" 321 694 33 20 bg=#e0e0e0 ink=#202020
+compose "" 12 732 366 34 bg=#e0e0e0 ink=#202020
+- "Photo" 24 739 36 20 bg=#e0e0e0 ink=#202020
+- "File" 88 739 22 20 bg=#e0e0e0 ink=#202020
+compose-text "" 168 732 146 34 bg=#e0e0e0 ink=#202020
+- "#identities @sur" 176 740 130 18 bg=#e0e0e0 ink=#202020 label="New thread"
 compose-send "" 322 737 56 24 bg=#e0e0e0 ink=#202020 label="Send"
 - "Send" 334 739 32 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "⌂" 56 792 10 21 bg=#e0e0e0 ink=#202020
+- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
 bar-system "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="System"
-- "∿" 146 792 8 21 bg=#e0e0e0 ink=#202020
+- "∿" 146 792 9 21 bg=#e0e0e0 ink=#202020
 - "System" 131 813 39 12 bg=#e0e0e0 ink=#606060
 bar-new "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="New thread"
 - "+" 235 792 9 21 bg=#e0e0e0 ink=#202020

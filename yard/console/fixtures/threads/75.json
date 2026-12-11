@@ -22,6 +22,8 @@
     "owner",
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 77,
   "last_from": "owner",
@@ -94,6 +96,7 @@
   ],
   "summary": null,
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "If I answer in two places, which counts?",

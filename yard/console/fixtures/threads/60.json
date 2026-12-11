@@ -26,6 +26,8 @@
     "surveyor",
     "flywheel"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 62,
   "last_from": "flywheel",
@@ -94,6 +96,7 @@
   ],
   "summary": null,
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [
     {

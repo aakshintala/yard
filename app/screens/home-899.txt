@@ -37,10 +37,10 @@ needs-you "" 12 59 875 158 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 48 659 835 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "⌂" 120 748 10 21 bg=#e0e0e0 ink=#202020
+- "⌂" 120 748 9 21 bg=#e0e0e0 ink=#202020
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#202020
 bar-system "" 233 742 217 44 bg=#e0e0e0 ink=#202020 label="System"
-- "∿" 337 748 8 21 bg=#e0e0e0 ink=#202020
+- "∿" 337 748 9 21 bg=#e0e0e0 ink=#202020
 - "System" 322 769 39 12 bg=#e0e0e0 ink=#606060
 bar-new "" 450 742 217 44 bg=#e0e0e0 ink=#202020 label="New thread"
 - "+" 553 748 9 21 bg=#e0e0e0 ink=#202020

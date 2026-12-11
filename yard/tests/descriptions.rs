@@ -3,6 +3,9 @@
 //! written again at every push, closing references and the redaction at the
 //! GitHub port.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +45,7 @@ impl World {
     /// a file, so a job's own connection can record its form.
     fn new(name: &str) -> World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        let passes = std::env::temp_dir().join(format!("yard-desc-{name}-{}", std::process::id()));
+        let passes = hermetic::temp_path(&format!("desc-{name}"));
         let _ = std::fs::remove_dir_all(&passes);
         std::fs::create_dir_all(&passes).unwrap();
         let jobs = FakeJobRunner::new();
@@ -104,6 +107,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 0,
                 check_timeout: std::time::Duration::from_secs(1800),
+                title_max: 80,
             },
         };
         conductor.run(ticket).unwrap()
