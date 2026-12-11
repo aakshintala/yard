@@ -278,7 +278,7 @@ fn socket_bundle(
         "--out",
         out.to_str().unwrap(),
     ];
-    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(argv).unwrap();
+    let cli = crate::cli::Cli::try_parse_from(argv).unwrap();
     let mut request = crate::cli::request(&cli.command).unwrap();
     request.token = Some(token.to_string());
     server.answer_from(&request, peer)
@@ -380,7 +380,7 @@ fn a_remote_hosts_bundle_comes_back_over_the_network_api() {
         "--out",
         out.to_str().unwrap(),
     ];
-    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(argv).unwrap();
+    let cli = crate::cli::Cli::try_parse_from(argv).unwrap();
     let mut request = crate::cli::request(&cli.command).unwrap();
     // yardd is told no path.
     assert!(
