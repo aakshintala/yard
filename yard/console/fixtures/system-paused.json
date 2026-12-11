@@ -25,6 +25,19 @@
         "max_mem_pressure": null
       },
       "past": [],
+      "connected": true,
+      "since": 1796190000000,
+      "jobs": 4,
+      "jobs_busy": 1,
+      "waiting": {
+        "lanes": 0,
+        "builds": 0,
+        "jobs": 0
+      },
+      "worker": {
+        "version": "0.1.0",
+        "threads": 4
+      },
       "worker_token": null
     },
     {
@@ -36,6 +49,19 @@
       "builds_busy": 0,
       "gauges": null,
       "past": [],
+      "connected": true,
+      "since": 1796190000000,
+      "jobs": 0,
+      "jobs_busy": 0,
+      "waiting": {
+        "lanes": 0,
+        "builds": 0,
+        "jobs": 0
+      },
+      "worker": {
+        "version": "0.1.0",
+        "threads": 2
+      },
       "worker_token": {
         "state": "not_issued"
       }
@@ -143,10 +169,12 @@
   "trouble": [],
   "running": [],
   "roles_running": [],
-  "merged_today": {
-    "count": 0,
-    "latest": null
+  "version": "0.1.0",
+  "up_since": 1796190000000,
+  "deployed": {
+    "at": 1796100000000
   },
-  "quota_warn_pct": 20,
-  "version": "0.1.0"
+  "db_bytes": 412000000,
+  "silent": [],
+  "start_command": null
 }

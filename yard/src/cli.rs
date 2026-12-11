@@ -265,6 +265,12 @@ pub enum Command {
         #[command(subcommand)]
         command: DecisionCommand,
     },
+    /// The order of a repo's milestones: the dispatcher starts work in an
+    /// earlier milestone first (`docs/design/order.md` section 3).
+    Milestone {
+        #[command(subcommand)]
+        command: MilestoneCommand,
+    },
     /// Settle open findings, held for surveyor or not: close them and
     /// record the ruling as a decision the briefs carry. Settling the last
     /// open finding lifts a `round_limit` or `surveyor` park, and settling
@@ -377,9 +383,14 @@ pub enum Command {
         #[arg(long)]
         jobs: Option<u32>,
     },
-    /// Print what each host runs with: for a connected worker, its version
-    /// and ceilings as it registered them; for every host, its
-    /// `test_threads` (`docs/design/settings.md`, "Worker files").
+    /// Set an operating setting while yardd runs, over the config file's
+    /// value (docs/design/settings.md): the next use takes it. `yard
+    /// settings` lists the keys. A value admin set is changed only by admin.
+    Set(SetArgs),
+    /// Every operating setting: the value in force, the file's, and who set
+    /// it, when and why; then what each host runs with: for a connected
+    /// worker, its version and ceilings as it registered them, and every
+    /// host's `test_threads` (`docs/design/settings.md`, "Worker files").
     Settings,
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
@@ -667,6 +678,35 @@ pub enum ImportCommand {
         /// caller's token. Default: the caller.
         #[arg(long)]
         by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MilestoneCommand {
+    /// Move a milestone to place `n` of its repo's order; those between
+    /// shift by one. A place past the end moves it to the end. The next
+    /// dispatcher tick reads the new order; no running ticket stops.
+    Rank {
+        name: String,
+        n: i64,
+        /// Why the order changes.
+        #[arg(long)]
+        why: Option<String>,
+        /// The repo, as `<owner>/<name>`: needed only when more than one
+        /// repo has a milestone of that name.
+        #[arg(long)]
+        repo: Option<String>,
+        /// The role ranking. Checked against the caller's token: it must be
+        /// the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Print each repo's milestones in order, with open and done counts.
+    List {
+        /// Only this repo, as `<owner>/<name>`.
+        #[arg(long)]
+        repo: Option<String>,
     },
 }
 
@@ -1120,6 +1160,13 @@ pub enum TicketCommand {
     Show {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
+    },
+    /// Print the parts a ticket's body opens with: the repo's `ticket.md`
+    /// with `--repo`, else the one in `[jobs] templates`.
+    Template {
+        /// `<owner>/<name>`, a configured repo.
+        #[arg(long)]
+        repo: Option<String>,
     },
     /// Print every ticket, or those that carry every `--label` and the
     /// `--milestone`. Exact matches.
@@ -1632,7 +1679,7 @@ pub struct SearchArgs {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work"])))]
+#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels"])))]
 pub struct EditArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
@@ -1656,6 +1703,11 @@ pub struct EditArgs {
     #[arg(long)]
     #[serde(default)]
     pub work: Option<String>,
+    /// A label to add, free text such as `area:console`. Repeat for
+    /// each. Alone, it changes no text and needs no --at.
+    #[arg(long = "label")]
+    #[serde(default)]
+    pub labels: Vec<String>,
     /// The role editing it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
@@ -1717,6 +1769,24 @@ pub struct HoldArgs {
     pub by: Option<String>,
 }
 
+/// `yard set`'s arguments, in their own struct so the subcommands' parser
+/// keeps its stack frame (a debug build's is near a test thread's stack).
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct SetArgs {
+    /// The key, such as `models.fix` or `waits.ci_minutes`.
+    pub key: String,
+    /// The value, as TOML: `3`, `"x"`, `["model-a", "model-b"]`. A model
+    /// list names models only; each entry is the file's.
+    #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+    pub value: Option<String>,
+    /// Put the file's value back.
+    #[arg(long)]
+    pub clear: bool,
+    /// Why, at most 200 bytes. Required.
+    #[arg(long)]
+    pub why: String,
+}
+
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 #[command(group(clap::ArgGroup::new("why_for").args(["priority", "fixes_main"]).multiple(true)))]
 pub struct NewArgs {
@@ -1763,6 +1833,11 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub work: Option<String>,
+    /// A label to give it, free text such as `area:console`. Repeat for
+    /// each.
+    #[arg(long = "label")]
+    #[serde(default)]
+    pub labels: Vec<String>,
     /// Who files it, recorded as the ticket's filer. Checked against the
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
@@ -3435,9 +3510,11 @@ pub fn live_ports(
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
     let repo = repo.unwrap_or_else(|| crate::config::Repo {
         merge_check: None,
+        migrations: None,
         base_branch: "main".to_string(),
         check: "false".to_string(),
         check_tests: None,
+        format: None,
         check_timeout_secs: None,
         base_timeout_secs: None,
         check_env: None,
@@ -3467,6 +3544,8 @@ pub fn live_ports(
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        ticket_template: None,
+        pr_template: None,
         job_build_dir: crate::config::JobBuildDir::Slot,
         cache_max_gb: None,
     });
@@ -3489,6 +3568,7 @@ pub fn live_ports(
         check_env: config.repo_check_env(&repo),
         check: repo.check.clone(),
         check_tests: repo.check_tests.clone(),
+        format: repo.format.clone(),
         check_tmp: config.jobs.check_tmp.clone(),
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
@@ -3555,7 +3635,9 @@ pub fn live_github(
 }
 
 /// The list of each model job kind at each ticket tier.
-fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), Vec<live_jobs::Model>> {
+pub(crate) fn models(
+    models: &crate::config::Models,
+) -> HashMap<(JobKind, Tier), Vec<live_jobs::Model>> {
     let model = |model: &crate::config::Model| live_jobs::Model {
         model: model.model.clone(),
         effort: model.effort.clone(),
@@ -3859,6 +3941,9 @@ pub fn execute_store_on(
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),
         Command::Caps { .. } => Err(CliError::NeedsService("caps")),
+        Command::Set(_) | Command::Settings => {
+            settings_command(command, store, config, crate::store::ADMIN)
+        }
         Command::Status {
             role: Some(role),
             doing,
@@ -3874,7 +3959,6 @@ pub fn execute_store_on(
             Output::new(status, text)
         }
         Command::Status { .. } => Err(CliError::NeedsService("status")),
-        Command::Settings => Err(CliError::NeedsService("settings")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Push { .. } => Err(CliError::NeedsService("push")),
@@ -4173,6 +4257,36 @@ pub fn execute_store_on(
             let done = store.use_decision(id, by, did)?;
             let text = format!("{} used by {by}: {}", done.decision, done.state.word());
             Output::new(done, text)
+        }
+        Command::Milestone {
+            command:
+                MilestoneCommand::Rank {
+                    name,
+                    n,
+                    why,
+                    repo,
+                    by,
+                },
+        } => {
+            let by = named(by)?;
+            let ranked = store.rank_milestone(
+                repo.as_deref(),
+                name,
+                *n,
+                by,
+                why.as_deref().unwrap_or(""),
+            )?;
+            let text = format!(
+                "{} in {} moved from {} to {}",
+                ranked.name, ranked.repo, ranked.from, ranked.to
+            );
+            Output::new(ranked, text)
+        }
+        Command::Milestone {
+            command: MilestoneCommand::List { repo },
+        } => {
+            let rows = store.milestone_list(repo.as_deref())?;
+            Output::new(&rows, milestone_lines(&rows))
         }
         Command::Decision {
             command: DecisionCommand::End { id, why, by },
@@ -5160,6 +5274,9 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
         Command::Miss { by, .. }
+        | Command::Milestone {
+            command: MilestoneCommand::Rank { by, .. },
+        }
         | Command::Session {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
@@ -5249,6 +5366,35 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         } => Some(&mut new.by),
         _ => None,
     }
+}
+
+/// A blank `--label` is refused before anything is written.
+fn no_blank_label(labels: &[String]) -> Result<(), CliError> {
+    match labels.iter().any(|label| label.trim().is_empty()) {
+        true => Err(CliError::Usage("the label is blank".to_string())),
+        false => Ok(()),
+    }
+}
+
+/// `yard milestone list`: each repo under its name, its milestones in
+/// order with their open and done counts.
+fn milestone_lines(rows: &[crate::store::MilestoneRow]) -> String {
+    let mut lines = Vec::new();
+    let mut repo = None;
+    for row in rows {
+        if repo != Some(&row.repo) {
+            lines.push(row.repo.clone());
+            repo = Some(&row.repo);
+        }
+        lines.push(format!(
+            "  {}. {}  {} open, {} done",
+            row.rank, row.name, row.open, row.done
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("no milestones".to_string());
+    }
+    lines.join("\n")
 }
 
 /// `yard role mark`: print the set with `list`, print `role`'s mark with
@@ -5561,6 +5707,41 @@ pub fn stop_jobs(
     let mut output = Output::new(stopped, lines.join("\n"))?;
     output.notes.extend(warning);
     Ok(output)
+}
+
+/// `yard set` and `yard settings`, as `by` (`docs/design/settings.md`).
+/// yardd's own config is the file's: the value in force is read from the
+/// store at each use.
+pub fn settings_command(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    by: &str,
+) -> Result<Output, CliError> {
+    match command {
+        Command::Set(SetArgs {
+            key,
+            value,
+            clear,
+            why,
+        }) => {
+            let value = (!clear).then_some(value.as_deref()).flatten();
+            let event = crate::settings::set(config, store, key, value, by, why)?;
+            let text = match value {
+                Some(_) => format!(
+                    "{key} = {}: the next use takes it",
+                    event.payload["to"].as_str().unwrap_or_default()
+                ),
+                None => format!("{key}: the file's value is back in force"),
+            };
+            Output::new(&event.payload, text)
+        }
+        _ => {
+            let rows = crate::settings::view(config, store)?;
+            let text = crate::settings::text(&rows, store.now());
+            Output::new(&rows, text)
+        }
+    }
 }
 
 /// Set the `by` a command's record carries to `name`: where the caller gave
@@ -6112,6 +6293,7 @@ fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            no_blank_label(&new.labels)?;
             title_fits(&new.title, config)?;
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
             let fields = NewTicket {
@@ -6140,12 +6322,29 @@ fn ticket_command(
                 if let Some(slug) = &new.work {
                     store.set_ticket_work(ticket.id, slug)?;
                 }
+                for label in &new.labels {
+                    store.label(ticket.id, label, false)?;
+                }
                 store.ticket(ticket.id)
             })?;
             let text = ticket_line(&ticket);
             Output::new(ticket, text)
         }
         TicketCommand::Show { ticket } => show(store, *ticket),
+        TicketCommand::Template { repo } => {
+            if let Some(repo) = repo
+                .as_ref()
+                .filter(|repo| !config.repos.contains_key(*repo))
+            {
+                let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
+                return Err(CliError::NewTicketRepo(repo.clone(), names.join(", ")));
+            }
+            let text = config.templates.ticket(repo.as_deref()).to_string();
+            Output::new(
+                serde_json::json!({ "template": text }),
+                text.trim_end().to_string(),
+            )
+        }
         TicketCommand::List { label, milestone } => {
             tickets(store.list_tickets_where(label, milestone.as_deref())?)
         }
@@ -6232,10 +6431,7 @@ fn ticket_command(
             );
             Output::new(capture, text)
         }
-        TicketCommand::Ready => ready(
-            store.ready_ordered(&config.milestones())?,
-            &store.started()?,
-        ),
+        TicketCommand::Ready => ready(store.ready_ordered()?, &store.started()?),
         TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
@@ -6260,18 +6456,35 @@ fn ticket_command(
             body_file,
             running,
             work,
+            labels,
             by,
         }) => {
+            no_blank_label(labels)?;
             if let Some(title) = title {
                 title_fits(title, config)?;
             }
             let body = read_body(body_file.as_deref(), stdin)?;
             if title.is_none() && body.is_none() {
-                // Only the piece of work: no text changes, so no revision.
-                let slug = work.as_deref().unwrap_or_default();
-                let placed = store.set_ticket_work(*ticket, slug)?;
-                let text = format!("{ticket} is in {} now", placed.slug);
-                return Output::new(placed, text);
+                // Only the piece of work or labels: no text changes, so no
+                // revision.
+                return store
+                    .atomically(|| {
+                        let placed = work
+                            .as_deref()
+                            .map(|slug| store.set_ticket_work(*ticket, slug))
+                            .transpose()?;
+                        for label in labels {
+                            store.label(*ticket, label, false)?;
+                        }
+                        Ok::<_, CliError>(placed)
+                    })
+                    .and_then(|placed| match placed {
+                        Some(placed) if labels.is_empty() => {
+                            let text = format!("{ticket} is in {} now", placed.slug);
+                            Output::new(placed, text)
+                        }
+                        _ => show(store, *ticket),
+                    });
             }
             // An unknown slug is refused before the text is changed.
             if let Some(slug) = work {
@@ -6289,6 +6502,9 @@ fn ticket_command(
             )?;
             if let Some(slug) = work {
                 store.set_ticket_work(*ticket, slug)?;
+            }
+            for label in labels {
+                store.label(*ticket, label, false)?;
             }
             let text = format!(
                 "{ticket} edited by {}: now at revision {}",
@@ -6462,11 +6678,17 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            migrations: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.migrations.clone()),
             merge_lock_lease: env.config.merge_lock_lease(),
             check_timeout: env.config.repos.get(&repo).map_or_else(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
             ),
+            pr_template: env.config.templates.pr(&repo).clone(),
             title_max: env.config.tickets.title_max,
         },
     };
@@ -7151,6 +7373,37 @@ mod tests {
         let error = file::get(id, &out, None, &mut ask).unwrap_err().to_string();
         assert!(error.contains("1000 bytes of the 1200000"), "{error}");
         assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    }
+
+    /// descriptions.md section 7: `yard ticket template` prints the
+    /// directory's `ticket.md` with no `--repo`, and with one that names
+    /// none of its own.
+    #[test]
+    fn ticket_template_prints_the_ticket_md() {
+        let mut world = World::new("ticket-template");
+        let shipped = crate::templates::SHIPPED_TICKET.trim_end();
+        let shown = world.yard(&["ticket", "template"]).unwrap();
+        assert_eq!(shown.text, shipped);
+        let repo = ["ticket", "template", "--repo", "example/widgets"];
+        assert_eq!(world.yard(&repo).unwrap().text, shipped);
+        assert!(
+            world
+                .yard(&["ticket", "template", "--repo", "no/such"])
+                .is_err()
+        );
+
+        // A repo that names its own gets it; the directory's is unchanged.
+        std::fs::write(world.dir.join("own.md"), "## Why\n\nSay why.\n").unwrap();
+        let path = world.dir.join("yard.toml");
+        let text = testing::text("yard.db").replacen(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nticket_template = \"own.md\"\n",
+            1,
+        );
+        std::fs::write(&path, text).unwrap();
+        world.config = Config::load(&path).unwrap();
+        assert_eq!(world.yard(&repo).unwrap().text, "## Why\n\nSay why.");
+        assert_eq!(world.yard(&["ticket", "template"]).unwrap().text, shipped);
     }
 
     /// worker.md 6b: `yard ticket show` gives the ticket's open wait row,
@@ -10764,6 +11017,60 @@ mod tests {
             "{}",
             shown.text
         );
+    }
+
+    #[test]
+    fn labels_go_on_with_new_and_edit() {
+        let world = World::new("move");
+        let first = world.new_ticket("First", &["--label", "area:tui", "--label", "bug"]);
+        assert_eq!(first["labels"], json!(["area:tui", "bug"]));
+        // A label alone changes no text, so needs no --at.
+        world.value(&["ticket", "edit", "t-1", "--label", "p1"]);
+        let shown = world.value(&["ticket", "show", "t-1", "--json"]);
+        assert_eq!(shown["labels"], json!(["area:tui", "bug", "p1"]));
+        assert_eq!(shown["revision"], first["revision"]);
+        let blank = world.yard(&[
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "Blank",
+            "--label",
+            " ",
+        ]);
+        assert!(blank.is_err());
+        assert_eq!(
+            world.value(&["ticket", "list"]).as_array().unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn milestones_are_ranked_and_listed() {
+        let world = World::new("move");
+        for (title, milestone) in [("A", "v2"), ("B", "v1"), ("C", "v1")] {
+            let ticket = world.new_ticket(title, &[]);
+            let id = ticket["id"].as_str().unwrap().to_string();
+            world.value(&["ticket", "milestone", &id, milestone]);
+        }
+        let rank = |args: &[&str]| world.yard(&[&["milestone", "rank"], args].concat());
+        assert!(rank(&["v1", "1", "--by", "surveyor"]).is_err());
+        assert!(rank(&["v7", "1", "--why", "W", "--by", "surveyor"]).is_err());
+        let ranked = rank(&["v1", "1", "--why", "first", "--by", "surveyor"]).unwrap();
+        assert_eq!(
+            ranked.value,
+            json!({"repo": "example/widgets", "name": "v1", "from": 2, "to": 1,
+                   "by": "surveyor", "why": "first"})
+        );
+        let listed = world.yard(&["milestone", "list"]).unwrap();
+        assert_eq!(listed.value[0]["name"], "v1");
+        assert_eq!(
+            listed.text,
+            "example/widgets\n  1. v1  2 open, 0 done\n  2. v2  1 open, 0 done"
+        );
+        let other = world.yard(&["milestone", "list", "--repo", "example/gadgets"]);
+        assert_eq!(other.unwrap().text, "no milestones");
     }
 
     #[test]

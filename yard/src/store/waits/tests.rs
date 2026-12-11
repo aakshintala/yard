@@ -338,3 +338,64 @@ fn a_row_of_no_length_gives_its_place_to_the_next_reason() {
         .collect();
     assert_eq!(reasons, ["lane_cap", "job_cap"]);
 }
+
+/// Each run records its version; `deployed` is the start of the earliest
+/// run with the running version, `up_since` this run's (D-489-1).
+#[test]
+fn a_run_records_its_version_and_the_deploy_is_the_first_run_of_it() {
+    let (store, clock) = store();
+    assert_eq!(store.yardd_run_now().unwrap(), None);
+    store.start_yardd_run_of("0.9.0").unwrap();
+    let old = store.now();
+    clock.advance(secs(60));
+    store.start_yardd_run_of("1.0.0").unwrap();
+    let deployed = store.now();
+    clock.advance(secs(60));
+    store.start_yardd_run_of("1.0.0").unwrap();
+    let up = store.now();
+    assert_eq!(
+        store.yardd_run_now().unwrap(),
+        Some(YarddRun {
+            version: Some("1.0.0".to_string()),
+            started_at: up,
+            deployed_at: deployed,
+        })
+    );
+    // A run of this binary records this binary's version.
+    clock.advance(secs(60));
+    store.start_yardd_run().unwrap();
+    let run = store.yardd_run_now().unwrap().unwrap();
+    assert_eq!(
+        run.version.as_deref(),
+        Some(crate::worker::protocol::VERSION)
+    );
+    assert_eq!(run.started_at, store.now());
+    assert!(run.deployed_at <= run.started_at && run.deployed_at >= old);
+}
+
+/// A run recorded before versions were kept is its own deploy.
+#[test]
+fn a_run_with_no_version_is_its_own_deploy() {
+    let (store, clock) = store();
+    store.start_yardd_run().unwrap();
+    store
+        .conn
+        .execute("UPDATE yardd_runs SET version = NULL", [])
+        .unwrap();
+    clock.advance(secs(60));
+    store.start_yardd_run().unwrap();
+    store
+        .conn
+        .execute("UPDATE yardd_runs SET version = NULL", [])
+        .unwrap();
+    let run = store.yardd_run_now().unwrap().unwrap();
+    assert_eq!(run.version, None);
+    assert_eq!(run.deployed_at, run.started_at);
+    assert_eq!(run.started_at, store.now());
+}
+
+#[test]
+fn the_database_size_is_its_pages() {
+    let (store, _) = store();
+    assert!(store.db_bytes().unwrap() > 0);
+}

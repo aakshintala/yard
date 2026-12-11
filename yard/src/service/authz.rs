@@ -4,8 +4,8 @@
 use super::actor::{Actor, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
-    JournalCommand, LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs,
-    WorkCommand,
+    JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand, TicketCommand,
+    TokenCommand, UnparkArgs, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -161,9 +161,10 @@ pub fn authorize(
     let role = matches!(who, Who::Role(_));
     match command {
         Command::Ticket { command } => match command {
-            TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::Ready => {
-                Ok(())
-            }
+            TicketCommand::Show { .. }
+            | TicketCommand::Template { .. }
+            | TicketCommand::List { .. }
+            | TicketCommand::Ready => Ok(()),
             // The table gives a worker flake and host tickets. Those are
             // filed by the conductor's pass inside yardd
             // (`Store::file_once`), once per test, under the claim; this
@@ -393,6 +394,18 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("answer a ticket's questions"),
         },
+        // `docs/contracts.md`: any role or admin orders the milestones; a
+        // lane never does. Anyone may read the order.
+        Command::Milestone {
+            command: MilestoneCommand::Rank { .. },
+        } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("rank a milestone: only a role or admin orders milestones"),
+        },
+        Command::Milestone {
+            command: MilestoneCommand::List { .. },
+        } => Ok(()),
         Command::Settle { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -481,11 +494,17 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("set a host's caps"),
         },
-        // settings.md, `yard set`: every role and admin; no lane, no worker.
+        // Every role and admin; no lane and no worker (settings.md). That a
+        // value admin set is admin's is the store's rule.
+        Command::Set(_) => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("set an operating setting"),
+        },
         Command::Settings => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("read the settings"),
+            _ => refuse("read the operating settings"),
         },
         Command::Work {
             command: WorkCommand::List,
@@ -857,8 +876,12 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }
+            | Command::Set(_)
             | Command::Settings
             | Command::Decision { .. }
+            | Command::Milestone {
+                command: MilestoneCommand::Rank { .. }
+            }
             | Command::Answer(crate::cli::AnswerArgs {
                 owner_said: Some(_),
                 ..
@@ -1320,6 +1343,21 @@ mod tests {
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
         row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");
+        // Any role or admin orders milestones; a lane never.
+        row(
+            &["milestone", "rank", "v1", "1", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        assert!(always_applied(&command(&[
+            "milestone",
+            "rank",
+            "v1",
+            "1",
+            "--why",
+            "W"
+        ])));
+        row(&["milestone", "list"], &facts, "yyyyyyyy-");
         row(&["pause"], &facts, "yyyyy----");
         row(&["resume"], &facts, "yyyyy----");
         row(&["resume", "--why", "W"], &facts, "yyyyy----");
@@ -1328,6 +1366,27 @@ mod tests {
             &facts,
             "-yyyy----",
         );
+        // settings.md: every role and admin; a lane and a worker never,
+        // whatever `enforce`.
+        row(
+            &["set", "waits.ci_minutes", "90", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["set", "waits.ci_minutes", "--clear", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["settings"], &facts, "-yyyy----");
+        assert!(always_applied(&command(&[
+            "set",
+            "models.fix",
+            "[\"a\"]",
+            "--why",
+            "W"
+        ])));
+        assert!(always_applied(&command(&["settings"])));
         row(&["job", "stop", "t-1", "--why", "W"], &facts, "-yyyy----");
         row(&["job", "cancel", "t-1", "--why", "W"], &facts, "-yyyy----");
         // A lane may not move its own job to other tools.

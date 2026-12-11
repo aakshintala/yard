@@ -62,3 +62,42 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
         .unwrap();
     assert!(fit.harness_gap && fit.chosen.is_none(), "{fit:?}");
 }
+
+/// An admission pick reads the lists in force, stored values over the file:
+/// a `yard set` made after yardd started changes what the next pick chooses.
+#[test]
+fn an_admission_pick_reads_the_stored_lists() {
+    let lane = Lane::new("fit-pick-stored", "true");
+    let lanes = LiveLanes {
+        config: lane.config.clone(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let chosen = |lanes: &LiveLanes| {
+        lanes
+            .fit_pick(
+                lane.ticket,
+                "lane-host",
+                JobKind::Build,
+                Tier::Normal,
+                &Default::default(),
+            )
+            .unwrap()
+            .chosen
+            .unwrap()
+            .model
+    };
+    assert_eq!(chosen(&lanes), "model-a");
+    crate::settings::set(
+        &lane.config,
+        &lane.store,
+        "models.build.normal",
+        Some("[\"model-a-large\"]"),
+        "flywheel",
+        "claude weekly at 9%",
+    )
+    .unwrap();
+    assert_eq!(chosen(&lanes), "model-a-large");
+}
