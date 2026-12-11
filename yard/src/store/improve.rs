@@ -1480,7 +1480,7 @@ mod tests {
     fn a_retry_reads_the_restarts_final_text_too() {
         let (store, _) = store(24);
         let now = 10 * DAY_MS;
-        let dir = std::env::temp_dir().join(format!("yard-improve-retries-{}", std::process::id()));
+        let dir = crate::testing::temp_path("improve-retries");
         std::fs::create_dir_all(&dir).unwrap();
         let (first, second) = (dir.join("first.log"), dir.join("second.log"));
         std::fs::write(&first, "the first ran out of time").unwrap();

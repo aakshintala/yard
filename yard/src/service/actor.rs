@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn the_peer_uid_of_a_connection_from_this_process_is_its_own() {
-        let dir = std::env::temp_dir().join(format!("yard-peer-{}", std::process::id()));
+        let dir = crate::testing::temp_path("peer");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.sock");

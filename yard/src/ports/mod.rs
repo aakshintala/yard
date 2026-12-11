@@ -30,6 +30,9 @@ pub enum HeldBy {
     },
     /// A merge held while the repo's main is red.
     MainRed,
+    /// A merge held while the repo's newest counting release run is red, or
+    /// not read yet since `yardd` started (order.md, Amendment 2026-12-09).
+    ReleaseRed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

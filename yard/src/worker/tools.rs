@@ -770,7 +770,7 @@ mod tests {
         let module = module_path!().split_once("::").unwrap().1;
         let child = format!("{module}::dir_modes_under_the_umask_of_the_environment");
         for umask in ["002", "077", "000"] {
-            let out = Command::new(&exe)
+            let out = crate::testing::command(&exe)
                 .args(["--exact", child.as_str(), "--test-threads=1"])
                 .env(UMASK_CHILD, umask)
                 .output()
@@ -790,6 +790,7 @@ mod tests {
     /// The child of the test above. Without [`UMASK_CHILD`] it passes at once.
     #[test]
     fn dir_modes_under_the_umask_of_the_environment() {
+        // hermetic: set by the test above for this child.
         let Ok(umask) = std::env::var(UMASK_CHILD) else {
             return;
         };
@@ -1372,7 +1373,7 @@ mod tests {
     fn tree_reads_a_commit_with_its_modes() {
         let dir = temp("tree");
         let git = |args: &[&str]| {
-            let out = Command::new("git")
+            let out = crate::testing::command("git")
                 .arg("-C")
                 .arg(&dir)
                 .args(args)

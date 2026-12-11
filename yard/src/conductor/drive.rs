@@ -463,6 +463,33 @@ impl Conductor<'_> {
                 },
                 position => position,
             };
+            // The merge hold wins over every other wait at merge (D-252-1):
+            // a pending check, a PR read that is stale or has no checks, or
+            // an exhausted run of refusals shows the hold, not itself. Work that is not the merge (a rerun, a merge of
+            // main) goes on.
+            let at_merge = match &position {
+                Position::Run(Step::Merge) => true,
+                Position::Wait {
+                    step: Step::Merge,
+                    on:
+                        Wait::ChecksPending
+                        | Wait::Rerun
+                        | Wait::FailedRunNotDone
+                        | Wait::Pr(_)
+                        | Wait::PrNotRead,
+                } => true,
+                Position::Park(report) => {
+                    report.step == Step::Merge && report.reason == ParkReason::MergeRefused
+                }
+                _ => false,
+            };
+            let position = match self.store.merge_hold(ticket.id)? {
+                Some(hold) if at_merge => Position::Wait {
+                    step: Step::Merge,
+                    on: merge_held(&hold),
+                },
+                _ => position,
+            };
             let outcome = match position {
                 Position::Finished => Outcome::Done,
                 Position::Wait { step, on } => Outcome::Wait { step, on },
@@ -624,6 +651,19 @@ impl Conductor<'_> {
             }
         ) {
             return Ok(());
+        }
+        // A pass that goes on, or waits on anything but a merge held by the
+        // release run, no longer waits on it (order.md, Amendment
+        // 2026-12-09). The condition stays open while the run is red.
+        if !matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::Held(_, crate::ports::HeldBy::ReleaseRed),
+                ..
+            }
+        ) {
+            self.store
+                .condition_release(&crate::store::release_condition(repo), ticket.id)?;
         }
         // A pass that goes on, or waits on anything but main, no longer waits
         // on it. A held merge is a wait on a rate limit, which returned above.
@@ -2645,6 +2685,10 @@ impl Conductor<'_> {
                 return Ok(());
             }
             Step::Merge => {
+                // A merge hold wins over every other rule at merge, the
+                // `fixes_main` pass through a red main included (move.md,
+                // section 3): the ticket keeps its place and waits.
+                self.check_merge_hold(ticket.id)?;
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
@@ -2680,7 +2724,20 @@ impl Conductor<'_> {
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
                 }
-                let commit = match github.merge(&ticket.repo, pr, head) {
+                // The merge check can run for minutes: a hold set while it
+                // ran is read again here. The read and a record that the call
+                // is under way are one transaction, and a hold set after it
+                // is refused until the call ends (however long it takes), so
+                // no hold that was set is passed by the merge.
+                if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
+                    return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
+                }
+                let merged = github.merge(&ticket.repo, pr, head);
+                if let Err(error) = self.store.end_merge(ticket.id) {
+                    // The record is cleared by the ticket's next claim.
+                    eprintln!("yardd: ending {}'s merge record: {error}", ticket.id);
+                }
+                let commit = match merged {
                     Err(PortError::NotMergeable { message, .. }) => {
                         let event = Event::MergeRefused {
                             commit: head.clone(),
@@ -2697,6 +2754,14 @@ impl Conductor<'_> {
             Step::AfterMerge => return self.after_merge(ticket, facts),
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// A wait at merge if the ticket carries a merge hold.
+    fn check_merge_hold(&self, ticket: TicketId) -> Result<(), Halt> {
+        match self.store.merge_hold(ticket)? {
+            Some(hold) => Err(Halt::Wait(Step::Merge, merge_held(&hold))),
+            None => Ok(()),
+        }
     }
 
     /// The effective review tier of a job the step launches. The first time the
@@ -5453,6 +5518,11 @@ fn retry_chain_of(
     (tried, same)
 }
 
+/// The wait a merge hold puts a ticket at merge on, naming who held it and why.
+fn merge_held(hold: &crate::store::MergeHold) -> Wait {
+    Wait::MergeHeld(format!("held by {}: {}", hold.by, hold.why))
+}
+
 /// Main of a repo while it is red (`docs/design/order.md`, section 4): its
 /// head, when GitHub gives it, and the names of its failed checks that count.
 struct RedMain {
@@ -7013,7 +7083,7 @@ mod tests {
 
     #[test]
     fn a_report_cut_inside_a_utf8_character_still_reaches_the_build_brief() {
-        let path = std::env::temp_dir().join(format!("yard-report-{}", std::process::id()));
+        let path = crate::testing::temp_path("report");
         // The tail of `é`, then the report.
         std::fs::write(&path, b"\xa9 the cause is the widget\n").unwrap();
         let facts = Facts {
@@ -7155,7 +7225,7 @@ mod tests {
 
     #[test]
     fn a_pass_lock_is_free_once_dropped_though_a_copy_of_its_file_is_open() {
-        let dir = std::env::temp_dir().join(format!("yard-passes-{}", std::process::id()));
+        let dir = crate::testing::temp_path("passes");
         let id = TicketId(1);
         let held = lock_pass(&dir, id).unwrap().unwrap();
         let copy = held.0.try_clone().unwrap();

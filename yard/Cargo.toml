@@ -26,6 +26,8 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 url = "2"
 ureq = { version = "3", features = ["json"] }
 webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"] }
+# Web Push (RFC 8291 encryption, RFC 8292 signing): console notifications.
+web-push-native = { version = "0.6", default-features = false, features = ["vapid"] }
 yaml-rust2 = "0.11"
 
 [dev-dependencies]
