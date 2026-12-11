@@ -256,8 +256,14 @@ fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
     {
         let rotation = rig.worker.rotation.lock().unwrap();
-        assert!(!rotation.registering, "still registering after the fallback");
-        assert!(rotation.failed.is_some(), "the failed rotate was not recorded");
+        assert!(
+            !rotation.registering,
+            "still registering after the fallback"
+        );
+        assert!(
+            rotation.failed.is_some(),
+            "the failed rotate was not recorded"
+        );
     }
     // The ack's expiry is still under seven days, but the pause holds.
     let soon = i64::try_from(epoch_ms(SystemTime::now())).unwrap() + DAY;
