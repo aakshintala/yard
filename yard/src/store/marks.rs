@@ -622,6 +622,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             only_marked: Default::default(),
             routing: Default::default(),
             hints: Default::default(),

@@ -196,7 +196,7 @@ impl Store {
         )?;
         self.audit_owner(
             &tx,
-            "owner",
+            super::OWNER,
             "owner.enrolled",
             &format!("passkey {id} {label}"),
         )?;
@@ -456,11 +456,11 @@ impl Store {
             .join(", ");
         let mut statement = self.conn.prepare(&format!(
             "SELECT {columns} FROM posts p
-             WHERE p.sender = 'owner' AND p.kind = 'answer' AND p.addressee = ?1
+             WHERE p.sender = ?2 AND p.kind = 'answer' AND p.addressee = ?1
              ORDER BY p.id"
         ))?;
         let posts: Vec<super::Post> = statement
-            .query_map([addressee], super::posts::row_post)?
+            .query_map([addressee, super::OWNER], super::posts::row_post)?
             .collect::<Result<_, _>>()?;
         posts
             .into_iter()
@@ -669,6 +669,7 @@ mod tests {
             clock: store.clock.clone(),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,

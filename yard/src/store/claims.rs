@@ -275,7 +275,10 @@ impl Store {
         draining: bool,
     ) -> Result<(), StoreError> {
         let ticket = row.id;
+        // A ticket roles work by hand is claimed by no pass, on any host
+        // (parks.md, "Tickets no lane works").
         let bar = match holder.strip_prefix("run@") {
+            _ if row.run_mark => super::run_bar(row),
             Some(host) => super::mark_bar(row, host, self.only_marked.contains(host), draining),
             None => row.host_mark.as_ref().map(|marked| {
                 format!("{ticket} is marked for host {marked}: it is claimed only as run@{marked}")

@@ -1109,6 +1109,7 @@ mod tests {
             builds: None,
             command: None,
             token: None,
+            slot: None,
             ticket: crate::types::TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,
             kind: JobKind::Fix,
