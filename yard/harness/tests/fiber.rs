@@ -224,6 +224,7 @@ fn spec(hub: &Hub) -> Spec {
         tool_idle: Duration::from_secs(30),
         deadline: None,
         grace: Duration::from_secs(2),
+        prompt_tool: None,
     }
 }
 
@@ -260,7 +261,17 @@ fn a_clean_end() {
     assert!(done.cost_estimated);
     assert!(matches!(events[0], Event::Told(_)));
     assert_eq!(events[1], Event::Session(SESSION.into()));
-    assert!(events.contains(&Event::Usage(done.usage)));
+    // The usage came as the hub reported it, and sums to the run's.
+    let mut given = Usage::default();
+    let mut gave = 0;
+    for event in &events {
+        if let Event::Usage(more) = event {
+            given.add(more);
+            gave += 1;
+        }
+    }
+    assert_eq!(given, done.usage);
+    assert!(gave >= 1);
     // The model's text and the tool call with its result, as they happened.
     let said_and_run: Vec<&Event> = events
         .iter()
@@ -642,6 +653,37 @@ fn usage_seen_before_the_hub_was_lost_is_kept() {
     );
 }
 
+/// Usage the hub recorded is given as it arrives, not when the attempt
+/// returns: a run killed while the hub still holds its turn (t-456: a
+/// supervisor that died mid-attempt) has already given what it incurred.
+#[test]
+fn usage_is_given_while_the_turn_is_still_running() {
+    let all = stream("fiber-clean-end");
+    // turn_started, usage_recorded, tool_call_requested: the hub then holds.
+    let lines = vec![all[0].clone(), all[3].clone(), all[2].clone()];
+    let h = hub(vec![Turn::Hold(lines)]);
+    let handle = Handle::default();
+    let mut given = Usage::default();
+    let done = harness::run(&spec(&h), &handle, &mut |event| {
+        if let Event::Usage(more) = event {
+            given.add(more);
+            // Only a usage given mid-turn reaches here: the hub holds the
+            // turn until this stop.
+            handle.stop();
+        }
+    });
+    assert_eq!(done.last.ended, Ended::Stopped);
+    assert_eq!(
+        given,
+        Usage {
+            input: 5542,
+            output: 88,
+            cache_read: 0,
+            cache_write: 0
+        }
+    );
+}
+
 /// harness.md section 2, H5: the daemon's steer request against the real
 /// hub, through this crate's driver. A message sent while a tool call runs
 /// is answered `sent` once the hub applies the steer, and the model acts on
@@ -675,6 +717,7 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
         tool_idle: Duration::from_secs(120),
         deadline: None,
         grace: Duration::from_secs(5),
+        prompt_tool: None,
     };
     let handle = Handle::default();
     let h = handle.clone();

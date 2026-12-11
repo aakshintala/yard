@@ -406,6 +406,21 @@ pub fn authorize(
             Lane(_) | Who::Reviewer => Ok(()),
             _ => refuse("end a job: only the lane running it does"),
         },
+        // A helper job is an activation's (harness.md, section 1): only a
+        // role starts or reads one, and the store holds the start to the
+        // activation behind the token and the read to the role's own.
+        Command::Job {
+            command: JobCommand::Run { .. },
+        } => match who {
+            _ if role => Ok(()),
+            _ => refuse("start a helper job: only a role's activation does"),
+        },
+        Command::Job {
+            command: JobCommand::Wait { .. },
+        } => match who {
+            _ if role => Ok(()),
+            _ => refuse("wait for a helper job: only the role whose activation started it does"),
+        },
         Command::Job { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -453,6 +468,12 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("set a host's caps"),
+        },
+        // settings.md, `yard set`: every role and admin; no lane, no worker.
+        Command::Settings => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the settings"),
         },
         Command::Work {
             command: WorkCommand::List,
@@ -591,6 +612,15 @@ pub fn authorize(
             }
             _ => refuse("set a ledger measure or outcome: only the stand-up's chair does"),
         },
+        // A tool call put to the owner (harness.md, H12): only a role's
+        // activation asks, which the store checks; no token answers here,
+        // the owner answers on the console.
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } if role => Ok(()),
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } => refuse("ask the owner for a permission: only a role's activation does"),
         // A read of what a role's activation would be told.
         Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
@@ -808,6 +838,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }
+            | Command::Settings
             | Command::Decision { .. }
             | Command::Answer {
                 owner_said: Some(_),
@@ -854,14 +885,16 @@ pub fn always_applied(command: &Command) -> bool {
                     | crate::cli::SessionCommand::Reset { .. }
             }
             | Command::Activation {
-                command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
+                command: ActivationCommand::Start { .. }
+                    | ActivationCommand::Stop { .. }
+                    // New with permission prompts (harness.md, H12).
+                    | ActivationCommand::Permission { .. }
             }
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
 
     use super::*;
     use crate::cli::Cli;
@@ -1021,6 +1054,22 @@ mod tests {
         assert!(!always_applied(&command(&["activation", "list"])));
     }
 
+    /// A helper job is a role's (harness.md section 1, H9): a lane, a
+    /// worker, the owner and admin may neither start one nor wait for one,
+    /// under every `enforce` value. The store holds a start to the
+    /// activation behind the token.
+    #[test]
+    fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
+        let facts = holding();
+        let run = ["job", "run", "--model", "model-a", "--prompt-file", "p.md"];
+        let wait = ["job", "wait", "7"];
+        //                      oasfslwru
+        row(&run, &facts, "--yyy----");
+        row(&wait, &facts, "--yyy----");
+        assert!(always_applied(&command(&run)));
+        assert!(always_applied(&command(&wait)));
+    }
+
     /// harness.md section 2 (H6): a note to the lane is a role's or the
     /// owner's, never a lane's, under every `enforce` value; any other post
     /// keeps its warn period.
@@ -1133,6 +1182,7 @@ mod tests {
         row(&["ticket", "ready"], &facts, "yyyyyyyy-");
         row(&["events", "t-1"], &facts, "yyyyyyyy-");
         row(&["status"], &facts, "yyyyyyyy-");
+        row(&["settings"], &facts, "-yyyy----");
         // Setting a role's status line: the caller's name is checked against
         // `--role` outside the table, like `--by`.
         row(

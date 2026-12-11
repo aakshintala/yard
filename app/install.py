@@ -3,11 +3,13 @@
 /Applications, or on an iPhone over the cable or the network (yard/docs/design/app.md, Install).
 
     python3 app/install.py mac|iphone [--settings FILE] [--check]
+    python3 app/install.py icon mac|simulator APP RENDER-ICON
 
 The settings file is ~/.config/yard/app/signing.toml unless --settings or YARD_APP_SIGNING
 names another; app/signing.example.toml shows its keys. The first act is a preflight of the
 settings file, the profile, the toolchain and the signing certificate, which says what is
-missing and how to add it. --check stops after it.
+missing and how to add it. --check stops after it. The second form puts the app icon into a
+bundle the run scripts made.
 
 Signing may stop on a Keychain prompt for the certificate's key. Runs on the Mac's own
 python3 (3.9), so it reads the settings file itself rather than with tomllib.
@@ -31,6 +33,8 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
 EXAMPLE = APP_DIR / "signing.example.toml"
+# The app icon's one source: light, dark and tinted drawings, rendered when a bundle is made.
+ICON_DIR = APP_DIR / "icon"
 DEFAULT_SETTINGS = Path.home() / ".config" / "yard" / "app" / "signing.toml"
 EXECUTABLE = "yard-app"
 MIN_IOS = "15.0"
@@ -424,6 +428,64 @@ def entitlements(platform: str, settings: dict[str, str]) -> dict:
     }
 
 
+def icon_catalog(platform: str, folder: Path, render: Path) -> Path:
+    """An asset catalog in `folder` holding the app icon, its images rendered from app/icon/ by
+    `render` (the `render-icon` program). The iPhone's is one 1024-pixel image in each of its
+    three appearances, from which actool makes the rest. The Mac's has every size: its catalog
+    takes no dark or tinted appearance, so the Mac shows the light one."""
+    catalog = folder / "Icon.xcassets"
+    icon = catalog / "AppIcon.appiconset"
+    icon.mkdir(parents=True)
+    info = {"author": "xcode", "version": 1}
+    (catalog / "Contents.json").write_text(json.dumps({"info": info}))
+    images = []
+    if platform == "mac":
+        for points in (16, 32, 128, 256, 512):
+            for scale in (1, 2):
+                images.append({"filename": f"light-{points * scale}.png", "idiom": "mac", "size": f"{points}x{points}", "scale": f"{scale}x"})
+    else:
+        for look in ("light", "dark", "tinted"):
+            image = {"filename": f"{look}-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}
+            if look != "light":
+                image["appearances"] = [{"appearance": "luminosity", "value": look}]
+            images.append(image)
+    for name in sorted({i["filename"] for i in images}):
+        look, pixels = name[: -len(".png")].split("-")
+        subprocess.run([str(render), str(ICON_DIR / f"{look}.svg"), str(icon / name), pixels], check=True)
+    (icon / "Contents.json").write_text(json.dumps({"images": images, "info": info}, indent=1))
+    return catalog
+
+
+def add_icon(platform: str, app: Path, render: Path | None = None) -> None:
+    """Puts the app icon into the bundle `app`: actool compiles the catalog into its resources and
+    the keys it names are added to its Info.plist. `platform` is mac, iphone or simulator; with no
+    `render`, the release `render-icon` is built for this Mac."""
+    if render is None:
+        subprocess.run(["cargo", "build", "--release", "--locked", "--bin", "render-icon"], cwd=APP_DIR, check=True)
+        render = APP_DIR / "target" / "release" / "render-icon"
+    if platform == "mac":
+        info, resources = app / "Contents" / "Info.plist", app / "Contents" / "Resources"
+        target = ["--platform", "macosx", "--minimum-deployment-target", MIN_MAC]
+    else:
+        info, resources = app / "Info.plist", app
+        sdk = "iphoneos" if platform == "iphone" else "iphonesimulator"
+        target = ["--platform", sdk, "--minimum-deployment-target", MIN_IOS, "--target-device", "iphone"]
+    resources.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        partial = Path(folder) / "icon.plist"
+        cmd = ["xcrun", "actool", str(icon_catalog(platform, Path(folder), render)), "--compile", str(resources),
+               "--app-icon", "AppIcon", "--output-partial-info-plist", str(partial), *target,
+               "--errors", "--warnings", "--output-format", "human-readable-text"]
+        done = run(*cmd)
+        if done.returncode != 0:
+            print(done.stdout + done.stderr, file=sys.stderr)
+            raise subprocess.CalledProcessError(done.returncode, cmd)
+        keys = plistlib.loads(partial.read_bytes())
+    if not keys:
+        raise Refused([f"actool named no icon for the {platform} bundle"])
+    info.write_bytes(plistlib.dumps(plistlib.loads(info.read_bytes()) | keys))
+
+
 def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str, commit: str, profile: bytes) -> Path:
     """Yard.app under target/install/<platform>, with the checked profile's bytes embedded and
     signed."""
@@ -440,6 +502,7 @@ def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str,
         shutil.copy2(binary, app / EXECUTABLE)
         info, embedded = app / "Info.plist", app / "embedded.mobileprovision"
     info.write_bytes(plistlib.dumps(info_plist(platform, settings, commit)))
+    add_icon(platform, app)
     embedded.write_bytes(profile)
     with tempfile.NamedTemporaryFile("wb", suffix=".entitlements", delete=False) as f:
         f.write(plistlib.dumps(entitlements(platform, settings)))
@@ -531,6 +594,13 @@ def install_iphone(app: Path, settings: dict[str, str], profile: dict) -> None:
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["icon"]:
+        # The run scripts' bundles take the icon this way: icon mac|simulator APP RENDER-ICON.
+        if len(argv) != 4 or argv[1] not in ("mac", "simulator"):
+            print("usage: install.py icon mac|simulator APP RENDER-ICON", file=sys.stderr)
+            return 2
+        add_icon(argv[1], Path(argv[2]), Path(argv[3]))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("platform", choices=["mac", "iphone"])
     parser.add_argument("--settings", type=Path, help=f"the settings file (default {DEFAULT_SETTINGS})")
