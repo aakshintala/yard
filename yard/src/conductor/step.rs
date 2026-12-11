@@ -188,12 +188,19 @@ pub enum ParkReason {
     /// gives it: a role puts it at a node with `yard ticket place`
     /// (`docs/design/pipeline.md`, "How the position is derived").
     PipelineChanged,
+    /// No entry of a step's list is left on the ticket's host: every one
+    /// was passed over for a harness the host refuses or the ticket's
+    /// `not-harness` marks. Time does not cure it, so the pass parks
+    /// instead of waiting (`docs/design/models.md`, M6). A `host:` mark to
+    /// a host that fits, or a config change after which the host fits,
+    /// ends it at the dispatcher's next tick.
+    HostFit,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 26] = [
+    pub const ALL: [ParkReason; 27] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -220,6 +227,7 @@ impl ParkReason {
         ParkReason::NoCiJob,
         ParkReason::Question,
         ParkReason::PipelineChanged,
+        ParkReason::HostFit,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it

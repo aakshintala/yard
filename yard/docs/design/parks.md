@@ -74,7 +74,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `no_progress` | flywheel | A brake |
 | `branch_missing` (move.md section 4) | flywheel | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
 | `spend.stopped` | flywheel | A brake: the ticket's cost passed three times the upper median cost of its repo's merged tickets. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
-| `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who. Flywheel takes it whatever a role's `parks` list says, and the stop's `report` goes to flywheel too |
+| `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who. A role whose `parks` list holds `stopped` takes it, as for any reason; with none, flywheel. The stop's `report` goes to the same role, and none is sent when that role is the stopper |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |
 | `environment` (review-rounds.md) | switchyard | The host or a tool failed, not the change |
 | `denied` | switchyard | A guard refused a command the job needed. Rules below |
@@ -175,7 +175,7 @@ What a role does to a ticket that is not parked. A job is one run with one brief
 | Move | Command |
 |---|---|
 | Leave guidance for the next job | `yard note <ticket> --text <text> [--replaces <note>]`: a `ticket` decision post (roles.md section 2b), so it is in every later brief's Amendments. It is addressed to the ticket's taker when the ticket is parked, and otherwise to the caller's own role, so nobody is woken. `--replaces` withdraws an earlier note that was wrong, and briefs then leave the withdrawn one out |
-| Stop a job that is going wrong | `yard job cancel <ticket> --why <text>` (another name for `yard job stop`), then a note; the ticket parks `stopped` for flywheel, which gets a `report` with the reason unless flywheel stopped it |
+| Stop a job that is going wrong | `yard job cancel <ticket> --why <text>` (another name for `yard job stop`), then a note; the ticket parks `stopped` for flywheel (or the role whose `parks` list holds `stopped`), which gets a `report` with the reason unless it stopped the job itself |
 | Run it on another host | `yard ticket mark <ticket> host:<name>` (identities.md section 3), the command that already sets the mark. On a ticket not yet placed that is all it takes. A placed ticket runs only on the host its `placed` event names (worker.md section 5), so the mark then moves the placement, by the rules below |
 | Hold it for another ticket or PR | `yard ticket block <ticket> --on <ticket>`: a blocker edge, removed with `--remove`. A hold that is a guess is still an edge, with the reason in a note |
 
@@ -212,6 +212,18 @@ Not yet done: the by-hand check above. P5's build could not run it, because it n
 A ticket that can run only on some hosts is not a park: it carries the `host:<name>` mark from the start, set by whoever files it or by flywheel.
 
 A park that needs code no lane can write, such as a fix to yard itself, becomes a ticket the role files, with the parked ticket blocked on it.
+
+### Tickets no lane works
+
+Some tickets are worked by roles, not lanes: an eval run, say, whose evidence is the deliverable and which closes with that evidence's pull request (ticket 378). `yard ticket mark <ticket> run` (a role or admin; it needs `yardd`) marks one, and `run --clear` removes the mark. Each appends `ticket.run_marked` {`by`, `cleared`}, its own event, so readers of `ticket.marked` keep reading host marks only. The ticket carries `run_mark`; `yard ticket show` prints `run: closed by hand, no lane` and `GET /api/tickets/<id>` shows `run: true`.
+
+| Rule | Detail |
+|---|---|
+| Never placed, never given a job | A marked ticket is off the ready list, whatever its blockers or parks. The dispatcher never places it, and `Store::claim`, `admit` and the build gate refuse it, so no pass or job starts: build, fix, review, verify, merge or CI repair |
+| Every way a job starts | `yard run <t>`, `yard run --host`, `yard claim` and `yard --direct` are refused too, writing nothing, with "t-N is marked run: roles work it by hand; clear the mark to start a job (`yard ticket mark t-N run --clear`)". The way out for a role is `--clear`, which leaves an event; there is no second door past the mark (D-378-1) |
+| Setting it | Refused while a job of the ticket is running or pending, naming the job: cancel it first, as with a move. With no such job it is accepted whatever else the ticket holds, and in the same transaction its claim and lane are released, its open wait row ends and it leaves its place on the ready list. A park stays open and on the board; `yard unpark` then records the unpark and starts nothing. The worktree and branch are left as they are |
+| Clearing it | `--clear` puts the ticket back on the ready list under the ordinary rules; nothing is restored |
+| Closed by hand | `yard ticket close` works on a marked ticket as on any other: the dispatcher's close pass runs, past the mark, but `yard run` is refused even with a close pending. Nothing else closes it |
 
 UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as often as a session in the worktree would. The measure is in section 5.
 
@@ -340,7 +352,7 @@ The store keeps a blocker edge with no time, and removes it on `yard ticket unbl
 | `blocked[]` on `GET /api/rounds` | Per blocking ticket, over the window: `ticket`, its title and state, `tickets` (how many it blocked), `total_secs` (the sum of its rows, cut to the window and to `blocked_from`) and `sole_secs`, cut the same way, so neither counts time whose rows may have been deleted. Ordered by `sole_secs`, longest first |
 | `sole_secs` | The part of `total_secs` in which this was the blocked ticket's only open blocker, read from the rows of this table alone. It is an upper bound on what a new cut would win back, not a measure of cause: it counts an edge added to a ticket already at work, which waits on its blocker all the same (section 3, a park that becomes a ticket), and it counts time the blocked ticket was also parked, stopped for spend or held. The store keeps no history of holds, and a ticket that has not started is seldom any of the three. Rejected: recording parks and holds here too, which copies two records to refine a number read once a week |
 | `blocked_from` | Where the record starts for this window: the latest of the window's start, the time the migration ran and the time the daily delete last cut at. The store keeps the last two as one mark that only moves forward, as worker.md section 6b keeps `held_from`, so an old open row or an empty table does not move it back |
-| Where it is read | `GET /api/rounds`; the System tab, as a table "Blocked on a ticket" under "Where waiting went", ten rows with a link to the rest; and `yard waits`, as a second table (worker.md W10 builds the command). Both print "since <date>" when `blocked_from` is later than the window's start, and both head the `sole_secs` column "Only blocker (upper bound)", so it is not read as exact |
+| Where it is read | `GET /api/rounds`; the System tab, as a table "Blocked on a ticket" under "Where waiting went", ten rows, then a "Show all <n>" button under it when `blocked[]` has more, which opens the rest in place from the rows already read, and "Show fewer", which puts it back; no new route or view, and the open state is the page's alone, not kept (D-343-1); and `yard waits`, as a second table (worker.md W10 builds the command). Both print "since <date>" when `blocked_from` is later than the window's start, and both head the `sole_secs` column "Only blocker (upper bound)", so it is not read as exact |
 
 Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are written at a tick for a ticket that is ready; a blocked ticket is not ready, and mixing a decision in with the limits would hide which cap to move.
 

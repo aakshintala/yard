@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use clap::Parser;
 use serde_json::json;
 
 use yard::cli::{self, Cli, Output};
@@ -418,7 +417,9 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     assert_eq!(world.tick(), [c, d]);
     let status = world.ask(&["status"]);
     assert!(
-        status.text.contains("\nparked: t-1, t-2"),
+        status
+            .text
+            .contains("\nparked: 2\nholding a lane while parked: t-1, t-2\n"),
         "{}",
         status.text
     );
@@ -436,7 +437,46 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     assert_eq!(world.tick(), [d, a]);
     let status = world.ask(&["status"]);
     assert!(
-        status.text.contains("\nparked: t-2, t-3"),
+        status
+            .text
+            .contains("\nparked: 2\nholding a lane while parked: t-2, t-3\n"),
+        "{}",
+        status.text
+    );
+}
+
+/// `yard status` counts every park on its `parked:` line and names the
+/// parked tickets this host still holds on a line of their own.
+#[test]
+fn status_counts_every_park() {
+    let mut world = World::new("parks-count");
+    world.pending_ci();
+    let status = world.ask(&["status"]);
+    assert!(status.text.contains("\nparked: none\n"), "{}", status.text);
+    assert!(!status.text.contains("holding a lane"), "{}", status.text);
+
+    // A park no host holds a lane for counts, and no holding line shows.
+    let b = world.ticket("b", TicketKind::Task);
+    park(&world, b, "questions");
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"].as_array().unwrap().len(), 1);
+    assert_eq!(status.value["parked"], json!([]));
+    assert!(status.text.contains("\nparked: 1\n"), "{}", status.text);
+    assert!(!status.text.contains("holding a lane"), "{}", status.text);
+
+    let held = world.ticket("held", TicketKind::Task);
+    assert_eq!(world.tick(), [held]);
+    park(&world, held, "job_failed");
+    let c = world.ticket("c", TicketKind::Task);
+    park(&world, c, "ci_failed");
+
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"].as_array().unwrap().len(), 3);
+    assert_eq!(status.value["parked"], json!([held.to_string()]));
+    assert!(
+        status.text.contains(&format!(
+            "\nparked: 3\nholding a lane while parked: {held}\n"
+        )),
         "{}",
         status.text
     );
@@ -1354,6 +1394,49 @@ fn a_marked_ticket_starts_over_a_full_cap_under_the_hosts_capacity_and_merges_wh
     assert_eq!(hold_passed(&world, fix), ["merge"]);
 }
 
+/// Record that `ticket` parked `workflow_edit`, and that an unpark released
+/// it, with the role's push recorded between the two when `pushed`.
+fn release_workflow_edit(world: &World, ticket: TicketId, pushed: bool) {
+    let store = &world.store;
+    let held = json!({"branch": "b", "commit": "c1", "paths": [], "remote": null});
+    store.append_event(ticket, "push.held", &held).unwrap();
+    let reason = "workflow_edit";
+    let parked = json!({"step": "push", "reason": reason, "seen": "", "logs": []});
+    store.append_event(ticket, "parked", &parked).unwrap();
+    if pushed {
+        let done = json!({"commit": "c1", "node": "publish", "outcome": "done"});
+        store.append_event(ticket, "push.done", &done).unwrap();
+    }
+    store
+        .append_event(ticket, "unparked", &json!({"by": "coordinator"}))
+        .unwrap();
+}
+
+/// t-293: an unpark of a `workflow_edit` park, with the head on the remote,
+/// opens the PR on the next tick even while the host's lanes are taken by
+/// the cap a role set. The host's `capacity` still bounds it, and an unpark
+/// with no push recorded waits for a lane as any unparked ticket does.
+#[test]
+fn an_unparked_workflow_edit_with_its_head_pushed_starts_over_a_full_cap_under_capacity() {
+    let mut world = World::with("workflow-cap", |text| {
+        text.replace("lanes = 2", "lanes = 3")
+            .replace("builds = 1", "builds = 3")
+    });
+    world.ask(&["caps", "--host", "lane-host", "--lanes", "2"]);
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+
+    let bare = world.ticket("bare", TicketKind::Task);
+    release_workflow_edit(&world, bare, false);
+    let pushed = world.ticket("pushed", TicketKind::Task);
+    release_workflow_edit(&world, pushed, true);
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(launched.contains(&pushed), "{launched:?}");
+    assert!(!launched.contains(&bare), "{launched:?}");
+}
+
 #[test]
 fn a_marked_ticket_goes_to_the_host_it_may_start_on_over_the_cap_not_the_first_full_one() {
     // Both hosts are at the cap a role set. `lane-host`, first in the
@@ -2118,10 +2201,11 @@ fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
 }
 
 /// A job with no cost is counted at a median, or as $0 when its step has
-/// none, so `yard status` shows how many jobs of each step recorded no cost,
+/// none, so `yard status` shows how many jobs of each step and runner
+/// recorded no cost (t-456: those ended before `cost_source` apart),
 /// and how many of them the brake counts as $0.
 #[test]
-fn status_shows_the_jobs_without_cost_per_step() {
+fn status_shows_the_jobs_without_cost_per_step_and_runner() {
     let world = World::new("status-costless");
     let empty = world.ask(&["status"]);
     assert_eq!(empty.value["jobs_without_cost"], json!({}));
@@ -2136,24 +2220,75 @@ fn status_shows_the_jobs_without_cost_per_step() {
     let run = world.store.start_run(ticket, "lane-host").unwrap();
     let running = world.store.new_job(run, ticket, JobKind::Diagnose).unwrap();
     world.store.set_job_handle(running.id, "job").unwrap();
-    // A job never started is not one that recorded no cost.
+    // A job that ended with no handle and no harness recorded no cost
+    // either (D-456-1: every job with no cost is listed).
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     world
         .store
         .finish_job(job.id, JobState::Failed, "not started", None)
         .unwrap();
+    // A job stopped before its handle was stored still ran on its harness:
+    // it is counted, under that runner.
+    let stopped = world.store.new_job(run, ticket, JobKind::Fix).unwrap();
+    let usage = Usage {
+        harness: Some("claude".to_string()),
+        ..Usage::default()
+    };
+    world
+        .store
+        .finish_job_using(stopped.id, JobState::Failed, "stopped", None, &usage)
+        .unwrap();
     world.store.end_run(run, "done").unwrap();
+    // A build on `fiber` that reported no usage, and a costless build ended
+    // before `cost_source` was kept.
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    for _ in 0..2 {
+        let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        world.store.set_job_handle(job.id, "job").unwrap();
+        let usage = Usage {
+            harness: Some("fiber".to_string()),
+            ..Usage::default()
+        };
+        world
+            .store
+            .finish_job_using(job.id, JobState::Failed, "lost", None, &usage)
+            .unwrap();
+    }
+    world.store.end_run(run, "done").unwrap();
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    let source: Vec<Option<String>> = db
+        .prepare("SELECT cost_source FROM jobs WHERE harness = 'fiber'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(source, vec![Some("none".to_string()); 2]);
+    db.execute(
+        "UPDATE jobs SET cost_source = NULL WHERE id = (SELECT MAX(id) FROM jobs WHERE harness = 'fiber')",
+        [],
+    )
+    .unwrap();
 
     let status = world.ask(&["status"]);
     assert_eq!(
         status.value["jobs_without_cost"],
-        json!({"build": 2, "diagnose": 1})
+        json!({
+            "build": {
+                "unknown": {"count": 3, "before_source": 0},
+                "fiber": {"count": 2, "before_source": 1},
+            },
+            "diagnose": {"unknown": {"count": 1, "before_source": 0}},
+            "fix": {"claude": {"count": 1, "before_source": 0}},
+        })
     );
     // The two builds have a costed build to take a median from; both
     // diagnoses have none.
     assert_eq!(status.value["jobs_at_zero"], json!({"diagnose": 2}));
     assert!(
-        status.text.contains("jobs_without_cost: build\t2"),
+        status
+            .text
+            .contains("jobs_without_cost: build\tfiber\t2 without cost (1 before cost_source)"),
         "{}",
         status.text
     );
@@ -4953,7 +5088,7 @@ fn a_stop_whose_report_cannot_be_posted_warns_and_still_succeeds() {
             output.notes
         );
         assert!(
-            output.notes[0].contains("report to flywheel was not posted"),
+            output.notes[0].contains("report to the role that takes the park was not posted"),
             "{:?}",
             output.notes
         );
@@ -8316,9 +8451,9 @@ fn a_pass_running_on_another_host_than_its_claim_counts_on_the_running_host() {
     let hosts: Vec<&str> = flying.iter().map(|(host, _)| host.as_str()).collect();
     assert_eq!(hosts, ["far-host"]);
     let counted = |host: &str| {
-        let (held, running) =
-            yard::dispatcher::held_and_running(&world.store, config, &world.shared, host).unwrap();
-        held.len() + running.len()
+        let lanes =
+            yard::dispatcher::host_lanes(&world.store, config, &world.shared, host).unwrap();
+        lanes.taking.len() + lanes.held_parked.len()
     };
     assert_eq!((counted("lane-host"), counted("far-host")), (0, 1));
 }
@@ -8596,6 +8731,58 @@ fn activation_cost_quality_lists_each_figure_with_its_ids() {
         &["activation", "cost", "--quality", "--day", "yesterday"],
     );
     assert!(error.contains("yesterday"), "{error}");
+}
+
+/// Harness ticket H9: `yard job wait` is for an activation, as `yard job
+/// run` is: a role's own token, outside an activation, is refused.
+#[test]
+fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
+    let charter = std::env::temp_dir().join(format!("yard-wait-charter-{}.md", std::process::id()));
+    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
+    let world = enforcing_with(
+        "wait",
+        &format!(
+            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        ),
+    );
+    let store = Store::open(&world.config().database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config().park_routing());
+    let opener = role_token(&world, "surveyor");
+    let open = [
+        "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "look",
+    ];
+    let Response::Ok(root) = ask_as(&world, &open, role_uid(), Some(&opener)) else {
+        panic!("the topic was not opened");
+    };
+    let subject = yard::store::Subject::parse(&format!("post:{}", root.text)).unwrap();
+    let id = store
+        .start_activation("coordinator", subject, "admin")
+        .unwrap()
+        .id;
+    let started = yard::store::Started {
+        key: "act-1".to_string(),
+        stable_hash: "0".repeat(16),
+        ..yard::store::Started::default()
+    };
+    store.mark_running(id, &started).unwrap();
+    let hash = yard::service::actor::hash("yard_activation_1");
+    store
+        .issue_activation_token(id, "coordinator", &hash, Timestamp(i64::MAX))
+        .unwrap();
+    let coordinator = role_token(&world, "coordinator");
+    let wait = ["job", "wait", "7"];
+    let refused = refusal(ask_as(&world, &wait, role_uid(), Some(&coordinator)));
+    assert!(refused.contains("activation's own token"), "{refused}");
+    // With the activation's token it gets past that check.
+    let other = match ask_as(&world, &wait, role_uid(), Some("yard_activation_1")) {
+        Response::Error(error) => error,
+        Response::Ok(output) => format!("{output:?}"),
+    };
+    assert!(!other.contains("activation's own token"), "{other}");
+    let _ = std::fs::remove_file(&charter);
 }
 
 /// Roles ticket R14: a journal line is written only with an activation's
@@ -10032,6 +10219,68 @@ fn status_shows_each_hosts_test_threads() {
     assert_eq!(here["test_threads"], json!(4));
 }
 
+/// settings.md, "Worker files": `yard settings` prints, per host, the
+/// worker's version and ceilings as it registered them and the host's
+/// `test_threads`; a host in `yardd` gives yardd's own version and the
+/// config's `test_threads`, and a worker not connected has neither version
+/// nor ceilings.
+#[test]
+fn settings_prints_each_hosts_worker_version_ceilings_and_test_threads() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let world = two_hosts("settings-hosts", |text| text);
+    let host = |world: &World, name: &str| {
+        let settings = world.ask(&["settings"]);
+        let hosts = settings.value["hosts"].as_array().unwrap().clone();
+        let entry = hosts.into_iter().find(|h| h["name"] == name).unwrap();
+        (entry, settings.text)
+    };
+    let (far, text) = host(&world, "far-host");
+    assert_eq!(far["connected"], json!(false));
+    assert!(
+        text.contains("host far-host: not connected; test_threads unknown"),
+        "{text}"
+    );
+
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    connection.set_version("9.8.7");
+    assert!(world.shared.workers.insert(connection.clone()));
+    connection.receive(Message::Capacity {
+        lanes: Some(2),
+        builds: Some(1),
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: Some(3),
+    });
+    let (far, text) = host(&world, "far-host");
+    assert_eq!(far["version"], json!("9.8.7"));
+    assert_eq!(
+        far["ceilings"],
+        json!({"lanes": 2, "builds": 1, "jobs": null})
+    );
+    assert_eq!(far["test_threads"], json!(3));
+    assert!(
+        text.contains(
+            "host far-host: connected, worker version 9.8.7; ceilings lanes 2, builds 1, \
+             jobs none; test_threads 3"
+        ),
+        "{text}"
+    );
+
+    let (here, text) = host(&world, "lane-host");
+    assert_eq!(here["in_process"], json!(true));
+    assert_eq!(here["test_threads"], json!(4));
+    assert!(
+        text.contains("host lane-host: runs in yardd, version "),
+        "{text}"
+    );
+}
+
 /// worker.md section 6a (D-340-2): `yardd` keeps the waiting set in memory,
 /// so after a restart it is empty and a free job slot goes to the first
 /// ticket to ask, though an urgent one that has not asked yet ranks above it.
@@ -10672,4 +10921,193 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
             "{enforce}: {error}"
         );
     }
+}
+
+/// The refusal every way a job starts gives a ticket marked `run`.
+const RUN_MARKED: &str = "t-2 is marked run: roles work it by hand; clear the mark to start a \
+                          job (`yard ticket mark t-2 run --clear`)";
+
+/// parks.md, "Tickets no lane works" (t-378): a ticket marked `run`, whose
+/// blocker has closed, is never placed or given a pass, by the dispatcher or
+/// by `yard run` and `yard claim`, which write nothing; an unpark records
+/// itself and starts nothing; `--clear` puts it back on the ready list.
+#[test]
+fn a_ticket_marked_run_is_never_placed_or_run_until_the_mark_is_cleared() {
+    let mut world = World::new("run-mark");
+    let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
+    world.store.block(b, a).unwrap();
+
+    let marked = world.ask(&["ticket", "mark", "t-2", "run"]);
+    assert_eq!(marked.value["name"], "ticket.run_marked");
+    assert_eq!(marked.value["payload"]["cleared"], false);
+    assert!(marked.text.contains("t-2 marked run by"), "{}", marked.text);
+    assert!(world.store.ticket(b).unwrap().run_mark);
+
+    // Its blocker closes; it is still placed nowhere and run by nobody.
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(
+        world.store.ticket(a).unwrap().state,
+        yard::store::TicketState::Closed
+    );
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    assert_eq!(placed_on(&world, b), None);
+    assert!(world.store.ready_list().unwrap().is_empty());
+
+    let show = world.ask(&["ticket", "show", "t-2"]);
+    assert_eq!(show.value["run_mark"], true);
+    assert!(
+        show.text.contains("\nrun: closed by hand, no lane"),
+        "{}",
+        show.text
+    );
+
+    let before = world.store.events(b).unwrap().len();
+    for args in [
+        &["run", "t-2"][..],
+        &["run", "t-2", "--host", "lane-host"],
+        &[
+            "claim",
+            "t-2",
+            "--holder",
+            "run@lane-host",
+            "--lease-secs",
+            "60",
+        ],
+        &["claim", "t-2", "--holder", "someone", "--lease-secs", "60"],
+    ] {
+        let error = refused(&world, args);
+        assert!(error.contains(RUN_MARKED), "{args:?}: {error}");
+    }
+    assert_eq!(world.store.events(b).unwrap().len(), before);
+    assert!(!world.store.is_claimed(b).unwrap());
+
+    // A park, then an unpark: recorded, and nothing starts.
+    park(&world, b, "job_failed");
+    world.ask(&["unpark", "t-2", "--by", "flywheel"]);
+    assert_eq!(world.last_event(b), "unparked");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    assert_eq!(world.last_event(b), "unparked");
+
+    let cleared = world.ask(&["ticket", "mark", "t-2", "run", "--clear"]);
+    assert_eq!(cleared.value["payload"]["cleared"], true);
+    assert!(!world.store.ticket(b).unwrap().run_mark);
+    assert!(
+        !world
+            .ask(&["ticket", "show", "t-2"])
+            .text
+            .contains("run: closed by hand")
+    );
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [b]);
+}
+
+/// D-378-1: marking a parked ticket that holds a claim releases its claim
+/// and lane in the same write; its park stays open, and its unpark takes no
+/// lane, which goes to the next ready ticket.
+#[test]
+fn marking_a_parked_held_ticket_run_frees_its_lane_and_keeps_its_park() {
+    let mut world = World::new("run-mark-held");
+    world.pending_ci();
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+    park(&world, a, "job_failed");
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    assert!(!world.store.is_claimed(a).unwrap());
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [b]);
+    assert!(
+        world
+            .store
+            .parks()
+            .unwrap()
+            .iter()
+            .any(|park| park.ticket == a)
+    );
+
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [b, c]);
+    assert!(!world.store.is_claimed(a).unwrap());
+}
+
+/// D-378-1: the mark is refused while a job of the ticket has not ended,
+/// naming the job, and writes nothing.
+#[test]
+fn the_run_mark_is_refused_while_a_job_has_not_ended() {
+    let world = World::new("run-mark-job");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let before = world.store.events(a).unwrap().len();
+    let error = refused(&world, &["ticket", "mark", "t-1", "run"]);
+    assert!(
+        error.contains(&format!(
+            "t-1 not marked run: job {} has not ended; cancel it first",
+            job.id.0
+        )),
+        "{error}"
+    );
+    assert!(!world.store.ticket(a).unwrap().run_mark);
+    assert_eq!(world.store.events(a).unwrap().len(), before);
+}
+
+/// D-378-1: a close pending on a ticket marked `run` does not let `yard run`
+/// start its pass: the dispatcher's own close goes on, an explicit run is
+/// refused and writes nothing, no wait row included.
+#[test]
+fn a_pending_close_does_not_let_yard_run_past_the_run_mark() {
+    let world = World::new("run-mark-pending-close");
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    world.ask(&["pause"]);
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "done", "--by", "surveyor",
+    ]);
+    let before = world.store.events(a).unwrap().len();
+    for args in [&["run", "t-1"][..], &["run", "t-1", "--host", "lane-host"]] {
+        let error = refused(&world, args);
+        assert!(
+            error.contains(&RUN_MARKED.replace("t-2", "t-1")),
+            "{args:?}: {error}"
+        );
+    }
+    assert_eq!(world.store.events(a).unwrap().len(), before);
+    assert!(world.store.open_wait(a).unwrap().is_none());
+    assert!(!world.store.is_claimed(a).unwrap());
+}
+
+/// D-378-1: marking a ticket that waits ends its open wait row, which no
+/// pass visits again to end.
+#[test]
+fn marking_a_waiting_ticket_run_ends_its_wait() {
+    let mut world = World::new("run-mark-wait");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    assert!(world.store.open_wait(a).unwrap().is_some());
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    assert!(world.store.open_wait(a).unwrap().is_none());
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    assert!(world.store.open_wait(a).unwrap().is_none());
+}
+
+/// parks.md, "Tickets no lane works": `yard ticket close` closes a ticket
+/// marked `run` as any other.
+#[test]
+fn a_ticket_marked_run_closes_by_hand() {
+    let mut world = World::new("run-mark-close");
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "done", "--by", "surveyor",
+    ]);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+    assert_eq!(
+        world.store.ticket(a).unwrap().state,
+        yard::store::TicketState::Closed
+    );
 }

@@ -1285,6 +1285,8 @@ impl Facts {
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
                 | Event::SightingFiled { .. }
+                // A smell is for a reader: no step reads it.
+                | Event::PipelineSmell { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
@@ -1337,7 +1339,7 @@ pub struct Shape {
 
 impl Shape {
     /// Whether the ticket gets the diagnose step before its build.
-    pub(super) fn diagnoses(self) -> bool {
+    pub(crate) fn diagnoses(self) -> bool {
         self.kind == TicketKind::Bug || self.diagnose_first
     }
 
