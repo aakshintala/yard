@@ -4,6 +4,7 @@
 pub mod builtin;
 pub mod fake;
 pub mod live;
+pub mod permission;
 pub mod reading;
 pub mod remote;
 pub mod supervise;
@@ -64,6 +65,10 @@ pub struct ActivationJob {
     /// as `YARD_TOKEN`: valid while the activation runs (roles.md
     /// section 7). Empty for a helper job, which runs with no token.
     pub token: String,
+    /// `[owner] permission_wait_secs`: the session gets yard's permission
+    /// prompt tool, and a prompt waits this long for the owner (harness.md,
+    /// H12). `None`: no prompt tool.
+    pub permission_wait_secs: Option<u64>,
 }
 
 // The token is a credential: it is never printed.
