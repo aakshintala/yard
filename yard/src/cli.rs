@@ -1167,8 +1167,13 @@ pub struct UnparkArgs {
     pub by: Option<String>,
     /// The ruling the ticket goes on with: recorded as a `role` decision
     /// the briefs and the PR body carry, naming the open `spec_gap`
-    /// findings it answers. Required on a `spec_gap` park. At most 2,000
-    /// characters. `--note` is its older name.
+    /// findings it answers. Required on a `spec_gap` park. On a `surveyor`
+    /// park it also closes the open findings held for
+    /// surveyor whose text starts `UNDECIDED:`, as `yard settle` does: no
+    /// fix round runs for them and the ticket goes on. A ruling that needs a
+    /// code change is kept as the decision; send the ticket back to fix
+    /// citing it, as from any park. Other open findings stay open. At most
+    /// 2,000 characters. `--note` is its older name.
     #[arg(long, visible_alias = "note", conflicts_with = "ruling_file")]
     pub ruling: Option<String>,
     /// A file holding the ruling, or `-` for stdin. `--note-file` is its
@@ -1189,7 +1194,8 @@ pub struct UnparkArgs {
     /// On a `spec_gap` park: `--doc` already settled the question, so it
     /// was no gap and the review gave the wrong cause. The findings take
     /// cause `implementation`, and the miss counts against the review.
-    /// Needs `--doc`, a file on the repo's base branch.
+    /// Needs `--doc`, a file on the repo's base branch. Refused on a
+    /// `surveyor` park: rule it with `--ruling` alone.
     #[arg(long, requires = "doc")]
     pub not_a_gap: bool,
     /// On a `no_ci_job` park: the CI job whose `success` on the head
