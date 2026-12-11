@@ -14,13 +14,15 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
 | `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`, `topics.rs`), `picture.rs`, which reads a picture's bytes and sets or clears the owner's, `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`), and `files.rs`, a file's fields, its bytes and its upload (`Fetch::upload`) |
 | `src/pictures.rs` | Pictures: kept by hash in `pictures/` beside the settings, decoded to draw, and fitted before upload as the console fits them (1024 pixels a side, 512 KB) |
-| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker and the files picker, from the photo library or the Files picker on iPhone and the open panel on the Mac, and opening a page in the browser; tests answer Rune's scripted dialog |
+| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker and the files picker, from the photo library or the Files picker on iPhone and the open panel on the Mac, opening a page in the browser, and the passkey prompt (`passkey.rs`); tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`) |
 | `src/time.rs` | Times in the device's zone |
 | `src/profile.rs` | The development profile in the app's own bundle, and the day it ends |
 | `src/ui.rs` | The About sheet, the list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
 | `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Settings, Your picture, System's "Answers recorded for you" with the confirm card (`system.rs`), and the stub that stands for a screen not built yet |
 | `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
+| `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
+| `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
 | `src/ui/attach.rs` | Files attached to a draft: kept in `attached/` beside the settings with the draft, uploaded on Send with progress on each chip, and where a drop goes |
 | `src/ui/image.rs` | Files on a post: images in a wrapping row and at full size on a screen of their own, and a row for any other kind |
 | `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
@@ -87,7 +89,7 @@ bash app/run-mac.sh
 
 It builds, wraps the binary in `target/Yard.app`, signs it ad hoc for this Mac only, and opens it. `PROFILE=release` builds the release app, which starts much faster.
 
-Pictures are served to a signed-in session only, and set or cleared by one. Until the app's own sign-in (ticket 3) keeps a token in the Keychain, the client sends the console session token named by `YARD_SESSION_TOKEN` as `Authorization: Bearer` on those requests (and only those) and on starting a thread; with none, pictures stay as marks and a set, a clear or a send says "sign in to Yard first".
+Pictures are served to a signed-in session only, and set or cleared by one. The app signs in with the passkey (`src/client/auth.rs`, `src/ui/signin.rs`; app.md, Sign-in) and keeps the session's token in the Keychain, sent as `Authorization: Bearer` on every request. A write answered 401 `sign_in` opens the sign-in sheet; with no session, pictures stay as marks.
 
 In the iPhone simulator:
 

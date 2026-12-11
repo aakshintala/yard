@@ -149,6 +149,9 @@ impl Store {
                 expires_at,
             });
         }
+        // A lapsed lease does not say a merge call has ended, so the claim
+        // leaves its record (`merge_attempts`) alone: the pass clears it when
+        // it ends, and a new run of yardd clears every one.
         let generation = tx.query_row(
             "UPDATE counters SET value = value + 1 WHERE name = 'claim_gen' RETURNING value",
             [],

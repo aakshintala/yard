@@ -2747,7 +2747,6 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
     use super::header_path;
@@ -2768,12 +2767,7 @@ mod tests {
 
     impl Sandbox {
         fn new() -> Sandbox {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "yard-live-git-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
+            let root = crate::testing::temp_path("live-git");
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).unwrap();
             let sandbox = Sandbox {
@@ -3016,7 +3010,7 @@ mod tests {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
         // The environment of a check: no `YARD_CONFIG`, no `$HOME` config.
-        let mut fill = std::process::Command::new("git")
+        let mut fill = crate::testing::command("git")
             .args(["credential", "fill"])
             .current_dir(&worktree.path)
             .env_clear()
@@ -3076,7 +3070,7 @@ mod tests {
             let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
 
             // `yardd`'s environment: no `YARD_CONFIG`, perhaps a `YARD_URL`.
-            let mut fill = std::process::Command::new("git");
+            let mut fill = crate::testing::command("git");
             fill.args(["credential", "fill"])
                 .current_dir(&worktree.path)
                 .env_remove("YARD_CONFIG")
@@ -3133,7 +3127,7 @@ mod tests {
 
     /// `git credential fill` for the repo in `dir`, with `env` applied.
     fn fill(dir: &Path, home: &Path, env: &[(&'static str, Option<OsString>)]) -> String {
-        let mut command = std::process::Command::new("git");
+        let mut command = crate::testing::command("git");
         command
             .args(["credential", "fill"])
             .current_dir(dir)
@@ -3257,7 +3251,7 @@ mod tests {
         // A helper added by an inherited `GIT_CONFIG_COUNT` comes after the
         // file's own, and answers, unless yard's environment removes it.
         let inherited = |env: &[(&'static str, Option<OsString>)]| {
-            let mut command = std::process::Command::new("git");
+            let mut command = crate::testing::command("git");
             command
                 .args(["credential", "fill"])
                 .current_dir(&clone)
@@ -3361,7 +3355,7 @@ mod tests {
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let sh = |args: &[&str]| {
             let env = sandbox.git.env().unwrap();
-            let mut command = std::process::Command::new("git");
+            let mut command = crate::testing::command("git");
             command
                 .args(args)
                 .current_dir(&sandbox.root)
