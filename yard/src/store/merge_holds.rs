@@ -82,9 +82,11 @@ impl Store {
     /// Begin the merge call under the claim, as one transaction: the ticket's
     /// merge hold when it has one (nothing is begun), else a record that the
     /// call is under way, which a hold set meanwhile is refused for. The
-    /// record has no expiry, as the call can outlast the lease: it ends with
-    /// [`Store::end_merge`], the ticket's close, or the next claim of the
-    /// ticket (which a pass whose lease ran out does not stop).
+    /// record has no expiry, as the call can outlast the lease, and a new
+    /// claim of the ticket does not clear it: it ends with
+    /// [`Store::end_merge`] (the call's end, or the pass's end, which covers
+    /// a panic), the ticket's close, or a new run of yardd, which has no
+    /// pass left running.
     pub fn begin_merge(&self, held: Held<'_>) -> Result<Option<MergeHold>, StoreError> {
         self.while_held(held, || {
             if let Some(hold) = self.merge_hold(held.ticket)? {
@@ -281,11 +283,18 @@ mod tests {
             store.set_merge_hold(id, true, "flywheel", Some("too late")),
             Err(StoreError::Refused { .. })
         ));
-        // The next pass claims the ticket only once the pass is gone: that
-        // clears the record.
+        // Another claim of the ticket does not end the call: the old pass
+        // can be alive, so a hold is refused inside the call.
         store.claim(id, "lane-b", lease).unwrap();
+        assert!(matches!(
+            store.set_merge_hold(id, true, "flywheel", Some("still inside")),
+            Err(StoreError::Refused { .. })
+        ));
+        assert_eq!(store.merge_hold(id).unwrap(), None);
+        // It ends with the pass, or with a new run of yardd.
+        store.start_yardd_run().unwrap();
         store
-            .set_merge_hold(id, true, "flywheel", Some("after a death"))
+            .set_merge_hold(id, true, "flywheel", Some("after the call"))
             .unwrap();
     }
 }

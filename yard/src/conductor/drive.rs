@@ -464,14 +464,19 @@ impl Conductor<'_> {
                 position => position,
             };
             // The merge hold wins over every other wait at merge (D-252-1):
-            // a pending check or an exhausted run of refusals shows the hold,
-            // not itself. Work that is not the merge (a rerun, a merge of
+            // a pending check, a PR read that is stale or has no checks, or
+            // an exhausted run of refusals shows the hold, not itself. Work that is not the merge (a rerun, a merge of
             // main) goes on.
             let at_merge = match &position {
                 Position::Run(Step::Merge) => true,
                 Position::Wait {
                     step: Step::Merge,
-                    on: Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone,
+                    on:
+                        Wait::ChecksPending
+                        | Wait::Rerun
+                        | Wait::FailedRunNotDone
+                        | Wait::Pr(_)
+                        | Wait::PrNotRead,
                 } => true,
                 Position::Park(report) => {
                     report.step == Step::Merge && report.reason == ParkReason::MergeRefused

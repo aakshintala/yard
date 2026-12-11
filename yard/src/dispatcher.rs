@@ -2688,6 +2688,12 @@ pub fn pass(
     };
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| lanes.pass(id, shared)))
         .unwrap_or_else(|panic| Err(ConductorError::Panicked(said(&*panic).to_string())));
+    // The pass is gone, so no merge call of it is under way, whatever it
+    // ended with (a panic inside the call leaves its record).
+    if let Err(error) = Store::open_configured(config, clock.clone()).and_then(|s| s.end_merge(id))
+    {
+        eprintln!("yardd: ending {id}'s merge record: {error}");
+    }
     let stored = match &result {
         Err(error) if uncounted(error) => None,
         Ok(_) => None,

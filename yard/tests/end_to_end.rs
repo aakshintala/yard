@@ -15234,6 +15234,55 @@ fn a_hold_set_during_the_merge_call_is_refused() {
     assert_eq!(drive(&world, ticket), merge_held());
 }
 
+/// D-252-2: a merge call that outlasts its lease is still under way when
+/// another holder claims the ticket (`yard claim` is not the dispatcher), so
+/// a hold set then is refused too, not passed by the merge.
+#[test]
+fn a_hold_is_refused_after_a_reclaim_inside_the_merge_call() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (refused, fired) = (Cell::new(false), Cell::new(false));
+    let reclaim_then_hold = || {
+        fired.set(true);
+        world.clock.advance(Duration::from_secs(24 * 60 * 60));
+        world
+            .store
+            .claim(ticket, "lane-b", Duration::from_secs(60))
+            .unwrap();
+        let result = world
+            .store
+            .set_merge_hold(ticket, true, "flywheel", Some("measure first"));
+        refused.set(result.is_err());
+    };
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        after_read: &|| {},
+        before_open: &|| {},
+        before_merge: &reclaim_then_hold,
+        refusals: Cell::new(1),
+        runs_down: Cell::new(false),
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+
+    // The pass that lost its claim ends in an error once the call returns.
+    for _ in 0..10 {
+        let _ = conductor.run(ticket);
+        if fired.get() {
+            break;
+        }
+        let green = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+        world.github.set_pr(PrNumber(1), green).unwrap();
+    }
+    assert!(fired.get(), "the merge call ran");
+    assert!(refused.get(), "the hold was set during the merge call");
+    assert_eq!(world.store.merge_hold(ticket).unwrap(), None);
+}
+
 /// D-252-1: the hold is the reason a ticket shows when a check is pending at
 /// merge too, and once GitHub has refused the merge as often as it may.
 #[test]
@@ -15246,6 +15295,16 @@ fn a_merge_hold_shows_over_a_pending_check_and_over_exhausted_refusals() {
     // A check turns pending after review: without the hold, a CI wait.
     let pending = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
     world.github.set_pr(PrNumber(1), pending).unwrap();
+    assert_eq!(world.run(ticket).outcome, merge_held());
+
+    // The PR read shows a head the record did not push, or no checks yet:
+    // each is a wait at merge, and the hold shows over it.
+    let stale = FakeGitHub::snapshot(&sha("c0"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), stale).unwrap();
+    assert_eq!(world.run(ticket).outcome, merge_held());
+    let mut none = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    none.checks.clear();
+    world.github.set_pr(PrNumber(1), none).unwrap();
     assert_eq!(world.run(ticket).outcome, merge_held());
 
     // GitHub refused the merge as often as it will be asked: without the
