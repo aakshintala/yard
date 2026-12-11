@@ -42,6 +42,8 @@ echo $n > "$dir/claude.count"
 printf '%s\n' "$@" > "$dir/claude-$n.argv"
 printf '%s %s' "$DELEGATE_JOB_ID" "$DELEGATE_JOB_CHAIN" > "$dir/claude-$n.env"
 echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
+printf '%s' "${YARD_DELEGATED-unset}" > "$dir/run-$n.delegated"
+printf '%s' "${YARD_JOB-unset}" > "$dir/run-$n.job"
 printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
 printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
 printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
@@ -120,7 +122,7 @@ impl Setup {
         LiveConfig {
             builds: None,
             yard: yard_binary(),
-            path: Some(path.unwrap()),
+            path: path.unwrap(),
             check_env: Vec::new(),
             state: self.root.join("state"),
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
@@ -518,6 +520,32 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+/// D-474-1: without `yard job end` (a `--direct` run), a review, verify or
+/// diagnose gives no result, so the conductor starts none; yardd's runner,
+/// whose jobs run the tool, reads every kind.
+#[test]
+fn a_runner_without_the_tool_reads_no_review_verify_or_diagnose() {
+    let setup = Setup::new("reads-result");
+    let direct = setup.runner();
+    for kind in [
+        JobKind::Review,
+        JobKind::Behaviour,
+        JobKind::Verify,
+        JobKind::Diagnose,
+    ] {
+        assert!(!direct.reads_result(kind), "{kind:?}");
+        assert!(setup.runner().through_tool().reads_result(kind), "{kind:?}");
+    }
+    for kind in [
+        JobKind::Build,
+        JobKind::Fix,
+        JobKind::Check,
+        JobKind::Questions,
+    ] {
+        assert!(direct.reads_result(kind), "{kind:?}");
+    }
+}
+
 #[test]
 fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set() {
     let setup = Setup::new("activation");
@@ -555,6 +583,55 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     assert_eq!(activation, "9\n");
     let token = fs::read_to_string(setup.bin("run-1.token")).unwrap();
     assert_eq!(token, "role-token-for-9");
+}
+
+/// A helper job (`docs/design/harness.md`, section 1) runs its prompt on
+/// the model its activation chose, with `YARD_ACTIVATION` and
+/// `YARD_DELEGATED=1`, and with no `YARD_TOKEN`: not the host's lane token,
+/// and not one its order's environment names.
+#[test]
+fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
+    let setup = Setup::new("helper");
+    let mut config = setup.config();
+    config.token = Some("host-lane-token".to_string());
+    let runner = LiveJobRunner::new(config);
+    let text = setup.record("DONE", "The diff renames one field.");
+    let spec = JobSpec {
+        head: None,
+        kind: JobKind::Helper,
+        brief: "Read the diff and say what it renames.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/reader".to_string(),
+            timeout_ms: 60_000,
+            token: String::new(),
+        }),
+        ..setup.spec(JobKind::Helper)
+    };
+    let mut order = runner.prepare(&spec).unwrap();
+    assert_eq!(order.env, helper_env(9));
+    assert_eq!(order.token, None);
+    // An order that names a token anyway does not pass it on.
+    order
+        .env
+        .push(("YARD_TOKEN".to_string(), "smuggled".to_string()));
+    let key = "t-0-helper-1000-4";
+    let job = runner.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let result = runner.result(&job).unwrap();
+    assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(argv.contains("--model\nexample/reader\n"), "{argv}");
+    let read = |name: &str| fs::read_to_string(setup.bin(name)).unwrap();
+    assert_eq!(read("run-1.activation"), "9\n");
+    assert_eq!(read("run-1.delegated"), "1");
+    assert_eq!(read("run-1.token"), "unset");
+    // It ends with no `yard job end`: no job key is set for one.
+    assert_eq!(read("run-1.job"), "unset");
 }
 
 #[test]
@@ -1585,6 +1662,79 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
     assert_eq!(setup.runs(), 1);
 }
 
+/// t-456: a job whose supervisor died before it wrote `record.json` takes
+/// its usage from the usage lines of its session log, priced at its model,
+/// and is recorded under its order's harness. That each runner writes such
+/// lines from its recorded stream is `tests/job_cost.rs`.
+#[test]
+fn a_lost_job_takes_its_usage_from_its_session_log() {
+    let name = "claude";
+    let setup = Setup::new("lost-usage");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, key);
+    // The order as yardd would write it for a priced model on `name`.
+    let dir = setup.job_dir(key);
+    let mut order: Order =
+        serde_json::from_str(&fs::read_to_string(dir.join(ORDER)).unwrap()).unwrap();
+    let picked = order.harness.as_mut().unwrap();
+    picked.name = name.to_string();
+    picked.model = "claude-sonnet-5-5".to_string();
+    fs::write(dir.join(ORDER), serde_json::to_string(&order).unwrap()).unwrap();
+    let line = |input, output| {
+        serde_json::json!({"kind": "usage", "at": 1, "input": input, "output": output,
+            "cache_read": 1_000_000, "cache_write": 0})
+        .to_string()
+    };
+    fs::write(
+        dir.join(builtin::EVENTS),
+        format!("{}\n{}\n", line(400_000, 50_000), line(600_000, 50_000)),
+    )
+    .unwrap();
+
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(1_100_000), "{name}");
+    let usage = result.usage;
+    assert_eq!(usage.harness.as_deref(), Some(name));
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens
+        ),
+        (Some(1_000_000), Some(100_000), Some(2_000_000))
+    );
+    // $2 input, $1 output, $0.40 cache reads, per million at Sonnet's price.
+    assert_eq!(usage.cost_usd, Some(3.4), "{name}");
+    assert_eq!(usage.cost_source(), "estimated");
+}
+
+/// t-456: a job that reported no usage has no cost, says so, and still
+/// names the runner its order picked.
+#[test]
+fn a_lost_job_with_no_usage_names_its_runner_and_no_cost() {
+    let setup = Setup::new("lost-no-usage");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, key);
+    let _ = fs::remove_file(setup.job_dir(key).join(builtin::EVENTS));
+
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    let usage = runner.result(&job).unwrap().usage;
+    assert_eq!(usage.harness.as_deref(), Some("claude"));
+    assert_eq!(usage.cost_usd, None);
+    assert_eq!(usage.cost_source(), "none");
+}
+
 /// A model job's supervisor killed before it removed the token file: while
 /// the file cannot be removed the job is not recorded ended and is not an
 /// error either, only still running; a wait already blocked on it retries
@@ -2441,10 +2591,15 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
         ..setup.spec(JobKind::Check)
     };
     let job = runner.start(key, &spec).unwrap();
+    // From its launch until the wait that starts its base run ends, the
+    // check says on disk that its tools are still wanted.
+    let wait_file = setup.root.join(format!("state/{key}")).join(BASE_WAIT);
+    assert!(wait_file.exists());
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
+    assert!(!wait_file.exists(), "the wait ended and its file is left");
     assert_eq!(
         runner.result(&job).unwrap().output,
         JobOutput::Check {
@@ -4891,7 +5046,7 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
         "CARGO_BUILD_JOBS=2",
     ];
     let path = OsString::from("/pinned");
-    let values = super::check_env_values(entries.into_iter(), Some(&path));
+    let values = super::check_env_values(entries.into_iter(), &path);
     assert_eq!(
         values,
         [
@@ -4899,6 +5054,14 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
             ("CARGO_BUILD_JOBS", OsString::from("2"))
         ]
     );
+}
+
+/// settings.md: `PATH` is `[jobs] path` alone; a `PATH=...` entry does not move it.
+#[test]
+fn a_check_env_path_assignment_does_not_override_the_jobs_path() {
+    let path = OsString::from("/pinned");
+    let values = super::check_env_values(["PATH", "PATH=/other/bin"].into_iter(), &path);
+    assert_eq!(values, [("PATH", OsString::from("/pinned"))]);
 }
 
 /// repos.md section 5: with a build cap the check gets `RUST_TEST_THREADS`
@@ -5416,4 +5579,21 @@ fn a_continue_node_prefers_the_sessions_model_while_it_has_quota() {
     spec.quota.out.clear();
     spec.lane.session_model = Some("example/c-1".to_string());
     assert_eq!(pick_from(&list, &spec).chosen.unwrap().model, "example/a-1");
+}
+
+/// t-292: the fix brief asks a fixer that answers "already fixed" to quote
+/// the verify's reason, shown under the finding, and say why it no longer
+/// holds (D-292-1).
+#[test]
+fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/fix.md");
+    let brief = fs::read_to_string(path).unwrap();
+    for part in [
+        "Under a finding a verify kept open is that verify's file, line and reason (`why`)",
+        "If you answer that it is already fixed",
+        "quote the part of the verify's reason you answer, word for word, and say why it no longer holds",
+        "recorded as a smell",
+    ] {
+        assert!(brief.contains(part), "{part}");
+    }
 }

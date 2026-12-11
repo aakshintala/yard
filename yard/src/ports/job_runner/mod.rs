@@ -39,6 +39,11 @@ pub enum JobKind {
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
     Activation,
+    /// A job an activation starts with `yard job run`
+    /// (`docs/design/harness.md`, section 1): it reads and computes for
+    /// the activation, its parent, and writes nothing to the store. A row
+    /// in `jobs` with no run.
+    Helper,
     /// The console's summary of a topic (`console-api.md`, "Summarise"): one
     /// short model session the owner waits for. It is outside the job cap
     /// (D-340-1): it takes no job slot and no build slot.
@@ -57,7 +62,7 @@ pub struct ActivationJob {
     pub timeout_ms: u64,
     /// The role's token for this activation, set in the job's environment
     /// as `YARD_TOKEN`: valid while the activation runs (roles.md
-    /// section 7).
+    /// section 7). Empty for a helper job, which runs with no token.
     pub token: String,
 }
 
@@ -398,6 +403,20 @@ pub struct Usage {
 // A cost is read from JSON, which has no NaN.
 impl Eq for Usage {}
 
+impl Usage {
+    /// Where the cost came from, as the job's row keeps it in
+    /// `cost_source`: `none` when there is no cost, so a job with no cost
+    /// says so, `estimated` when the runner estimated it, `reported`
+    /// otherwise.
+    pub fn cost_source(&self) -> &'static str {
+        match (self.cost_usd, self.cost_estimated) {
+            (None, _) => "none",
+            (Some(_), Some(true)) => "estimated",
+            (Some(_), _) => "reported",
+        }
+    }
+}
+
 /// A Verifier's evidence that a finding it keeps open still stands: `line`,
 /// quoted from `file` at the commit it verified, still shows the defect, and
 /// `why` says why the fix's named test does not cover it.
@@ -447,6 +466,12 @@ pub enum JobOutput {
         /// commit does not hold, is unverified (D-203-1).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         quotes: Vec<(FindingId, Quote)>,
+        /// The title for each ticket filed from this verify: `"<finding
+        /// id>"` for a finding in `preexisting`, `"elsewhere:<index>"` for an
+        /// `elsewhere` string, counted from 0 (descriptions.md, section 7).
+        /// A title missing, empty or too long falls back when filed.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        titles: std::collections::BTreeMap<String, String>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
@@ -709,6 +734,16 @@ pub trait JobRunner {
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         let _ = kind;
         false
+    }
+
+    /// Whether the conductor can learn the result of a `kind` job this runner
+    /// starts, through `yard job end` or through [`JobRunner::result`]. A
+    /// review, verify or diagnose job gives its result only through the
+    /// tool, so a runner whose jobs cannot run it (a `--direct` run's)
+    /// cannot give one, and the conductor starts none (D-474-1).
+    fn reads_result(&self, kind: JobKind) -> bool {
+        let _ = kind;
+        true
     }
 
     /// Whether the ended job `job` can be resumed: its session kept, so a

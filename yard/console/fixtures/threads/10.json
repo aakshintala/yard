@@ -28,6 +28,8 @@
     "flywheel",
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 18,
   "last_from": "design",
@@ -317,6 +319,7 @@
     "pending": false
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",

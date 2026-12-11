@@ -389,7 +389,7 @@ impl Store {
         let session = self.role_session(id)?;
         // A lane's session is no role's: any role may reset it
         // (`docs/design/pipeline.md`, section 4).
-        if !matches!(by, "owner" | "admin") && by != session.role && session.kind != "lane" {
+        if !matches!(by, super::OWNER | "admin") && by != session.role && session.kind != "lane" {
             return Err(StoreError::Activation(format!(
                 "S-{id} is {}'s session: only that role or the owner resets it",
                 session.role
@@ -436,7 +436,7 @@ impl Store {
         let reader = self
             .caller
             .as_deref()
-            .filter(|name| !matches!(*name, "owner" | "admin"));
+            .filter(|name| !matches!(*name, super::OWNER | "admin"));
         Ok(writes
             .into_iter()
             .filter(|write| {

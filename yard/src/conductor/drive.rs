@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::describe;
 use super::event::{Event, Listed, Skipped};
 use super::evidence;
+use super::fix_quotes;
 use super::measure::measure;
 use super::pipeline::{Node, Pipeline, Session};
 use super::position::{
@@ -32,9 +33,9 @@ use crate::ports::job_runner::{
 use crate::store::LaneSession;
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, PostKind,
-    ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
-    command_hash,
+    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, OWNER,
+    PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
+    WIP_SAVED, command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -80,6 +81,9 @@ pub struct Config {
     /// The repo's `check_timeout_secs`, named in a park on a check killed
     /// at it.
     pub check_timeout: Duration,
+    /// `[tickets] title_max`: the longest title yardd files, and past which
+    /// the question pass's note names a ticket's title as too long.
+    pub title_max: usize,
 }
 
 pub struct Conductor<'a> {
@@ -138,6 +142,11 @@ pub enum ConductorError {
         placed: String,
         host: String,
     },
+    /// The next job's result comes only through `yard job end`, which this
+    /// runner's jobs cannot run: no job was started and nothing recorded,
+    /// so `yardd` goes on from this step (D-474-1).
+    #[error("{ticket} is at {step}, which needs yardd: start yardd and it goes on from here")]
+    NeedsYardd { ticket: TicketId, step: Step },
 }
 
 impl ConductorError {
@@ -160,6 +169,7 @@ pub fn run_outcome(result: &Result<Report, ConductorError>) -> &'static str {
     match result {
         Ok(report) => report.outcome.name(),
         Err(error) if error.claim_lost() => "claim_lost",
+        Err(ConductorError::NeedsYardd { .. }) => "needs_yardd",
         Err(_) => "error",
     }
 }
@@ -389,6 +399,8 @@ impl Conductor<'_> {
             let pr = match (pr, &facts.worktree) {
                 (Some(read), Some(worktree)) if Self::stale_needs_worktree(&facts, &read) => {
                     let step = next_step(Shape::from(ticket), &facts);
+                    // Before the claim or any relocation writes the record.
+                    self.needs_yardd(step, ticket)?;
                     // The record is written below: hold the claim first.
                     self.hold_claim(ticket.id, false)?;
                     match self.relocate(&mut located, step, ticket, &facts) {
@@ -479,7 +491,11 @@ impl Conductor<'_> {
                 }
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self
-                    .relocate(&mut located, step, ticket, &facts)
+                    // Before a relocation, a tier raise or a PR body write
+                    // changes the record the stop must leave as it is.
+                    .needs_yardd(step, ticket)
+                    .map_err(Halt::Error)
+                    .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),
                         false => self.step(step, ticket, run, &facts, pr.as_ref()),
@@ -530,77 +546,6 @@ impl Conductor<'_> {
             }
             return Ok(Report { outcome, alerts });
         }
-    }
-
-    /// A CI park with a PR open and a required check red on its head leaves a
-    /// check no rerun can clear: merging past it is the owner's call. The
-    /// park means the conductor has no rerun left (refused or used). One
-    /// alert per head sha (`docs/design/console-api.md`, the Activity row). A
-    /// failed check that is not required is not that: when the repo names its
-    /// required checks, only those count. Returns the alert's key and body,
-    /// or `None` when the park needs no alert.
-    fn red_check_alert(
-        &self,
-        ticket: &Ticket,
-        report: &ParkReport,
-        facts: &Facts,
-        pr: Option<&PrRead>,
-    ) -> Option<(String, crate::store::cards::Card)> {
-        if report.reason != ParkReason::CiFailed {
-            return None;
-        }
-        let (Some(number), Some(head), Some(PrRead::Ready(snapshot))) =
-            (facts.pr, &facts.pushed, pr)
-        else {
-            return None;
-        };
-        let required = &self.config.required_checks;
-        let red: Vec<Check> = snapshot
-            .checks
-            .iter()
-            .filter(|check| {
-                check.state == CheckState::Failed
-                    && (required.is_empty() || required.contains(&check.name))
-            })
-            .cloned()
-            .collect();
-        if snapshot.head != *head || red.is_empty() {
-            return None;
-        }
-        // The park may come from an optional check that cannot be rerun while
-        // a required one has its rerun still to come: that is no alert yet.
-        // GitHub's refusal is the end of reruns whatever else is red.
-        let (_, fresh, stale) = failed_checks(facts, &red);
-        if (fresh || stale) && !report.seen.contains(RERUN_REFUSED) {
-            return None;
-        }
-        let key = crate::store::cards::red_check_key(ticket.id, &head.0);
-        let checks: Vec<crate::store::cards::FailedCheck> = red
-            .iter()
-            .map(|check| crate::store::cards::FailedCheck {
-                name: check.name.clone(),
-                url: check.run.map(|run| {
-                    format!(
-                        "https://github.com/{}/actions/runs/{}",
-                        ticket.repo, run.run
-                    )
-                }),
-            })
-            .collect();
-        let url = format!("https://github.com/{}/pull/{}", ticket.repo, number.0);
-        let role = self
-            .store
-            .park_taker("ci_failed", ticket.id)
-            .unwrap_or_else(|_| "flywheel".to_string());
-        let card = crate::store::cards::red_check_card(
-            &ticket.title,
-            ticket.id,
-            (number.0, &url),
-            &checks,
-            &role,
-            &format!("head {}\n{}", head.0, report.seen),
-        );
-        Some((key, card))
     }
 
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
@@ -1010,10 +955,10 @@ impl Conductor<'_> {
     /// open findings, which a role settles without the claim: the record is
     /// read again inside the write transaction, and the park is written only
     /// when it is still what the record places. Returns whether it was
-    /// written; when not, the caller places the ticket again. The owner's
-    /// red-check alert, when the park needs one, is written in the same
-    /// transaction: a pass that stops mid-write leaves neither, and the next
-    /// pass writes both.
+    /// written; when not, the caller places the ticket again. A `ci_failed`
+    /// park sends the owner nothing: it goes to the role that takes it, and
+    /// only that role may ask the owner to merge past the failing check
+    /// (console-api.md, the cards table).
     fn append_park(
         &self,
         ticket: &Ticket,
@@ -1034,7 +979,6 @@ impl Conductor<'_> {
         ) || (report.reason == ParkReason::Environment
             && report.step == Step::Fix
             && !facts.environment_findings().is_empty());
-        let alert = self.red_check_alert(ticket, report, facts, pr);
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {
@@ -1075,15 +1019,6 @@ impl Conductor<'_> {
                     written = false;
                     return Ok(None);
                 }
-            }
-            if let Some((key, card)) = &alert {
-                self.store.card_once(
-                    PostKind::Alert,
-                    crate::store::OWNER,
-                    Some(ticket.id),
-                    key,
-                    card.clone(),
-                )?;
             }
             self.spec_gap_alert(ticket, report)?;
             Ok(Some((name, payload)))
@@ -1217,6 +1152,23 @@ impl Conductor<'_> {
             }
         }
         Ok(format!("{brief}{section}"))
+    }
+
+    /// The latest verify quote, with its verify job, for each of `open`
+    /// that a verify of the ticket kept open with one (t-292).
+    fn verify_quotes(
+        &self,
+        ticket: TicketId,
+        open: &[FindingId],
+    ) -> Result<Vec<(FindingId, JobId, crate::ports::job_runner::Quote)>, ConductorError> {
+        let mut verifies = Vec::new();
+        for event in self.events(ticket)? {
+            if let Event::Verified { job, open, .. } = event {
+                let form = self.store.handoff(job)?.map(|handoff| handoff.form);
+                verifies.push((job, open, form));
+            }
+        }
+        Ok(fix_quotes::latest_quotes(&verifies, open))
     }
 
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
@@ -1742,7 +1694,7 @@ impl Conductor<'_> {
                 else {
                     return Err(unusable(step, JobKind::Questions, result));
                 };
-                let note = missing_parts_note(ticket, description);
+                let note = missing_parts_note(ticket, description, self.config.title_max);
                 let asked = Event::QuestionsAsked {
                     job,
                     questions,
@@ -2436,6 +2388,10 @@ impl Conductor<'_> {
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);
+                // Under each finding a verify kept open, that verify's file,
+                // line and `why`, as it wrote them (t-292).
+                let quotes = self.verify_quotes(ticket.id, &sent)?;
+                let findings = fix_quotes::with_quotes(findings, &quotes);
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
                 // The head is where the worktree is, not what the record says:
                 // a crash after the commit leaves nothing to commit on the
@@ -2480,6 +2436,19 @@ impl Conductor<'_> {
                 // noted and left out.
                 let mut evidence_notes = Vec::new();
                 let mut events = Vec::new();
+                // A claim that answers a verify's reason as not fixed or
+                // already fixed and quotes none of it is a smell (D-292-1).
+                for (finding, line, why) in
+                    fix_quotes::unquoted_answers(&form_claims(&form), &quotes)
+                {
+                    events.push(Event::PipelineSmell {
+                        job,
+                        finding,
+                        smell: fix_quotes::WHY_NOT_QUOTED.to_string(),
+                        line,
+                        why,
+                    });
+                }
                 for (finding, text) in form_evidence(&form) {
                     match sent.contains(&finding) {
                         true => events.push(Event::FindingEvidence { job, finding, text }),
@@ -2540,9 +2509,11 @@ impl Conductor<'_> {
                 let brief = format!(
                     "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
                      claims, one per finding it named (`fixed`, `not_a_defect` or `cannot`, \
-                     with its line), to check, not facts:\n\n{report}{}{}",
+                     with its line), to check, not facts:\n\n{report}{}{}\n\n## Title limit\n\n\
+                     Each title in `titles` is at most {} characters.",
                     unmatched_notes(&findings, facts),
                     unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
+                    self.config.title_max,
                 );
                 // A verify left behind by a pass that died judged the fix on
                 // the commit it started on: on another head, such as one
@@ -2563,6 +2534,7 @@ impl Conductor<'_> {
                     elsewhere,
                     reading,
                     quotes,
+                    titles,
                 } = result.output
                 else {
                     return Err(unusable(step, JobKind::Verify, result));
@@ -2594,15 +2566,40 @@ impl Conductor<'_> {
                     }
                 }
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
+                // A title key that names no pre-existing finding and no
+                // `elsewhere` string is ignored, and the verify's event
+                // records it (descriptions.md, section 7).
+                let max = self.config.title_max;
+                let stray: Vec<&str> = titles
+                    .keys()
+                    .filter(|key| match title_key(key) {
+                        Some(TitleKey::Finding(id)) => !preexisting.contains(&id),
+                        Some(TitleKey::Elsewhere(n)) => n >= elsewhere.len(),
+                        None => true,
+                    })
+                    .map(String::as_str)
+                    .collect();
+                let warning = (!stray.is_empty()).then(|| {
+                    format!(
+                        "`titles` names no pre-existing finding or `elsewhere` string: {}; \
+                         ignored",
+                        stray.join(", ")
+                    )
+                });
                 let preexisting: Vec<_> = findings
                     .iter()
                     .filter(|finding| preexisting.contains(&finding.id))
-                    .map(|finding| (finding.id, preexisting_ticket(ticket, finding)))
+                    .map(|finding| {
+                        let title = given_title(&titles, TitleKey::Finding(finding.id));
+                        (finding.id, preexisting_ticket(ticket, finding, title, max))
+                    })
                     .collect();
                 let elsewhere: Vec<_> = elsewhere
                     .into_iter()
-                    .map(|text| {
-                        let new = sighting_ticket(ticket, &text);
+                    .enumerate()
+                    .map(|(n, text)| {
+                        let title = given_title(&titles, TitleKey::Elsewhere(n));
+                        let new = sighting_ticket(ticket, &text, title, max);
                         (text, new)
                     })
                     .collect();
@@ -2625,6 +2622,7 @@ impl Conductor<'_> {
                         surveyor,
                         causes: causes.clone(),
                         node: Some(Pipeline::default_pipeline().verify_node(facts).to_string()),
+                        warning: warning.clone(),
                     }
                     .to_record()
                 };
@@ -2813,7 +2811,7 @@ impl Conductor<'_> {
             .filter(|decision| pr_lists(decision))
             .map(|decision| {
                 let by = match decision.kind {
-                    DecisionKind::Owner => "owner",
+                    DecisionKind::Owner => OWNER,
                     _ => decision.decided_by.as_deref().unwrap_or("a role"),
                 };
                 format!("- {} ({by}): {}", decision.name(), decision.text)
@@ -4280,7 +4278,7 @@ impl Conductor<'_> {
         }
         for decision in &settled {
             let who = match decision.kind {
-                DecisionKind::Owner => "owner",
+                DecisionKind::Owner => OWNER,
                 DecisionKind::OwnerSession => "owner, in session",
                 DecisionKind::Team => "team",
                 DecisionKind::Role => "role",
@@ -4453,7 +4451,7 @@ impl Conductor<'_> {
             ..spec.clone()
         };
         let picked = self.jobs.pick(spec);
-        self.track_harness(&ticket, spec.kind, spec.tier, picked.as_ref())?;
+        self.track_harness(&ticket)?;
         // Every entry of the list the ticket's marks pass over now, past the
         // one chosen too: the entry an earlier pass left a job's inputs
         // written for may sit after the one this pick takes.
@@ -4462,12 +4460,26 @@ impl Conductor<'_> {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
+                harness_gap,
                 ..
             }) => {
                 let why = no_entry(spec.kind, spec.tier, &skipped);
                 let log = format!("{}{why}", crate::store::NOT_STARTED);
                 self.store
                     .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
+                // Every entry passed over for a harness the host refuses or
+                // the ticket's marks: time does not cure that, so the ticket
+                // parks and its lane frees (`docs/design/models.md`, M6).
+                if harness_gap {
+                    let host = self.config.holder.strip_prefix("run@");
+                    let host = host.unwrap_or(&self.config.holder);
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::HostFit,
+                        seen: format!("host {host} can run no entry of the step: {why}"),
+                        logs: Vec::new(),
+                    }));
+                }
                 // An entry quota keeps out, or a review's family rule does,
                 // makes it a wait on quota (`docs/design/models.md`, section
                 // 4): a review with no family left waits as one with no
@@ -4699,36 +4711,15 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// Keep `host:<name>:harness` (D-164-1): a ticket marked `host:<name>`
-    /// whose `kind` job finds no harness entry that host can run holds it,
-    /// naming the step; a pick that finds one, or a ticket with no host
-    /// mark, lets go of any it held. Nothing parks and no lane is held: the
-    /// pass waits as for any job with no usable entry.
-    fn track_harness(
-        &self,
-        ticket: &Ticket,
-        kind: JobKind,
-        tier: Tier,
-        picked: Option<&crate::ports::job_runner::Pick>,
-    ) -> Result<(), StoreError> {
-        let gap = picked.is_some_and(|pick| pick.harness_gap);
-        let holds = match (&ticket.host_mark, gap) {
-            (Some(host), true) => Some(crate::store::harness_condition(host)),
-            _ => None,
-        };
+    /// Let go of any `host:<name>:harness` wait `ticket` holds (D-164-1).
+    /// A pick that finds no entry its host can run now parks the ticket
+    /// (`docs/design/models.md`, M6) instead of waiting, so no pass holds
+    /// one; a wait opened before that rule ends with the ticket's next pass.
+    fn track_harness(&self, ticket: &Ticket) -> Result<(), StoreError> {
         for held in self.store.conditions_held(ticket.id)? {
-            if held.ends_with(":harness") && Some(&held) != holds.as_ref() {
+            if crate::store::harness_host(&held).is_some() {
                 self.store.condition_release(&held, ticket.id)?;
             }
-        }
-        if let Some(name) = holds {
-            self.store.harness_hold(
-                &name,
-                ticket.id,
-                &kind.to_string(),
-                tier,
-                &ticket.not_harness,
-            )?;
         }
         Ok(())
     }
@@ -4831,6 +4822,25 @@ impl Conductor<'_> {
             && self.jobs.ends_through_tool(spec.kind)
     }
 
+    /// Stop before `step` when it starts a job whose result this runner
+    /// cannot give: nothing is started or recorded, so `yardd` goes on from
+    /// this step (D-474-1). Asked before any side effect of the step.
+    fn needs_yardd(&self, step: Step, ticket: &Ticket) -> Result<(), ConductorError> {
+        let kind = match step {
+            Step::Diagnose => JobKind::Diagnose,
+            Step::Review => JobKind::Review,
+            Step::Verify => JobKind::Verify,
+            _ => return Ok(()),
+        };
+        match self.jobs.reads_result(kind) {
+            true => Ok(()),
+            false => Err(ConductorError::NeedsYardd {
+                ticket: ticket.id,
+                step,
+            }),
+        }
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -4840,6 +4850,14 @@ impl Conductor<'_> {
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let kind = spec.kind;
+        // A job whose result this runner cannot give is not started: the
+        // ticket stays at this step for `yardd` (D-474-1).
+        if !self.jobs.reads_result(kind) {
+            Err(ConductorError::NeedsYardd {
+                ticket: spec.ticket,
+                step,
+            })?;
+        }
         let mut filled = spec.clone();
         // A fix prefers the family of the ticket's build.
         if kind == JobKind::Fix {
@@ -4893,7 +4911,7 @@ impl Conductor<'_> {
                     self.jobs.stop(&job.key)?;
                     let log =
                         "discarded: it started before review trust, so its result would not count";
-                    self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                    self.finish_stopped(job.id, &job.key, log)?;
                     continue;
                 }
                 match on {
@@ -4901,8 +4919,7 @@ impl Conductor<'_> {
                         self.jobs.stop(&job.key)?;
                         let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
                         let log = format!("discarded: started on {started}, not {commit}");
-                        self.store
-                            .finish_job(job.id, JobState::Failed, &log, None)?;
+                        self.finish_stopped(job.id, &job.key, &log)?;
                     }
                     Some(commit) if !left_behind => {
                         self.store.set_job_commit(job.id, commit)?;
@@ -4940,7 +4957,7 @@ impl Conductor<'_> {
                         self.jobs.stop(&job.key)?;
                         let log = "discarded: its inputs were written for another revision of the ticket, \
                              or for an entry its not-harness marks pass over";
-                        self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                        self.finish_stopped(job.id, &job.key, log)?;
                         continue;
                     };
                     // The runner marks a job it sends to the review worker, as
@@ -4993,7 +5010,7 @@ impl Conductor<'_> {
                         Err(StoreError::Refused { ticket, reason }) => {
                             self.jobs.stop(&key)?;
                             let log = format!("stopped: {reason}");
-                            self.store.finish_job(job, JobState::Failed, &log, None)?;
+                            self.finish_stopped(job, &key, &log)?;
                             return Err(StoreError::Refused { ticket, reason }.into());
                         }
                         Err(other) => return Err(other.into()),
@@ -5272,6 +5289,7 @@ impl Conductor<'_> {
                     causes,
                     elsewhere,
                     quotes,
+                    titles,
                     ..
                 }) => JobOutput::Verify {
                     reading: reading.filter(|_| !open.is_empty()),
@@ -5282,6 +5300,7 @@ impl Conductor<'_> {
                     causes,
                     elsewhere,
                     quotes,
+                    titles,
                 },
                 Ok(output) => output,
                 // Checked when the job ended: a form that no longer reads,
@@ -5425,6 +5444,19 @@ impl Conductor<'_> {
             rule: rule.to_string(),
             commit: facts.head,
         }))
+    }
+
+    /// Record that `job`, whose job `key` was just stopped, failed with `log`,
+    /// with the tokens and cost its runner kept: a stopped job still ran its
+    /// turns, and its row names its runner.
+    fn finish_stopped(&self, job: JobId, key: &str, log: &str) -> Result<(), StoreError> {
+        let kept = match self.jobs.find(key) {
+            Ok(Some(handle)) => self.jobs.result(&handle).ok(),
+            _ => None,
+        };
+        let (tokens, usage) = kept.map_or((None, Usage::default()), |r| (r.tokens, r.usage));
+        self.store
+            .finish_job_using(job, JobState::Failed, log, tokens, &usage)
     }
 
     /// Start `job`, or, when it is the `no_block` retry of a job the runner
@@ -5988,23 +6020,43 @@ fn first_line(text: &str) -> &str {
 }
 
 /// The note a ticket's filer gets when the question pass finds its body
-/// missing a part it opens with (`docs/design/descriptions.md`, section 3):
-/// which part, and that the build goes on. `None` when nothing is missing.
-fn missing_parts_note(ticket: &Ticket, description: Description) -> Option<String> {
+/// missing a part it opens with (`docs/design/descriptions.md`, section 3),
+/// or when its title is longer than `title_max` (section 7), as an imported
+/// one may be: what is wrong, and that the build goes on. `None` when
+/// nothing is.
+fn missing_parts_note(
+    ticket: &Ticket,
+    description: Description,
+    title_max: usize,
+) -> Option<String> {
+    let mut lines = Vec::new();
     let missing = description.missing();
-    if missing.is_empty() {
+    if !missing.is_empty() {
+        let parts = missing
+            .iter()
+            .map(|part| format!("`## {part}`"))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        lines.push(format!(
+            "the question pass finds no {parts} part: what goes wrong today and what is \
+             different after, in words a reader who has not seen the code follows."
+        ));
+    }
+    let length = chars(&ticket.title);
+    if length > title_max {
+        lines.push(format!(
+            "its title is too long: {length} characters, over the limit of {title_max}. \
+             Retitle it with `yard ticket edit --title`."
+        ));
+    }
+    if lines.is_empty() {
         return None;
     }
-    let parts = missing
-        .iter()
-        .map(|part| format!("`## {part}`"))
-        .collect::<Vec<_>>()
-        .join(" and ");
     Some(format!(
-        "{} {}: the question pass finds no {parts} part: what goes wrong today and what \
-         is different after, in words a reader who has not seen the code follows. The \
-         build goes on; nothing parks.",
-        ticket.id, ticket.title
+        "{} {}: {} The build goes on; nothing parks.",
+        ticket.id,
+        ticket.title,
+        lines.join(" And ")
     ))
 }
 
@@ -6268,6 +6320,12 @@ fn recorded_by(
 
 /// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
 /// verify, which ends with its findings in its form.
+/// Whether a `kind` job's result comes only through `yard job end`: a
+/// review, behaviour review, verify or diagnose has no other reading.
+pub fn ends_only_through_tool(kind: JobKind) -> bool {
+    is_reviewer(kind) || kind == JobKind::Diagnose
+}
+
 fn is_reviewer(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
@@ -6529,25 +6587,157 @@ fn filed(from: &Ticket, title: String, body: String) -> NewTicket {
     }
 }
 
-/// The ticket for a finding a verify found was there before this change.
-fn preexisting_ticket(from: &Ticket, finding: &Finding) -> NewTicket {
-    let first = finding.body.lines().next().unwrap_or_default();
+/// The ticket for a finding a verify found was there before this change,
+/// under the verify's `title` when it gives one that fits in `max`.
+fn preexisting_ticket(
+    from: &Ticket,
+    finding: &Finding,
+    title: Option<&str>,
+    max: usize,
+) -> NewTicket {
     let body = format!(
-        "A review of {} found this, and the scoped verify judged it is about behaviour \
-         that change did not introduce (finding {}):\n\n{}",
-        from.id, finding.id, finding.body
+        "{}\n\nA review of {} found this, and the scoped verify judged it is about \
+         behaviour that change did not introduce (finding {}).",
+        finding.body, from.id, finding.id
     );
-    filed(from, format!("Pre-existing: {first}"), body)
+    filed(from, filed_title(title, &finding.body, max), body)
 }
 
-/// The ticket for a defect a verify saw in code the fix did not touch.
-fn sighting_ticket(from: &Ticket, text: &str) -> NewTicket {
-    let first = text.lines().next().unwrap_or_default();
+/// The ticket for a defect a verify saw in code the fix did not touch,
+/// under the verify's `title` when it gives one that fits in `max`.
+fn sighting_ticket(from: &Ticket, text: &str, title: Option<&str>, max: usize) -> NewTicket {
     let body = format!(
-        "A scoped verify of {} saw this in code its fix did not touch:\n\n{text}",
+        "{text}\n\nA scoped verify of {} saw this in code its fix did not touch.",
         from.id
     );
-    filed(from, format!("Seen elsewhere: {first}"), body)
+    filed(from, filed_title(title, text, max), body)
+}
+
+/// What a `titles` key names, once its spelling is read: ` 14 ` is finding
+/// 14 and `elsewhere:00` is the first `elsewhere` string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TitleKey {
+    Finding(FindingId),
+    Elsewhere(usize),
+}
+
+fn title_key(key: &str) -> Option<TitleKey> {
+    match key.strip_prefix("elsewhere:") {
+        Some(n) => n.parse().ok().map(TitleKey::Elsewhere),
+        None => key
+            .trim()
+            .parse()
+            .ok()
+            .map(|id| TitleKey::Finding(FindingId(id))),
+    }
+}
+
+/// The title the verify gave for `wanted`, under whichever spelling of its
+/// key.
+fn given_title(
+    titles: &std::collections::BTreeMap<String, String>,
+    wanted: TitleKey,
+) -> Option<&str> {
+    titles
+        .iter()
+        .find(|(key, _)| title_key(key) == Some(wanted))
+        .map(|(_, title)| title.as_str())
+}
+
+/// The title yardd files a finding's `text` under: the verify's `given`
+/// title when it is one non-empty line of at most `max` characters, else
+/// one made from the text (descriptions.md, section 7, D-444-1).
+fn filed_title(given: Option<&str>, text: &str, max: usize) -> String {
+    match given.map(str::trim) {
+        Some(title)
+            if !title.is_empty() && !title.contains(char::is_control) && chars(title) <= max =>
+        {
+            title.to_string()
+        }
+        _ => fallback_title(text, max),
+    }
+}
+
+fn chars(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// A title made from a finding's `text`, at most `max` characters, never
+/// empty and never only `…`. Text that opens with `<path>:<line>` is
+/// `Review finding in <path>` when that fits; otherwise the prefix and its
+/// separator are dropped and the rest's first words are kept, cut before
+/// the word that would pass `max - 1` and ended with `…`. A first word
+/// that alone passes `max - 1` is cut inside.
+fn fallback_title(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let mut rest = text;
+    if let Some((path, after)) = path_line(text) {
+        let title = format!("Review finding in {path}");
+        if chars(&title) <= max {
+            return title;
+        }
+        rest = after;
+    }
+    let mut words: Vec<&str> = rest.split_whitespace().collect();
+    if words.is_empty() {
+        // A finding that is only a path: its own words.
+        words = text.split_whitespace().collect();
+    }
+    if words.is_empty() {
+        return "Review finding".chars().take(max.max(1)).collect();
+    }
+    let whole = words.join(" ");
+    if chars(&whole) <= max {
+        return whole;
+    }
+    let keep = max.saturating_sub(1).max(1);
+    let mut title = String::new();
+    for word in &words {
+        let next = match title.is_empty() {
+            true => chars(word),
+            false => chars(&title) + 1 + chars(word),
+        };
+        if next > keep {
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    if title.is_empty() {
+        title = words[0].chars().take(keep).collect();
+    }
+    title.push('…');
+    title
+}
+
+/// The path of text that opens `<path>:<line>` (a run of non-space
+/// characters without `:`, a colon, digits), and the text after that prefix
+/// and its separator: a range or column (`-40`, `:7`) and the `:`, `-`,
+/// `—` or `–` and spaces before the finding's words.
+fn path_line(text: &str) -> Option<(&str, &str)> {
+    let (path, after) = text.split_once(':')?;
+    if path.is_empty() || path.contains(char::is_whitespace) {
+        return None;
+    }
+    let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 {
+        return None;
+    }
+    let mut after = &after[digits..];
+    // A range or a column: `-40`, `:7`, `,12`.
+    loop {
+        let mut it = after.chars();
+        match (it.next(), it.next()) {
+            (Some('-' | ':' | ','), Some(c)) if c.is_ascii_digit() => {
+                after = after[1..].trim_start_matches(|c: char| c.is_ascii_digit());
+            }
+            _ => break,
+        }
+    }
+    let rest = after.trim_start_matches(|c: char| c.is_whitespace() || ":-—–".contains(c));
+    Some((path, rest))
 }
 
 /// The park for a ticket whose `branch` is gone from the remote: it never
@@ -6603,8 +6793,10 @@ fn ci_missing_cause(
 }
 
 /// The `ci_missing` park for a PR with no check at `commit`, when the window
-/// since its push, or since the latest unpark if that is later, has run out at
-/// `now`. The window is the store's clock against the record's stamps.
+/// since its push, the latest unpark or the PR's opening, whichever is
+/// latest, has run out at `now`. A `pull_request` run cannot start before the
+/// PR exists, so time before `open_pr.done` never counts. The window is the
+/// store's clock against the record's stamps.
 fn ci_missing_report(
     rows: &[EventRow],
     now: Timestamp,
@@ -6621,7 +6813,12 @@ fn ci_missing_report(
         .filter(|row| row.name == UNPARKED)
         .map(|row| row.at)
         .max();
-    let start = pushed_at.max(unparked_at)?;
+    let opened_at = rows
+        .iter()
+        .filter(|row| row.name == "open_pr.done")
+        .map(|row| row.at)
+        .max();
+    let start = pushed_at.max(unparked_at).max(opened_at)?;
     let waited = u64::try_from(now.0 - start.0).unwrap_or(0);
     let waited = Duration::from_millis(waited);
     if waited <= window {
@@ -6737,7 +6934,7 @@ pub(crate) fn decision_amendment(decision: &crate::store::Decision) -> Amendment
         ""
     };
     let by = match decision.kind {
-        DecisionKind::Owner | DecisionKind::OwnerSession => "owner".to_string(),
+        DecisionKind::Owner | DecisionKind::OwnerSession => OWNER.to_string(),
         _ => decision
             .decided_by
             .clone()
@@ -6874,6 +7071,70 @@ fn answered_park(
 mod tests {
     use super::*;
 
+    /// descriptions.md, section 7 and D-444-1: a title yardd files is the
+    /// verify's when it fits, else `Review finding in <path>`, else the
+    /// text's own words cut at a word, else one over-long word cut inside;
+    /// never past `max` characters, never empty, never only `…`.
+    #[test]
+    fn a_filed_title_is_the_given_one_else_a_fallback_within_the_limit() {
+        let text = "src/widget.rs:12-40: the widget drops its fourth item";
+        assert_eq!(
+            filed_title(Some("A full widget refuses a fourth item"), text, 80),
+            "A full widget refuses a fourth item"
+        );
+        let long = "é".repeat(81);
+        for given in [
+            None,
+            Some(""),
+            Some("   "),
+            Some(long.as_str()),
+            Some("two\nlines"),
+        ] {
+            assert_eq!(
+                filed_title(given, text, 80),
+                "Review finding in src/widget.rs",
+                "{given:?}"
+            );
+        }
+        // Exactly at the limit, counted in characters, is taken.
+        let fits = "é".repeat(80);
+        assert_eq!(filed_title(Some(&fits), text, 80), fits);
+
+        // No `path:line` prefix: the words, cut before the one that would
+        // pass `max - 1`, ended with `…`.
+        let words = "the widget drops its fourth item when the list is full and nobody notices";
+        let title = fallback_title(words, 30);
+        assert_eq!(title, "the widget drops its fourth…");
+        assert!(title.chars().count() <= 30);
+        assert_eq!(fallback_title("short text", 30), "short text");
+
+        // A path too long for `Review finding in <path>`: the finding's own
+        // words, without the prefix and its separator.
+        let deep = format!(
+            "{}/widget.rs:7 — the widget drops its fourth item",
+            "d".repeat(80)
+        );
+        let title = fallback_title(&deep, 80);
+        assert_eq!(title, "the widget drops its fourth item");
+        let title = fallback_title(&deep, 20);
+        assert_eq!(title, "the widget drops…");
+        assert!(title.chars().count() <= 20);
+
+        // One over-long token, alone or as a finding that is only a path:
+        // cut inside it at `max - 1` and ended with `…`.
+        let token = "x".repeat(100);
+        let title = fallback_title(&token, 80);
+        assert_eq!(title, format!("{}…", "x".repeat(79)));
+        assert_eq!(title.chars().count(), 80);
+        let only_path = format!("{}:12", "p".repeat(100));
+        let title = fallback_title(&only_path, 80);
+        assert_eq!(title.chars().count(), 80);
+        assert!(title.starts_with("ppp") && title.ends_with('…'), "{title}");
+
+        // Never empty.
+        assert_eq!(fallback_title("  ", 80), "Review finding");
+    }
+
     /// After `--ran` the next job is told a role ran the command, and what
     /// it ran, and is told not to run it.
     #[test]
@@ -6926,6 +7187,32 @@ mod tests {
         ];
         assert_eq!(minute(wait_since(&rows)), Some(61));
         assert_eq!(wait_since(&[]), None);
+    }
+
+    /// t-293: a head pushed 70 minutes before its PR opens is not
+    /// `ci_missing` when the PR opens; the window runs from the opening.
+    #[test]
+    fn the_ci_missing_window_runs_from_the_pr_opening_not_the_push() {
+        let row = |seq: i64, name: &str, minute: i64| crate::store::EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload: serde_json::json!({ "commit": "ce9d75bd" }),
+            at: Timestamp(minute * 60_000),
+        };
+        let commit = CommitSha("ce9d75bd".to_string());
+        let window = Duration::from_secs(30 * 60);
+        let at = |minute: i64| Timestamp(minute * 60_000);
+        let rows = [
+            row(1, "push.done", 0),
+            row(2, UNPARKED, 0),
+            row(3, "open_pr.done", 70),
+        ];
+        assert!(ci_missing_report(&rows, at(70), &commit, window).is_none());
+        assert!(ci_missing_report(&rows, at(100), &commit, window).is_none());
+        let report = ci_missing_report(&rows, at(101), &commit, window).expect("parks");
+        assert_eq!(report.reason, ParkReason::CiMissing);
+        assert!(report.seen.contains("in 31 minutes"), "{}", report.seen);
     }
 
     /// worker.md 6b: a hold of `yardd`'s names its limit in the wait, a
