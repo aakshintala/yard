@@ -611,7 +611,7 @@ wait("the page", () => D().querySelector("#list .t, #posts > .day, #thread #chat
   out.chat = [...d.querySelectorAll("#list .ew, #thread #chat-posts .ew")].filter(shown).map(ew => { const kids = [...ew.children].filter(shown), tx = ew.querySelector(".etext"), lc = cs(tx), mk = ew.querySelector(":scope > .mark"), eb = ew.querySelector(".eb"), inner = [...eb.children].filter(shown), pad = cs(ew);
     const first = Math.min(...kids.map(k => box(k).top)), end = Math.max(...kids.map(k => k === eb ? Math.max(...inner.map(c => box(c).bottom)) : box(k).bottom));
     const r = { above: Math.round((first - box(ew).top) * 10) / 10, below: Math.round((box(ew).bottom - end) * 10) / 10, padding: [pad.paddingTop, pad.paddingBottom],
-      mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, owed: !!ew.querySelector(".t.ask"), ...lineCut(tx, lc) };
+      mark: mk ? [box(mk).width, box(mk).height] : null, text: tx.textContent.trim().length, textShown: !!shown(tx) && box(tx).height > 0 && box(tx).width > 0, markShown: !!mk && !!shown(mk), size: lc.fontSize, clamp: lc.webkitLineClamp, owed: !!ew.querySelector(".t.ask"), ...lineCut(tx, lc) };
     const hold = tx.innerHTML; tx.innerHTML = "<p>" + "a long root line that goes on and on. ".repeat(80) + "</p>"; r.long = lineCut(tx, lc); tx.innerHTML = hold; return r; });
   out.listWidth = box(d.getElementById("list")).width;
   const ps = d.getElementById("posts");
@@ -1412,6 +1412,8 @@ function olderPage(d) {
         assert.ok(v.chat.length >= 3, at + "the channel holds chat entries" + show);
         for (const e of v.chat) {
           assert.deepEqual(e.padding, ["10px", "10px"], at + "10px above and below an entry" + show);
+          assert.ok(e.text > 0 && e.textShown, at + "an entry shows its root text" + show);
+          assert.ok(e.markShown, at + "an entry shows its mark" + show);
           assert.equal(e.size, "15px", at + "an entry's root text is 15px" + show);
           assert.deepEqual(e.mark, [34, 34], at + "an entry's mark is 34px" + show);
           assert.equal(e.clamp, e.owed ? "none" : "8", at + "an entry's root is cut at eight lines, never where the owner owes" + show);
