@@ -1259,6 +1259,10 @@ impl LiveJobRunner {
         // Once the supervisor is found dead it stays dead: the probe is not
         // throttled again, so a token file's removal is retried every poll.
         let mut dead = false;
+        // Set once `end_job` has stopped the session and stopped only at the
+        // token file: a retry then tries the removal and nothing else, so no
+        // `ps` is started at each poll.
+        let mut session_stopped = false;
         loop {
             let kept = if let Some(ended) = read(&exit)? {
                 match builtin::remove_token(&dir) {
@@ -1289,9 +1293,12 @@ impl LiveJobRunner {
                         Err(error) => io_failed(&token)(error),
                     }
                 } else {
-                    match self.end_job(key, &lock, "lost", LOST_NOTE) {
+                    match self.end_job(key, &lock, "lost", LOST_NOTE, session_stopped) {
                         Ok(()) => return Ok(Some("lost".to_string())),
-                        Err(EndError::TokenKept(error)) => error,
+                        Err(EndError::TokenKept(error)) => {
+                            session_stopped = true;
+                            error
+                        }
                         Err(EndError::Other(error)) => return Err(error),
                     }
                 }
@@ -1313,13 +1320,23 @@ impl LiveJobRunner {
     /// A `lock` a stop took (see [`supervise`]) names no supervisor and
     /// nothing was started: only `exit` is written, as `stopped`.
     fn end(&self, key: &str, lock: &str, ended: &str, note: &str) -> Result<(), PortError> {
-        self.end_job(key, lock, ended, note)
+        self.end_job(key, lock, ended, note, false)
             .map_err(PortError::from)
     }
 
     /// [`Self::end`], saying whether it stopped at a token file it could not
     /// remove: the job is then still to end, and the removal is tried again.
-    fn end_job(&self, key: &str, lock: &str, ended: &str, note: &str) -> Result<(), EndError> {
+    ///
+    /// `session_stopped` says an earlier call stopped the session and left
+    /// only the token file: the session is not stopped again.
+    fn end_job(
+        &self,
+        key: &str,
+        lock: &str,
+        ended: &str,
+        note: &str,
+        session_stopped: bool,
+    ) -> Result<(), EndError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
         if lock.trim() == STOPPED {
@@ -1329,7 +1346,7 @@ impl LiveJobRunner {
             return Ok(supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit))?);
         }
         let model = self.kind(key)? != JobKind::Check;
-        if model && read(&exit)?.is_none() && builtin::stop(&dir) {
+        if model && !session_stopped && read(&exit)?.is_none() && builtin::stop(&dir) {
             // Asked to stop, the supervisor stops its harness and records
             // the end; its session is killed after, if it has not.
             let until = Instant::now() + CTL_STOP_WAIT;
@@ -1338,7 +1355,7 @@ impl LiveJobRunner {
             }
         }
         // An empty lock names no supervisor: there is no session to stop.
-        if read(&exit)?.is_none() && !lock.trim().is_empty() {
+        if !session_stopped && read(&exit)?.is_none() && !lock.trim().is_empty() {
             stop_session(lock)?;
         }
         // A model job's harness ran in the supervisor's session: nothing

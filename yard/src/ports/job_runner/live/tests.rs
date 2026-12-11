@@ -1845,13 +1845,24 @@ fn a_dead_supervisors_token_removal_is_retried_every_poll() {
     let token = dir.join(super::builtin::TOKEN_FILE);
     fs::create_dir_all(token.join("held")).unwrap();
 
-    let before = super::builtin::failed_removals(&dir);
-    assert_eq!(
-        runner.wait_for(&job, Duration::from_millis(400)).unwrap(),
-        None
-    );
-    let tries = super::builtin::failed_removals(&dir) - before;
-    assert!(tries > 5, "{tries} removals tried in 400 ms");
+    // The first poll finds the supervisor dead and stops its session, which
+    // starts `ps`: how long that takes depends on the host's load, so the
+    // retries are counted from the first failed removal.
+    let first = super::builtin::failed_removals(&dir);
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| runner.wait(&job));
+        wait_until("a first failed removal", || {
+            super::builtin::failed_removals(&dir) > first
+        });
+        let before = super::builtin::failed_removals(&dir);
+        std::thread::sleep(Duration::from_millis(400));
+        let tries = super::builtin::failed_removals(&dir) - before;
+        // Let the wait end: the removal works once the directory is gone.
+        fs::remove_dir_all(&token).unwrap();
+        fs::write(&token, "yard_lane_left").unwrap();
+        assert_eq!(waiting.join().unwrap().unwrap(), JobState::Failed);
+        assert!(tries > 5, "{tries} removals tried in 400 ms");
+    });
 }
 
 /// A token file the supervisor could not remove when its run ended holds
