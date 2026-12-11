@@ -456,9 +456,10 @@ impl LiveGit {
     }
 
     /// Add a detached worktree at `checkout` on the tip of `origin/<base>` as
-    /// last fetched, made from the lane worktree at `lane`. Nothing is
-    /// fetched. Holds the clone's lock. A `checkout` already there is kept:
-    /// whoever got the lock first made it.
+    /// last fetched, made from the lane worktree at `lane`, for the base run
+    /// of a check that holds no slot. Nothing is fetched. Holds the clone's
+    /// lock. A `checkout` already there is kept: whoever got the lock first
+    /// made it.
     pub fn add_base_worktree(
         &self,
         lane: &Path,
@@ -478,9 +479,59 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Make the build slot's checkout at `checkout` ready to build `rev`
+    /// (repos.md section 3): a worktree of the clone the lane at `lane`
+    /// belongs to, made once, then reset (`git reset --hard`), cleaned
+    /// (`git clean -fdx`) and checked out at `rev`, detached. Git rewrites
+    /// only the files that differ, so paths never change and file times
+    /// change only where content did. Returns once the head is read and is
+    /// the commit `rev` names; any step that fails, or another head, is an
+    /// error. Nothing is fetched. Holds the clone's lock.
+    pub fn ready_slot_checkout(
+        &self,
+        lane: &Path,
+        checkout: &Path,
+        rev: &str,
+    ) -> Result<CommitSha, PortError> {
+        let _clone = self.lock_clone_at(lane)?;
+        let want = self.git(
+            lane,
+            &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+        )?;
+        if !checkout.join(".git").exists() {
+            if checkout.exists() {
+                fs::remove_dir_all(checkout)
+                    .map_err(|error| failed(format!("removing {}: {error}", checkout.display())))?;
+            }
+            if let Some(parent) = checkout.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| failed(format!("making {}: {error}", parent.display())))?;
+            }
+            self.git(lane, &["worktree", "prune"])?;
+            let path = path_text(checkout)?;
+            self.git(
+                lane,
+                &["worktree", "add", "--quiet", "--detach", path, &want],
+            )?;
+        }
+        self.git(checkout, &["reset", "--quiet", "--hard"])?;
+        // Forced twice: once leaves an untracked directory that holds a Git
+        // repository of its own, which a check may have made.
+        self.git(checkout, &["clean", "-q", "-f", "-f", "-d", "-x"])?;
+        self.git(checkout, &["checkout", "--quiet", "--detach", &want])?;
+        let head = self.git(checkout, &["rev-parse", "--verify", "HEAD"])?;
+        if head != want {
+            return Err(failed(format!(
+                "the slot checkout {} is at {head}, not {want} ({rev})",
+                checkout.display()
+            )));
+        }
+        Ok(CommitSha(head))
+    }
+
     /// Whether the lane at `lane` lacks the head of `base` as last fetched: the
     /// branch is behind it, so a failed check may be main's fix not yet merged
-    /// in. Nothing is fetched, as for [`LiveGit::add_base_worktree`].
+    /// in. Nothing is fetched, as for [`LiveGit::ready_slot_checkout`].
     pub fn lacks_base(&self, lane: &Path, base: &str) -> Result<bool, PortError> {
         let rev = format!("refs/remotes/{REMOTE}/{base}");
         self.contains(lane, &rev, "HEAD").map(|held| !held)

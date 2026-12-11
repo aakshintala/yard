@@ -392,6 +392,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         running_test_pattern: None,
         job_timeout: Some(Duration::from_secs(2)),
         harness,
+        cache_max_gb: None,
     });
     // The fake git's worktree is a relative path nothing made; the harness
     // is started in it, so the jobs run in a real dir instead.
