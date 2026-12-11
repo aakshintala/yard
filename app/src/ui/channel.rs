@@ -508,6 +508,12 @@ fn pick(st: &mut State, named: Named) {
 /// Sends the box: uploads each file attached, then starts the thread its picks give with them
 /// once every upload has gone, then reads the list again. A failed upload leaves it unsent.
 pub(super) fn send(st: &mut State) {
+    send_as(st, false);
+}
+
+/// Sends the box; `again` when it is the one sent by itself after sign-in, which is not sent a
+/// third time.
+fn send_as(st: &mut State, again: bool) {
     let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
         return;
     };
@@ -541,7 +547,7 @@ pub(super) fn send(st: &mut State) {
             }
             Some(_) => None,
         };
-        handle.update(move |st, _| sent_landed(st, &place, text, since, up, sent));
+        handle.update(move |st, _| sent_landed(st, &place, text, since, up, sent, again));
     });
     if spawned.is_err() {
         // The box is read-only while it sends, so it still holds what was to be sent.
@@ -552,7 +558,8 @@ pub(super) fn send(st: &mut State) {
                 ids: Vec::new(),
                 failed: None,
             };
-            sent_landed(st, &place, text, since, none, Some(Err(WriteError::NoAnswer)));
+            let no = Some(Err(WriteError::NoAnswer));
+            sent_landed(st, &place, text, since, none, no, again);
         }
     }
 }
@@ -564,6 +571,7 @@ fn sent_landed(
     since: i64,
     up: attach::Uploads,
     sent: Option<Result<(), WriteError>>,
+    again: bool,
 ) {
     let Some(c) = find(st).filter(|c| c.place == *place) else {
         return left(st, place, text, since, up, sent);
@@ -594,6 +602,21 @@ fn sent_landed(
             c.unsure = Some(unsure.clone());
             let _ = st.prefs.set(&place.unsure_key(), &unsure);
             load(st, None);
+        }
+        // The write was refused for want of a session: sign in, then send it once more. What was
+        // uploaded stays, so the second send uploads nothing twice.
+        Some(Err(WriteError::SignIn)) if !again => {
+            let place = place.clone();
+            super::signin::refused(
+                st,
+                Box::new(move |st, signed| {
+                    if signed {
+                        send_as(st, true);
+                    } else if let Some(c) = find(st).filter(|c| c.place == place) {
+                        c.line = Some(WriteError::SignIn.line());
+                    }
+                }),
+            );
         }
         Some(Err(e)) => {
             c.line = Some(e.line());
@@ -1192,6 +1215,9 @@ mod tests {
         press(&mut rt, Key::End);
         typed(&mut rt, "hi");
         rt.click("compose-send");
+        // The sign-in sheet opens; Cancel gives the line (app.md, Sign-in).
+        until(&mut rt, |st| st.signin.open);
+        rt.click("signin-cancel");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.line.is_some()));
         assert!(texts(&rt).contains(&"Not sent: sign in to Yard first".to_owned()));
         // yardd answered: the refusal is certain, so there is nothing to check and Send stays.

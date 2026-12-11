@@ -4,7 +4,10 @@
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 
+use serde_json::{Value, json};
+
 use crate::client::{Answer, Bytes, Fetch, Method, NoAnswer};
+use crate::platform::{Passkey, PasskeyError};
 
 /// A file of the console's fixtures, `yard/console/fixtures/<path>`.
 macro_rules! fixture {
@@ -63,6 +66,16 @@ pub struct Fake {
     lost: Mutex<Option<bool>>,
     /// What a stored write changes: each body is served at its path from then on.
     after: Mutex<Vec<(String, String)>>,
+    /// The session tokens the app holds, by origin, sent as `Authorization: Bearer` to that
+    /// origin alone.
+    token: Mutex<HashMap<String, String>>,
+    /// Each write's headers, the token's among them, in the order of [`Fake::written`].
+    heads: Mutex<Vec<Vec<(String, String)>>>,
+    /// The answers to `/auth/` paths, by path: each is given once and the last one stays.
+    auth: Mutex<HashMap<String, Vec<(u16, String)>>>,
+    /// The token of the console's live session: with one, a write under `/api/` that does not
+    /// carry it is 401 `sign_in`.
+    session: Mutex<Option<String>>,
     /// While set, a write is recorded but its answer is held back.
     writes_held: (Mutex<bool>, Condvar),
     /// Every upload: its URL, its `X-Yard-File-Name` and its bytes.
@@ -86,12 +99,43 @@ impl Fake {
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
             after: Mutex::default(),
+            token: Mutex::default(),
+            heads: Mutex::default(),
+            auth: Mutex::default(),
+            session: Mutex::default(),
             writes_held: (Mutex::new(false), Condvar::new()),
             uploads: Mutex::default(),
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
             halfway: (Mutex::new(0), Condvar::new()),
         }
+    }
+
+    /// From now on, answer `path` under `/auth/` with `status` and `body`.
+    pub fn answer_auth(&self, path: &str, status: u16, body: &str) {
+        self.answer_auth_each(path, status, &[body]);
+    }
+
+    /// Answers `path` under `/auth/` with each of `bodies` in turn, then the last from then on.
+    pub fn answer_auth_each(&self, path: &str, status: u16, bodies: &[&str]) {
+        let answers = bodies.iter().map(|b| (status, (*b).to_owned())).collect();
+        self.auth.lock().unwrap().insert(path.to_owned(), answers);
+    }
+
+    /// From now on, take a write under `/api/` only with `token` as its bearer, and answer any
+    /// other with 401 `sign_in`.
+    pub fn require_session(&self, token: &str) {
+        *self.session.lock().unwrap() = Some(token.to_owned());
+    }
+
+    /// Each write's headers.
+    pub fn heads(&self) -> Vec<Vec<(String, String)>> {
+        self.heads.lock().unwrap().clone()
+    }
+
+    /// The token the app holds for `origin`.
+    pub fn token(&self, origin: &str) -> Option<String> {
+        self.token.lock().unwrap().get(origin).cloned()
     }
 
     /// Serves `bytes` as file `id`.
@@ -271,7 +315,21 @@ impl Fetch for Fake {
         })
     }
 
-    fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+    fn set_token(&self, origin: &str, token: Option<String>) {
+        let mut tokens = self.token.lock().unwrap();
+        match token.filter(|t| !t.is_empty()) {
+            Some(token) => tokens.insert(origin.to_owned(), token),
+            None => tokens.remove(origin),
+        };
+    }
+
+    fn send_with(
+        &self,
+        method: Method,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+    ) -> Result<Answer, NoAnswer> {
         if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
             return Err(NoAnswer);
         }
@@ -283,6 +341,31 @@ impl Fetch for Fake {
             .lock()
             .unwrap()
             .push((method, url.to_owned(), body.to_vec()));
+        let token = self.token(crate::client::origin_of(url));
+        let mut head: Vec<(String, String)> = headers
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect();
+        if let Some(token) = &token {
+            head.push(("Authorization".into(), format!("Bearer {token}")));
+        }
+        self.heads.lock().unwrap().push(head);
+        let path = path(url);
+        if let Some(answers) = self.auth.lock().unwrap().get_mut(&path) {
+            let (status, body) = match answers.len() {
+                0 | 1 => answers.first().cloned().unwrap_or_default(),
+                _ => answers.remove(0),
+            };
+            return Ok(Answer { status, body });
+        }
+        let session = self.session.lock().unwrap().clone();
+        if path.starts_with("/api/") && session.is_some() && session != token {
+            return Ok(Answer {
+                status: 401,
+                body: r#"{"ok":false,"error":"sign_in","detail":"sign in with your passkey"}"#
+                    .into(),
+            });
+        }
         for (path, body) in self.after.lock().unwrap().clone() {
             self.serve(&path, body);
         }
@@ -333,5 +416,63 @@ impl Fetch for Fake {
             ),
         };
         Ok(Answer { status, body })
+    }
+}
+
+/// A device's passkey in tests: it signs each challenge as `{"id": "cred", "for": <challenge>}`,
+/// or answers as told, and records each challenge it is asked to sign.
+#[derive(Default)]
+pub struct Passkeys {
+    refuse: Mutex<Option<PasskeyError>>,
+    asked: Mutex<Vec<String>>,
+    /// The owner's answer, awaited after the challenge is recorded: [`Passkeys::held`].
+    hold: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Passkeys {
+    /// Signs every challenge.
+    pub fn signing() -> Passkeys {
+        Passkeys::default()
+    }
+
+    /// The owner closes every prompt.
+    pub fn cancelling() -> Passkeys {
+        let p = Passkeys::default();
+        p.answer(Some(PasskeyError::Cancelled));
+        p
+    }
+
+    /// Signs, but only once the sender is sent to: the prompt stays up until the owner answers.
+    pub fn held() -> (Passkeys, std::sync::mpsc::Sender<()>) {
+        let (answer, hold) = std::sync::mpsc::channel();
+        let p = Passkeys {
+            hold: Some(Mutex::new(hold)),
+            ..Passkeys::default()
+        };
+        (p, answer)
+    }
+
+    /// From now on, refuse with `refuse`, or sign with `None`.
+    pub fn answer(&self, refuse: Option<PasskeyError>) {
+        *self.refuse.lock().unwrap() = refuse;
+    }
+
+    /// The challenges asked, in turn.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Passkey for Passkeys {
+    fn get(&self, options: &Value) -> Result<Value, PasskeyError> {
+        let challenge = options["challenge"].as_str().unwrap_or_default().to_owned();
+        self.asked.lock().unwrap().push(challenge.clone());
+        if let Some(hold) = &self.hold {
+            let _ = hold.lock().unwrap().recv();
+        }
+        match self.refuse.lock().unwrap().clone() {
+            Some(refused) => Err(refused),
+            None => Ok(json!({ "id": "cred", "for": challenge })),
+        }
     }
 }

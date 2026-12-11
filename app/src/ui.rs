@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use rune::credentials::Credentials;
 use rune::prefs::Prefs;
 use rune::{
     App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, LocalTime, MenuItem, TextEdit, Tx, col, el,
@@ -16,6 +17,7 @@ use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
 
 use crate::bundle::{self, Info};
 use crate::client::{Fetch, Http, ReadError};
+use crate::platform::{self, Passkey};
 use crate::profile::{self, Profile};
 
 /// The list of screens. Each line is `Variant: module`, where `src/ui/<module>.rs` holds
@@ -55,6 +57,7 @@ screens! {
 pub mod attach;
 pub mod compose;
 pub mod mark;
+pub mod signin;
 
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";
@@ -136,6 +139,12 @@ pub struct State {
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
+    /// Signs in: the device's passkey, or a fake under test.
+    pub(crate) passkey: Arc<dyn Passkey>,
+    /// Where the session's token is kept: the Keychain, or memory under test.
+    pub(crate) keychain: Credentials,
+    /// The sign-in sheet.
+    pub(crate) signin: signin::SignIn,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
     /// Where files attached to drafts are copied between launches.
@@ -172,8 +181,16 @@ impl State {
             None => Screen::Field(field::Field::new("")),
         };
         mark::forget();
+        let keychain = if cfg!(test) {
+            Credentials::memory()
+        } else {
+            Credentials::system()
+        };
         image::forget();
         State {
+            passkey: platform::passkey(handle.as_ref()),
+            keychain,
+            signin: signin::SignIn::default(),
             pictures: crate::pictures::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
@@ -517,6 +534,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     about_sheet(st, &k, cx.window_size().0, &mut layer);
     search::picker(st, &k, width, &mut layer);
+    signin::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }
 
@@ -652,7 +670,10 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     app.init(move || State::new(fetch, prefs, device, Some(handle)))
         // A kept origin goes straight to Home, which reads once the first frame is up.
         .on_ready(move |_| {
-            ready.update(|st, _| home::refresh(st));
+            ready.update(|st, _| {
+                signin::restore(st);
+                home::refresh(st);
+            });
             keep_clock_fresh(clock.clone());
         })
 }
