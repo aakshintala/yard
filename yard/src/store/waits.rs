@@ -309,6 +309,12 @@ impl Store {
                     "UPDATE ticket_waits SET ended_at = MAX(started_at, ?1) WHERE ended_at IS NULL",
                     [last],
                 )?;
+                // A worker still marked connected went when the last run
+                // did: its connection could not outlive yardd.
+                self.conn.execute(
+                    "UPDATE host_workers SET down_at = ?1 WHERE down_at IS NULL",
+                    [last],
+                )?;
             }
             let now = self.now().0;
             self.conn.execute(

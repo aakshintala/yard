@@ -364,6 +364,9 @@ pub struct Workers {
     /// What each host's worker last sent of itself in this run, kept after
     /// it drops: `worker` on `GET /api/system`.
     sent: Mutex<HashMap<String, WorkerSent>>,
+    /// Where connect and disconnect times come from; the wall clock unless a
+    /// test sets one.
+    stamp: Mutex<Option<Arc<dyn Fn() -> i64 + Send + Sync>>>,
 }
 
 /// A worker's version, from its `register`, and its `test_threads`, from
@@ -386,6 +389,7 @@ impl Default for Workers {
             addrs: Mutex::default(),
             up: Mutex::default(),
             sent: Mutex::default(),
+            stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
         }
@@ -400,6 +404,18 @@ pub fn now_ms() -> i64 {
 }
 
 impl Workers {
+    /// Take connect and disconnect times from `clock` (ms since the epoch).
+    pub fn set_clock(&self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) {
+        *self.stamp.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+    }
+
+    fn stamp_now(&self) -> i64 {
+        match &*self.stamp.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(clock) => clock(),
+            None => now_ms(),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Connection>>> {
         self.by_host.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -538,7 +554,7 @@ impl Workers {
         self.up
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(connection.host.clone(), now_ms());
+            .insert(connection.host.clone(), self.stamp_now());
         if let Some(addr) = connection.peer_ip() {
             self.addrs
                 .lock()
@@ -581,7 +597,7 @@ impl Workers {
             .is_some_and(|held| Arc::ptr_eq(held, connection))
         {
             by_host.remove(&connection.host);
-            self.lock_down().insert(connection.host.clone(), now_ms());
+            self.lock_down().insert(connection.host.clone(), self.stamp_now());
             return true;
         }
         false

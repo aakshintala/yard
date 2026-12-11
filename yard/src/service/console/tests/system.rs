@@ -759,18 +759,22 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     let _peer = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
     let connection = Arc::new(Connection::new("mac", tcp.accept().unwrap().0));
     let workers = &world.shared.workers;
+    let tick = Arc::new(std::sync::atomic::AtomicI64::new(1_700_000_000_000));
+    let fake = tick.clone();
+    workers.set_clock(Arc::new(move || fake.load(std::sync::atomic::Ordering::SeqCst)));
     assert!(workers.insert(connection.clone()));
     workers.note_version("mac", crate::worker::protocol::VERSION);
     workers.note_threads("mac", Some(3));
     let sent = json!({"version": crate::worker::protocol::VERSION, "threads": 3});
     let mac = host(&read(&config), "mac");
     assert_eq!(mac["connected"], true);
-    let connected = mac["since"].as_i64().unwrap();
+    assert_eq!(mac["since"], 1_700_000_000_000_i64);
     assert_eq!(mac["worker"], sent);
+    tick.store(1_700_000_005_000, std::sync::atomic::Ordering::SeqCst);
     workers.remove(&connection);
     let mac = host(&read(&config), "mac");
     assert_eq!(mac["connected"], false);
-    assert!(mac["since"].as_i64().unwrap() >= connected, "when it went");
+    assert_eq!(mac["since"], 1_700_000_005_000_i64, "when it went");
     assert_eq!(mac["worker"], sent, "the last it sent");
 }
 
@@ -803,4 +807,38 @@ fn api_system_keeps_the_last_worker_and_when_it_went_across_a_restart() {
     assert_eq!(mac["connected"], false);
     assert_eq!(mac["since"], 12_345);
     assert_eq!(mac["worker"], json!({"version": "9.9.9", "threads": 3}));
+}
+
+#[test]
+fn api_system_closes_a_worker_left_connected_when_yardd_started_again() {
+    let world = world("system-crash", Duration::from_secs(5));
+    let mut config = world.config.clone();
+    let mut mac = config.hosts["lane-host"].clone();
+    mac.worker_token = Some(std::path::PathBuf::from("mac.token"));
+    config.hosts.insert("mac".to_string(), mac);
+    // The worker registered and yardd died: worker_gone never ran.
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    world.store.worker_registered("mac", "9.9.9").unwrap();
+    let seen = world.store.yardd_run_now().unwrap().unwrap().started_at.0;
+    // The next run starts.
+    world.store.start_yardd_run().unwrap();
+    let kept = world.store.host_worker("mac").unwrap().unwrap();
+    assert!(kept.down_at.is_some_and(|at| at >= seen), "{kept:?}");
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: Arc::new(crate::service::Shared::new(1)),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    let value = console.system().unwrap();
+    let mac = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "mac")
+        .unwrap();
+    assert_eq!(mac["connected"], false);
+    assert_eq!(mac["since"], kept.down_at.unwrap());
 }
