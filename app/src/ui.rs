@@ -638,15 +638,18 @@ fn keep_clock_fresh(handle: AppHandle<State>) {
     });
 }
 
-/// Keys the whole window answers: Command-K opens search, and Escape closes it (Amendment
-/// 2026-12-06 (11)).
-fn keys(st: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+/// Keys the whole window answers: Command-K opens search, Escape closes it, and Up, Down and
+/// Return go through its rows (Amendment 2026-12-06 (11)).
+fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Text(t) if ev.mods.cmd && t.eq_ignore_ascii_case("k") => {
             search::open(st);
             true
         }
         Key::Escape => search::escape(st),
+        Key::Up | Key::Down | Key::Enter if !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => {
+            search::key(st, &ev.key, tx)
+        }
         _ => false,
     }
 }

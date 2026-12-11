@@ -4,19 +4,22 @@
 //! left column and Command-K from 900, where it sits in the main column, 640 points wide at most.
 //!
 //! The app asks [`QUIET`] seconds after the last key and draws only the answer to the last ask
-//! (D-317-1). A chip's picker is a sheet on the iPhone and a menu on the Mac, listing what the
-//! nav already read (point 2). The next page is read when the end of the list is reached, by
-//! scrolling or by focus (point 4).
+//! (D-317-1): a key or a chip ends the last ask at once, so an answer to it that comes during the
+//! quiet time is dropped too. A chip's picker is a sheet on the iPhone and a menu on the Mac,
+//! listing what Home's nav holds when the picker opens (point 2). The next page is read when the
+//! end of the list is reached, by scrolling, by focus or by the Down key (point 4). From 900
+//! points Up and Down move through the rows and Return opens one (Amendment (11), Keys).
 
-use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
+use rune::{El, Key, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextField};
 use serde_json::Value;
 
-use super::{Device, Screen, State, WIDE, home, thread};
+use super::{Device, Screen, State, WIDE, channel, home, thread};
 use crate::client::ReadError;
 use crate::client::nav::Nav;
 use crate::client::search::{self, Found, Page, Query};
+use crate::client::topics;
 
 /// How long after the last key the app asks, in seconds.
 pub const QUIET: f64 = 0.2;
@@ -63,13 +66,14 @@ pub enum Read {
 
 pub struct Search {
     origin: String,
+    /// Tells this screen from another Search opened before or after it: an answer to a read of
+    /// another one changes nothing.
+    uid: u64,
     pub edit: TextEdit,
     /// Each chip's value as the query gives it, with its label; `None` is Any.
     pub kind: Option<(String, String)>,
     pub place: Option<(String, String)>,
     pub from: Option<(String, String)>,
-    /// The nav Home had when search opened: the pickers' lists.
-    nav: Option<Nav>,
     /// The query the field and chips held at the last frame.
     seen: Query,
     /// When the query asks, once no key has come for [`QUIET`] seconds.
@@ -83,21 +87,25 @@ pub struct Search {
     next_before: Option<Value>,
     /// A read of the next page is out.
     pub more: bool,
+    /// The read of the next page failed: a row says so and offers to try again.
+    pub more_failed: bool,
+    /// The row Up and Down stand on; `None` is the field.
+    pub sel: Option<usize>,
     /// The chip whose picker is open.
     pub picker: Option<Chip>,
 }
 
 impl Search {
-    pub fn new(origin: String, nav: Option<Nav>) -> Search {
+    pub fn new(origin: String, uid: u64, place: Option<(String, String)>) -> Search {
         let mut edit = TextEdit::default();
         edit.focused = true;
         Search {
             origin,
+            uid,
             edit,
             kind: None,
-            place: None,
+            place,
             from: None,
-            nav,
             seen: Query::default(),
             due: None,
             asked: Query::default(),
@@ -106,6 +114,8 @@ impl Search {
             results: Vec::new(),
             next_before: None,
             more: false,
+            more_failed: false,
+            sel: None,
             picker: None,
         }
     }
@@ -137,8 +147,8 @@ impl Search {
         held.as_ref().map(|(_, l)| l.as_str())
     }
 
-    /// A chip's choices after Any, as (value, label): what the nav already read.
-    fn options(&self, chip: Chip) -> Vec<(String, String)> {
+    /// A chip's choices after Any, as (value, label): what `nav`, Home's, holds now.
+    fn options(chip: Chip, nav: Option<&Nav>) -> Vec<(String, String)> {
         let mut out = Vec::new();
         match chip {
             Chip::Kind => {
@@ -147,7 +157,7 @@ impl Search {
             }
             Chip::In => {
                 out.push(("general".into(), "General".into()));
-                if let Some(nav) = &self.nav {
+                if let Some(nav) = nav {
                     // Every channel, hidden ones too, then every role's page.
                     out.extend(nav.works.iter().map(|w| (w.slug.clone(), w.name.clone())));
                     out.extend(nav.direct.iter().map(|d| {
@@ -159,7 +169,7 @@ impl Search {
                 }
             }
             Chip::From => {
-                if let Some(nav) = &self.nav {
+                if let Some(nav) = nav {
                     out.extend(
                         nav.direct
                             .iter()
@@ -193,17 +203,46 @@ fn shown(st: &State) -> Option<&Search> {
     })
 }
 
-/// Opens search: the bottom bar's tab, the left column's row and Command-K. Already open, it
-/// stays as it is.
+/// The place the owner is on, as the In chip holds it: the channel or the role's page in the
+/// main column, whether or not a thread is open over it in the rail. `None` on Home and the
+/// screens that are not a place.
+fn here(st: &State) -> Option<(String, String)> {
+    let Screen::Channel(c) = st.open().filter(|s| !matches!(s, Screen::Thread(_))).last()?
+    else {
+        return None;
+    };
+    let (value, name) = match &c.place {
+        channel::Place::Channel(topics::Channel::General, _) => ("general".to_owned(), None),
+        channel::Place::Channel(topics::Channel::Work(slug), name) => {
+            (slug.clone(), Some(name.clone()))
+        }
+        channel::Place::Role(role) => (format!("role:{role}"), None),
+    };
+    // The label the picker gives it, so the chip and the menu's check agree.
+    let label = Search::options(Chip::In, home::nav_now(st))
+        .into_iter()
+        .find(|(v, _)| *v == value)
+        .map(|(_, l)| l)
+        .or(name)
+        .unwrap_or_else(|| c.place.title());
+    Some((value, label))
+}
+
+/// Opens search: the bottom bar's tab, the left column's row and Command-K, with In set to the
+/// channel or role's page it is opened from. Already open, even with a thread opened over it
+/// in the rail, it stays as it is, with the field in focus.
 pub fn open(st: &mut State) {
     let Some(origin) = st.kept() else {
         return;
     };
-    if matches!(st.top(), Screen::Search(_)) {
+    if let Some(s) = find(st) {
+        s.edit.focused = true;
         return;
     }
-    let nav = home::nav(st).cloned();
-    super::open_place(st, Screen::Search(Search::new(origin, nav)));
+    let place = here(st);
+    st.opened += 1;
+    let uid = st.opened;
+    super::open_place(st, Screen::Search(Search::new(origin, uid, place)));
 }
 
 /// Runs each frame: starts the quiet time when the words or a chip change, and asks when it
@@ -217,6 +256,11 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     if query != s.seen {
         s.seen = query;
         s.due = Some(now + QUIET);
+        // The words changed: no answer to an ask before this one is wanted now, so one that
+        // arrives during the quiet time is dropped, and the row Up and Down stood on is gone.
+        s.seq += 1;
+        s.more = false;
+        s.sel = None;
     }
     match s.due {
         Some(due) if now >= due => {
@@ -236,12 +280,15 @@ fn ask(st: &mut State) {
         return;
     };
     let query = s.seen.clone();
-    if query == s.asked && !matches!(s.read, Read::Failed) {
+    // Failed, or Loading with its answer dropped when the words changed back, asks again.
+    if query == s.asked && !matches!(s.read, Read::Failed | Read::Loading) {
         return;
     }
     s.asked = query.clone();
     s.seq += 1;
     s.more = false;
+    s.more_failed = false;
+    s.sel = None;
     s.next_before = None;
     if query.words.len() < SHORTEST {
         s.read = Read::Idle;
@@ -249,13 +296,13 @@ fn ask(st: &mut State) {
         return;
     }
     s.read = Read::Loading;
-    let (seq, origin) = (s.seq, s.origin.clone());
+    let (uid, seq, origin) = (s.uid, s.seq, s.origin.clone());
     let work = move |fetch: &dyn crate::client::Fetch| search::get(fetch, &origin, &query, None);
     let started = super::run(st, work, move |st, answer, _| {
-        landed(st, seq, false, answer)
+        landed(st, (uid, seq), false, answer)
     });
     if !started {
-        landed(st, seq, false, Err(ReadError::NoAnswer));
+        landed(st, (uid, seq), false, Err(ReadError::NoAnswer));
     }
 }
 
@@ -267,26 +314,30 @@ fn more(st: &mut State) {
     let Some(before) = s.next_before.clone() else {
         return;
     };
-    if s.more || !matches!(s.read, Read::Ready) {
+    if s.more || s.more_failed || !matches!(s.read, Read::Ready) {
         return;
     }
     s.more = true;
-    let (seq, origin, query) = (s.seq, s.origin.clone(), s.asked.clone());
+    let (uid, seq, origin, query) = (s.uid, s.seq, s.origin.clone(), s.asked.clone());
     let work =
         move |fetch: &dyn crate::client::Fetch| search::get(fetch, &origin, &query, Some(&before));
-    let started = super::run(st, work, move |st, answer, _| landed(st, seq, true, answer));
+    let started = super::run(st, work, move |st, answer, _| {
+        landed(st, (uid, seq), true, answer)
+    });
     if !started && let Some(s) = find(st) {
         s.more = false;
+        s.more_failed = true;
     }
 }
 
-/// An answer: dropped unless it answers the last ask. A next page is added to the list.
-fn landed(st: &mut State, seq: u64, next: bool, answer: Result<Page, ReadError>) {
+/// An answer: dropped unless it answers the last ask of this Search screen. A next page is
+/// added to the list.
+fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Page, ReadError>) {
     #[cfg(test)]
     {
         st.landed += 1;
     }
-    let Some(s) = find(st).filter(|s| s.seq == seq) else {
+    let Some(s) = find(st).filter(|s| s.uid == uid && s.seq == seq) else {
         return;
     };
     match (answer, next) {
@@ -300,8 +351,11 @@ fn landed(st: &mut State, seq: u64, next: bool, answer: Result<Page, ReadError>)
             s.next_before = page.next_before;
             s.more = false;
         }
-        // A next page that failed is asked for again on reaching the end.
-        (Err(_), true) => s.more = false,
+        // A next page that failed shows a row with Try again.
+        (Err(_), true) => {
+            s.more = false;
+            s.more_failed = true;
+        }
         (Err(_), false) => s.read = Read::Failed,
     }
 }
@@ -311,6 +365,14 @@ fn retry(st: &mut State) {
         s.read = Read::Failed;
     }
     ask(st);
+}
+
+/// Try again on the row of a next page that failed.
+fn retry_more(st: &mut State) {
+    if let Some(s) = find(st) {
+        s.more_failed = false;
+    }
+    more(st);
 }
 
 /// Sets `chip` to `value`; Any, `None`, clears it. The picker closes.
@@ -338,8 +400,54 @@ pub(super) fn escape(st: &mut State) -> bool {
     }
 }
 
+/// The key a result's row has.
+fn row_key(f: &Found) -> String {
+    match f {
+        Found::Topic(t) => format!("result-{}", t.id),
+        Found::Ticket(t) => format!("result-{}", t.id),
+    }
+}
+
+/// Up, Down and Return on the panel (Amendment (11), Keys): Down goes from the field to the
+/// first row and on, Up back to the field, Return opens the row. Going to the last row reads
+/// the next page. Returns whether the key was taken; with a picker open or the panel not drawn,
+/// or Return with the field's own, it is not.
+pub(super) fn key(st: &mut State, key: &Key, tx: &mut Tx) -> bool {
+    let Screen::Search(s) = st.top() else {
+        return false;
+    };
+    if s.picker.is_some() || !matches!(s.read, Read::Ready) || s.results.is_empty() {
+        return false;
+    }
+    let last = s.results.len() - 1;
+    let to = match (key, s.sel) {
+        (Key::Down, None) => Some(0),
+        (Key::Down, Some(i)) => Some((i + 1).min(last)),
+        (Key::Up, Some(0)) => None,
+        (Key::Up, Some(i)) => Some(i - 1),
+        (Key::Enter, Some(i)) => {
+            let (f, typed) = (s.results[i].clone(), s.asked.words.clone());
+            open_result(st, &f, &typed);
+            return true;
+        }
+        _ => return false,
+    };
+    let Some(s) = find(st) else {
+        return false;
+    };
+    s.sel = to;
+    let at = to.map(|i| row_key(&s.results[i]));
+    if let Some(at) = at {
+        tx.scroll_into_view(at);
+        if to == Some(last) {
+            more(st);
+        }
+    }
+    true
+}
+
 /// The byte ranges of `words` in `line`, in order, without overlaps.
-fn matched(line: &str, words: &[&str]) -> Vec<std::ops::Range<usize>> {
+pub(super) fn matched(line: &str, words: &[&str]) -> Vec<std::ops::Range<usize>> {
     let fold = Fold::default();
     let mut found: Vec<_> = words.iter().flat_map(|w| fold.find(line, w)).collect();
     found.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
@@ -396,7 +504,7 @@ fn small(words: String, k: &Kit) -> El {
 
 /// One result: a thread's title, place, count and best line, or a ticket's id, title, state
 /// and body line. A press opens it.
-fn result(f: &Found, words: &[&str], typed: &str, k: &Kit) -> El {
+fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El {
     let (key, label, top, under, line): (String, String, El, String, Option<String>) = match f {
         Found::Topic(t) => {
             let mut place = t.place.name.clone();
@@ -411,7 +519,7 @@ fn result(f: &Found, words: &[&str], typed: &str, k: &Kit) -> El {
             }
             let line = format!("{}: {}", home::name(&t.line.sender), t.line.text);
             (
-                format!("result-{}", t.id),
+                row_key(f),
                 t.title.clone(),
                 bold(t.title.clone(), words, k),
                 place,
@@ -426,7 +534,7 @@ fn result(f: &Found, words: &[&str], typed: &str, k: &Kit) -> El {
                 .filter(|_| !t.in_title)
                 .map(|l| cut(l, words));
             (
-                format!("result-{}", t.id),
+                row_key(f),
                 title.clone(),
                 bold(title, words, k),
                 format!("Ticket · {}", t.state),
@@ -451,6 +559,7 @@ fn result(f: &Found, words: &[&str], typed: &str, k: &Kit) -> El {
         .gap(2.0)
         .role("button")
         .label(label)
+        .focusable(true)
         .on_press(open)
         .child(
             row()
@@ -463,11 +572,15 @@ fn result(f: &Found, words: &[&str], typed: &str, k: &Kit) -> El {
     if let Some(line) = line {
         out = out.child(bold(line, words, k).color(k.c.text_muted).wrap());
     }
+    if selected {
+        out = out.fill(k.c.bg_deep);
+    }
     out
 }
 
 /// Opens a result: a thread at its first match, in the rail from 900 points; a ticket as the
-/// stub its page stands in for until ticket 9 merges.
+/// stub its page stands in for until ticket 23 (app.md) builds the ticket screen, which a search
+/// result opens.
 fn open_result(st: &mut State, f: &Found, typed: &str) {
     let Some(origin) = find(st).map(|s| s.origin.clone()) else {
         return;
@@ -594,7 +707,7 @@ fn list(s: &Search, k: &Kit) -> El {
         Read::Ready => {
             let last = s.results.len() - 1;
             for (i, f) in s.results.iter().enumerate() {
-                let mut r = result(f, &words, &typed, k);
+                let mut r = result(f, &words, &typed, s.sel == Some(i), k);
                 if i == last {
                     // The last row reached by VoiceOver or the keyboard reads the next page.
                     r = r.on_focus_change(|st: &mut State, focused, _| {
@@ -607,6 +720,28 @@ fn list(s: &Search, k: &Kit) -> El {
             }
             if s.more {
                 rows = rows.child(note("Loading", "search-more", k));
+            }
+            if s.more_failed {
+                rows = rows.child(
+                    col()
+                        .px(16.0)
+                        .py(8.0)
+                        .gap(8.0)
+                        .child(
+                            text("Could not load more")
+                                .font(k.ty.ui)
+                                .color(k.c.text_base)
+                                .key("search-more-error"),
+                        )
+                        .child(
+                            row().child(
+                                Button::new("Try again")
+                                    .on_press(retry_more)
+                                    .build(k)
+                                    .key("search-more-retry"),
+                            ),
+                        ),
+                );
             }
         }
     }
@@ -652,7 +787,7 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     let held = s.label(chip).map(str::to_owned);
     let mut choices = vec![(None, "Any".to_owned())];
     choices.extend(
-        s.options(chip)
+        Search::options(chip, home::nav_now(st))
             .into_iter()
             .map(|(v, l)| (Some((v, l.clone())), l)),
     );
@@ -855,8 +990,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_answer_to_an_older_ask_is_dropped() {
+    /// The app on the phone reading through [`Held`], with Home read.
+    fn held_app() -> (Runtime<State>, Arc<Held>) {
         let held = Arc::new(Held {
             fake: Arc::new(Fake::console()),
             open: Mutex::new(false),
@@ -873,6 +1008,12 @@ mod tests {
         rt.frame(0.0);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
+        (rt, held)
+    }
+
+    #[test]
+    fn an_answer_to_an_older_ask_is_dropped() {
+        let (mut rt, held) = held_app();
         open(&mut rt, "bar-search");
         typed(&mut rt, "bo");
         rt.frame(QUIET);
@@ -927,7 +1068,7 @@ mod tests {
             );
         }
         let owner = read(&mut rt, |st| {
-            super::shown(st).unwrap().options(Chip::From).len()
+            Search::options(Chip::From, home::nav_now(st)).len()
         });
         rt.click(&format!("pick-from-{owner}"));
         rt.frame(QUIET);
@@ -987,6 +1128,12 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// The thread's read has landed.
+    fn thread_ready(st: &State) -> bool {
+        st.open()
+            .any(|s| matches!(s, Screen::Thread(t) if matches!(t.read, thread::Read::Ready(_))))
+    }
+
     #[test]
     fn a_thread_opens_at_its_first_match_marks_the_words_and_steps_through_them() {
         let fake = Arc::new(Fake::console());
@@ -994,14 +1141,8 @@ mod tests {
         open(&mut rt, "bar-search");
         search(&mut rt, "the box");
         rt.click("result-30");
-        rt.frame(1.0 / 60.0);
-        until(&mut rt, |_| true);
-        let start = std::time::Instant::now();
-        while find_count(&mut rt) != "1 of 4" {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(Duration::from_millis(5));
-            assert!(start.elapsed().as_secs() < 10, "{}", find_count(&mut rt));
-        }
+        until(&mut rt, thread_ready);
+        assert_eq!(find_count(&mut rt), "1 of 4");
         assert!(
             fake.asked()
                 .iter()
@@ -1040,17 +1181,106 @@ mod tests {
         open(&mut rt, "side-search");
         search(&mut rt, "box");
         rt.click("result-30");
-        rt.frame(1.0 / 60.0);
-        let start = std::time::Instant::now();
-        while !has(&rt, "find-bar") || find_count(&mut rt) != "1 of 4" {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(Duration::from_millis(5));
-            assert!(start.elapsed().as_secs() < 10);
-        }
+        until(&mut rt, thread_ready);
+        assert_eq!(find_count(&mut rt), "1 of 4");
         assert!(
             has(&rt, "rail") && has(&rt, "search"),
             "search stays in the main column"
         );
+    }
+
+    /// Thread 30 as the console answers a search for `q`: `matches` for it, `title` for its
+    /// title and `long` for the text of its first post when given.
+    fn found(fake: &Fake, q: &str, title: &str, matches: Value, long: Option<String>) {
+        let (_, body) = crate::fixtures::thread::THREADS
+            .iter()
+            .find(|(id, _)| *id == 30)
+            .unwrap();
+        let mut thread: Value = serde_json::from_str(body).unwrap();
+        thread["title"] = json!(title);
+        thread["matches"] = matches;
+        if let Some(long) = long {
+            thread["posts"][0]["text"] = json!(long);
+        }
+        fake.serve(
+            &format!("/api/topics/30?q={}", q.replace(' ', "%20")),
+            thread.to_string(),
+        );
+    }
+
+    /// Opens thread 30 from search for `q`, as the row does, and waits for its read.
+    fn open_found(rt: &mut Runtime<State>, q: &str) {
+        let (origin, q) = (KEPT.to_owned(), q.to_owned());
+        rt.update(move |st, _| thread::open_found(st, origin, 30, "Title".into(), &q));
+        until(rt, thread_ready);
+    }
+
+    /// The words marked in the open thread's title.
+    fn marked_title(rt: &mut Runtime<State>) -> Vec<String> {
+        read(rt, |st| {
+            st.open()
+                .find_map(|s| match s {
+                    Screen::Thread(t) => Some(thread::title_marked(t)),
+                    _ => None,
+                })
+                .unwrap()
+        })
+    }
+
+    #[test]
+    fn a_title_only_hit_opens_at_the_newest_posts_with_the_title_marked() {
+        let fake = Arc::new(Fake::console());
+        found(&fake, "merge queue", "Moving the merge queue", json!([]), None);
+        let mut rt = home(&fake, PHONE);
+        open_found(&mut rt, "merge queue");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(find_count(&mut rt), "Matched the title");
+        assert_eq!(marked_title(&mut rt), ["merge", "queue"]);
+        assert!(!has(&rt, "mark-30-0"), "no post is marked");
+        rt.click("find-next");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            find_count(&mut rt),
+            "Matched the title",
+            "Next has nowhere to go"
+        );
+        // The default window: the newest post is in it.
+        assert!(has(&rt, "post-38"));
+    }
+
+    #[test]
+    fn a_hit_on_the_posts_alone_marks_the_posts_and_not_the_title() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        open_found(&mut rt, "tests");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(find_count(&mut rt), "1 of 1");
+        assert!(marked_title(&mut rt).is_empty());
+        assert!(has(&rt, "mark-32-0"));
+    }
+
+    #[test]
+    fn a_hit_on_the_title_and_the_posts_opens_at_the_first_post_and_marks_both() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        open_found(&mut rt, "box");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(find_count(&mut rt), "1 of 4");
+        assert_eq!(marked_title(&mut rt), ["box"]);
+        assert!(has(&rt, "mark-30-0"));
+    }
+
+    #[test]
+    fn a_match_past_the_fold_of_a_long_post_opens_the_post_whole_and_marked() {
+        let fake = Arc::new(Fake::console());
+        let long = format!("{} zebra", "word ".repeat(600));
+        found(&fake, "zebra", "Long", json!([30]), Some(long));
+        let mut rt = home(&fake, PHONE);
+        open_found(&mut rt, "zebra");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(find_count(&mut rt), "1 of 1");
+        assert!(has(&rt, "mark-30-0"), "the word past the fold is marked");
+        assert!(has(&rt, "more-30"), "the post can be folded again");
     }
 
     /// `n` threads that hold "box", from `from` down.
@@ -1067,25 +1297,27 @@ mod tests {
         json!({"results": results, "next_before": next}).to_string()
     }
 
+    /// Two pages for "box": 20 threads from 100, then 3 from 200.
+    fn two_pages(fake: &Fake) {
+        fake.serve("/api/search?q=box", page(100, 20, Some("c1")));
+        fake.serve("/api/search?q=box&before=c1", page(200, 3, None));
+    }
+
+    fn result_count(st: &State) -> usize {
+        shown(st).map_or(0, |s| s.results.len())
+    }
+
     #[test]
     fn the_next_page_is_read_on_reaching_the_end() {
         let fake = Arc::new(Fake::console());
-        fake.serve("/api/search?q=box", page(100, 20, Some("c1")));
-        fake.serve("/api/search?q=box&before=c1", page(200, 3, None));
+        two_pages(&fake);
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
         assert_eq!(ids(&mut rt).len(), 20);
         assert_eq!(searches(&fake), ["q=box"], "the end is not reached yet");
-        let start = std::time::Instant::now();
-        while ids(&mut rt).len() < 23 {
-            rt.wheel(195.0, 600.0, -600.0);
-            for _ in 0..4 {
-                rt.frame(1.0 / 60.0);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-            assert!(start.elapsed().as_secs() < 20, "the end was never reached");
-        }
+        rt.wheel(195.0, 600.0, -20_000.0);
+        until(&mut rt, |st| result_count(st) == 23);
         assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
         // The last page has no next: nothing more is asked or drawn.
         for _ in 0..10 {
@@ -1094,5 +1326,267 @@ mod tests {
         }
         assert_eq!(searches(&fake).len(), 2);
         assert!(!has(&rt, "search-more"));
+    }
+
+    #[test]
+    fn the_next_page_is_read_on_focusing_the_last_row_with_the_keyboard() {
+        let fake = Arc::new(Fake::console());
+        two_pages(&fake);
+        let mut rt = home(&fake, WIDE);
+        open(&mut rt, "side-search");
+        search(&mut rt, "box");
+        let focused = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.focused)
+                .and_then(|e| e.key)
+        };
+        // Tab walks the chips and then the rows to the last one.
+        for _ in 0..40 {
+            if focused(&rt).as_deref() == Some("result-119") {
+                break;
+            }
+            press(&mut rt, Key::Tab);
+            if focused(&rt).as_deref() == Some("result-100") {
+                assert_eq!(searches(&fake).len(), 1, "the first row does not ask");
+            }
+        }
+        assert_eq!(focused(&rt).as_deref(), Some("result-119"));
+        until(&mut rt, |st| result_count(st) == 23);
+        assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
+    }
+
+    #[test]
+    fn the_next_page_is_read_when_voiceover_focuses_the_last_row() {
+        let fake = Arc::new(Fake::console());
+        two_pages(&fake);
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        search(&mut rt, "box");
+        assert!(rt.accessibility_action("result-118", rune::accesskit::Action::Focus, None));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(searches(&fake).len(), 1, "a row before the last does not ask");
+        assert!(rt.accessibility_action("result-119", rune::accesskit::Action::Focus, None));
+        until(&mut rt, |st| result_count(st) == 23);
+        assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
+    }
+
+    #[test]
+    fn a_next_page_that_fails_says_so_and_asks_again_on_try_again() {
+        let fake = Arc::new(Fake::console());
+        two_pages(&fake);
+        fake.serve("/api/search?q=box&before=c1", "{");
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        search(&mut rt, "box");
+        rt.wheel(195.0, 600.0, -20_000.0);
+        until(&mut rt, |st| shown(st).is_some_and(|s| s.more_failed));
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).iter().any(|t| t == "Could not load more"));
+        assert!(has(&rt, "search-more-retry"));
+        assert_eq!(result_count_of(&mut rt), 20);
+        // Reaching the end again does not ask again by itself.
+        rt.wheel(195.0, 600.0, -600.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(searches(&fake).len(), 2);
+        fake.serve("/api/search?q=box&before=c1", page(200, 3, None));
+        rt.click("search-more-retry");
+        until(&mut rt, |st| result_count(st) == 23);
+        assert!(!has(&rt, "search-more-error"));
+    }
+
+    fn result_count_of(rt: &mut Runtime<State>) -> usize {
+        read(rt, result_count)
+    }
+
+    fn row(rt: &mut Runtime<State>) -> Option<usize> {
+        read(rt, |st| shown(st).and_then(|s| s.sel))
+    }
+
+    #[test]
+    fn on_the_mac_up_and_down_move_through_the_rows_and_return_opens_one() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, WIDE);
+        open(&mut rt, "side-search");
+        search(&mut rt, "box");
+        assert_eq!(row(&mut rt), None, "the field has the focus");
+        press(&mut rt, Key::Down);
+        assert_eq!(row(&mut rt), Some(0));
+        press(&mut rt, Key::Down);
+        press(&mut rt, Key::Up);
+        assert_eq!(row(&mut rt), Some(0));
+        press(&mut rt, Key::Up);
+        assert_eq!(row(&mut rt), None, "Up from the first row goes back to the field");
+        for _ in 0..5 {
+            press(&mut rt, Key::Down);
+        }
+        assert_eq!(row(&mut rt), Some(2), "Down stops at the last row");
+        press(&mut rt, Key::Up);
+        press(&mut rt, Key::Up);
+        press(&mut rt, Key::Enter);
+        until(&mut rt, thread_ready);
+        assert!(has(&rt, "rail"), "Return opens the row's thread in the rail");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 30)));
+    }
+
+    #[test]
+    fn on_the_mac_down_to_the_last_row_reads_the_next_page() {
+        let fake = Arc::new(Fake::console());
+        two_pages(&fake);
+        let mut rt = home(&fake, WIDE);
+        open(&mut rt, "side-search");
+        search(&mut rt, "box");
+        for _ in 0..19 {
+            press(&mut rt, Key::Down);
+        }
+        assert_eq!(row(&mut rt), Some(18));
+        assert_eq!(searches(&fake).len(), 1, "not yet at the last row");
+        press(&mut rt, Key::Down);
+        until(&mut rt, |st| result_count(st) == 23);
+        assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
+    }
+
+    #[test]
+    fn typing_again_leaves_the_rows() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, WIDE);
+        open(&mut rt, "side-search");
+        search(&mut rt, "box");
+        press(&mut rt, Key::Down);
+        assert_eq!(row(&mut rt), Some(0));
+        typed(&mut rt, "e");
+        assert_eq!(row(&mut rt), None);
+    }
+
+    #[test]
+    fn a_ticket_result_opens_the_stub_its_page_stands_in_for() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        search(&mut rt, "box");
+        rt.click("result-t-56");
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Stub(s) if s.name == "Ticket t-56")));
+    }
+
+    #[test]
+    fn an_answer_that_lands_while_the_words_are_changing_is_dropped() {
+        let (mut rt, held) = held_app();
+        open(&mut rt, "bar-search");
+        typed(&mut rt, "bo");
+        rt.frame(QUIET);
+        let landed = read(&mut rt, |st| st.landed);
+        // The ask for "bo" is out; a key comes, and its answer lands before the next ask.
+        typed(&mut rt, "x");
+        *held.open.lock().unwrap() = true;
+        held.opened.notify_all();
+        until(&mut rt, |st| st.landed == landed + 1);
+        assert!(
+            read(&mut rt, |st| !matches!(shown(st).unwrap().read, Read::Ready)),
+            "the answer to the older words is not drawn under the new ones"
+        );
+        rt.frame(QUIET);
+        until(&mut rt, settled);
+        assert_eq!(ids(&mut rt), ["30", "50", "t-56"]);
+    }
+
+    #[test]
+    fn an_answer_to_a_closed_search_does_not_change_the_next_one() {
+        let (mut rt, held) = held_app();
+        open(&mut rt, "bar-search");
+        typed(&mut rt, "bo");
+        rt.frame(QUIET);
+        let landed = read(&mut rt, |st| st.landed);
+        press(&mut rt, Key::Escape);
+        open(&mut rt, "bar-search");
+        // Two keys and the ask: the same count of asks as the closed search had made.
+        typed(&mut rt, "bx");
+        rt.frame(QUIET);
+        until(&mut rt, |st| st.landed == landed + 1);
+        assert_eq!(ids(&mut rt), ["30", "50", "t-56"]);
+        *held.open.lock().unwrap() = true;
+        held.opened.notify_all();
+        until(&mut rt, |st| st.landed == landed + 2);
+        assert_eq!(
+            ids(&mut rt),
+            ["30", "50", "t-56"],
+            "the closed search's answer is not this one's"
+        );
+    }
+
+    /// Search opened before Home's nav read lands: its pickers list the nav once it has.
+    #[test]
+    fn a_picker_lists_the_nav_that_landed_after_search_opened() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| open_search(st));
+        assert!(read(&mut rt, |st| home::nav_now(st).is_none()));
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, |st| home::nav_now(st).is_some());
+        rt.click("chip-in");
+        rt.frame(1.0 / 60.0);
+        let shown = texts(&rt);
+        for name in ["General", "Flaky tests", "Surveyor's page"] {
+            assert!(shown.iter().any(|t| t == name), "In lists {name}: {shown:?}");
+        }
+    }
+
+    fn open_search(st: &mut State) {
+        super::open(st);
+    }
+
+    #[test]
+    fn command_k_keeps_the_panel_open_under_a_thread_in_the_rail() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, WIDE);
+        open(&mut rt, "side-search");
+        search(&mut rt, "box");
+        rt.click("result-30");
+        until(&mut rt, thread_ready);
+        cmd(&mut rt, Key::Text("k".into()));
+        let (text, n) = read(&mut rt, |st| {
+            let s = shown(st).unwrap();
+            (s.edit.text.clone(), s.results.len())
+        });
+        assert_eq!((text.as_str(), n), ("box", 3), "the panel is as it was");
+        assert!(has(&rt, "rail"), "the thread stays open");
+    }
+
+    #[test]
+    fn opened_from_a_channel_or_a_role_in_sets_to_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, WIDE);
+        rt.click("channel-eval");
+        rt.frame(1.0 / 60.0);
+        cmd(&mut rt, Key::Text("k".into()));
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().place.clone()),
+            Some(("eval".to_owned(), "Eval".to_owned()))
+        );
+        search(&mut rt, "box");
+        assert_eq!(searches(&fake).last().unwrap(), "q=box&in=eval");
+        press(&mut rt, Key::Escape);
+        rt.click("role-surveyor");
+        rt.frame(1.0 / 60.0);
+        cmd(&mut rt, Key::Text("k".into()));
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().place.clone()),
+            Some(("role:surveyor".to_owned(), "Surveyor's page".to_owned()))
+        );
+        assert!(texts(&rt).iter().any(|t| t == "In: Surveyor's page"));
+    }
+
+    #[test]
+    fn the_mac_search_capsule_sits_under_yard_and_its_status() {
+        let fake = Arc::new(Fake::console());
+        let rt = home(&fake, WIDE);
+        let [_, title_y, _, _] = crate::ui_tests::rect(&rt, "home-title");
+        let [_, status_y, _, status_h] = crate::ui_tests::rect(&rt, "home-status");
+        let [_, capsule_y, _, capsule_h] = crate::ui_tests::rect(&rt, "side-search");
+        assert!(title_y < status_y && status_y + status_h <= capsule_y);
+        assert!(capsule_y - (status_y + status_h) < 16.0, "right under them");
+        assert!(capsule_h <= 36.0, "a capsule, not a row");
+        let [_, needs_y, _, _] = crate::ui_tests::rect(&rt, "needs-you");
+        assert!(capsule_y < needs_y);
     }
 }

@@ -289,6 +289,8 @@ Decided for this ticket (D-317-1):
 - A chip's picker is a sheet on iPhone and a menu on the Mac. In lists General, every channel including hidden ones, and every role's page; From lists every role and the owner. Each list has Any first, and choosing Any clears the chip. The lists come from the nav the app already reads; no new read.
 - A thread opened from search shows a bar pinned above the reply box on both platforms: "2 of 4", Previous, Next and Close. Close removes the bar and the marks, and so does leaving the thread. The count is announced to VoiceOver when it changes, and the three controls are reachable by keyboard on the Mac. Ticket 15's find in thread reuses this bar.
 - The next page loads when the list is scrolled to its end, with no marker text. Reaching the last row with VoiceOver or the keyboard loads it too. While it loads, the app's usual loading row shows ("Loading"); nothing shows when there are no more.
+- A hit on a thread's title alone stays in the results (D-317-3), since Amendment (11) searches titles. Opening it opens the thread at its default window, the newest posts, and marks the matched words in the title in the thread's header. The find bar reads "Matched the title" with Previous and Next disabled, where a thread with no match at all reads "No matches". A thread whose title and posts both match opens at the first matching post, and the title is marked too. A matching post longer than the fold opens whole when it is opened or stepped to, so its words are drawn and marked.
+- A page that fails to load after the first shows "Could not load more" and "Try again" in place of the loading row; it is not asked for again until Try again is pressed.
 
 ### 21. Files on a post
 

@@ -100,6 +100,17 @@ pub(super) fn nav(st: &mut State) -> Option<&Nav> {
     }
 }
 
+/// [`nav`] for a state that is only read.
+pub(super) fn nav_now(st: &State) -> Option<&Nav> {
+    st.screens.iter().find_map(|(_, s)| match s {
+        Screen::Home(Home {
+            read: Read::Ready(lists),
+            ..
+        }) => Some(&lists.nav),
+        _ => None,
+    })
+}
+
 /// Holds `hash` as the owner's picture in the nav Home has, until the next read gives it.
 pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
     if let Some(Home {
@@ -736,6 +747,38 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .child(bar(k))
 }
 
+/// The search capsule under "Yard" and its health line in the left column (console-api.md,
+/// Amendment 2026-12-09 (23)): "Search" and the shortcut, in the shape of the other floating
+/// controls.
+fn search_capsule(k: &Kit) -> El {
+    row().w_full().px(16.0).pb(8.0).child(
+        row()
+            .key("side-search")
+            .w_full()
+            .h(32.0)
+            .px(12.0)
+            .gap(10.0)
+            .radius(16.0)
+            .fill(k.c.bg_deep)
+            .center_y()
+            .role("button")
+            .label("Search")
+            .on_press(super::search::open)
+            .child(
+                text("Search")
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .grow(1.0),
+            )
+            .child(
+                text("⌘K")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .a11y_hidden(),
+            ),
+    )
+}
+
 /// Home from 900 points: the left column, with a Needs you row and its count in place of the
 /// card, and System at its foot.
 pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
@@ -770,22 +813,13 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
         .h_full()
         .fill(k.c.bg_base)
         .child(header(home, false, k))
+        .child(search_capsule(k))
         .children(warning(device, k))
         .child(list(home, body))
         .child(
             col()
                 .w_full()
                 .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
-                .child(
-                    press_row("side-search".into(), "Search".into(), super::search::open)
-                        .child(text("Search").font(k.ty.ui).color(k.c.text_base).grow(1.0))
-                        .child(
-                            text("⌘K")
-                                .font(k.ty.small)
-                                .color(k.c.text_faint)
-                                .a11y_hidden(),
-                        ),
-                )
                 .child(
                     press_row("side-system".into(), "System".into(), open_stub("System".into()))
                         .child(text("System").font(k.ty.ui).color(k.c.text_base)),

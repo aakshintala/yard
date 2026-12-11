@@ -13,7 +13,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{
-    Align, El, LiveRegion, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text,
+    Align, El, LiveRegion, LocalTime, ScrollPos, ScrollSpec, Span, TextEdit, Tx, col, el, row,
+    text,
 };
 use rune_kit::markdown::{Case, Dialect, Highlight, MissingImage};
 use rune_kit::search::Fold;
@@ -353,9 +354,42 @@ fn land(t: &mut Thread, thread: client::Thread) -> Option<u64> {
     first
 }
 
-/// Widens the window to hold `post`, which the view then goes to.
+/// Widens the window to hold `post`, which the view then goes to, and opens it whole: a match
+/// past the fold of a long post is drawn and marked.
 fn show(t: &mut Thread, post: u64) {
     t.first = t.first.map_or(Some(post), |f| Some(f.min(post)));
+    t.more.insert(post);
+}
+
+/// The byte ranges of the search's words in the thread's title; none unless opened from search
+/// (D-317-3).
+fn title_marks(t: &Thread) -> Vec<std::ops::Range<usize>> {
+    t.find.as_ref().map_or_else(Vec::new, |f| {
+        super::search::matched(&t.title, &words(&f.words))
+    })
+}
+
+/// The words of the title the search marked, for the tests.
+#[cfg(test)]
+pub(super) fn title_marked(t: &Thread) -> Vec<String> {
+    title_marks(t)
+        .into_iter()
+        .map(|r| t.title[r].to_owned())
+        .collect()
+}
+
+/// The title drawn with the search's words marked.
+fn titled(t: &Thread, k: &Kit) -> El {
+    let spans: Vec<Span> = title_marks(t)
+        .into_iter()
+        .map(|r| Span {
+            weight: Some(650.0),
+            bg: Some(k.c.warning.bg),
+            bg_pad: 1.0,
+            ..Span::new(r.start, r.end)
+        })
+        .collect();
+    text(t.title.clone()).spans(spans)
 }
 
 /// Steps the find bar by `by` matches, round from the last to the first, and goes to the post.
@@ -921,7 +955,7 @@ fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
 /// The first block of the scroll: the whole title, wrapped, and the members.
 fn top(t: &Thread, thread: Option<&client::Thread>, k: &Kit) -> El {
     let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0).child(
-        text(t.title.clone())
+        titled(t, k)
             .font(k.ty.body_medium)
             .color(k.c.text_base)
             .wrap()
@@ -960,7 +994,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
     }
     // Pressing the title brings the whole of it, and the members, back into view.
     bar.child(
-        text(t.title.clone())
+        titled(t, k)
             .font(k.ty.body_medium)
             .color(k.c.text_base)
             .grow(1.0)
@@ -1035,6 +1069,8 @@ fn find_bar(t: &Thread, k: &Kit) -> Option<El> {
     let id = t.id;
     let count = match f.matches.len() {
         0 if !f.placed && matches!(t.read, Read::Loading) => "Finding".to_owned(),
+        // A hit on the title alone: no post to step to (D-317-3).
+        0 if !title_marks(t).is_empty() => "Matched the title".to_owned(),
         0 => "No matches".to_owned(),
         n => format!("{} of {n}", f.at + 1),
     };
