@@ -21,6 +21,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": {
     "step": "merge",

@@ -26,11 +26,11 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 
 You post no status: the console shows it.
 
-A reply stays in its thread. A new thread goes in the channel whose subject fits (`--work <slug>`), else a new channel with `yard work open`, not General.
+A reply stays in its thread. A new thread goes in the channel whose subject fits, else a new channel with `yard work open`, not General.
 
 ## Headlines
 
-Every post carries a headline: one line, 140 bytes at most, saying plainly what the post changes for its reader; a question's is its `title`.
+Every post carries a headline: one line, 140 bytes at most, saying plainly what the post changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 

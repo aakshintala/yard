@@ -1,7 +1,7 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,7 +40,9 @@ mod file;
 mod journal;
 mod ledger;
 mod lessons;
+mod permission;
 mod search;
+pub mod slot_run;
 pub use archive::ArchiveCommand;
 pub use journal::JournalCommand;
 pub use ledger::LedgerCommand;
@@ -76,6 +78,89 @@ pub struct Cli {
     pub direct: bool,
     #[command(subcommand)]
     pub command: Command,
+}
+
+/// The stack clap builds the root parser on. clap's derive emits one
+/// function for all of `Command`'s variants, and a debug build gives each
+/// builder temporary its own stack slot, so building the parser and one parse
+/// peak at about 1.6 MiB, most of a test thread's 2 MiB default. Each new
+/// variant adds to it. The network-API tests built it on their own stack; with
+/// the build on this thread they keep only their own frames.
+///
+/// Minimum `RUST_MIN_STACK` the test threads pass at, macOS arm64 debug
+/// (t-493; found by halving, so within 16 KiB, 64 KiB for the child run):
+///
+/// | test | before | after |
+/// | --- | --- | --- |
+/// | `the_network_api_answers_each_command_as_the_socket_does` | 1619 KiB | 349 KiB |
+/// | `a_remote_hosts_bundle_comes_back_over_the_network_api` | 1603 KiB | 238 KiB |
+/// | `no_live_check_test_starts_the_machines_sccache_server` (its child run) | 1614 KiB | 364 KiB |
+///
+/// "Before" runs the build on the caller's thread; "after" is this code. The
+/// parser thread itself needs 1593 KiB for the build and a parse, whichever
+/// test calls it; 32 MiB is reserved, not committed (only the pages the build
+/// touches are used), 20 times that. Not measured by hand: Linux, which this
+/// session had no host for. CI measures its margin instead: the test
+/// `the_overflowing_network_api_tests_pass_at_half_the_parser_stack` runs the
+/// three tests above with the parser thread at 16 MiB, half the reservation,
+/// and the test `the_command_tree_builds_in_a_quarter_of_the_parser_stack`
+/// fails if the tree outgrows 8 MiB, so a Linux debug peak above 16 MiB fails
+/// CI. To measure a peak, run the test binary with
+/// `RUST_MIN_STACK=<bytes> <binary> --exact <test> --test-threads 2` and halve
+/// the size until it aborts.
+const PARSER_STACK: usize = 32 << 20;
+
+/// Names the parser thread's stack, in bytes, for a test process another test
+/// runs. Read only by test builds.
+#[cfg(test)]
+const PARSER_STACK_TEST_VAR: &str = "YARD_TEST_PARSER_STACK";
+
+/// The stack the parser thread gets: [`PARSER_STACK`], or in a test build what
+/// [`PARSER_STACK_TEST_VAR`] names.
+fn parser_stack() -> usize {
+    #[cfg(test)]
+    // hermetic: a test sets it for the child test process it runs
+    if let Some(bytes) = std::env::var(PARSER_STACK_TEST_VAR)
+        .ok()
+        .and_then(|bytes| bytes.parse().ok())
+    {
+        return bytes;
+    }
+    PARSER_STACK
+}
+
+/// Runs `build` on a thread with [`PARSER_STACK`], so building the parser
+/// never draws on the caller's stack, whatever it has left.
+fn on_parser_stack<T: Send>(build: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("yard-cli-parser".into())
+            .stack_size(parser_stack())
+            .spawn_scoped(scope, build)
+            .unwrap_or_else(|error| panic!("start the parser thread: {error}"))
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// These shadow clap's `Parser::try_parse_from` and
+/// `CommandFactory::command`, so `Cli::try_parse_from(..)` and
+/// `Cli::command()` build the parser on [`on_parser_stack`].
+impl Cli {
+    /// Parses `args` as clap does, on the parser's own stack.
+    pub fn try_parse_from<I, T>(args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        on_parser_stack(move || <Self as Parser>::try_parse_from(args))
+    }
+
+    /// The root `clap::Command`, built on the parser's own stack.
+    pub fn command() -> clap::Command {
+        on_parser_stack(<Self as clap::CommandFactory>::command)
+    }
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -349,6 +434,11 @@ pub enum Command {
         #[command(subcommand)]
         command: OwnerCommand,
     },
+    /// Notifications to the owner's devices. Admin only.
+    Push {
+        #[command(subcommand)]
+        command: PushCommand,
+    },
     /// Add, list, mark done and drop a role's commitments: "when <trigger>
     /// then <text>". yardd posts a `due` post to the role when one fires.
     Commitment {
@@ -442,6 +532,12 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// `slot` and `cache`, in an enum of their own: clap builds each
+    /// subcommand of this one inside a single function, and a debug build
+    /// gives it a stack frame for every variant, which a test thread's 2 MiB
+    /// stack has little room left for.
+    #[command(flatten)]
+    Build(BuildCommand),
     /// Deploy the tools repo to every worker. yardd only.
     Tools {
         #[command(subcommand)]
@@ -705,8 +801,9 @@ pub enum DecisionCommand {
 #[serde(rename_all = "snake_case")]
 pub enum JobCommand {
     /// Stop every job of the ticket that has not ended. Its pass then parks
-    /// the ticket `stopped` for flywheel, who gets a `report` with the
-    /// reason; `yard unpark` lets it run again. `job cancel` is the same.
+    /// the ticket `stopped` for flywheel, or the role whose `parks` list
+    /// holds `stopped`, who gets a `report` with the reason; `yard unpark`
+    /// lets it run again. `job cancel` is the same.
     #[command(visible_alias = "cancel")]
     Stop {
         #[arg(value_parser = parse_ticket)]
@@ -715,7 +812,7 @@ pub enum JobCommand {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
-        /// Why: recorded on `job.stopped` and sent to flywheel.
+        /// Why: recorded on `job.stopped` and sent to the role that takes the park.
         #[arg(long)]
         why: String,
     },
@@ -789,6 +886,76 @@ pub enum JobCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum BuildCommand {
+    /// Run a build in one of the host's build slots (repos.md section 3).
+    Slot {
+        #[command(subcommand)]
+        command: SlotCommand,
+    },
+    /// A repo's build cache on a host. yardd only.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotCommand {
+    /// Run `<command>` in a build slot of the caller's host, waiting while
+    /// every slot is held. Its environment gets the repo's `check_env`, filled
+    /// for the slot by its `job_build_dir`. The slot is freed when the
+    /// command exits; at the repo's check timeout, or when this process dies,
+    /// the command's process group is killed and the slot freed once it is
+    /// gone.
+    Run {
+        /// The job it runs for, by the key it was started under. Default:
+        /// `YARD_JOB`.
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+        /// The command and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Take a slot for `slot run`, waiting a while for one. yardd only.
+    #[command(hide = true)]
+    Take {
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+    },
+    /// Claim the slot `slot run` took, as its guard; refused once it was
+    /// given back. yardd only.
+    #[command(hide = true)]
+    Claim {
+        key: String,
+        /// The guard's process id, or its command's group once it runs,
+        /// kept so a restart of yardd can tell a build still running from
+        /// one gone.
+        #[arg(long)]
+        pid: Option<u32>,
+    },
+    /// Free the slot `slot run` took. yardd only.
+    #[command(hide = true)]
+    Free { key: String },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheCommand {
+    /// Remove the repo's whole build cache on a host. Refused while a build
+    /// of the repo runs there.
+    Clear {
+        /// The repo, `owner/name`.
+        #[arg(long)]
+        repo: String,
+        /// The host. Default: `[service] host`.
+        #[arg(long)]
+        host: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolsCommand {
     /// Ask every worker to install the tools repo at `sha`, a commit on its
     /// base branch, and make it the version new jobs start with.
@@ -816,8 +983,8 @@ pub enum RestartCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaneCommand {
-    /// Park a ticket that holds a live claim with `stopped` for flywheel,
-    /// then cancel its running job, if one runs. A ticket waiting on CI can
+    /// Park a ticket that holds a live claim with `stopped` for flywheel, or
+    /// the role whose `parks` list holds `stopped`, then cancel its running job, if one runs. A ticket waiting on CI can
     /// be stopped; `yard job stop` needs a job.
     Stop {
         #[arg(value_parser = parse_ticket)]
@@ -826,7 +993,7 @@ pub enum LaneCommand {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
-        /// Why: recorded on `job.stopped` and sent to flywheel.
+        /// Why: recorded on `job.stopped` and sent to the role that takes the park.
         #[arg(long)]
         why: String,
     },
@@ -878,6 +1045,15 @@ pub enum HostCommand {
         #[arg(long)]
         by: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushCommand {
+    /// Make a new key pair for notifications and remove every subscribed
+    /// device: the answer to a leaked key. Each device turns notifications
+    /// on again.
+    Rotate,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1171,14 +1347,17 @@ pub struct PostArgs {
     /// an answer one in a question's topic.
     #[arg(long)]
     pub reply_to: Option<i64>,
-    /// The body.
+    /// The body, in Markdown: a diagram, a table aligned by spaces or a
+    /// command goes inside a ``` fence.
     #[arg(
         long,
         required_unless_present = "text_file",
         conflicts_with = "text_file"
     )]
     pub text: Option<String>,
-    /// A file holding the body, or `-` for stdin.
+    /// A file holding the body, or `-` for stdin. The body is Markdown: a
+    /// diagram, a table aligned by spaces or a command goes inside a ```
+    /// fence.
     #[arg(long, conflicts_with = "text")]
     pub text_file: Option<PathBuf>,
     /// A decision's reach: ticket (default), which settles its ticket,
@@ -1293,7 +1472,9 @@ pub enum TicketCommand {
         clear: bool,
     },
     /// Hold a ticket off the ready list until a condition that ends by
-    /// itself. --clear alone removes every hold; with a kind, that one.
+    /// itself. --clear alone removes every such hold; with a kind, that one.
+    /// --merge-only instead lets every step run and holds the merge until
+    /// --merge-only --clear; a plain --clear leaves it.
     Hold {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -1309,6 +1490,19 @@ pub enum TicketCommand {
         issue: Vec<i64>,
         #[arg(long)]
         clear: bool,
+        /// Hold the merge only: jobs, checks, reviews and fix rounds run, and
+        /// the ticket waits at merge until --merge-only --clear. Takes
+        /// --why when set; may be set on a running ticket.
+        #[arg(long, conflicts_with_all = ["until", "sighting", "issue"])]
+        merge_only: bool,
+        /// Why the merge waits, one line of at most 200 bytes. With
+        /// --merge-only only.
+        #[arg(long)]
+        why: Option<String>,
+        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
     /// Rule on a `cause_not_found` park that more evidence is needed
     /// (`docs/design/move.md`, section 4a): file an internal task for the
@@ -1966,6 +2160,16 @@ pub enum ActivationCommand {
         #[arg(long, requires = "quality")]
         day: Option<String>,
     },
+    /// A tool call a role's session asks the owner for: run by `yard
+    /// supervise` with the activation's token (harness.md, H12). It sits
+    /// here, not at the top: a variant of the root `Command` adds its
+    /// builder's whole frame to the one clap builds the parser in, and a
+    /// debug test thread's stack has no room left for it.
+    #[command(hide = true)]
+    Permission {
+        #[command(subcommand)]
+        command: permission::PermissionCommand,
+    },
 }
 
 /// An activation id: `A-<n>` or `<n>`.
@@ -2108,13 +2312,18 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         (None, Some(tokens)) => format!(" {tokens} tokens"),
         (None, None) => String::new(),
     };
+    // Requests refused past `[owner] permission_open` (D-283-1, 2).
+    let refused = match row.permissions_refused {
+        0 => String::new(),
+        n => format!(" {n} permission requests refused"),
+    };
     // Its helper jobs (harness.md section 1), when it started any.
     let delegated = match row.delegated.jobs {
         0 => String::new(),
         _ => format!(" delegated {}", row.delegated.words()),
     };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}",
         row.id,
         row.role,
         row.subject,
@@ -2127,8 +2336,12 @@ fn activation_command(
     command: &ActivationCommand,
     store: &Store,
     config: &Config,
+    stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
     let (role, subject) = match command {
+        ActivationCommand::Permission { command } => {
+            return permission::permission_command(command, store, config, stdin);
+        }
         ActivationCommand::Brief { role, subject } => (role, subject),
         ActivationCommand::List { role, days } => {
             let since = days.map(|days| {
@@ -2512,9 +2725,24 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // A file goes in chunks and comes back in parts (D-318-1 part 1): the
     // client reads and writes the local file, never yardd.
     match &cli.command {
+        Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Run { job, command },
+        }) => return slot_run::run(job, command, cli.config.as_deref(), &mut ask),
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Activation {
+            command:
+                ActivationCommand::Permission {
+                    command: permission::PermissionCommand::Ask,
+                },
+        } => {
+            let mut stdin = String::new();
+            std::io::stdin()
+                .read_to_string(&mut stdin)
+                .map_err(CliError::Body)?;
+            return permission::ask(stdin, &mut ask);
+        }
         Command::Post(PostArgs {
             files, file_ids, ..
         }) if !files.is_empty() => {
@@ -3012,11 +3240,14 @@ pub fn live_ports(
         milestones: Vec::new(),
         import: crate::config::Import::default(),
         export: crate::config::Export::default(),
+        release_hold: None,
         lanes: None,
         builds: None,
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        job_build_dir: crate::config::JobBuildDir::Slot,
+        cache_max_gb: None,
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -3041,6 +3272,7 @@ pub fn live_ports(
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
         failed_test_pattern: repo.failed_test_pattern.clone(),
+        cache_max_gb: repo.cache_max_gb,
         running_test_pattern: repo.running_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
@@ -3360,7 +3592,7 @@ pub fn execute_store_on(
             search::search(store, &words.join(" "), &filter)
         }
         Command::Query { select, schema } => search::query(store, select.as_deref(), *schema),
-        Command::Activation { command } => activation_command(command, store, config),
+        Command::Activation { command } => activation_command(command, store, config, stdin),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
         } => {
@@ -3374,6 +3606,8 @@ pub fn execute_store_on(
             command: JobCommand::End { .. },
         } => Err(CliError::NeedsService("job end")),
         Command::Job { .. } => Err(CliError::NeedsService("job")),
+        Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
+        Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
@@ -3419,6 +3653,7 @@ pub fn execute_store_on(
         Command::Settings => Err(CliError::NeedsService("settings")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
+        Command::Push { .. } => Err(CliError::NeedsService("push")),
         Command::GhToken { .. } => Err(CliError::NeedsService("gh-token")),
         Command::Credential { .. } => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
@@ -3559,6 +3794,7 @@ pub fn execute_store_on(
                     crate::store::PostActivation::Starts(_) => None,
                 })
                 .collect();
+            notes.extend(plain_text_layout(&post.body));
             // A reply that asks the owner something tags the owner
             // (console-api.md): a question mark is not always a question, so
             // this only says so.
@@ -4692,6 +4928,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TicketCommand::Capture { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Hold { by, .. }
                 | TicketCommand::Mark { by, .. },
         }
         | Command::Park {
@@ -4826,10 +5063,7 @@ fn role_picture(
     Output::new(set, text)
 }
 
-/// Who a `yard job stop` reports to: the role a `stopped` park is for.
-const STOP_REPORT_TO: &str = "flywheel";
-
-/// The headline of the report a stop sends flywheel (console-api.md,
+/// The headline of the report a stop sends (console-api.md,
 /// Headlines): "<ticket> was stopped by <by>: <reason>", the reason being
 /// the first non-empty line of `why`, trimmed. One over 140 bytes has the
 /// reason cut at a character boundary and ended with "…", so the whole is at
@@ -4853,8 +5087,10 @@ pub fn stop_headline(ticket: TicketId, by: &str, why: &str) -> String {
     format!("{head}{}…", reason[..end].trim_end())
 }
 
-/// Tell flywheel, who takes the `stopped` park, that `by` stopped `jobs` of
-/// `ticket` and why; nothing when no job was stopped or flywheel stopped it.
+/// Tell the role that takes `ticket`'s `stopped` park (flywheel unless a
+/// role's `parks` list holds `stopped`; an open `stopped` park keeps its
+/// own taker) that `by` stopped `jobs` of it and
+/// why; nothing when no job was stopped or that role is the stopper.
 /// The post's headline is [`stop_headline`] (the owner's posts carry none);
 /// its body holds the whole of `why`.
 pub fn report_stop(
@@ -4864,7 +5100,11 @@ pub fn report_stop(
     why: &str,
     jobs: &[JobId],
 ) -> Result<(), StoreError> {
-    if jobs.is_empty() || by == STOP_REPORT_TO {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let taker = store.stopped_taker(ticket)?;
+    if by == taker {
         return Ok(());
     }
     let jobs: Vec<String> = jobs.iter().map(ToString::to_string).collect();
@@ -4872,7 +5112,7 @@ pub fn report_stop(
     store.new_post_headed(
         &NewPost {
             sender: by.to_string(),
-            addressee: Some(STOP_REPORT_TO.to_string()),
+            addressee: Some(taker),
             kind: PostKind::Report,
             ticket: Some(ticket),
             reply_to: None,
@@ -4902,7 +5142,7 @@ fn report_recorded_stop(
         .err()
         .map(|error| {
             format!(
-                "warning: the stop is recorded, but its report to flywheel was not posted: {error}"
+                "warning: the stop is recorded, but its report to the role that takes the park was not posted: {error}"
             )
         })
 }
@@ -4919,10 +5159,9 @@ pub fn stop_why(why: &str) -> Result<&str, CliError> {
 
 /// Record `job.stopped` for every job of `ticket` that has not ended, with
 /// `why` and what the worktree held (read before anything stops), and report
-/// it to flywheel. For a stop that parks the ticket itself (`yard lane stop`
+/// it to the role that takes the `stopped` park. For a stop that parks the ticket itself (`yard lane stop`
 /// and the console's Stop): the jobs are stopped by the caller afterwards.
-/// Returns the jobs recorded, and a warning when the report to flywheel
-/// could not be posted: the stop stands, so it is no error.
+/// Returns the jobs recorded, and a warning when the report could not be posted: the stop stands, so it is no error.
 pub fn record_lane_stop(
     store: &Store,
     ticket: TicketId,
@@ -4965,8 +5204,8 @@ pub fn record_lane_stop(
 ///
 /// `why` is required. `state` is what the worktree held, read before any
 /// stop: each `job.stopped` records it with `why`. Once a stop is recorded
-/// flywheel gets a `report` from `by` with the reason (the ticket parks
-/// `stopped` for flywheel, parks.md), unless `by` is flywheel.
+/// the role the ticket parks `stopped` for (parks.md) gets a `report` from
+/// `by` with the reason, unless `by` is that role.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
@@ -5322,6 +5561,70 @@ fn both_stdin(ruling: Option<&Path>, body: Option<&Path>) -> Result<(), CliError
     }
 }
 
+/// The warning `yard post` prints when a body looks written as plain text
+/// (contracts.md, Board): the first line outside a ``` or ~~~ fence that
+/// starts with two or more spaces and is neither a list item nor a list
+/// item's continuation, or that holds a run of three or more spaces between
+/// two other characters and is not a table row. A tab is not a space.
+fn plain_text_layout(body: &str) -> Option<String> {
+    let mut fence: Option<char> = None;
+    let mut list = false;
+    // Markdown ends a line at `\r\n`, `\n` or a lone `\r`.
+    let body = body.replace("\r\n", "\n").replace('\r', "\n");
+    for (index, line) in body.lines().enumerate() {
+        let rest = line.trim_start_matches(' ');
+        let opens = |c: char| rest.chars().take_while(|&x| x == c).count() >= 3;
+        if let Some(c) = fence {
+            if opens(c) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(c) = ['`', '~'].into_iter().find(|&c| opens(c)) {
+            fence = Some(c);
+            // A fence with no indent is not part of a list item: it ends the list.
+            if rest.len() == line.len() {
+                list = false;
+            }
+            continue;
+        }
+        if rest.trim().is_empty() {
+            continue;
+        }
+        let indent = line.len() - rest.len();
+        let item = list_item(rest);
+        if item {
+            list = true;
+        } else if indent == 0 {
+            list = false;
+        }
+        let indented = indent >= 2 && !list;
+        let run = !rest.starts_with('|') && rest.trim_end_matches(' ').contains("   ");
+        if indented || run {
+            let shown: String = line.chars().take(40).collect();
+            return Some(format!(
+                "line {} looks laid out as plain text (\"{shown}\"): a post's body is \
+                 Markdown, which collapses spaces; put it inside a ``` fence",
+                index + 1
+            ));
+        }
+    }
+    None
+}
+
+/// Whether `line`, its indent removed, starts a Markdown list item: `- `,
+/// `* `, `+ `, or digits then `. ` or `) `.
+fn list_item(line: &str) -> bool {
+    if ["- ", "* ", "+ "]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+    {
+        return true;
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && (line[digits..].starts_with(". ") || line[digits..].starts_with(") "))
+}
+
 fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
     if path.as_os_str() == "-" {
         let mut text = String::new();
@@ -5504,10 +5807,22 @@ fn ticket_command(
         }
         TicketCommand::Hold {
             ticket,
+            clear,
+            merge_only: true,
+            why,
+            by,
+            ..
+        } => merge_hold(store, *ticket, *clear, why.as_deref(), named(by)?),
+        TicketCommand::Hold { why: Some(_), .. } => Err(CliError::Usage(
+            "--why goes with --merge-only: a start hold needs no reason".to_string(),
+        )),
+        TicketCommand::Hold {
+            ticket,
             until,
             sighting,
             issue,
             clear,
+            ..
         } => {
             hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
             show(store, *ticket)
@@ -5556,7 +5871,10 @@ fn ticket_command(
             );
             Output::new(capture, text)
         }
-        TicketCommand::Ready => ready(store.ready_ordered(&config.milestones())?),
+        TicketCommand::Ready => ready(
+            store.ready_ordered(&config.milestones())?,
+            &store.started()?,
+        ),
         TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
@@ -5832,6 +6150,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
         Wait::PrNotRead => "the PR was not read".to_string(),
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
+        Wait::MergeHeld(held) => format!("a merge hold, {held}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
@@ -5915,6 +6234,30 @@ fn hold(
     Ok(())
 }
 
+/// `yard ticket hold --merge-only`: set the ticket's merge hold, or clear
+/// it with `clear` (move.md, section 3). Setting one on a `fixes_main`
+/// ticket warns that main stays red until it is cleared.
+fn merge_hold(
+    store: &Store,
+    ticket: TicketId,
+    clear: bool,
+    why: Option<&str>,
+    by: &str,
+) -> Result<Output, CliError> {
+    store.set_merge_hold(ticket, !clear, by, why)?;
+    let mut output = show(store, ticket)?;
+    output.text = match clear {
+        true => format!("{ticket}'s merge hold cleared by {by}\n{}", output.text),
+        false => format!("{ticket}'s merge held by {by}\n{}", output.text),
+    };
+    if !clear && store.ticket(ticket)?.fixes_main {
+        output.notes.push(format!(
+            "{ticket} is marked as fixing main: while its merge is held, a red main stays red"
+        ));
+    }
+    Ok(output)
+}
+
 /// A hold as `yard ticket show` prints it.
 fn hold_line(hold: &Hold) -> String {
     match hold {
@@ -5991,6 +6334,15 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     for hold in &holds {
         text += &format!("\nheld {}", hold_line(hold));
     }
+    let merge_hold = store.merge_hold(id)?;
+    if let Some(hold) = &merge_hold {
+        text += &format!(
+            "\nmerge held by {} since {}: {}",
+            hold.by,
+            format_at(hold.since),
+            hold.why
+        );
+    }
     // Why it waits now (worker.md section 6b).
     let waiting = store.open_wait(id)?;
     if let Some(waiting) = &waiting {
@@ -6025,6 +6377,7 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
     value["holds"] = json!(holds);
+    value["merge_hold"] = json!(merge_hold);
     value["spent"] = json!(spent);
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
@@ -6154,16 +6507,24 @@ fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     Output::new(value, text)
 }
 
-/// `yard ticket ready`: each ticket's line and its priority, in start order.
-fn ready(ready: Vec<(Ticket, Effective)>) -> Result<Output, CliError> {
+/// `yard ticket ready`: each ticket's line and its priority, in start order,
+/// with `started` on a ticket whose build has finished.
+fn ready(
+    ready: Vec<(Ticket, Effective)>,
+    started: &BTreeSet<TicketId>,
+) -> Result<Output, CliError> {
     let text = ready
         .iter()
         .map(|(ticket, effective)| {
-            format!(
+            let mut line = format!(
                 "{}\t{}",
                 ticket_line(ticket),
                 priority_text(ticket, effective)
-            )
+            );
+            if started.contains(&ticket.id) {
+                line += "\tstarted";
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -6173,6 +6534,7 @@ fn ready(ready: Vec<(Ticket, Effective)>) -> Result<Output, CliError> {
             let mut value = serde_json::to_value(ticket)?;
             value["priority_effective"] = json!(effective.level);
             value["priority_from"] = json!(effective.from);
+            value["started"] = json!(started.contains(&ticket.id));
             Ok(value)
         })
         .collect::<Result<Vec<_>, serde_json::Error>>()?;
@@ -6307,6 +6669,25 @@ mod tests {
                 (*id, quote)
             })
             .collect()
+    }
+
+    /// Building the root parser takes about 1.6 MiB of stack in a debug build,
+    /// most of the 2 MiB a test thread has by default (t-493). `Cli::try_parse_from` and
+    /// `Cli::command` build it on their own thread, so a caller with a
+    /// 256 KiB stack, an eighth of a test thread's, parses and gets the
+    /// command; a new root `Command` variant grows only the parser's stack.
+    #[test]
+    fn the_parser_builds_on_its_own_stack_not_the_callers() {
+        let small = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(|| {
+                let cli = Cli::try_parse_from(["yard", "--config", "c", "ticket", "list"]).unwrap();
+                assert!(matches!(cli.command, Command::Ticket { .. }));
+                assert!(Cli::try_parse_from(["yard", "no-such-command"]).is_err());
+                assert!(Cli::command().find_subcommand("ticket").is_some());
+            })
+            .unwrap();
+        small.join().unwrap();
     }
 
     /// Console 43: `post --file` stores the files and puts them on the post,
@@ -6489,21 +6870,71 @@ mod tests {
         assert_eq!(value["blocked_from"], 1_000);
     }
 
-    /// Building clap's command tree takes little stack. Debug builds keep every
-    /// temporary of the derive's code in the frame, so the frame grows with each
-    /// argument of a variant written in place: the tests that parse a command
-    /// on a test thread (2 MiB) overflowed it on Linux when `flake` was added.
-    /// A variant with many arguments keeps them in an `Args` struct of its own.
-    /// The budget is the size the tree built in before that, less 0.2 MiB.
+    /// The root parser's own build fits in a quarter of [`PARSER_STACK`]. This
+    /// builds clap's tree with clap's own functions, not `Cli::command`, which
+    /// would build it on the 32 MiB thread, and parses on the same small stack.
+    /// It replaces the old budget of 1.8 MB, which guarded the caller's stack:
+    /// the callers no longer build the parser, so what needs guarding is the
+    /// margin of the reserved stack. Measured in a debug build (t-493): the
+    /// build and a parse peak at about 1.6 MiB, so a quarter is 5 times
+    /// that. When this overflows, the tree has grown past what 32 MiB is
+    /// meant to cover: raise [`PARSER_STACK`] with it.
     #[test]
-    fn the_command_tree_builds_in_a_small_stack() {
-        use clap::CommandFactory;
+    fn the_command_tree_builds_in_a_quarter_of_the_parser_stack() {
         std::thread::Builder::new()
-            .stack_size(1_800_000)
-            .spawn(|| Cli::command().debug_assert())
+            .stack_size(PARSER_STACK / 4)
+            .spawn(|| {
+                <Cli as clap::CommandFactory>::command().debug_assert();
+                let cli =
+                    <Cli as Parser>::try_parse_from(["yard", "--config", "c", "ticket", "list"])
+                        .unwrap();
+                assert!(matches!(cli.command, Command::Ticket { .. }));
+            })
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// The three tests that overflowed a Linux debug test thread (t-493) pass
+    /// with the parser thread at half its stack, 16 MiB, so the margin is
+    /// shown on every CI host, Linux included. Each runs alone in a child of
+    /// this test binary, with [`PARSER_STACK_TEST_VAR`] set. The control runs
+    /// one at 256 KiB, below the 1.6 MiB the build needs, and it must fail:
+    /// that shows the child honours the variable, so the passes above are at
+    /// 16 MiB and not at the default.
+    #[test]
+    fn the_overflowing_network_api_tests_pass_at_half_the_parser_stack() {
+        const TESTS: [&str; 3] = [
+            "service::console::tests::command::the_network_api_answers_each_command_as_the_socket_does",
+            "worker::tests::park_bundle::a_remote_hosts_bundle_comes_back_over_the_network_api",
+            "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
+        ];
+        let run = |test: &str, stack: usize| {
+            crate::testing::command(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--test-threads", "1"])
+                .env(PARSER_STACK_TEST_VAR, stack.to_string())
+                .env(
+                    crate::testing::YARD_TEST_BINARY,
+                    crate::testing::handed(crate::testing::yard_binary()),
+                )
+                .output()
+                .unwrap()
+        };
+        let control = run(TESTS[1], 256 << 10);
+        assert!(
+            !control.status.success(),
+            "{} at 256 KiB passed, so the variable is not read",
+            TESTS[1]
+        );
+        for test in TESTS {
+            let output = run(test, PARSER_STACK / 2);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{test} at 16 MiB:\n{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     /// `yard flake list` gives each test seen flaky with its ticket, marked
@@ -9706,6 +10137,19 @@ mod tests {
             "t-2\topen\ttask\texample/widgets\tplain\turgent (own low, inherits from t-1), set by flywheel"
         );
         assert_eq!(ready.value[0]["priority_effective"], "urgent");
+        assert_eq!(ready.value[0]["started"], false);
+        // Once its build has finished the row says it is started.
+        world
+            .store
+            .append_event(TicketId(2), "build.done", &json!({}))
+            .unwrap();
+        let ready = world.yard(&["ticket", "ready"]).unwrap();
+        assert!(
+            ready.text.ends_with("set by flywheel\tstarted"),
+            "{}",
+            ready.text
+        );
+        assert_eq!(ready.value[0]["started"], true);
         let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
         assert!(
             shown
@@ -10006,6 +10450,39 @@ mod tests {
                 "{bad:?}"
             );
         }
+
+        // A merge hold leaves the ticket ready and shows who set it and why.
+        world.value(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--merge-only",
+            "--why",
+            "measure first",
+            "--by",
+            "flywheel",
+        ]);
+        assert_eq!(ready(), 0);
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap().text;
+        assert!(shown.contains("\nmerge held by flywheel since "), "{shown}");
+        assert!(shown.contains(": measure first"), "{shown}");
+        // A merge hold takes no start-hold kind, and --why needs it.
+        for bad in [
+            &["ticket", "hold", "t-1", "--merge-only", "--sighting"][..],
+            &[
+                "ticket",
+                "hold",
+                "t-1",
+                "--merge-only",
+                "--until",
+                "2026-12-25",
+            ],
+        ] {
+            let args = ["yard", "--config", "c"].iter().chain(bad);
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
+        let bad = ["ticket", "hold", "t-1", "--why", "x", "--sighting"];
+        assert!(matches!(world.yard(&bad), Err(CliError::Usage(_))));
     }
 
     #[test]
@@ -10097,6 +10574,7 @@ mod tests {
         let mut ready = first.clone();
         ready["priority_effective"] = json!("normal");
         ready["priority_from"] = json!(null);
+        ready["started"] = json!(false);
         assert_eq!(world.value(&["ticket", "ready"]), json!([ready]));
     }
 
@@ -10936,7 +11414,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
 "#;
 
     fn git(dir: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
+        let status = crate::testing::command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -11024,6 +11502,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             activation: None,
             docs: String::new(),
             head: None,
+            slot: None,
             builds: None,
         };
         let order = |config: &Config| {
@@ -11326,7 +11805,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(events[5]["payload"]["model"], "model-a");
         assert_eq!(events[12]["payload"]["pr"], 1);
         let pushed = events[11]["payload"]["commit"].as_str().unwrap();
-        let remote = std::process::Command::new("git")
+        let remote = crate::testing::command("git")
             .args([
                 "-C",
                 dir.join("remote.git").to_str().unwrap(),
@@ -11338,7 +11817,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
         // The check job's save is on the remote at the wip ref.
         let saved = events[9]["payload"]["commit"].as_str().unwrap();
-        let wip = std::process::Command::new("git")
+        let wip = crate::testing::command("git")
             .args(["-C", dir.join("remote.git").to_str().unwrap()])
             .args(["rev-parse", "refs/yard/wip/yard/t-1"])
             .output()
@@ -11352,11 +11831,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The `yard` binary, which runs the job supervisor, built if a filtered
-    /// test run left it out.
-    fn yard_binary() -> PathBuf {
-        crate::testing::yard_binary()
-    }
+    use crate::testing::yard_binary;
 
     #[test]
     fn bad_arguments_are_refused_before_the_store_is_touched() {
@@ -11415,7 +11890,6 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
 
     #[test]
     fn the_help_of_every_by_says_it_is_checked_against_the_token() {
-        use clap::CommandFactory;
         let mut root = Cli::command();
         let ticket = |root: &mut clap::Command, name: &str| {
             let ticket = root.find_subcommand_mut("ticket").unwrap();
@@ -12389,6 +12863,77 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
     }
 
     #[test]
+    fn a_post_laid_out_as_plain_text_is_stored_with_one_warning() {
+        let world = World::new("layout");
+        for (n, body, warns) in [
+            (1, "Plan:\n  build   ->   merge", true),
+            (2, "name   state", true),
+            (3, "Plan:\n```\n  build   ->   merge\n```", false),
+            (4, "- one\n  - two", false),
+            (5, "Plain.", false),
+        ] {
+            let posted = world
+                .yard(&[
+                    "post",
+                    "--from",
+                    "owner",
+                    "--to",
+                    "surveyor",
+                    "--kind",
+                    "note",
+                    &format!("--text={body}"),
+                ])
+                .unwrap();
+            assert_eq!(posted.text, n.to_string());
+            assert_eq!(world.store.post(n).unwrap().body, body);
+            let layout: Vec<_> = posted
+                .notes
+                .iter()
+                .filter(|note| note.contains("plain text"))
+                .collect();
+            assert_eq!(
+                layout.len(),
+                usize::from(warns),
+                "{body}: {:?}",
+                posted.notes
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_post_is_scanned_for_plain_text_layout_too() {
+        let world = World::new("layout_question");
+        let body = serde_json::to_string_pretty(&json!({
+            "topic": "yard", "keep_list": true, "title": "Pay for disk?",
+            "context": ["Builds fail"],
+            "options": [
+                {"key": "A", "label": "Yes", "recommended": true, "body": ["name   state"]},
+                {"key": "B", "label": "No", "recommended": false, "body": ["No spend."]}
+            ],
+            "recommendation": "A: failures cost more"
+        }))
+        .unwrap();
+        let posted = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "owner",
+                "--kind",
+                "question",
+                &format!("--text={body}"),
+            ])
+            .unwrap();
+        assert_eq!(world.store.post(1).unwrap().body, body);
+        assert!(
+            posted.notes.iter().any(|note| note.contains("plain text")),
+            "{:?}",
+            posted.notes
+        );
+    }
+
+    #[test]
     fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks_no_one() {
         let mut world = World::new("unbudgeted");
         world
@@ -12674,6 +13219,48 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
     }
 
     #[test]
+    fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_members() {
+        let world = World::new("board-members");
+        let root = world
+            .store
+            .new_post(&board_post("owner", "surveyor", "look"))
+            .unwrap();
+        let reply = world
+            .store
+            .new_post_tagged(
+                &NewPost {
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    reply_to: Some(root.id),
+                    ..board_post("surveyor", "all", "flywheel, see this")
+                },
+                &["flywheel".to_string()],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(reply.addressee, "all");
+        let ids = |args: &[&str]| -> Vec<String> {
+            world
+                .yard(args)
+                .unwrap()
+                .text
+                .lines()
+                .map(|line| line.split('\t').next().unwrap().to_string())
+                .collect()
+        };
+        let reply_id = reply.id.to_string();
+        for name in ["switchyard", "flywheel"] {
+            let read = ids(&["read", "--for", name]);
+            let wait = ids(&["wait", "--for", name, "--after", "0", "--timeout", "0"]);
+            let member = name == "flywheel";
+            assert_eq!(read.contains(&reply_id), member, "read {name}: {read:?}");
+            assert_eq!(wait.contains(&reply_id), member, "wait {name}: {wait:?}");
+        }
+        assert!(world.store.pickups_by("switchyard").unwrap().is_empty());
+        assert_eq!(world.store.pickups_by("flywheel").unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_timeout_too_long_to_count_from_now_is_a_usage_error_not_a_panic() {
         let world = World::new("board-timeout");
         for secs in ["18446744073709551615", "9223372036854775"] {
@@ -12904,6 +13491,30 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
                 .iter()
                 .any(|post| post.kind == PostKind::Answer)
         );
+    }
+
+    #[test]
+    fn a_stop_report_goes_to_the_taker_an_open_stopped_park_keeps_not_the_routed_one() {
+        let (store, _) = crate::store::testing::store();
+        let mut roles: Vec<String> = crate::config::DEFAULT_ROLES.map(String::from).to_vec();
+        roles.push("coordinator".to_string());
+        let store = store.with_routing(crate::store::ParkRouting {
+            roles: roles.clone(),
+            ..Default::default()
+        });
+        let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
+        // An open `stopped` park, filed while it routed to flywheel.
+        let payload =
+            serde_json::json!({"step": "build", "reason": "stopped", "seen": "s", "logs": []});
+        store.append_event(ticket, "parked", &payload).unwrap();
+        assert_eq!(store.stopped_taker(ticket).unwrap(), "flywheel");
+        // `stopped` is routed to another role since; the open park keeps flywheel.
+        let store = store.with_routing(crate::store::ParkRouting {
+            roles,
+            parks: [("stopped".to_string(), "coordinator".to_string())].into(),
+            ..Default::default()
+        });
+        assert_eq!(store.stopped_taker(ticket).unwrap(), "flywheel");
     }
 
     #[test]
@@ -14483,6 +15094,115 @@ mod brief_posts {
             .filter_map(|line| line.find("yard post ").map(|at| &line[at..]))
             .map(|command| command.trim().trim_end_matches('`'))
             .collect()
+    }
+
+    #[test]
+    fn the_post_help_says_the_body_is_markdown_and_to_fence_a_diagram() {
+        let mut root = Cli::command();
+        let help = root
+            .find_subcommand_mut("post")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Each option carries its own sentence: the one before the next
+        // option's name starts, so a sentence on the wrong option fails.
+        let under = |option: &str, next: &str| {
+            let start = help
+                .find(option)
+                .unwrap_or_else(|| panic!("{option}: {help}"));
+            let tail = &help[start + option.len()..];
+            let end = tail.find(next).unwrap_or(tail.len());
+            tail[..end].to_string()
+        };
+        let text = under("--text <TEXT>", "--text-file <TEXT_FILE>");
+        assert!(
+            text.contains(
+                "The body, in Markdown: a diagram, a table aligned by spaces or a command \
+                 goes inside a ``` fence"
+            ),
+            "{text}"
+        );
+        let file = under("--text-file <TEXT_FILE>", "--reach");
+        assert!(
+            file.contains(
+                "The body is Markdown: a diagram, a table aligned by spaces or a command \
+                 goes inside a ``` fence"
+            ),
+            "{file}"
+        );
+    }
+
+    #[test]
+    fn plain_text_layout_is_warned_outside_a_fence_a_list_and_a_table() {
+        let warned = |body: &str| plain_text_layout(body);
+        // An indented aligned line, named by its number and first 40 characters.
+        let note = warned("Here is the plan:\n  build   ->   merge\n").unwrap();
+        assert!(note.starts_with("line 2 "), "{note}");
+        assert!(note.contains("\"  build   ->   merge\""), "{note}");
+        assert!(note.contains("put it inside a ``` fence"), "{note}");
+        // A run of three spaces inside a line.
+        let note = warned("one\nname   state   age\n").unwrap();
+        assert!(note.starts_with("line 2 "), "{note}");
+        // Only the first 40 characters are named.
+        let long = format!("  {}", "─".repeat(65));
+        let note = warned(&long).unwrap();
+        assert!(
+            note.contains(&format!("\"  {}\"", "─".repeat(38))),
+            "{note}"
+        );
+        // A lone CR ends a line in Markdown.
+        assert!(warned("intro\r  continuation").is_some());
+        // A tab-only line is blank: it does not end a list.
+        assert_eq!(warned("- item\n\t\n  continuation\n"), None);
+        // A four-space block with no list above it.
+        assert!(warned("Run this:\n\n    cargo test\n").is_some());
+        // The same lines inside a fence, of backticks or tildes, are not judged.
+        assert_eq!(
+            warned("Here:\n```\n  build   ->   merge\nname   state\n```\n"),
+            None
+        );
+        assert_eq!(warned("Here:\n~~~\n  build   ->   merge\n~~~\n"), None);
+        // An unclosed fence runs to the end.
+        assert_eq!(warned("```\n  a   b\n"), None);
+        // A backtick fence is not closed by tildes.
+        assert!(warned("```\n~~~\n```\n  a   b\n").is_some());
+        // A nested list, and a continuation paragraph after a blank line.
+        assert_eq!(
+            warned(
+                "- one\n  - nested\n    more of nested\n\n  a paragraph of one\n1) two\n   3. three\nEnd.\n"
+            ),
+            None
+        );
+        // An unindented fence ends the list: the line after it is not a continuation.
+        assert!(warned("- item\n```\ncode\n```\n  continuation\n").is_some());
+        // An indented fence stays in the list.
+        assert_eq!(
+            warned("- item\n  ```\n  code\n  ```\n  continuation\n"),
+            None
+        );
+        // The excerpt keeps trailing spaces within the first 40 characters.
+        assert!(
+            warned("x\n  diagram  \n")
+                .unwrap()
+                .contains("\"  diagram  \"")
+        );
+        // A non-indented line ends the list.
+        assert!(warned("- one\nEnd.\n  indented\n").is_some());
+        // The run rule applies inside a list.
+        assert!(warned("- name   state\n").is_some());
+        // A table row with padded cells.
+        assert_eq!(
+            warned("| name   | state   |\n|--------|---------|\n| a      | b       |\n"),
+            None
+        );
+        // Leading and trailing spaces are not a run; a tab is not a space.
+        assert_eq!(warned("Done.   \n\ta\tb\t\tc\n"), None);
+        // A plain body.
+        assert_eq!(
+            warned("The merge is safe.\n\nThe check failed on a flake."),
+            None
+        );
     }
 
     /// Why `line` is refused: by the parser, or by the headline rules. A

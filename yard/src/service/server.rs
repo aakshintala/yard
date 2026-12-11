@@ -19,15 +19,16 @@ use serde_json::{Value, json};
 use super::actor::{self, Caller, Presented};
 use super::authz::{self, Facts};
 use super::lines::{Deadline, read_line_max};
-use super::owner::owner_command;
+use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
-    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
-    PostArgs, RestartCommand, ReviewCommand, SessionCommand, TicketCommand, ToolsCommand,
-    TopicCommand, UnparkArgs, WorkCommand, adopted, execute_store_on, named, outcome,
-    record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    ActivationCommand, BuildCommand, CacheCommand, CliError, Command, CommitmentCommand,
+    DecisionCommand, DiagnoseCommand, HostCommand, ImportCommand, JobCommand, LaneCommand,
+    LessonCommand, Output, Pace, ParkCommand, PostArgs, RestartCommand, ReviewCommand,
+    SessionCommand, SlotCommand, TicketCommand, ToolsCommand, TopicCommand, UnparkArgs,
+    WorkCommand, adopted, execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs,
+    stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -161,6 +162,9 @@ impl Server {
     /// [`Server::answer_from`], for a waiter whose client may leave: `gone`
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
+        if let Some(released) = self.release(request, request.token.as_deref()) {
+            return released;
+        }
         let caller = self.caller(request, peer);
         self.respond_as(request, caller, None, gone)
     }
@@ -179,6 +183,9 @@ impl Server {
         from: &str,
         gone: &mut dyn FnMut() -> bool,
     ) -> (bool, Response) {
+        if let Some(released) = self.release(request, Some(bearer)) {
+            return (true, released);
+        }
         let caller = Store::open_configured(&self.config, self.clock.clone())
             .and_then(|store| actor::resolve_bearer(&store, bearer, from));
         let caller = match caller {
@@ -261,6 +268,34 @@ impl Server {
                 Response::Error(error)
             }
         }
+    }
+
+    /// `yard slot free` under a lane's token, whether the token is live or
+    /// was revoked: a guard frees its slot once its command's process group
+    /// is gone, and an owner's stop revokes the lane's token before that.
+    /// The token names the lane, which may free only its own job's slots;
+    /// nothing else a revoked token carries is accepted. `None` for any other
+    /// request, which goes the usual way.
+    fn release(&self, request: &Request, token: Option<&str>) -> Option<Response> {
+        let Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Free { key },
+        }) = &request.command
+        else {
+            return None;
+        };
+        let store = Store::open_configured(&self.config, self.clock.clone()).ok()?;
+        let row = store.token_by_hash(&actor::hash(token?)).ok()??;
+        let lane = match (actor::Kind::of(&row.identity), row.claim_gen) {
+            (Some(actor::Kind::Lane), Some(_)) => row.ticket?,
+            _ => return None,
+        };
+        eprintln!("yardd: slot free from lane:{lane}");
+        Some(
+            match super::slot::free(&self.config, &store, &self.shared, lane, key) {
+                Ok(output) => Response::Ok(output),
+                Err(error) => Response::Error(error.to_string()),
+            },
+        )
     }
 
     /// Resolve who sent `request`, and log it.
@@ -412,6 +447,10 @@ impl Server {
             Command::Owner { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
+            }
+            Command::Push { command } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                push_command(command, caller, &store, &self.config)
             }
             Command::GhToken {
                 repo,
@@ -702,6 +741,38 @@ impl Server {
                     notes: Vec::new(),
                 })
             }
+            Command::Build(BuildCommand::Slot { command }) => {
+                let name = caller.actor.name();
+                let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
+                    return Err(CliError::Service(format!(
+                        "{name} may not take a build slot: only a lane does"
+                    )));
+                };
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                match command {
+                    SlotCommand::Take { job } => super::slot::take(
+                        &self.config,
+                        &store,
+                        &self.shared,
+                        lane,
+                        job,
+                        super::slot::TAKE_WAIT,
+                        gone,
+                    ),
+                    SlotCommand::Claim { key, pid } => {
+                        super::slot::claim(&self.config, &store, &self.shared, lane, key, *pid)
+                    }
+                    SlotCommand::Free { key } => {
+                        super::slot::free(&self.config, &store, &self.shared, lane, key)
+                    }
+                    SlotCommand::Run { .. } => Err(CliError::Usage(
+                        "slot run runs on the caller's side, not in yardd".to_string(),
+                    )),
+                }
+            }
+            Command::Build(BuildCommand::Cache {
+                command: CacheCommand::Clear { repo, host },
+            }) => super::slot::clear_cache(&self.config, &self.shared, repo, host.as_deref()),
             Command::Job {
                 command: JobCommand::Run { model, cwd, .. },
             } => {
@@ -1515,6 +1586,17 @@ pub fn status(
     }
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
+    // Merge-held tickets keep their lanes (move.md, section 3): those that
+    // hold a claim and take a lane now are the lanes merge holds take. A
+    // parked ticket, or one waiting to be admitted, keeps its claim and takes
+    // none.
+    let merge_held = store.merge_holds()?;
+    let mut merge_held_lanes = 0;
+    for (ticket, _) in &merge_held {
+        if held.contains(ticket) && dispatcher::takes_lane(&store, *ticket)? {
+            merge_held_lanes += 1;
+        }
+    }
     let conditions = store.open_conditions()?;
     let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
@@ -1551,11 +1633,33 @@ pub fn status(
         let down_since = super::hosts::down_since(&store, config, shared, name)?;
         let now = crate::ports::job_runner::remote::now_ms();
         let alert = super::hosts::alerting(config, down_since, now);
+        // The guarded disks' free space and, for a host whose builds run
+        // here, each slot directory's size (repos.md section 3).
+        let gauges = host_slots.gauges();
+        let disks: Vec<String> = gauges
+            .iter()
+            .flat_map(|read| &read.disks)
+            .map(|disk| format!("{} {} GB free", disk.path, disk.free_gb))
+            .collect();
+        let slot_dirs = match connected {
+            true => super::slot::slot_dirs(config, shared, name),
+            false => Vec::new(),
+        };
+        let mut sizes: Vec<String> = slot_dirs
+            .iter()
+            .map(|size| format!("{} {} {} GB", size.repo, size.dir, size.gb))
+            .collect();
+        if !disks.is_empty() {
+            sizes.insert(0, format!("disks: {}", disks.join(", ")));
+        }
         let test_threads = test_threads_of(config, shared, name);
         hosts.push(json!({
             "name": name,
             "connected": connected,
             "in_process": in_process,
+            "slot_dirs": slot_dirs.iter().map(|size| json!({
+                "repo": size.repo, "dir": size.dir, "slot_dir_gb": size.gb,
+            })).collect::<Vec<_>>(),
             "down_since": down_since,
             "alert": alert,
             "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
@@ -1590,6 +1694,9 @@ pub fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        if !sizes.is_empty() {
+            host_lines.push(format!("\n  {}", sizes.join("; ")));
+        }
     }
     // The review worker registers as its own host, with job slots and no
     // lanes (worker.md section 6a); it is shown while connected.
@@ -1618,11 +1725,51 @@ pub fn status(
         .collect();
     let costless = store.jobs_without_cost()?;
     let at_zero = store.jobs_at_zero()?;
+    // Each repo's release hold (order.md, Amendment 2026-12-09): the merges
+    // held are the tickets waiting on `release:<repo>`.
+    let releases: Vec<(String, Value, String)> = state
+        .release
+        .iter()
+        .map(|(repo, release)| {
+            let held = conditions
+                .iter()
+                .find(|open| open.name == crate::store::release_condition(repo))
+                .map_or(0, |open| open.tickets.len());
+            let (value, line) = match release {
+                super::hold::Release::Unread => (
+                    json!({"repo": repo, "state": "unread"}),
+                    "release: not read yet, so merges are held".to_string(),
+                ),
+                super::hold::Release::Green => (
+                    json!({"repo": repo, "state": "green"}),
+                    "release: green".to_string(),
+                ),
+                super::hold::Release::Red(run) => (
+                    json!({
+                        "repo": repo,
+                        "state": "red",
+                        "since": run.since,
+                        "run": run.run,
+                        "url": run.url,
+                        "failed": run.failed,
+                        "held": held,
+                    }),
+                    format!(
+                        "release: red since {}, run {}, {held} merges held",
+                        crate::store::format_at(run.since),
+                        run.run
+                    ),
+                ),
+            };
+            (repo.clone(), value, line)
+        })
+        .collect();
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
         "red": state.red,
+        "release": releases.iter().map(|(_, value, _)| value).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
         "parks": parks.iter().map(|park| json!({
@@ -1631,6 +1778,13 @@ pub fn status(
             "taker": park.taker,
             "since": park.since,
         })).collect::<Vec<_>>(),
+        "merge_held": merge_held.iter().map(|(ticket, hold)| json!({
+            "ticket": ticket,
+            "by": hold.by,
+            "why": hold.why,
+            "since": hold.since,
+        })).collect::<Vec<_>>(),
+        "merge_held_lanes": merge_held_lanes,
         "conditions": conditions.iter().map(|open| json!({
             "name": open.name,
             "role": open.role,
@@ -1661,6 +1815,9 @@ pub fn status(
         "\nred main, merges held: {}",
         list(state.red.into_iter().collect())
     );
+    for (repo, _, line) in &releases {
+        text += &format!("\nrepo {repo}:\n  {line}");
+    }
     let running = state.running.iter().map(ToString::to_string).collect();
     text += &format!("\nrunning: {}", list(running));
     text += &match parks.len() {
@@ -1670,6 +1827,11 @@ pub fn status(
     if !parked.is_empty() {
         let held: Vec<String> = parked.iter().map(ToString::to_string).collect();
         text += &format!("\nholding a lane while parked: {}", held.join(", "));
+    }
+    let ids = merge_held.iter().map(|(ticket, _)| ticket.to_string());
+    text += &format!("\nmerge held: {}", list(ids.collect()));
+    if !merge_held.is_empty() {
+        text += &format!(" ({merge_held_lanes} lanes held by merge holds)");
     }
     text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
     text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
@@ -1699,6 +1861,15 @@ pub fn status(
             park.reason,
             park.taker,
             age(minutes)
+        );
+    }
+    for (ticket, hold) in &merge_held {
+        let minutes = (now.0 - hold.since.0).max(0) / 60_000;
+        text += &format!(
+            "\nmerge hold: {ticket}\t{}\t{}\t{}",
+            hold.by,
+            age(minutes),
+            hold.why
         );
     }
     for open in &conditions {
@@ -1868,6 +2039,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         }
         | Command::Token { .. }
         | Command::Owner { .. }
+        | Command::Push { .. }
         | Command::Commitment { .. }
         | Command::Lesson { .. }
         | Command::Archive { .. }
@@ -1880,6 +2052,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Improve { .. }
         | Command::Ledger { .. }
         | Command::Job { .. }
+        | Command::Build(_)
         | Command::Tools { .. }
         | Command::Host { .. }
         | Command::Alert { .. }
@@ -2017,6 +2190,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
                 | TicketCommand::Capture { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Hold { by, .. }
                 | TicketCommand::Mark { by, .. },
         }
         | Command::Park {
@@ -2295,7 +2469,6 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use clap::Parser;
 
     #[test]
     fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
@@ -2313,7 +2486,7 @@ pub(crate) mod tests {
                 r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
             ),
         ]);
-        let dir = std::env::temp_dir().join(format!("yard-gh-token-{}", std::process::id()));
+        let dir = crate::testing::temp_path("gh-token");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let key = key_file("server-gh-token");
@@ -2383,7 +2556,7 @@ pub(crate) mod tests {
                 r#"{"token": "ghs_2", "expires_at": "2026-12-01T13:00:00Z"}"#,
             ),
         ]);
-        let dir = std::env::temp_dir().join(format!("yard-gh-token-ro-{}", std::process::id()));
+        let dir = crate::testing::temp_path("gh-token-ro");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let key = key_file("server-gh-token-ro");
@@ -2501,7 +2674,6 @@ pub(crate) mod tests {
     fn a_lane_token_lists_its_repo_and_a_push_with_it_is_refused() {
         use crate::ports::github::live::stub::{Stub, reply};
         use crate::ports::github::live::tests::key_file;
-        use std::process::Command;
         const TOKEN: &str = "ghs_laneTokenForTheRefusalTest0123456789";
         let api = Stub::serve(|line| match line {
             "GET /repos/example/widgets/installation" => {
@@ -2513,7 +2685,7 @@ pub(crate) mod tests {
             }
             _ => reply("", 404, "{}"),
         });
-        let dir = std::env::temp_dir().join(format!("yard-lane-push-{}", std::process::id()));
+        let dir = crate::testing::temp_path("lane-push");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let key = key_file("lane-push");
@@ -2552,25 +2724,16 @@ pub(crate) mod tests {
         let addr = git_server(TOKEN, move || granted.clone(), stop.clone());
         let url = format!("http://x-access-token:{TOKEN}@{addr}/example/widgets.git");
         let git = |args: &[&str]| {
-            Command::new("git")
+            crate::testing::command("git")
                 .args(args)
                 .current_dir(&dir)
-                .env("GIT_ALLOW_PROTOCOL", "file:http")
-                .env("GIT_TERMINAL_PROMPT", "0")
                 // The test server speaks plain http; a lane's own environment
                 // allows only file and https.
                 .env("GIT_ALLOW_PROTOCOL", "file:http")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                // The fake server speaks plain http, which a host that
-                // limits git to file and https (as a check run on one does)
-                // would refuse.
-                .env_remove("GIT_ALLOW_PROTOCOL")
                 .env("GIT_AUTHOR_NAME", "lane")
                 .env("GIT_AUTHOR_EMAIL", "lane@example.test")
                 .env("GIT_COMMITTER_NAME", "lane")
                 .env("GIT_COMMITTER_EMAIL", "lane@example.test")
-                .env("LC_ALL", "C")
                 .output()
                 .unwrap()
         };
@@ -2621,7 +2784,7 @@ pub(crate) mod tests {
             }
             _ => reply("", 200, "{}"),
         });
-        let dir = std::env::temp_dir().join(format!("yard-gh-redact-{}", std::process::id()));
+        let dir = crate::testing::temp_path("gh-redact");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let key = key_file("server-gh-redact");
@@ -2667,7 +2830,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refused_or_unconfigured_gh_token_request_still_leaves_a_row() {
-        let dir = std::env::temp_dir().join(format!("yard-gh-refused-{}", std::process::id()));
+        let dir = crate::testing::temp_path("gh-refused");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let text = crate::config::testing::text("yard.db");

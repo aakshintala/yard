@@ -357,7 +357,26 @@ impl Listener {
                 Ok(None) | Err(_) => break,
             }
         }
-        self.shared.workers.remove(&connection);
+        self.lost(&host, &connection);
+    }
+
+    /// Drop `connection` from the registry and, when it was the last worker
+    /// of `[service] host`, expire the requests its activations put to the
+    /// owner: they can no longer be answered (D-283-1, 1). Both happen under
+    /// the registration lock, so a replacement worker cannot register in
+    /// between and have its new request expired as the old one's; one that
+    /// registered before the lock was taken is left its requests.
+    fn lost(&self, host: &str, connection: &Arc<Connection>) {
+        let _registering = self.shared.workers.registering();
+        self.shared.workers.remove(connection);
+        if host != self.config.service.host || self.shared.workers.get(host).is_some() {
+            return;
+        }
+        let expired = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.expire_permissions(None, crate::store::ExpiredWhy::WorkerGone));
+        if let Err(error) = expired {
+            eprintln!("yardd: expiring the permission requests on {host}: {error}");
+        }
     }
 
     /// Store a `log.append` from `host`'s worker (`docs/design/harness.md`,
@@ -744,7 +763,7 @@ mod tests {
 
     /// [`listening`], and the count of unregistered places the listener holds.
     fn listening_counted(name: &str, token: &str) -> (PathBuf, String, Arc<AtomicUsize>) {
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-{name}", std::process::id()));
+        let dir = crate::testing::temp_path(&format!("listen-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
@@ -880,7 +899,7 @@ mod tests {
         assert!(answer.contains("trust-on"), "{answer}");
         let _ = std::fs::remove_dir_all(&dir);
 
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-review", std::process::id()));
+        let dir = crate::testing::temp_path("listen-review");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -912,8 +931,7 @@ mod tests {
     /// beside them. An unfinished review it does not list holds none.
     #[test]
     fn the_review_worker_s_listed_jobs_hold_job_slots_before_it_is_connected() {
-        let dir =
-            std::env::temp_dir().join(format!("yard-listen-{}-review-jobs", std::process::id()));
+        let dir = crate::testing::temp_path("listen-review-jobs");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -984,7 +1002,7 @@ mod tests {
     /// the table, so what it sent does not reach the conductor.
     #[test]
     fn a_review_token_revoked_while_connected_ends_the_connection() {
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-revoked", std::process::id()));
+        let dir = crate::testing::temp_path("listen-revoked");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
@@ -1059,7 +1077,7 @@ mod tests {
 
     #[test]
     fn a_worker_that_registers_closes_its_hosts_build_slots_until_its_capacity() {
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-slots", std::process::id()));
+        let dir = crate::testing::temp_path("listen-slots");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
@@ -1116,7 +1134,7 @@ mod tests {
 
     #[test]
     fn peers_whose_token_is_being_checked_still_count_against_the_cap() {
-        let dir = std::env::temp_dir().join(format!("yard-listen-{}-fifo", std::process::id()));
+        let dir = crate::testing::temp_path("listen-fifo");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
@@ -1246,5 +1264,71 @@ mod tests {
         });
         assert!(!done);
         assert_eq!(tries.get(), 3);
+    }
+
+    /// A worker's disconnect expires the owner's waiting requests as
+    /// `worker_gone`, unless a replacement worker is already connected: its
+    /// requests are its own and stay waiting.
+    #[test]
+    fn a_disconnect_expires_requests_unless_a_replacement_is_connected() {
+        let dir = crate::testing::temp_path("gone");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = config(&dir, &tcp.local_addr().unwrap().to_string(), TOKEN);
+        let host = config.service.host.clone();
+        let listener = Listener {
+            config: config.clone(),
+            yard: PathBuf::from("yard"),
+            shared: Arc::new(Shared::new(1)),
+            silence: SILENCE,
+        };
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(1_000),
+        ));
+        let store = Store::open_configured(&config, clock).unwrap();
+        let ask = |activation| crate::store::PermissionAsk {
+            activation,
+            tool: "Bash".to_string(),
+            input: "{}".to_string(),
+            removed: 0,
+            reason: String::new(),
+            session: None,
+            input_hash: "h".to_string(),
+        };
+        let waiting = |activation| match store.ask_permission(&ask(activation), 600_000, 5) {
+            Ok(crate::store::Asked::Waiting(request)) => request.id,
+            _ => panic!("not waiting"),
+        };
+        let connect_as = |host: &str| {
+            let near = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+            let far = tcp.accept().unwrap().0;
+            (Arc::new(Connection::new(host, far)), near)
+        };
+
+        // The only worker goes: its request expires.
+        let (old, _old_peer) = connect_as(&host);
+        assert!(listener.shared.workers.insert(old.clone()));
+        let activation = crate::store::testing::running_activation(&store, "flywheel");
+        let first = waiting(activation);
+        listener.lost(&host, &old);
+        let first = store.permission_request(first).unwrap();
+        assert_eq!(
+            (first.state.as_str(), first.why.as_deref()),
+            ("expired", Some("worker_gone"))
+        );
+
+        // A replacement is connected when the old one's cleanup runs: its
+        // request is not the old worker's to expire.
+        let (old, _old_peer) = connect_as(&host);
+        assert!(listener.shared.workers.insert(old.clone()));
+        old.close();
+        let (replacement, _replacement_peer) = connect_as(&host);
+        assert!(listener.shared.workers.insert(replacement));
+        let second = waiting(crate::store::testing::running_activation(
+            &store, "surveyor",
+        ));
+        listener.lost(&host, &old);
+        assert_eq!(store.permission_request(second).unwrap().state, "waiting");
     }
 }

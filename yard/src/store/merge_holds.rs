@@ -1,0 +1,300 @@
+//! Merge holds (`docs/design/move.md`, section 3, Merge holds): a ticket's
+//! work goes on and its merge waits until the hold is cleared.
+
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+
+use super::tickets::bad_why;
+use super::{EventRow, Held, Store, StoreError, TicketState};
+use crate::types::{TicketId, Timestamp};
+
+/// The event that sets or clears a merge hold: `{by, set, why}`, `why` null
+/// on a clear.
+pub const TICKET_MERGE_HOLD: &str = "ticket.merge_hold";
+
+/// A ticket's merge hold: who set it, why, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MergeHold {
+    pub by: String,
+    pub why: String,
+    pub since: Timestamp,
+}
+
+impl Store {
+    /// Set a merge hold on an open ticket, running or not, or clear it with
+    /// `set` false. A second set replaces the first's `by`, `why` and
+    /// `since`. A lane may do neither. Appends [`TICKET_MERGE_HOLD`] in the
+    /// same transaction.
+    pub fn set_merge_hold(
+        &self,
+        id: TicketId,
+        set: bool,
+        by: &str,
+        why: Option<&str>,
+    ) -> Result<EventRow, StoreError> {
+        let refuse = |reason: String| StoreError::Refused { ticket: id, reason };
+        if by.starts_with("lane:") {
+            return Err(refuse(format!("{by} may not hold or release a merge")));
+        }
+        if let Some(reason) = why.and_then(bad_why) {
+            return Err(refuse(reason));
+        }
+        let why = why.map(str::trim).filter(|why| !why.is_empty());
+        let tx = self.join()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        if set && self.merge_under_way(id)? {
+            return Err(refuse(
+                "the merge call is under way; set the hold when it ends".to_string(),
+            ));
+        }
+        match (set, why) {
+            (true, None) => {
+                return Err(refuse(
+                    "a merge hold needs --why: one line on what the merge waits for".to_string(),
+                ));
+            }
+            (true, Some(why)) => {
+                self.conn.execute(
+                    "INSERT INTO merge_holds (ticket_id, by, why, since) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (ticket_id) DO UPDATE SET by = excluded.by,
+                         why = excluded.why, since = excluded.since",
+                    params![id.0, by, why, self.now().0],
+                )?;
+            }
+            (false, _) => {
+                self.conn
+                    .execute("DELETE FROM merge_holds WHERE ticket_id = ?1", [id.0])?;
+            }
+        }
+        let row = self.append_event(
+            id,
+            TICKET_MERGE_HOLD,
+            &serde_json::json!({ "by": by, "set": set, "why": why.filter(|_| set) }),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
+    /// Begin the merge call under the claim, as one transaction: the ticket's
+    /// merge hold when it has one (nothing is begun), else a record that the
+    /// call is under way, which a hold set meanwhile is refused for. The
+    /// record has no expiry, as the call can outlast the lease, and a new
+    /// claim of the ticket does not clear it: it ends with
+    /// [`Store::end_merge`] (the call's end, or the pass's end, which covers
+    /// a panic), the ticket's close, or a new run of yardd, which has no
+    /// pass left running.
+    pub fn begin_merge(&self, held: Held<'_>) -> Result<Option<MergeHold>, StoreError> {
+        self.while_held(held, || {
+            if let Some(hold) = self.merge_hold(held.ticket)? {
+                return Ok(Some(hold));
+            }
+            self.conn.execute(
+                "INSERT OR IGNORE INTO merge_attempts (ticket_id) VALUES (?1)",
+                [held.ticket.0],
+            )?;
+            Ok(None)
+        })
+    }
+
+    /// The merge call has ended, whatever it answered.
+    pub fn end_merge(&self, id: TicketId) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM merge_attempts WHERE ticket_id = ?1", [id.0])?;
+        Ok(())
+    }
+
+    /// Whether a merge call began and has not ended.
+    fn merge_under_way(&self, id: TicketId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM merge_attempts WHERE ticket_id = ?1)",
+            [id.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The ticket's merge hold, or `None`.
+    pub fn merge_hold(&self, id: TicketId) -> Result<Option<MergeHold>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT by, why, since FROM merge_holds WHERE ticket_id = ?1",
+                [id.0],
+                |row| {
+                    Ok(MergeHold {
+                        by: row.get(0)?,
+                        why: row.get(1)?,
+                        since: Timestamp(row.get(2)?),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Every open ticket's merge hold, by ticket id.
+    pub fn merge_holds(&self) -> Result<Vec<(TicketId, MergeHold)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT m.ticket_id, m.by, m.why, m.since FROM merge_holds m
+             JOIN tickets t ON t.id = m.ticket_id
+             WHERE t.state = ?1 ORDER BY m.ticket_id",
+        )?;
+        let open = super::text(&TicketState::Open)?;
+        let holds = statement
+            .query_map([open], |row| {
+                Ok((
+                    TicketId(row.get(0)?),
+                    MergeHold {
+                        by: row.get(1)?,
+                        why: row.get(2)?,
+                        since: Timestamp(row.get(3)?),
+                    },
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(holds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn a_merge_hold_is_set_replaced_and_cleared_with_its_events() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "held", &[]).id;
+        assert_eq!(store.merge_hold(id).unwrap(), None);
+
+        store
+            .set_merge_hold(id, true, "flywheel", Some("wait a week"))
+            .unwrap();
+        let hold = store.merge_hold(id).unwrap().unwrap();
+        assert_eq!(
+            (hold.by.as_str(), hold.why.as_str()),
+            ("flywheel", "wait a week")
+        );
+        assert_eq!(store.merge_holds().unwrap(), vec![(id, hold)]);
+        // A merge hold does not keep the ticket off the ready list.
+        assert!(!store.is_held(id).unwrap());
+        assert_eq!(store.ready_list().unwrap().len(), 1);
+
+        store
+            .set_merge_hold(id, true, "surveyor", Some("two weeks"))
+            .unwrap();
+        assert_eq!(store.merge_hold(id).unwrap().unwrap().by, "surveyor");
+
+        store.set_merge_hold(id, false, "surveyor", None).unwrap();
+        assert_eq!(store.merge_hold(id).unwrap(), None);
+
+        let events: Vec<_> = store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == TICKET_MERGE_HOLD)
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(
+            events,
+            [
+                serde_json::json!({"by": "flywheel", "set": true, "why": "wait a week"}),
+                serde_json::json!({"by": "surveyor", "set": true, "why": "two weeks"}),
+                serde_json::json!({"by": "surveyor", "set": false, "why": null}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_merge_hold_needs_a_why_and_no_lane_sets_it() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "held", &[]).id;
+        for (by, why) in [
+            ("flywheel", None),
+            ("flywheel", Some(" ")),
+            ("lane:a", Some("x")),
+        ] {
+            assert!(matches!(
+                store.set_merge_hold(id, true, by, why),
+                Err(StoreError::Refused { .. })
+            ));
+        }
+        assert_eq!(store.merge_hold(id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_merge_hold_is_set_on_a_running_ticket_and_ends_with_it() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "running", &[]).id;
+        store
+            .claim(id, "lane-a", std::time::Duration::from_secs(60))
+            .unwrap();
+        store
+            .set_merge_hold(id, true, "flywheel", Some("measure first"))
+            .unwrap();
+        assert!(store.merge_hold(id).unwrap().is_some());
+
+        store.close_ticket(id).unwrap();
+        assert_eq!(store.merge_hold(id).unwrap(), None);
+        assert!(store.merge_holds().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_hold_set_during_the_merge_call_is_refused_and_one_set_before_stops_it() {
+        let (store, clock) = store();
+        let id = ticket(&store, "merging", &[]).id;
+        let lease = std::time::Duration::from_secs(60);
+        store.claim(id, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease,
+        };
+
+        // A hold set before the call begins stops it, and nothing begins.
+        store
+            .set_merge_hold(id, true, "flywheel", Some("first"))
+            .unwrap();
+        assert_eq!(store.begin_merge(held).unwrap().unwrap().why, "first");
+        assert_eq!(store.begin_merge(held).unwrap().unwrap().by, "flywheel");
+        store.set_merge_hold(id, false, "flywheel", None).unwrap();
+
+        // With no hold the call begins; a hold is then refused, and set once
+        // the call ends.
+        assert_eq!(store.begin_merge(held).unwrap(), None);
+        assert!(matches!(
+            store.set_merge_hold(id, true, "flywheel", Some("late")),
+            Err(StoreError::Refused { .. })
+        ));
+        assert_eq!(store.merge_hold(id).unwrap(), None);
+        store.end_merge(id).unwrap();
+        store
+            .set_merge_hold(id, true, "flywheel", Some("late"))
+            .unwrap();
+
+        // A call that outlasts its lease still refuses a hold: the pass can
+        // be alive, and its call would land past the hold.
+        store.set_merge_hold(id, false, "flywheel", None).unwrap();
+        assert_eq!(store.begin_merge(held).unwrap(), None);
+        clock.advance(lease + std::time::Duration::from_secs(1));
+        assert!(matches!(
+            store.set_merge_hold(id, true, "flywheel", Some("too late")),
+            Err(StoreError::Refused { .. })
+        ));
+        // Another claim of the ticket does not end the call: the old pass
+        // can be alive, so a hold is refused inside the call.
+        store.claim(id, "lane-b", lease).unwrap();
+        assert!(matches!(
+            store.set_merge_hold(id, true, "flywheel", Some("still inside")),
+            Err(StoreError::Refused { .. })
+        ));
+        assert_eq!(store.merge_hold(id).unwrap(), None);
+        // It ends with the pass, or with a new run of yardd.
+        store.start_yardd_run().unwrap();
+        store
+            .set_merge_hold(id, true, "flywheel", Some("after the call"))
+            .unwrap();
+    }
+}

@@ -3,8 +3,6 @@
 
 use std::time::Duration;
 
-use clap::Parser;
-
 use super::*;
 use crate::cli::{Cli, CliError, Output};
 use crate::service::actor;
@@ -547,7 +545,7 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
     });
     let key = key_file("command-parity");
     // The new body `unpark --body` sends, read by the client from a file.
-    let body = std::env::temp_dir().join(format!("command-parity-body-{}", std::process::id()));
+    let body = crate::testing::temp_path("command-parity-body");
     std::fs::write(&body, "The new body\n").unwrap();
     let body: &'static str = Box::leak(body.to_string_lossy().into_owned().into_boxed_str());
     let with_body: &'static [&'static str] =
@@ -905,9 +903,8 @@ fn a_role_token_is_refused_over_the_network_whatever_enforce_says() {
 /// The `yard` binary with no config, reaching yardd by `YARD_URL` alone.
 fn yard_by_url(world: &World, token: &str, args: &[&str], stdin: &str) -> std::process::Output {
     use std::io::Write as _;
-    let mut child = std::process::Command::new(crate::worker::tests::yard_binary())
+    let mut child = crate::testing::command(crate::testing::yard_binary())
         .args(args)
-        .env_remove("YARD_CONFIG")
         .env("YARD_URL", url(world))
         .env("YARD_TOKEN", token)
         .stdin(std::process::Stdio::piped())
@@ -1028,10 +1025,9 @@ fn a_job_given_yardds_environment_ends_as_its_lane_over_the_network_api() {
     let config = world.dir.join("yard.toml");
     std::fs::write(&config, crate::config::testing::text("yard.db")).unwrap();
 
-    let mut command = std::process::Command::new(crate::worker::tests::yard_binary());
+    let mut command = crate::testing::command(crate::testing::yard_binary());
     command
         .env("YARD_CONFIG", &config)
-        .env_remove("YARD_URL")
         .env("YARD_TOKEN", LANE)
         .env("YARD_JOB", &job.key);
     crate::ports::job_runner::live::reach_at(&mut command, &address);
@@ -1138,7 +1134,7 @@ fn a_token_yardd_issued_for_a_host_registers_and_gets_git_tokens_over_the_networ
         &text,
     );
     tokens(&world);
-    let dir = std::env::temp_dir().join(format!("yard-mac-token-{}", std::process::id()));
+    let dir = crate::testing::temp_path("mac-token");
     std::fs::create_dir_all(&dir).unwrap();
     let issued = dir.join("mac-worker.token");
     std::fs::write(&issued, format!("{WORKER}\n")).unwrap();
@@ -1199,11 +1195,8 @@ fn a_loopback_http_url_ignores_the_environments_proxy() {
     let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     proxy.set_nonblocking(true).unwrap();
     let address = format!("http://{}", proxy.local_addr().unwrap());
-    let mut child = std::process::Command::new(crate::worker::tests::yard_binary())
+    let mut child = crate::testing::command(crate::testing::yard_binary())
         .args(["status"])
-        .env_remove("YARD_CONFIG")
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy")
         .env("YARD_URL", url(&world))
         .env("YARD_TOKEN", LANE)
         .env("HTTP_PROXY", &address)
@@ -1241,9 +1234,8 @@ fn a_plain_http_url_to_another_host_is_refused_before_the_token_is_sent() {
         matches!(&refused, Err(CliError::Usage(message)) if message.contains("not loopback")),
         "{refused:?}"
     );
-    let out = std::process::Command::new(crate::worker::tests::yard_binary())
+    let out = crate::testing::command(crate::testing::yard_binary())
         .args(["status"])
-        .env_remove("YARD_CONFIG")
         .env("YARD_URL", "http://192.0.2.1:9")
         .env("YARD_TOKEN", LANE)
         .output()
@@ -1332,4 +1324,76 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
     );
     assert_eq!(status(&quick), "200", "{quick}");
     drop(clients);
+}
+
+/// `yard activation permission ask` over the network with a running activation's
+/// token stores a request and waits; the owner's answer ends the wait with
+/// the request's state. A lane's token asks nothing (harness.md, H12).
+#[test]
+fn an_activation_asks_the_owner_and_waits_for_the_answer() {
+    let world = world_from(
+        "command-permission",
+        Duration::from_secs(5),
+        None,
+        None,
+        &enforced(),
+    );
+    tokens(&world);
+    let activation = crate::store::testing::running_activation(&world.store, "surveyor");
+    let token = "yard_role_activationtokenforpermission";
+    world
+        .store
+        .issue_activation_token(
+            activation,
+            "surveyor",
+            &actor::hash(token),
+            Timestamp(i64::MAX),
+        )
+        .unwrap();
+    let request = r#"{"tool":"Bash","input":"{\"command\":\"git push\"}","removed":0,"reason":"to ship","input_hash":"h"}"#;
+
+    let out = yard_by_url(
+        &world,
+        LANE,
+        &["activation", "permission", "ask", "--json"],
+        request,
+    );
+    assert!(!out.status.success());
+    assert!(world.store.permission_request(1).is_err());
+
+    let mut asking = crate::testing::command(crate::testing::yard_binary())
+        .args(["activation", "permission", "ask", "--json"])
+        .env("YARD_URL", url(&world))
+        .env("YARD_TOKEN", token)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        let mut stdin = asking.stdin.take().unwrap();
+        stdin.write_all(request.as_bytes()).unwrap();
+    }
+    wait_until("the request is stored", || {
+        world.store.permission_request(1).is_ok()
+    });
+    let waiting = world.store.permission_request(1).unwrap();
+    assert_eq!(
+        (waiting.activation, waiting.state.as_str()),
+        (activation, "waiting")
+    );
+    assert_eq!(waiting.reason, "to ship");
+    world
+        .store
+        .answer_permission(1, true, None, "owner")
+        .unwrap();
+    let asked = asking.wait_with_output().unwrap();
+    assert!(
+        asked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&asked.stderr)
+    );
+    let value: Value = serde_json::from_slice(&asked.stdout).unwrap();
+    assert_eq!(value["state"], "allowed", "{value}");
 }

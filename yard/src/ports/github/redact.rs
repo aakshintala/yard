@@ -605,6 +605,23 @@ impl GitHub for Redacting<'_> {
         self.github.pending_runs(repo, reference)
     }
 
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, PortError> {
+        self.github.workflow_runs(repo, workflow, branch)
+    }
+
+    fn run_jobs(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, PortError> {
+        self.github.run_jobs(repo, run)
+    }
+
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.github.set_ticket(ticket);
     }
