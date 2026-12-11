@@ -50,6 +50,11 @@ pub(crate) fn attempt(
     let spawned = Command::new(&spec.program)
         .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
         .args(spec.prompt_tool.iter().flat_map(|tool| tool.args()))
+        .args(
+            spec.keep_days
+                .iter()
+                .flat_map(|days| claude::keep_args(*days)),
+        )
         .current_dir(&spec.cwd)
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
         .envs(spec.prompt_tool.iter().map(|tool| tool.env()))

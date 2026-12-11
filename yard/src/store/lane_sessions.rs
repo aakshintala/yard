@@ -76,6 +76,17 @@ impl Store {
             .optional()?)
     }
 
+    /// Give up `ticket`'s lane session: the harness refused to resume it
+    /// after its job started. It keeps no job, and no reset is recorded, so
+    /// the next author job starts a new session.
+    pub fn lane_session_refused(&self, ticket: TicketId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET job = NULL WHERE kind = 'lane' AND key = ?1",
+            [lane_key(ticket)],
+        )?;
+        Ok(())
+    }
+
     /// Record that the job keyed `job` was given a prompt in `ticket`'s lane
     /// session, at ticket revision `revision`. A `new` session replaces what
     /// the row held: its place is `place`, and a reset is cleared. A resumed

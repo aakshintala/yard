@@ -221,6 +221,10 @@ pub struct Spec {
     /// The MCP tool Claude Code puts a permission prompt to; None for a
     /// run that gets none (a lane job), and for Fiber.
     pub prompt_tool: Option<PromptTool>,
+    /// Days the harness keeps this session's file, where it has a setting
+    /// for it (Claude Code's `cleanupPeriodDays`); Fiber's sessions are in
+    /// its hub and take none. None leaves the harness's own.
+    pub keep_days: Option<u64>,
 }
 
 /// A permission prompt tool (harness.md, H12): Claude Code is started with

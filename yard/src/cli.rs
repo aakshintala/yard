@@ -3274,6 +3274,7 @@ pub fn live_ports(
         cache_max_gb: repo.cache_max_gb,
         running_test_pattern: repo.running_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
+        session_keep_days: config.jobs.session_keep_days,
         lease: None,
         harness: live_jobs::Harnesses {
             table: config.harness.clone(),

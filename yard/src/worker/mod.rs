@@ -363,6 +363,7 @@ impl WorkerConfig {
             failed_test_pattern: None,
             running_test_pattern: None,
             job_timeout: None,
+            session_keep_days: crate::config::DEFAULT_SESSION_KEEP_DAYS,
             harness: Harnesses {
                 refuse: self.refuse_harness.clone(),
                 ..Harnesses::default()

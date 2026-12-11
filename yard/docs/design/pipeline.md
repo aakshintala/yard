@@ -226,7 +226,7 @@ The new session's prompt is the node's brief in full, with the newest handoff of
 
 Model picking changes in one way. For a `continue` node whose list holds the session's model, that model is picked while it has quota, ahead of the list's order. A session is given up for a better-placed model only when its own cannot run.
 
-Session files. A lane's session file must outlast the waits between its jobs, so the harness layer sets each harness's own retention to no less than `[jobs] session_keep_days` (default 60) where the harness has such a setting; a file gone sooner is the third cause above. After-merge deletes the ticket's session files on its host with the worktree. The session log (harness.md section 3) is the record that is kept.
+Session files. A lane's session file must outlast the waits between its jobs, so the harness layer sets each harness's own retention to no less than `[jobs] session_keep_days` (default 60) where the harness has such a setting; a file gone sooner is the third cause above. Claude Code's setting, `cleanupPeriodDays`, is given to each author job with `--settings`. A harness that refuses a resume only after its job started (the session file is gone) fails that job with its text; yard retries it once as a new session from the handoffs, recorded `job.retried` with rule `session_refused`. After-merge deletes the ticket's session files on its host with the worktree. The session log (harness.md section 3) is the record that is kept.
 
 ### What a resumed node is sent
 

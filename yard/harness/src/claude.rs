@@ -48,6 +48,15 @@ pub fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<Stri
 /// from.
 pub const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
+/// The arguments that make Claude Code keep a session's file `days` days:
+/// its `cleanupPeriodDays` setting, given for this run only.
+pub fn keep_args(days: u64) -> Vec<String> {
+    vec![
+        "--settings".into(),
+        format!("{{\"cleanupPeriodDays\":{days}}}"),
+    ]
+}
+
 /// The directory Claude Code keeps the session files of the sessions run in
 /// `cwd` in: `projects/<cwd>` under its config directory
 /// (`$CLAUDE_CONFIG_DIR`, else `$HOME/.claude`), each character of the path
@@ -530,6 +539,14 @@ mod tests {
         assert!(is_limit("You've hit your limit · resets 5pm"));
         assert!(is_limit("Claude AI usage limit reached|1765000000"));
         assert!(!is_limit("There's an issue with the selected model"));
+    }
+
+    #[test]
+    fn retention_is_given_as_a_settings_argument() {
+        assert_eq!(
+            keep_args(60),
+            ["--settings", "{\"cleanupPeriodDays\":60}"].map(String::from)
+        );
     }
 
     #[test]

@@ -4649,7 +4649,12 @@ impl Conductor<'_> {
             return LanePlan::New(None);
         };
         let Some(from) = &session.job else {
-            return LanePlan::New(Some("reset"));
+            // A session given up because the harness refused it after the
+            // job started has no job and no reset.
+            return LanePlan::New(Some(match session.reset_at {
+                Some(_) => "reset",
+                None => "refused",
+            }));
         };
         let id = crate::ports::job_runner::live::model_id;
         if session.model.as_deref().map(id) != model.map(id) {
@@ -5198,6 +5203,12 @@ impl Conductor<'_> {
         match &retried {
             Some(event) => {
                 let (name, payload) = event.to_row().map_err(StoreError::Json)?;
+                // The session is given up first, so the retry starts a new
+                // one from the handoffs; a pass that dies after this finds
+                // the job unfinished and decides again.
+                if matches!(event, Event::JobRetried { rule, .. } if rule == SESSION_REFUSED) {
+                    self.store.lane_session_refused(spec.ticket)?;
+                }
                 let held = self.held(spec.ticket);
                 self.store
                     .finish_job_held(held, job, ended, (&name, &payload))?;
@@ -5491,9 +5502,13 @@ impl Conductor<'_> {
             _ if no_result => NO_RESULT,
             _ => {
                 let text = std::fs::read_to_string(&result.log).unwrap_or_default();
-                match never_reached_model(state, &text) {
-                    Some(rule) => rule,
-                    None => return Ok(None),
+                if session_refused(&text) && self.resumed_lane_job(spec.ticket, job)? {
+                    SESSION_REFUSED
+                } else {
+                    match never_reached_model(state, &text) {
+                        Some(rule) => rule,
+                        None => return Ok(None),
+                    }
                 }
             }
         };
@@ -5510,6 +5525,15 @@ impl Conductor<'_> {
             kind,
             rule: rule.to_string(),
             commit: facts.head,
+        }))
+    }
+
+    /// Whether `job` ran in the lane's session resumed: its pick recorded
+    /// `session` `resumed`.
+    fn resumed_lane_job(&self, ticket: TicketId, job: JobId) -> Result<bool, Halt> {
+        Ok(self.events(ticket)?.iter().any(|event| {
+            matches!(event, Event::JobModelPicked { job: id, session, .. }
+                if *id == job && session.as_deref() == Some("resumed"))
         }))
     }
 
@@ -5765,6 +5789,16 @@ const QUEUED_GONE: &str = "ci.queued_gone";
 const NO_BLOCK: &str = "no_block";
 /// The retry rule for a build that ended its turn with no `yard job end`.
 const NO_RESULT: &str = "no_result";
+/// The rule of a retry of a lane's resumed job that the harness refused after
+/// it started: the session was deleted or expired, so the retry starts a new
+/// one (`docs/design/pipeline.md`, section 4).
+const SESSION_REFUSED: &str = "session_refused";
+
+/// Whether a failed job's final text is a harness refusing to resume a
+/// session it does not hold.
+fn session_refused(text: &str) -> bool {
+    text.contains("No conversation found")
+}
 
 /// The `job.retried` rule of a job started again on the next entry of its
 /// list after it failed on its provider's limit (`docs/design/models.md`,

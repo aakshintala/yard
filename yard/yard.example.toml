@@ -181,6 +181,9 @@ check_timeout_secs = 1800
 # Optional: how long a model job may run before it is cancelled and its
 # ticket parks with job_failed, in seconds. Default 14400 (four hours).
 job_timeout_secs = 14400
+# Optional: how many days a harness keeps a lane's author session file, where
+# it has a setting (Claude Code's cleanupPeriodDays). At least 1. Default 60.
+session_keep_days = 60
 # Optional: environment names the check inherits besides PATH, HOME, USER,
 # LANG, CARGO_HOME and RUSTUP_HOME. Default none.
 check_env = []

@@ -1955,6 +1955,24 @@ fn at_least_one_second<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
     }
 }
 
+/// The default `[jobs] session_keep_days`.
+pub const DEFAULT_SESSION_KEEP_DAYS: u64 = 60;
+
+fn default_session_keep_days() -> u64 {
+    DEFAULT_SESSION_KEEP_DAYS
+}
+
+/// Zero days would let a harness delete a session at its next start.
+fn keep_days_at_least_one<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("session_keep_days must be at least 1")),
+        days => Ok(days),
+    }
+}
+
 fn default_ci_start_minutes() -> u32 {
     DEFAULT_CI_START_MINUTES
 }
@@ -2169,6 +2187,14 @@ pub struct Jobs {
         deserialize_with = "at_least_one_second"
     )]
     pub job_timeout_secs: u64,
+    /// How many days a harness keeps the session file of a lane's author
+    /// session, where the harness has a setting for it
+    /// (`docs/design/pipeline.md`, section 4). At least 1.
+    #[serde(
+        default = "default_session_keep_days",
+        deserialize_with = "keep_days_at_least_one"
+    )]
+    pub session_keep_days: u64,
     /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
@@ -3797,6 +3823,26 @@ mod tests {
             error
                 .to_string()
                 .contains("job_timeout_secs must be at least 1"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn session_keep_days_defaults_to_sixty_and_rejects_zero() {
+        let text = testing::text("yard.db");
+        let line = "session_keep_days = 60\n";
+        let unset = text.replacen(line, "", 1);
+        let config = Config::parse(&unset, Path::new("")).unwrap();
+        assert_eq!(config.jobs.session_keep_days, 60);
+        let set = text.replacen(line, "session_keep_days = 90\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.jobs.session_keep_days, 90);
+        let zero = text.replacen(line, "session_keep_days = 0\n", 1);
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("session_keep_days must be at least 1"),
             "{error}"
         );
     }

@@ -139,6 +139,7 @@ impl Setup {
             failed_test_pattern: None,
             running_test_pattern: None,
             job_timeout: None,
+            session_keep_days: 60,
             lease: None,
             harness: self.harnesses(&[]),
             credential_config: None,
@@ -6181,6 +6182,7 @@ fn a_lane_job_compacts_at_its_window_and_is_given_its_brief_after_a_compaction()
     fs::write(
         setup.bin("claude.pre"),
         "printf '%s' \"${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}\" > \"$dir/claude.window\"\n\
+         printf '%s\\n' \"$@\" > \"$dir/claude.args\"\n\
          cat \"$dir/claude.before\"\n\
          IFS= read -r m\n\
          printf '%s\\n' \"$m\" > \"$dir/claude.read\"\n\
@@ -6203,6 +6205,11 @@ fn a_lane_job_compacts_at_its_window_and_is_given_its_brief_after_a_compaction()
         fs::read_to_string(setup.bin("claude.window")).unwrap(),
         "120000"
     );
+    // The harness keeps the session's file for `[jobs] session_keep_days`.
+    let args = fs::read_to_string(setup.bin("claude.args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    let at = args.iter().position(|arg| *arg == "--settings").unwrap();
+    assert_eq!(args[at + 1], "{\"cleanupPeriodDays\":60}", "{args:?}");
     let read: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(setup.bin("claude.read")).unwrap()).unwrap();
     let text = read["message"]["content"][0]["text"].as_str().unwrap();

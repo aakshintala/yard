@@ -957,6 +957,7 @@ mod tests {
             review: None,
             restore: None,
             compact_window_tokens: None,
+            session_keep_days: None,
             slot: None,
             head: None,
         };

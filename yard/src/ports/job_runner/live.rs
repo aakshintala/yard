@@ -284,6 +284,9 @@ pub struct LiveConfig {
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
+    /// `[jobs] session_keep_days`: the days a harness keeps a lane
+    /// session's file.
+    pub session_keep_days: u64,
     /// The host's lease file, which each supervisor holds its job to
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
     /// `yardd`, whose own jobs hold no lease.
@@ -496,6 +499,10 @@ pub struct Order {
     /// harness takes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_window_tokens: Option<u64>,
+    /// The days the harness keeps the lane session's file, `[jobs]
+    /// session_keep_days`, for a job of a lane's author session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_keep_days: Option<u64>,
     /// The build slot a check holds, from 1: it runs in that slot's
     /// checkout with `check_env` filled for it (repos.md section 3). `None`
     /// for every other job, and for a check started with no slot, which
@@ -1822,6 +1829,7 @@ impl LiveJobRunner {
             harness: None,
             restore: None,
             compact_window_tokens: None,
+            session_keep_days: None,
             slot: None,
             head: None,
             permission: None,
@@ -1901,6 +1909,11 @@ impl LiveJobRunner {
         }
         order.restore = spec.lane.restore.clone();
         order.compact_window_tokens = spec.lane.compact_window_tokens;
+        order.session_keep_days = spec
+            .lane
+            .restore
+            .as_ref()
+            .map(|_| self.config.session_keep_days);
         if let Some(failure) = &spec.repair {
             let output = check_output(&self.config.state, &failure.log);
             let section = repair_section(REPAIR_SECTION, failure, &output);

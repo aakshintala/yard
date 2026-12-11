@@ -1741,6 +1741,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         running_test_pattern: None,
         cache_max_gb: None,
         job_timeout: Some(Duration::from_secs(600)),
+        session_keep_days: 60,
         harness,
     });
     let worktree = root.join("worktree");
@@ -1815,6 +1816,12 @@ fn sessions_picked(
 /// tool, run until the verify has started. The build's form carries
 /// `approach` `APPROACH-7f1`.
 fn build_then_fix(world: &World, ticket: TicketId) {
+    build_then_fix_after(world, ticket, || {});
+}
+
+/// [`build_then_fix`], with `before_fix` run just before the fix's end is
+/// scripted.
+fn build_then_fix_after(world: &World, ticket: TicketId, before_fix: impl FnOnce()) {
     let mut build =
         serde_json::from_str::<serde_json::Value>(&done_form("- The build's.")).unwrap();
     build["approach"] = json!("APPROACH-7f1: the widget counts its items first.");
@@ -1829,6 +1836,7 @@ fn build_then_fix(world: &World, ticket: TicketId) {
         "approved",
         json!({"findings": []}).to_string(),
     );
+    before_fix();
     world.ends_with(JobKind::Fix, ticket, "done", done_form("- The fix's."));
     world.verify_closes(ticket);
     for _ in 0..12 {
@@ -1844,7 +1852,7 @@ fn build_then_fix(world: &World, ticket: TicketId) {
             break;
         }
     }
-    assert_eq!(world.started(JobKind::Fix), 1);
+    assert!(world.started(JobKind::Fix) >= 1);
 }
 
 /// The harness session each job of `ticket` reported, with its kind.
@@ -1984,6 +1992,46 @@ fn a_fix_on_another_model_starts_new_and_is_sent_the_builds_handoff() {
     assert_ne!(of(JobKind::Build), of(JobKind::Fix));
     let lane = world.store.lane_session(ticket).unwrap().unwrap();
     assert_eq!(lane.model.as_deref(), Some("example/b-1"));
+}
+
+/// pipeline.md section 4: the runner starts a resume and the harness then
+/// refuses it, its session deleted or expired. The job is retried once as a
+/// new session, with the handoffs in its brief.
+#[test]
+fn a_resume_the_harness_refuses_after_it_starts_is_retried_as_a_new_session() {
+    let world = World::new("lane-refused");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world.jobs.script_text(
+            JobKind::Fix,
+            JobState::Failed,
+            JobOutput::None,
+            "No conversation found with session ID: s-1\n",
+        );
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+
+    assert_eq!(world.jobs.resumed().len(), 1);
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+    let retries = world.named(ticket, "job.retried");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["rule"], "session_refused");
+    let started = world.jobs.started();
+    let fix = started
+        .iter()
+        .rfind(|spec| spec.kind == JobKind::Fix)
+        .unwrap();
+    assert!(fix.lane.resume.is_none());
+    assert!(fix.brief.contains("APPROACH-7f1"), "{}", fix.brief);
 }
 
 /// pipeline.md section 4: a worktree at a new path is one of the causes of

@@ -134,6 +134,7 @@ pub fn run(
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
         prompt_tool: None,
+        keep_days: order.session_keep_days,
     };
     // A lane's session compacts at its node's window, where the harness
     // takes one (`docs/design/pipeline.md`, section 4).
