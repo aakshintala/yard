@@ -2086,6 +2086,35 @@ mod tests {
             .is_none()));
     }
 
+    #[test]
+    fn an_option_answer_whose_reply_was_lost_after_leaving_the_thread_clears_its_note_on_reopening() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        typed(&mut rt, "reply", "Only for approvals");
+        // The console stores the answer, but its reply is lost, and the owner leaves first.
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", edited(10, answered_with_note));
+        fake.hold_writes();
+        rt.click("send");
+        rt.frame(1.0 / 60.0);
+        rt.update(|st, _| crate::ui::back(st));
+        fake.fall_silent();
+        fake.release_writes();
+        until(&mut rt, |st| {
+            st.prefs
+                .get::<Vec<(u64, Submitted)>>(&crate::ui::thread::unsure_answers_key(KEPT, 10))
+                .is_some_and(|k| k.iter().any(|(p, s)| *p == 18 && s.note == "Only for approvals"))
+        });
+        fake.come_back();
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
+        });
+        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
+        assert_eq!(draft, "", "its note went with the answer");
+    }
+
     /// Each of `typed` in a form with `field` as its lanes field, pressed with Schedule it.
     fn lanes_with(field: Value, typed_in: &str) -> (Arc<Fake>, Runtime<State>) {
         let fake = Arc::new(Fake::console());

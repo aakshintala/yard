@@ -429,14 +429,14 @@ impl Fetch for Fake {
         for (path, body) in self.after.lock().unwrap().clone() {
             self.serve(&path, body);
         }
-        if lost.is_some() {
-            return Err(NoAnswer);
-        }
         let mut held = self.writes_held.0.lock().unwrap();
         while *held {
             held = self.writes_held.1.wait(held).unwrap();
         }
         drop(held);
+        if lost.is_some() {
+            return Err(NoAnswer);
+        }
         let (status, body) = self.writes.lock().unwrap().clone();
         Ok(Answer { status, body })
     }

@@ -175,6 +175,19 @@ pub(super) fn keep_unsure_answers(st: &mut State, id: u64) {
     }
 }
 
+/// [`keep_unsure_answers`] for a thread that is not open: adds `sent` for `post` to the copy
+/// kept for the thread of console `origin`.
+fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: cards::Submitted) {
+    let key = unsure_answers_key(origin, id);
+    let mut kept = st
+        .prefs
+        .get::<Vec<(u64, cards::Submitted)>>(&key)
+        .unwrap_or_default();
+    kept.retain(|(p, _)| *p != post);
+    kept.push((post, sent));
+    let _ = st.prefs.set(&key, &kept);
+}
+
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
@@ -533,7 +546,13 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                         files: ids,
                         at: now,
                     };
-                    cards::unsure(st, id, post, sent);
+                    if find(st, id).is_some() {
+                        cards::unsure(st, id, post, sent);
+                    } else {
+                        // The thread closed while the answer was out: keep what it sent for
+                        // the read that follows the next visit.
+                        keep_closed_unsure(st, &kept, id, post, sent);
+                    }
                 }
             }
             // Nothing answered: the console may have it. The next read says.
