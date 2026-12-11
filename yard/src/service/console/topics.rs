@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
-    OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic,
-    Work, WorkKind,
+    OWNER, PermissionRequest, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError,
+    TicketState, Topic, Work, WorkKind,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -922,6 +922,41 @@ fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
     Ok(json!({ "id": topic.root.id, "title": topic.title() }))
 }
 
+/// The most of a permission request's input the thread carries; the rest
+/// is `input_more` (console-api.md, Amendment 2026-12-05 (8)).
+const INPUT_MAX: usize = 2000;
+
+/// `GET /api/permissions/{id}`: the whole of a permission request's input, secret removal
+/// applied, for the card's "Show all" when the thread's `input_more` is true; `None` for no such
+/// request.
+pub fn permission_input(store: &Store, id: i64) -> Result<Option<Value>, StoreError> {
+    match store.permission_request(id) {
+        Ok(request) => Ok(Some(json!({ "id": request.id, "input": request.input }))),
+        Err(StoreError::NoPermission(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// A permission post's `permission` (console-api.md, Amendment 2026-12-05
+/// (8), Contract changes).
+fn permission_json(store: &Store, request: &PermissionRequest) -> Result<Value, StoreError> {
+    let (input, more) = cut(&request.input, INPUT_MAX);
+    Ok(json!({
+        "id": request.id,
+        "tool": request.tool,
+        "reason": request.reason,
+        "input": input,
+        "input_more": more,
+        "hidden": request.removed,
+        "asked_at": request.asked_at.0,
+        "expires_at": request.expires_at.0,
+        "state": request.state,
+        "note": request.note,
+        "asked_before": store.asked_before(request)?,
+        "answered_at": request.answered_at.map(|at| at.0),
+    }))
+}
+
 /// `GET /api/topics/{id}`; `None` for a post in no topic. Any topic is
 /// readable, the owner a member or not.
 pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, StoreError> {
@@ -940,6 +975,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .map(|post| post.id)
         .collect();
     let files = store.post_files(&ids)?;
+    let permissions = store.permissions_of(&ids)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| {
@@ -949,9 +985,12 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
             value["card"] = json!(post.detail.is_some());
-            value
+            if let Some(request) = permissions.get(&post.id) {
+                value["permission"] = permission_json(store, request)?;
+            }
+            Ok(value)
         })
-        .collect();
+        .collect::<Result<_, StoreError>>()?;
     let continues = match topic.root.reply_to.map(|id| store.topic(id)) {
         Some(Ok(from)) => Some(pointer(store, from.root.id)?),
         Some(Err(StoreError::NoPost(_) | StoreError::NotInTopic(_))) | None => None,
@@ -1710,5 +1749,68 @@ mod tests {
         assert_eq!(by_all(&store, root), [(root, false), (reply, false)]);
         store.pick_up("switchyard", &[root, reply]).unwrap();
         assert_eq!(by_all(&store, root), [(root, true), (reply, true)]);
+    }
+
+    #[test]
+    fn a_permission_post_carries_its_request_in_the_thread_read() {
+        use crate::store::PermissionAsk;
+        let (store, _clock) = store();
+        let activation = crate::store::journal_tests::running(&store, "flywheel", "topic:1", None);
+        let ask = |input: String| PermissionAsk {
+            activation,
+            tool: "Bash".to_string(),
+            input,
+            removed: 2,
+            reason: "I need to push the fix".to_string(),
+            session: None,
+            input_hash: "h".to_string(),
+        };
+        let asked = |input: String| match store.ask_permission(&ask(input), 600_000, 5).unwrap() {
+            crate::store::Asked::Waiting(request) => *request,
+            crate::store::Asked::OverLimit => panic!("over the limit"),
+        };
+        let first = asked("git push".to_string());
+        let second = asked("git push".to_string());
+        let long = asked("x".repeat(2500));
+        let read = one(&store, &ROLES, second.post.unwrap()).unwrap().unwrap();
+        let card = &read["posts"][0]["permission"];
+        assert_eq!(card["id"], second.id);
+        assert_eq!(card["tool"], "Bash");
+        assert_eq!(card["reason"], "I need to push the fix");
+        assert_eq!(card["input"], "git push");
+        assert_eq!(card["input_more"], false);
+        assert_eq!(card["hidden"], 2);
+        assert_eq!(card["state"], "waiting");
+        assert_eq!(card["asked_before"], 1);
+        assert_eq!(
+            card["expires_at"].as_i64().unwrap() - card["asked_at"].as_i64().unwrap(),
+            600_000
+        );
+        let first = one(&store, &ROLES, first.post.unwrap()).unwrap().unwrap();
+        assert_eq!(first["posts"][0]["permission"]["asked_before"], 0);
+        let long = one(&store, &ROLES, long.post.unwrap()).unwrap().unwrap();
+        assert_eq!(
+            long["posts"][0]["permission"]["input"]
+                .as_str()
+                .unwrap()
+                .len(),
+            2000
+        );
+        assert_eq!(long["posts"][0]["permission"]["input_more"], true);
+        store
+            .answer_permission(second.id, false, Some("no"), OWNER)
+            .unwrap();
+        let read = one(&store, &ROLES, second.post.unwrap()).unwrap().unwrap();
+        assert_eq!(read["posts"][0]["permission"]["state"], "denied");
+        assert_eq!(read["posts"][0]["permission"]["note"], "no");
+        // A post that is no permission request carries no `permission`.
+        assert!(
+            read["posts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .all(|p| p.get("permission").is_none())
+        );
     }
 }
