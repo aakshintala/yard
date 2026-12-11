@@ -456,9 +456,10 @@ impl LiveGit {
     }
 
     /// Add a detached worktree at `checkout` on the tip of `origin/<base>` as
-    /// last fetched, made from the lane worktree at `lane`. Nothing is
-    /// fetched. Holds the clone's lock. A `checkout` already there is kept:
-    /// whoever got the lock first made it.
+    /// last fetched, made from the lane worktree at `lane`, for the base run
+    /// of a check that holds no slot. Nothing is fetched. Holds the clone's
+    /// lock. A `checkout` already there is kept: whoever got the lock first
+    /// made it.
     pub fn add_base_worktree(
         &self,
         lane: &Path,
@@ -478,9 +479,59 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Make the build slot's checkout at `checkout` ready to build `rev`
+    /// (repos.md section 3): a worktree of the clone the lane at `lane`
+    /// belongs to, made once, then reset (`git reset --hard`), cleaned
+    /// (`git clean -fdx`) and checked out at `rev`, detached. Git rewrites
+    /// only the files that differ, so paths never change and file times
+    /// change only where content did. Returns once the head is read and is
+    /// the commit `rev` names; any step that fails, or another head, is an
+    /// error. Nothing is fetched. Holds the clone's lock.
+    pub fn ready_slot_checkout(
+        &self,
+        lane: &Path,
+        checkout: &Path,
+        rev: &str,
+    ) -> Result<CommitSha, PortError> {
+        let _clone = self.lock_clone_at(lane)?;
+        let want = self.git(
+            lane,
+            &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+        )?;
+        if !checkout.join(".git").exists() {
+            if checkout.exists() {
+                fs::remove_dir_all(checkout)
+                    .map_err(|error| failed(format!("removing {}: {error}", checkout.display())))?;
+            }
+            if let Some(parent) = checkout.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| failed(format!("making {}: {error}", parent.display())))?;
+            }
+            self.git(lane, &["worktree", "prune"])?;
+            let path = path_text(checkout)?;
+            self.git(
+                lane,
+                &["worktree", "add", "--quiet", "--detach", path, &want],
+            )?;
+        }
+        self.git(checkout, &["reset", "--quiet", "--hard"])?;
+        // Forced twice: once leaves an untracked directory that holds a Git
+        // repository of its own, which a check may have made.
+        self.git(checkout, &["clean", "-q", "-f", "-f", "-d", "-x"])?;
+        self.git(checkout, &["checkout", "--quiet", "--detach", &want])?;
+        let head = self.git(checkout, &["rev-parse", "--verify", "HEAD"])?;
+        if head != want {
+            return Err(failed(format!(
+                "the slot checkout {} is at {head}, not {want} ({rev})",
+                checkout.display()
+            )));
+        }
+        Ok(CommitSha(head))
+    }
+
     /// Whether the lane at `lane` lacks the head of `base` as last fetched: the
     /// branch is behind it, so a failed check may be main's fix not yet merged
-    /// in. Nothing is fetched, as for [`LiveGit::add_base_worktree`].
+    /// in. Nothing is fetched, as for [`LiveGit::ready_slot_checkout`].
     pub fn lacks_base(&self, lane: &Path, base: &str) -> Result<bool, PortError> {
         let rev = format!("refs/remotes/{REMOTE}/{base}");
         self.contains(lane, &rev, "HEAD").map(|held| !held)
@@ -2744,7 +2795,6 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
     use super::header_path;
@@ -2765,12 +2815,7 @@ mod tests {
 
     impl Sandbox {
         fn new() -> Sandbox {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "yard-live-git-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
+            let root = crate::testing::temp_path("live-git");
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).unwrap();
             let sandbox = Sandbox {
@@ -3013,7 +3058,7 @@ mod tests {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
         // The environment of a check: no `YARD_CONFIG`, no `$HOME` config.
-        let mut fill = std::process::Command::new("git")
+        let mut fill = crate::testing::command("git")
             .args(["credential", "fill"])
             .current_dir(&worktree.path)
             .env_clear()
@@ -3073,7 +3118,7 @@ mod tests {
             let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
 
             // `yardd`'s environment: no `YARD_CONFIG`, perhaps a `YARD_URL`.
-            let mut fill = std::process::Command::new("git");
+            let mut fill = crate::testing::command("git");
             fill.args(["credential", "fill"])
                 .current_dir(&worktree.path)
                 .env_remove("YARD_CONFIG")
@@ -3130,7 +3175,7 @@ mod tests {
 
     /// `git credential fill` for the repo in `dir`, with `env` applied.
     fn fill(dir: &Path, home: &Path, env: &[(&'static str, Option<OsString>)]) -> String {
-        let mut command = std::process::Command::new("git");
+        let mut command = crate::testing::command("git");
         command
             .args(["credential", "fill"])
             .current_dir(dir)
@@ -3254,7 +3299,7 @@ mod tests {
         // A helper added by an inherited `GIT_CONFIG_COUNT` comes after the
         // file's own, and answers, unless yard's environment removes it.
         let inherited = |env: &[(&'static str, Option<OsString>)]| {
-            let mut command = std::process::Command::new("git");
+            let mut command = crate::testing::command("git");
             command
                 .args(["credential", "fill"])
                 .current_dir(&clone)
@@ -3358,7 +3403,7 @@ mod tests {
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let sh = |args: &[&str]| {
             let env = sandbox.git.env().unwrap();
-            let mut command = std::process::Command::new("git");
+            let mut command = crate::testing::command("git");
             command
                 .args(args)
                 .current_dir(&sandbox.root)

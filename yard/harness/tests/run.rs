@@ -5,6 +5,9 @@
 //! (the boundaries are unit tests in `process.rs`); one test uses real time
 //! and asserts only that its window fires eventually.
 
+#[path = "../../src/testing/hermetic.rs"]
+mod hermetic;
+
 use harness::{Clock, Driver, Ended, Handle, Spec, Usage};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -23,11 +26,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 /// `$PROBE` to `N.env`, then
 /// runs `N.sh` when there is one.
 fn fake() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "harness-run-{}-{}",
-        std::process::id(),
-        rand_suffix()
-    ));
+    let dir = hermetic::temp_path("harness-run");
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("fake-claude");
     std::fs::write(
@@ -48,13 +47,6 @@ exit 0
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     dir
-}
-
-fn rand_suffix() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
 }
 
 fn spec(dir: &Path) -> Spec {

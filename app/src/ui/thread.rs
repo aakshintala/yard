@@ -113,6 +113,12 @@ enum Check {
 }
 
 impl Thread {
+    /// Why the last reply was not sent.
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// Nothing is out for this thread: its read, and the tell of what the owner has seen. A
     /// read that lands starts the tell in the same step, so there is no gap between them.
     pub fn idle(&self) -> bool {
@@ -400,6 +406,12 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
 /// every upload has gone. The draft stays until the console takes it, and a failed upload
 /// leaves the reply unsent.
 pub fn send(st: &mut State, id: u64) {
+    send_as(st, id, false);
+}
+
+/// Sends the draft; `again` when it is the one sent by itself after sign-in, which is not
+/// sent a third time.
+fn send_as(st: &mut State, id: u64, again: bool) {
     let now = (st.device.now)();
     let wake = attach::waker(st.handle.clone());
     let dir = st.attached.clone();
@@ -459,6 +471,16 @@ pub fn send(st: &mut State, id: u64) {
                     t.unsure = Some(unsure);
                     refresh(st, id);
                 }
+            }
+            Some(Err(WriteError::SignIn)) if !again => {
+                let then: super::signin::Again = Box::new(move |st, signed| {
+                    if signed {
+                        send_as(st, id, true);
+                    } else if let Some(t) = find_uid(st, id, uid) {
+                        t.error = Some(WriteError::SignIn.line());
+                    }
+                });
+                super::signin::refused(st, then);
             }
             Some(Err(e)) => {
                 if open {

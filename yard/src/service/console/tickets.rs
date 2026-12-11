@@ -398,6 +398,8 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "question": question,
         "decisions": decisions,
         "spend": Spent::of(&store.jobs(ticket.id)?),
+        // Its merge hold (move.md, section 3), or null.
+        "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
         "waiting": store
             .open_wait(ticket.id)?
@@ -929,6 +931,7 @@ fn step_text(event: &Event) -> Option<String> {
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
+        | Event::CheckStarted { .. }
         | Event::Unknown => return None,
     })
 }

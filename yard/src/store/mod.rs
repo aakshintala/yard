@@ -38,6 +38,8 @@ mod journal;
 mod lessons;
 mod major;
 mod marks;
+mod merge_holds;
+pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
@@ -50,6 +52,7 @@ pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
 mod pickups;
 mod pictures;
 mod posts;
+mod push;
 mod quota;
 mod reach;
 mod receipts;
@@ -108,7 +111,7 @@ pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
-    format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
+    days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
 pub use decisions::{
@@ -167,6 +170,7 @@ pub use posts::{
     check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
+pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
 pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};
@@ -187,7 +191,7 @@ pub use sends::{
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
-pub use slots::Caps;
+pub use slots::{Caps, SlotHold};
 pub use tickets::{
     Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
     TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED,
@@ -1068,7 +1072,7 @@ mod tests {
 
     #[test]
     fn open_uses_wal_and_reopening_keeps_the_data() {
-        let path = std::env::temp_dir().join(format!("yard-store-test-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("store-test.db");
         let _ = std::fs::remove_file(&path);
         {
             let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -1089,7 +1093,7 @@ mod tests {
 
     #[test]
     fn opening_a_migrated_store_takes_no_write_lock() {
-        let path = std::env::temp_dir().join(format!("yard-store-busy-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("store-busy.db");
         let _ = std::fs::remove_file(&path);
         drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
         // Another connection holds the write lock for the whole open.
@@ -1164,7 +1168,7 @@ mod tests {
 
     #[test]
     fn a_store_from_before_is_adopted_and_nothing_runs_twice() {
-        let dir = std::env::temp_dir().join(format!("yard-adopt-{}", std::process::id()));
+        let dir = crate::testing::temp_path("adopt");
         let path = store_from_before(&dir);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&store), known());
@@ -1220,7 +1224,7 @@ mod tests {
 
     #[test]
     fn a_backup_of_an_adopted_store_opens_and_keeps_its_records() {
-        let dir = std::env::temp_dir().join(format!("yard-adopt-backup-{}", std::process::id()));
+        let dir = crate::testing::temp_path("adopt-backup");
         let path = store_from_before(&dir);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let copy = dir.join("copy.db");
@@ -1251,7 +1255,7 @@ mod tests {
 
     #[test]
     fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
-        let dir = std::env::temp_dir().join(format!("yard-pre-migration-{}", std::process::id()));
+        let dir = crate::testing::temp_path("pre-migration");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("yard.db");
         let backup_dir = dir.join("backups");
@@ -1279,7 +1283,7 @@ mod tests {
 
     #[test]
     fn a_crash_between_two_pending_migrations_keeps_the_copy_from_before_both() {
-        let dir = std::env::temp_dir().join(format!("yard-crash-between-{}", std::process::id()));
+        let dir = crate::testing::temp_path("crash-between");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("yard.db");
         let backup_dir = dir.join("backups");
@@ -1326,7 +1330,7 @@ mod tests {
 
     #[test]
     fn a_wall_clock_stepped_back_still_sorts_the_later_copy_last() {
-        let dir = std::env::temp_dir().join(format!("yard-step-back-{}", std::process::id()));
+        let dir = crate::testing::temp_path("step-back");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("yard.db");
         let backup_dir = dir.join("backups");
@@ -1351,7 +1355,7 @@ mod tests {
 
     #[test]
     fn a_copy_cut_short_is_removed_and_never_counted_as_a_backup() {
-        let dir = std::env::temp_dir().join(format!("yard-cut-short-{}", std::process::id()));
+        let dir = crate::testing::temp_path("cut-short");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("yard.db");
         let backup_dir = dir.join("backups");
@@ -1381,7 +1385,7 @@ mod tests {
 
     #[test]
     fn an_up_to_date_or_fresh_store_makes_no_copy() {
-        let dir = std::env::temp_dir().join(format!("yard-no-copy-{}", std::process::id()));
+        let dir = crate::testing::temp_path("no-copy");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
@@ -1394,7 +1398,7 @@ mod tests {
 
     #[test]
     fn a_store_from_before_is_copied_before_it_is_adopted() {
-        let dir = std::env::temp_dir().join(format!("yard-adopt-copy-{}", std::process::id()));
+        let dir = crate::testing::temp_path("adopt-copy");
         let path = store_from_before(&dir);
         let backup_dir = dir.join("backups");
         drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
@@ -1413,8 +1417,7 @@ mod tests {
     #[test]
     fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
         for round in 0..20 {
-            let dir =
-                std::env::temp_dir().join(format!("yard-race-{}-{round}", std::process::id()));
+            let dir = crate::testing::temp_path(&format!("race-{round}"));
             let path = store_from_before(&dir);
             // A real store is in WAL mode already; switching modes is a
             // separate race that the fixture would otherwise hit.
@@ -1454,7 +1457,7 @@ mod tests {
 
     #[test]
     fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
-        let dir = std::env::temp_dir().join(format!("yard-copy-fails-{}", std::process::id()));
+        let dir = crate::testing::temp_path("copy-fails");
         let path = store_from_before(&dir);
         // A file where the backup directory should be.
         let backup_dir = dir.join("backups");

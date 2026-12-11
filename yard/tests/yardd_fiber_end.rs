@@ -11,12 +11,15 @@
 //! hub that runs the command the prompt gives with no environment, as a
 //! session in Fiber's hub would. The handoff is recorded in yardd's store.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -95,7 +98,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         test_threads: 1,
         yard: env!("CARGO_BIN_EXE_yardd").into(),
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
-        path: std::env::var_os("PATH").unwrap(),
+        path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
         briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
         models: Default::default(),
@@ -118,12 +121,13 @@ fn runner(root: &Path) -> LiveJobRunner {
             refuse: Vec::new(),
             session_log: Default::default(),
         },
+        cache_max_gb: None,
     })
 }
 
 #[test]
 fn a_fiber_job_under_yardd_names_the_yard_cli_and_its_killed_supervisors_token_goes() {
-    let root = std::env::temp_dir().join(format!("yard-yardd-fiber-{}", std::process::id()));
+    let root = hermetic::temp_path("yard-yardd-fiber");
     let _ = fs::remove_dir_all(&root);
     let dir = root.join("state").join(KEY);
     fs::create_dir_all(&dir).unwrap();
@@ -139,11 +143,11 @@ fn a_fiber_job_under_yardd_names_the_yard_cli_and_its_killed_supervisors_token_g
     fs::write(dir.join("order.json"), order.to_string()).unwrap();
     let token = dir.join("token");
     // A short home: a socket path has a 103-byte limit.
-    let home = PathBuf::from("/tmp").join(format!("yyf-{}", std::process::id()));
+    let home = hermetic::temp_path("yyf");
     let _ = fs::remove_dir_all(&home);
     let seen = hub(&home, token.clone());
 
-    let mut supervisor = Command::new(env!("CARGO_BIN_EXE_yardd"))
+    let mut supervisor = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .args(["supervise", "--dir"])
         .arg(&dir)
         .arg("--builtin")
@@ -151,7 +155,6 @@ fn a_fiber_job_under_yardd_names_the_yard_cli_and_its_killed_supervisors_token_g
         .env("YARD_TOKEN", LANE)
         .env("YARD_JOB", KEY)
         .env("YARD_URL", "http://127.0.0.1:9")
-        .env_remove("YARD_CONFIG")
         .spawn()
         .unwrap();
     let (prompt, mode) = seen
@@ -168,7 +171,9 @@ fn a_fiber_job_under_yardd_names_the_yard_cli_and_its_killed_supervisors_token_g
         !prompt.contains(&format!("'{}'", yardd.display())),
         "{prompt}"
     );
-    let help = Command::new(&yard).args(["job", "end", "--help"]).output();
+    let help = hermetic::command(&yard)
+        .args(["job", "end", "--help"])
+        .output();
     assert!(help.unwrap().status.success());
     assert!(!prompt.contains(LANE));
     assert_eq!(mode, Some(0o600));
@@ -274,7 +279,7 @@ fn ending_command(prompt: &str) -> Option<String> {
 /// Run `script` in a shell with no environment but `PATH`; what it printed
 /// comes back.
 fn run_shell(script: &str) -> String {
-    let out = Command::new("/bin/sh")
+    let out = hermetic::command("/bin/sh")
         .arg("-c")
         .arg(script)
         .env_clear()
@@ -290,7 +295,7 @@ fn run_shell(script: &str) -> String {
 
 #[test]
 fn a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api() {
-    let root = PathBuf::from("/tmp").join(format!("yyfa-{}", std::process::id()));
+    let root = hermetic::temp_path("yyfa");
     let _ = fs::remove_dir_all(&root);
     for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
         fs::create_dir_all(root.join(sub)).unwrap();
@@ -315,7 +320,7 @@ fn a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api() {
     let config = yard::config::Config::parse(&text, &root).unwrap();
     let url = config.job_api_url().unwrap();
 
-    let child = Command::new(env!("CARGO_BIN_EXE_yardd"))
+    let child = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .arg("--config")
         .arg(root.join("yard.toml"))
         .stdout(Stdio::null())
@@ -370,7 +375,7 @@ fn a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api() {
     let home = root.join("h");
     let seen = ending_hub(&home);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_yardd"))
+    let status = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .args(["supervise", "--dir"])
         .arg(&dir)
         .arg("--builtin")
@@ -378,7 +383,6 @@ fn a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api() {
         .env("YARD_TOKEN", LANE)
         .env("YARD_JOB", &job.key)
         .env("YARD_URL", &url)
-        .env_remove("YARD_CONFIG")
         .status()
         .unwrap();
     let stderr = fs::read_to_string(dir.join("stderr")).unwrap_or_default();
