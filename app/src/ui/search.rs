@@ -76,6 +76,8 @@ pub struct Search {
     pub from: Option<(String, String)>,
     /// The query the field and chips held at the last frame.
     seen: Query,
+    /// The field's text at the last frame, untrimmed: a space is a key too.
+    typed: String,
     /// When the query asks, once no key has come for [`QUIET`] seconds.
     due: Option<f64>,
     /// The query the results are for.
@@ -107,6 +109,7 @@ impl Search {
             place,
             from: None,
             seen: Query::default(),
+            typed: String::new(),
             due: None,
             asked: Query::default(),
             seq: 0,
@@ -147,6 +150,19 @@ impl Search {
         held.as_ref().map(|(_, l)| l.as_str())
     }
 
+    /// Every role the nav names: those with a Direct row, then those with only a mark.
+    fn roles(nav: &Nav) -> Vec<&str> {
+        let mut out: Vec<&str> = nav.direct.iter().map(|d| d.role.as_str()).collect();
+        out.extend(
+            nav.roles
+                .keys()
+                .map(String::as_str)
+                .filter(|r| !out.contains(r))
+                .collect::<Vec<_>>(),
+        );
+        out
+    }
+
     /// A chip's choices after Any, as (value, label): what `nav`, Home's, holds now.
     fn options(chip: Chip, nav: Option<&Nav>) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -160,20 +176,17 @@ impl Search {
                 if let Some(nav) = nav {
                     // Every channel, hidden ones too, then every role's page.
                     out.extend(nav.works.iter().map(|w| (w.slug.clone(), w.name.clone())));
-                    out.extend(nav.direct.iter().map(|d| {
-                        (
-                            format!("role:{}", d.role),
-                            format!("{}'s page", home::name(&d.role)),
-                        )
+                    out.extend(Search::roles(nav).into_iter().map(|r| {
+                        (format!("role:{r}"), format!("{}'s page", home::name(r)))
                     }));
                 }
             }
             Chip::From => {
                 if let Some(nav) = nav {
                     out.extend(
-                        nav.direct
-                            .iter()
-                            .map(|d| (d.role.clone(), home::name(&d.role))),
+                        Search::roles(nav)
+                            .into_iter()
+                            .map(|r| (r.to_owned(), home::name(r))),
                     );
                 }
                 out.push(("owner".into(), "You".into()));
@@ -228,21 +241,35 @@ fn here(st: &State) -> Option<(String, String)> {
     Some((value, label))
 }
 
+/// The search that is drawn: on top, or in the main column beside a thread in the rail. Under
+/// 1100 points a thread on top covers it, and it is not drawn.
+fn drawn(st: &State) -> Option<&Search> {
+    match st.top() {
+        Screen::Search(s) => Some(s),
+        Screen::Thread(_) if !super::rail_covers(st) => shown(st),
+        _ => None,
+    }
+}
+
 /// Opens search: the bottom bar's tab, the left column's row and Command-K, with In set to the
-/// channel or role's page it is opened from. Already open, even with a thread opened over it
-/// in the rail, it stays as it is, with the field in focus.
+/// channel or role's page it is opened from. Already open, it stays as it is, with the field in
+/// focus. A thread over it that would cover it, under 1100 points, is closed; from 1100 the
+/// thread stays in the rail.
 pub fn open(st: &mut State) {
     let Some(origin) = st.kept() else {
         return;
     };
     if let Some(s) = find(st) {
         s.edit.focused = true;
-        return;
+    } else {
+        let place = here(st);
+        st.opened += 1;
+        let uid = st.opened;
+        super::open_place(st, Screen::Search(Search::new(origin, uid, place)));
     }
-    let place = here(st);
-    st.opened += 1;
-    let uid = st.opened;
-    super::open_place(st, Screen::Search(Search::new(origin, uid, place)));
+    if super::rail_covers(st) {
+        super::back(st);
+    }
 }
 
 /// Runs each frame: starts the quiet time when the words or a chip change, and asks when it
@@ -253,6 +280,14 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     };
     let query = s.query();
     let mut changed = false;
+    if s.edit.text != s.typed {
+        s.typed = s.edit.text.clone();
+        // A key that leaves the trimmed words as they were, a space, still starts the quiet
+        // time again when an ask waits for it.
+        if s.due.is_some() {
+            s.due = Some(now + QUIET);
+        }
+    }
     if query != s.seen {
         s.seen = query;
         s.due = Some(now + QUIET);
@@ -389,15 +424,23 @@ fn close_picker(st: &mut State) {
     }
 }
 
-/// Escape closes the panel when no picker is open over it. Returns whether it did.
+/// Escape closes the panel when it is drawn and no picker is open over it. A thread in the rail
+/// stays open. Returns whether it closed it.
 pub(super) fn escape(st: &mut State) -> bool {
-    match st.top() {
-        Screen::Search(s) if s.picker.is_none() => {
-            super::back(st);
-            true
-        }
-        _ => false,
+    if !drawn(st).is_some_and(|s| s.picker.is_none()) {
+        return false;
     }
+    if matches!(st.top(), Screen::Search(_)) {
+        super::back(st);
+    } else {
+        // The rail's thread is on top: close the place under it and keep the thread.
+        let rail = *st.nav.top();
+        drop(st.nav.pop_to_root());
+        drop(st.nav.push_at(rail, st.clock));
+        st.nav.settle();
+        st.prune();
+    }
+    true
 }
 
 /// The key a result's row has.
@@ -413,9 +456,14 @@ fn row_key(f: &Found) -> String {
 /// the next page. Returns whether the key was taken; with a picker open or the panel not drawn,
 /// or Return with the field's own, it is not.
 pub(super) fn key(st: &mut State, key: &Key, tx: &mut Tx) -> bool {
-    let Screen::Search(s) = st.top() else {
+    let Some(s) = drawn(st) else {
         return false;
     };
+    // Beside a thread in the rail the keys are the panel's only while its field has the focus,
+    // so that the thread's own box keeps its arrow keys.
+    if matches!(st.top(), Screen::Thread(_)) && !s.edit.focused {
+        return false;
+    }
     if s.picker.is_some() || !matches!(s.read, Read::Ready) || s.results.is_empty() {
         return false;
     }
@@ -621,16 +669,18 @@ fn field(s: &Search, k: &Kit) -> El {
     )
 }
 
-/// The three chips; each opens its picker.
+/// The three chips; each opens its picker. A chip that is set has a ×, which clears it in one
+/// press (Amendment (11)).
 fn chips(s: &Search, k: &Kit) -> El {
     let mut out = row().w_full().px(16.0).pb(8.0).gap(8.0);
     for chip in [Chip::Kind, Chip::In, Chip::From] {
-        let shown = match s.label(chip) {
+        let set = s.label(chip);
+        let shown = match set {
             Some(l) => format!("{}: {l}", chip.title()),
             None => chip.title().to_owned(),
         };
         let button = Button::new(shown)
-            .variant(if s.label(chip).is_some() {
+            .variant(if set.is_some() {
                 ButtonVariant::Neutral
             } else {
                 ButtonVariant::Outline
@@ -642,12 +692,23 @@ fn chips(s: &Search, k: &Kit) -> El {
             })
             .build(k)
             .key(format!("chip-{}", chip.name()));
-        out = out.child(
+        let mut one = row().gap(2.0).center_y().child(
             Menu::new(format!("chip-{}", chip.name()))
                 .trigger(button)
                 .open(s.picker == Some(chip))
                 .build_trigger(k),
         );
+        if set.is_some() {
+            one = one.child(
+                Button::new("×")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State| choose(st, chip, None))
+                    .build(k)
+                    .label(format!("Clear {}", chip.title()))
+                    .key(format!("chip-{}-clear", chip.name())),
+            );
+        }
+        out = out.child(one);
     }
     out
 }
@@ -1241,8 +1302,20 @@ mod tests {
     fn a_title_only_hit_opens_at_the_newest_posts_with_the_title_marked() {
         let fake = Arc::new(Fake::console());
         found(&fake, "merge queue", "Moving the merge queue", json!([]), None);
+        // The search answers with thread 30 as a hit on its title alone: no post matches.
+        let mut all: Value = serde_json::from_str(crate::fixtures::search::SEARCH).unwrap();
+        let mut hit = all["results"][0].clone();
+        hit["matches"] = json!(0);
+        hit["in_title"] = json!(true);
+        hit["title"] = json!("Moving the merge queue");
+        all["results"] = json!([hit]);
+        fake.serve("/api/search?q=merge%20queue", all.to_string());
         let mut rt = home(&fake, PHONE);
-        open_found(&mut rt, "merge queue");
+        open(&mut rt, "bar-search");
+        search(&mut rt, "merge queue");
+        assert_eq!(ids(&mut rt), ["30"], "the title-only hit stays in the results");
+        rt.click("result-30");
+        until(&mut rt, thread_ready);
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "Matched the title");
         assert_eq!(marked_title(&mut rt), ["merge", "queue"]);
@@ -1598,5 +1671,157 @@ mod tests {
         assert!(capsule_h <= 36.0, "a capsule, not a row");
         let [_, needs_y, _, _] = crate::ui_tests::rect(&rt, "needs-you");
         assert!(capsule_y < needs_y);
+    }
+
+    #[test]
+    fn a_role_with_no_direct_row_is_in_both_pickers() {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["scout"] = nav["roles"]["design"].clone();
+        fake.serve("/api/nav", nav.to_string());
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        for chip in ["chip-in", "chip-from"] {
+            rt.click(chip);
+            rt.frame(1.0 / 60.0);
+            let shown = texts(&rt);
+            let name = if chip == "chip-in" { "Scout's page" } else { "Scout" };
+            assert_eq!(
+                shown.iter().filter(|t| *t == name).count(),
+                1,
+                "{chip} lists {name} once: {shown:?}"
+            );
+            let design = if chip == "chip-in" { "Design's page" } else { "Design" };
+            assert_eq!(
+                shown.iter().filter(|t| *t == design).count(),
+                1,
+                "a role with a Direct row is listed once"
+            );
+            rt.click(if chip == "chip-in" { "pick-in-0" } else { "pick-from-0" });
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn a_space_after_the_words_starts_the_quiet_time_again() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        typed(&mut rt, "box");
+        rt.frame(0.15);
+        typed(&mut rt, " ");
+        rt.frame(0.15);
+        assert!(
+            searches(&fake).is_empty(),
+            "a trailing space is a key: 150 ms after it is too soon"
+        );
+        rt.frame(0.06);
+        until(&mut rt, settled);
+        assert_eq!(searches(&fake), ["q=box"]);
+    }
+
+    #[test]
+    fn pressing_a_set_chip_s_cross_clears_it_in_one_press() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        assert!(!has(&rt, "chip-kind-clear"), "an unset chip has no cross");
+        rt.click("chip-kind");
+        rt.frame(1.0 / 60.0);
+        rt.click("pick-kind-2");
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).iter().any(|t| t == "Kind: Tickets"));
+        rt.click("chip-kind-clear");
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| shown(st).unwrap().kind.is_none()));
+        assert!(!has(&rt, "chip-kind-clear"));
+        assert!(!read(&mut rt, |st| shown(st).unwrap().picker.is_some()));
+    }
+
+    /// A window of `width` points with a thread open in the rail over a search for "box".
+    fn rail_over_search(width: f32) -> Runtime<State> {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (width, 800.0));
+        open(&mut rt, "side-search");
+        search(&mut rt, "box");
+        rt.click("result-30");
+        until(&mut rt, thread_ready);
+        rt
+    }
+
+    #[test]
+    fn command_k_shows_search_when_the_rail_would_cover_it() {
+        let mut rt = rail_over_search(1000.0);
+        assert!(!read(&mut rt, |st| drawn(st).is_some()), "the rail covers search");
+        cmd(&mut rt, Key::Text("k".into()));
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Search(_))),
+            "Command-K brings search to the top"
+        );
+        assert!(has(&rt, "search-capsule"));
+    }
+
+    #[test]
+    fn escape_up_down_and_return_work_on_the_panel_beside_a_rail_thread() {
+        let mut rt = rail_over_search(1200.0);
+        cmd(&mut rt, Key::Text("k".into()));
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))));
+        press(&mut rt, Key::Down);
+        assert_eq!(row(&mut rt), Some(0));
+        press(&mut rt, Key::Down);
+        press(&mut rt, Key::Up);
+        assert_eq!(row(&mut rt), Some(0), "Down and Up move through the rows");
+        press(&mut rt, Key::Down);
+        press(&mut rt, Key::Enter);
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
+        press(&mut rt, Key::Escape);
+        assert!(!has(&rt, "search"), "Escape closes the panel");
+        assert!(has(&rt, "rail"), "the thread stays in the rail");
+    }
+
+    #[test]
+    fn a_match_at_the_start_of_a_long_thread_draws_one_window_and_goes_on_by_button() {
+        let fake = Arc::new(Fake::console());
+        let (_, body) = crate::fixtures::thread::THREADS
+            .iter()
+            .find(|(id, _)| *id == 30)
+            .unwrap();
+        let mut thread: Value = serde_json::from_str(body).unwrap();
+        let base = thread["posts"][0].clone();
+        let n = 5000u64;
+        thread["posts"] = (0..n)
+            .map(|i| {
+                let mut p = base.clone();
+                p["id"] = json!(1000 + i);
+                p["at"] = json!(1_796_205_600_000u64 + i * 1000);
+                p["text"] = json!(format!("post {i}"));
+                p
+            })
+            .collect();
+        thread["matches"] = json!([1000]);
+        fake.serve("/api/topics/30?q=post", thread.to_string());
+        let mut rt = home(&fake, PHONE);
+        open_found(&mut rt, "post");
+        rt.frame(1.0 / 60.0);
+        let posts = |rt: &Runtime<State>| {
+            rt.elements()
+                .iter()
+                .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("post-")))
+                .count()
+        };
+        assert!(has(&rt, "post-1000"), "the match is drawn");
+        assert!(
+            posts(&rt) <= thread::WINDOW,
+            "one window of posts is built, not the {n} since the match"
+        );
+        assert!(has(&rt, "newer-posts"));
+        rt.click("newer-posts");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "post-1100"), "Newer posts adds the next window");
+        assert!(posts(&rt) <= 2 * thread::WINDOW);
+        rt.click("newest-posts");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, &format!("post-{}", 1000 + n - 1)), "Newest goes to the newest post");
+        assert!(!has(&rt, "newer-posts"));
     }
 }

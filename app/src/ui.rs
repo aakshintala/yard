@@ -2,6 +2,7 @@
 //! Each screen is a file of its own under `src/ui/`. The About sheet opens over any of them, and
 //! Home shows the warning that the profile ends (D-295-1).
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -157,6 +158,9 @@ pub struct State {
     paste: Option<(attach::Target, [f32; 4])>,
     /// Where the platform has the paste control now.
     pasting: Option<(attach::Target, [f32; 4])>,
+    /// The width the screens were last drawn in, inside the safe area: whether a thread in the
+    /// rail covers the main column ([`RAIL_BESIDE`]) is a question of it.
+    width: Cell<f32>,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -198,6 +202,7 @@ impl State {
             notice: None,
             paste: None,
             pasting: None,
+            width: Cell::new(0.0),
             spare_zoom: StageZoom::default(),
             asked: HashSet::new(),
             #[cfg(test)]
@@ -304,6 +309,12 @@ pub fn reset(st: &mut State, screen: Screen) {
     st.next += 1;
     st.screens = vec![(id, screen)];
     st.nav = stack(id);
+}
+
+/// Whether a thread on top of the stack is drawn over the main column, as on a window under
+/// [`RAIL_BESIDE`] points, or alone, as under [`WIDE`].
+fn rail_covers(st: &State) -> bool {
+    thread(st.top()) && st.width.get() < RAIL_BESIDE
 }
 
 /// Whether `screen` is a thread: on a wide window it opens in the rail.
@@ -510,6 +521,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(cx.system_dark());
     let [top, right, bottom, left] = cx.safe_area();
     let width = cx.window_size().0 - left - right;
+    st.width.set(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],

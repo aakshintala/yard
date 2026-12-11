@@ -49,8 +49,13 @@ pub struct Thread {
     pub read: Read,
     /// The marks and pictures, from Home's nav when the thread opened.
     nav: Option<Nav>,
-    /// The oldest post in the window: it runs from here to the newest. Kept across refreshes.
+    /// The oldest post in the window: it runs from here to the newest, or to `last`. Kept
+    /// across refreshes.
     first: Option<u64>,
+    /// The newest post in the window when it stops short of the newest: a thread opened at an
+    /// old match holds [`WINDOW`] posts from it, so it never draws every post since. "Newer
+    /// posts" and "Newest" go on.
+    last: Option<u64>,
     pub draft: TextEdit,
     /// The files attached to the draft.
     pub files: Vec<Attached>,
@@ -272,6 +277,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         read: Read::Loading,
         nav: home::nav(st).cloned(),
         first: None,
+        last: None,
         draft,
         files,
         sending: false,
@@ -407,11 +413,36 @@ fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Subm
     (first, answered)
 }
 
-/// Widens the window to hold `post`, which the view then goes to, and opens it whole: a match
-/// past the fold of a long post is drawn and marked.
+/// Moves the window to hold `post`, which the view then goes to, and opens it whole: a match
+/// past the fold of a long post is drawn and marked. A post outside the window starts a new
+/// one, [`WINDOW`] posts from it, so a match early in a long thread never draws every post
+/// since; the posts after it are read with "Newer posts" and "Newest".
 fn show(t: &mut Thread, post: u64) {
-    t.first = t.first.map_or(Some(post), |f| Some(f.min(post)));
     t.more.insert(post);
+    let Read::Ready(thread) = &t.read else {
+        return;
+    };
+    let posts = &thread.posts;
+    let Some(at) = posts.iter().position(|p| p.id == post) else {
+        return;
+    };
+    let (from, to) = bounds(t.first, t.last, posts);
+    if at < from || at >= to {
+        let end = at + WINDOW;
+        t.first = Some(post);
+        t.last = (end < posts.len()).then(|| posts[end - 1].id);
+    }
+}
+
+/// The window's first and one past its last post, as places in `posts`.
+fn bounds(first: Option<u64>, last: Option<u64>, posts: &[Post]) -> (usize, usize) {
+    let from = first
+        .and_then(|f| posts.iter().position(|p| p.id >= f))
+        .unwrap_or(0);
+    let to = last
+        .and_then(|l| posts.iter().rposition(|p| p.id <= l))
+        .map_or(posts.len(), |i| i + 1);
+    (from, to.max(from))
 }
 
 /// The byte ranges of the search's words in the thread's title; none unless opened from search
@@ -484,18 +515,19 @@ pub(super) fn tick(st: &mut State) -> bool {
 
 /// The posts in the window.
 fn window<'a>(t: &Thread, posts: &'a [Post]) -> &'a [Post] {
-    let from = t
-        .first
-        .and_then(|f| posts.iter().position(|p| p.id >= f))
-        .unwrap_or(0);
-    &posts[from..]
+    let (from, to) = bounds(t.first, t.last, posts);
+    &posts[from..to]
 }
 
 /// What the posts' viewport holds, as a number: it changes with the window and when the read
 /// lands, so a place reported for older content is told from one for this.
 fn drawn(t: &Thread) -> u64 {
     match &t.read {
-        Read::Ready(thread) => window(t, &thread.posts).len() as u64 + 1,
+        Read::Ready(thread) => {
+            let (from, to) = bounds(t.first, t.last, &thread.posts);
+            // The window moving to other posts of the same count is another content.
+            ((from as u64) << 32) | ((to - from) as u64 + 1)
+        }
         _ => 0,
     }
 }
@@ -522,12 +554,11 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     if !t.armed && at.max[1] > 0.0 {
         return false;
     }
-    let shown = window(t, &thread.posts);
-    let from = thread.posts.len() - shown.len();
+    let (from, _) = bounds(t.first, t.last, &thread.posts);
     if from == 0 {
         return false;
     }
-    let top = shown.first().map(|p| p.id);
+    let top = thread.posts.get(from).map(|p| p.id);
     t.first = Some(thread.posts[from.saturating_sub(WINDOW)].id);
     t.armed = false;
     if let Some(top) = top {
@@ -576,6 +607,13 @@ fn mark_seen(st: &mut State, id: u64) {
 }
 
 fn newest(st: &mut State, id: u64, tx: &mut Tx) {
+    if let Some(t) = find(st, id)
+        && t.last.take().is_some()
+        && let Read::Ready(thread) = &t.read
+    {
+        // The window stopped short of the newest: it is the newest posts again.
+        t.first = thread.posts.get(thread.posts.len().saturating_sub(WINDOW)).map(|p| p.id);
+    }
     away(st, id, false);
     tx.scroll_to_bottom("thread-posts");
 }
@@ -1066,6 +1104,48 @@ fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
     out
 }
 
+/// The foot of a window that stops short of the newest post: "Newer posts" adds the next
+/// [`WINDOW`], "Newest" goes to the newest.
+fn newer(t: &Thread, k: &Kit) -> Option<El> {
+    let id = t.id;
+    t.last?;
+    Some(
+        row()
+            .w_full()
+            .gap(8.0)
+            .pt(12.0)
+            .child(
+                Button::new("Newer posts")
+                    .on_press(move |st: &mut State| more_newer(st, id))
+                    .build(k)
+                    .key("newer-posts"),
+            )
+            .child(
+                Button::new("Newest")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press_tx(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
+                    .build(k)
+                    .key("newest-posts"),
+            ),
+    )
+}
+
+/// Adds the next [`WINDOW`] posts to the foot of a window that stops short of the newest.
+fn more_newer(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let Read::Ready(thread) = &t.read else {
+        return;
+    };
+    let Some(last) = t.last else {
+        return;
+    };
+    let posts = &thread.posts;
+    let end = posts.iter().rposition(|p| p.id <= last).map_or(0, |i| i + 1) + WINDOW;
+    t.last = (end < posts.len()).then(|| posts[end - 1].id);
+}
+
 /// The first block of the scroll: the whole title, wrapped, and the members.
 fn top(t: &Thread, thread: Option<&client::Thread>, k: &Kit) -> El {
     let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0).child(
@@ -1244,7 +1324,9 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     };
     let mut content = col().w_full().px(16.0).pb(12.0).child(top(t, ready, k));
     content = match &t.read {
-        Read::Ready(thread) => content.child(posts(t, window(t, &thread.posts), k)),
+        Read::Ready(thread) => content
+            .child(posts(t, window(t, &thread.posts), k))
+            .children(newer(t, k)),
         Read::Loading => content.child(
             text("Loading")
                 .font(k.ty.ui)
