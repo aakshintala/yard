@@ -12823,6 +12823,48 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
     }
 
     #[test]
+    fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_members() {
+        let world = World::new("board-members");
+        let root = world
+            .store
+            .new_post(&board_post("owner", "surveyor", "look"))
+            .unwrap();
+        let reply = world
+            .store
+            .new_post_tagged(
+                &NewPost {
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    reply_to: Some(root.id),
+                    ..board_post("surveyor", "all", "flywheel, see this")
+                },
+                &["flywheel".to_string()],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(reply.addressee, "all");
+        let ids = |args: &[&str]| -> Vec<String> {
+            world
+                .yard(args)
+                .unwrap()
+                .text
+                .lines()
+                .map(|line| line.split('\t').next().unwrap().to_string())
+                .collect()
+        };
+        let reply_id = reply.id.to_string();
+        for name in ["switchyard", "flywheel"] {
+            let read = ids(&["read", "--for", name]);
+            let wait = ids(&["wait", "--for", name, "--after", "0", "--timeout", "0"]);
+            let member = name == "flywheel";
+            assert_eq!(read.contains(&reply_id), member, "read {name}: {read:?}");
+            assert_eq!(wait.contains(&reply_id), member, "wait {name}: {wait:?}");
+        }
+        assert!(world.store.pickups_by("switchyard").unwrap().is_empty());
+        assert_eq!(world.store.pickups_by("flywheel").unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_timeout_too_long_to_count_from_now_is_a_usage_error_not_a_panic() {
         let world = World::new("board-timeout");
         for secs in ["18446744073709551615", "9223372036854775"] {
