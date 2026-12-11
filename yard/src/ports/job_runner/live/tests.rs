@@ -6106,13 +6106,13 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
 #[test]
 fn kill_group_waits_for_a_member_that_outlives_the_leader() {
     use std::os::unix::process::CommandExt;
-    let mut leader = Command::new("sleep")
+    let mut leader = crate::testing::command("sleep")
         .arg("100")
         .process_group(0)
         .spawn()
         .unwrap();
     let pid = leader.id();
-    let mut member = Command::new("true")
+    let mut member = crate::testing::command("true")
         .process_group(pid as i32)
         .spawn()
         .unwrap();
@@ -6141,7 +6141,7 @@ fn kill_group_waits_for_a_member_that_outlives_the_leader() {
 }
 
 fn member_is_zombie(pid: u32) -> bool {
-    let out = Command::new("ps")
+    let out = crate::testing::command("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
         .unwrap();
