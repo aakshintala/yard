@@ -12,8 +12,7 @@ use super::fix_quotes;
 use super::measure::measure;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
-    REVIEWS, Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen,
-    stuck_seen,
+    Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
@@ -2283,9 +2282,24 @@ impl Conductor<'_> {
                 // of the loop, each recorded with its findings.
                 // Then the review of a merge of main's resolution, when one
                 // is due.
-                let kind = match REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) {
-                    Some(kind) => kind,
-                    None if !facts.resolution.is_empty() => ReviewKind::Merge,
+                let due = {
+                    self.shape(ticket).pipeline.review_due(facts).map(|node| {
+                        let kind = match node.kind {
+                            crate::conductor::pipeline::NodeType::Review(kind) => kind,
+                            _ => ReviewKind::Code,
+                        };
+                        (kind, node.name.clone())
+                    })
+                };
+                let (kind, review_node) = match due {
+                    Some((kind, name)) => (kind, name),
+                    None if !facts.resolution.is_empty() => (
+                        ReviewKind::Merge,
+                        self.shape(ticket)
+                            .pipeline
+                            .review_node(ReviewKind::Merge)
+                            .to_string(),
+                    ),
                     None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
                 };
                 let job_kind = match kind {
@@ -2349,7 +2363,7 @@ impl Conductor<'_> {
                         findings,
                         kind,
                         causes,
-                        node: Some(self.shape(ticket).pipeline.review_node(kind).to_string()),
+                        node: Some(review_node.clone()),
                     }
                     .to_record()
                 };
@@ -3236,6 +3250,9 @@ impl Conductor<'_> {
             return Ok(self.append(ticket.id, &event)?);
         }
         let before = self.uncommitted(ticket)?;
+        // The tree's content, not only its dirty paths: a file already dirty
+        // that the command rewrites is a change too.
+        let before_diff = self.git.worktree_diff(worktree)?;
         let spec = JobSpec {
             command: Some(crate::ports::job_runner::CheckCommand {
                 run: command.run.clone(),
@@ -3283,6 +3300,10 @@ impl Conductor<'_> {
                 new
             }
         };
+        let mut files = files;
+        if files.is_empty() && self.git.worktree_diff(worktree)? != before_diff {
+            files.push("(a file that was already uncommitted)".to_string());
+        }
         let node = node.name.clone();
         let exit = match &result.output {
             JobOutput::Check { exit, .. } => exit.clone(),
@@ -5007,6 +5028,26 @@ impl Conductor<'_> {
             // tells `yard job end` which form it ends with.
             if let Some(node @ ("repair" | "merge")) = author_node(spec) {
                 self.store.set_job_node(job.id, node)?;
+            } else if author_node(spec).is_some() {
+                // A job node that names a form: a shipped form's node, or a
+                // `[forms.<name>]`, which `yard job end` checks against.
+                let ticket = self.store.ticket(spec.ticket)?;
+                let facts = Facts::fold(&self.events(spec.ticket)?);
+                let shape = self.shape(&ticket);
+                let named = shape
+                    .pipeline
+                    .job_due(shape, &facts, step)
+                    .and_then(|node| node.form.clone());
+                match named {
+                    Some(form) if self.config.pipelines.loaded.forms.contains_key(&form) => {
+                        let node = format!("{}{form}", crate::store::CONFIGURED_FORM);
+                        self.store.set_job_node(job.id, &node)?;
+                    }
+                    Some(form) if crate::store::form(&form).is_some() => {
+                        self.store.set_job_node(job.id, &form)?;
+                    }
+                    _ => {}
+                }
             }
             if let Some(handle) = job.handle.clone() {
                 // A pass that died after the handle was recorded and before

@@ -331,6 +331,12 @@ impl Store {
         self
     }
 
+    /// The store with the `[forms.<name>]` of `config`.
+    pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
+        self.forms = config.pipelines.forms.clone();
+        self
+    }
+
     /// `report` with the `environment_hints` of `repo` added. The one place a
     /// park written outside the conductor gets them.
     pub fn hinted(
@@ -1801,6 +1807,7 @@ mod tests {
             keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
+            forms: Default::default(),
             redactor: None,
             held: None,
             only_marked: Default::default(),
@@ -1908,6 +1915,7 @@ mod tests {
             keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
+            forms: Default::default(),
             redactor: None,
             held: None,
             only_marked: Default::default(),

@@ -15564,6 +15564,123 @@ fn a_formatter_that_rewrites_a_file_is_fail() {
     );
 }
 
+/// Drive a fresh ticket on the format pipeline with `edit` applied to its
+/// text; the names of the nodes its reviews were recorded against.
+fn review_nodes_run(edit: &dyn Fn(String) -> String) -> (Outcome, Vec<String>, World) {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let text = edit(FORMAT_PIPELINE.replace("RECEIPT", "receipt = false"));
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+    let outcome = drive_on(&world, ticket, pipelines, &|_| {});
+    let nodes = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "review.done")
+        .map(|event| event.payload["node"].as_str().unwrap_or("").to_string())
+        .collect();
+    (outcome, nodes, world)
+}
+
+/// A pipeline with only a behaviour review runs that review, and records it
+/// against its node: no code review runs first.
+#[test]
+fn a_pipeline_with_only_a_behaviour_review_runs_only_that() {
+    let (outcome, nodes, world) = review_nodes_run(&|text| {
+        let cut = text.find("[pipeline.fmt.code_review]").unwrap();
+        let end = text.find("[pipeline.fmt.behaviour_review]").unwrap();
+        format!("{}{}", &text[..cut], &text[end..])
+            .replace("pass = \"code_review\"", "pass = \"behaviour_review\"")
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(nodes, ["behaviour_review"]);
+    assert!(jobs_of(&world, JobKind::Review).is_empty());
+}
+
+/// Two `review` nodes of one kind are each read, each recorded against its
+/// own node, and the ticket reaches the merge.
+#[test]
+fn two_reviews_of_one_kind_are_each_read_against_their_own_node() {
+    let (outcome, nodes, _) = review_nodes_run(&|text| {
+        text.replace(
+            "[pipeline.fmt.behaviour_review]\ntype = \"review\"\nkind = \"behaviour\"",
+            "[pipeline.fmt.behaviour_review]\ntype = \"review\"\nkind = \"code\"",
+        )
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(nodes, ["code_review", "behaviour_review"]);
+}
+
+/// A `limit` on a `command` node bounds the cycle it is in: once its command
+/// has failed as often as the limit allows, the ticket parks with the
+/// limit's reason instead of running it again.
+#[test]
+fn a_command_node_s_own_limit_parks_the_ticket() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..6 {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, check_ended("exit 1"));
+    }
+    let text = FORMAT_PIPELINE.replace(
+        "RECEIPT",
+        "receipt = false\nlimit = { park = 2, reason = \"job_failed\" }",
+    );
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+
+    let outcome = drive_on(&world, ticket, pipelines, &|_| {});
+
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let failed = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "command.failed")
+        .count();
+    assert_eq!(failed, 1);
+}
+
+/// A file already uncommitted before the command, rewritten by it, is a
+/// change too: the paths dirty before and after are the same, the content
+/// is not.
+#[test]
+fn a_formatter_that_rewrites_an_already_dirty_file_is_fail() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let checks = Cell::new(0);
+    let at_start = |kind| {
+        if kind == JobKind::Build && checks.get() == 0 {
+            world.git.touch();
+            world.git.set_uncommitted(&["src/lib.rs"]);
+            world.git.set_worktree_diff("one");
+        }
+        if kind == JobKind::Check {
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 {
+                world.git.set_worktree_diff("two");
+            }
+        }
+    };
+
+    drive_on(&world, ticket, format_pipelines(false), &at_start);
+
+    let names = nodes_done(&world, ticket);
+    assert_eq!(names[..2], ["build.done", "command.failed"], "{names:?}");
+}
+
 /// A `command` node without `receipt = true` runs again on a tree it has
 /// passed: a fix whose commit holds the build's files runs the formatter
 /// again, while the check takes its receipt. With `receipt = true` the

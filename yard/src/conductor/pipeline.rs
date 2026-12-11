@@ -349,13 +349,50 @@ impl Pipeline {
         None
     }
 
-    /// The limit `rounds_before` counts toward: the round rule.
+    /// The limit `rounds_before` counts toward: the round rule. The
+    /// `rounds_node`'s, else the first `fix` job node's that has one.
     pub fn rounds_limit(&self) -> Limit {
         self.rounds_node
             .as_deref()
             .and_then(|name| self.node(name))
+            .or_else(|| {
+                self.nodes
+                    .iter()
+                    .find(|node| node.kind == NodeType::Job(Brief::Fix) && node.limit.is_some())
+            })
             .and_then(|node| node.limit)
             .unwrap_or(Limit::ROUNDS)
+    }
+
+    /// Whether the node the walk stops at for `step` has run as often as
+    /// its `limit` allows, and no role has acknowledged: the reason it
+    /// parks with, and what to say. The fix rounds and the check repair
+    /// have their own count and are not asked here.
+    pub fn limit_hit(
+        &self,
+        shape: Shape,
+        facts: &Facts,
+        step: Step,
+    ) -> Option<(ParkReason, String)> {
+        let (found, node) = self.walk_to(shape, facts);
+        let node = node.filter(|_| found == step)?;
+        let limit = node.limit?;
+        let key = match node.kind {
+            NodeType::Job(Brief::Fix | Brief::Repair) => return None,
+            NodeType::Job(brief) => brief.name(),
+            NodeType::Command => node.name.as_str(),
+            _ => return None,
+        };
+        let ran = facts.node_runs.get(key).copied().unwrap_or(0);
+        limit.starting(ran + 1, facts.acknowledged).stop.then(|| {
+            (
+                limit.reason,
+                format!(
+                    "the {} node has run {ran} time(s), its limit; no role has acknowledged",
+                    node.name
+                ),
+            )
+        })
     }
 
     /// The first step the record does not show as done, walking from the
@@ -371,6 +408,24 @@ impl Pipeline {
     pub fn command_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
         match self.walk_to(shape, facts) {
             (Step::Command, node) => node,
+            _ => None,
+        }
+    }
+
+    /// The `review` node the next review is the job of: the first not yet
+    /// read on this head. None when every one is read.
+    pub fn review_due(&self, facts: &Facts) -> Option<&Node> {
+        self.nodes.iter().find(|node| {
+            matches!(node.kind, NodeType::Review(_)) && !facts.reviewed_nodes.contains(&node.name)
+        })
+    }
+
+    /// The `job` node the walk stops at when it runs `step`.
+    pub fn job_due(&self, shape: Shape, facts: &Facts, step: Step) -> Option<&Node> {
+        match self.walk_to(shape, facts) {
+            (found, Some(node)) if found == step && matches!(node.kind, NodeType::Job(_)) => {
+                Some(node)
+            }
             _ => None,
         }
     }

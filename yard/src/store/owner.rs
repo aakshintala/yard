@@ -672,6 +672,7 @@ mod tests {
             keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
+            forms: Default::default(),
             redactor: None,
             held: None,
             only_marked: Default::default(),

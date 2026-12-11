@@ -261,6 +261,10 @@ pub struct Facts {
     /// The last event that is a node's result since the last placement:
     /// what tells a node that went with a pipeline change.
     pub last_done: Option<Event>,
+    /// How many times each node's work ended, for a node's `limit`: a job
+    /// node by its brief's name (`build`, `diagnose`, `questions`), a
+    /// `command` node by its own name, counted when its command failed.
+    pub node_runs: std::collections::BTreeMap<String, u32>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
@@ -507,6 +511,16 @@ impl Facts {
             };
             if event.mark().is_some() {
                 facts.last_done = Some(event.clone());
+            }
+            let ran = match event {
+                Event::Built { .. } => Some("build"),
+                Event::Diagnosed { .. } => Some("diagnose"),
+                Event::QuestionsAsked { .. } => Some("questions"),
+                Event::CommandFailed { node, .. } => Some(node.as_str()),
+                _ => None,
+            };
+            if let Some(ran) = ran {
+                *facts.node_runs.entry(ran.to_string()).or_default() += 1;
             }
             let head = facts.head.clone();
             match event {
@@ -1582,7 +1596,12 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     Position::Run(Step::Fix)
                 }
             }
-            step => Position::Run(step),
+            // A node's own `limit` parks the ticket when its work has run
+            // as often as it allows, and no role has acknowledged.
+            step => match shape.pipeline.limit_hit(shape, facts, step) {
+                Some((reason, seen)) => park(step, reason, seen),
+                None => Position::Run(step),
+            },
         }
     };
     Derived { position, rounds }
@@ -1733,9 +1752,6 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
     };
     (seen, fresh, stale)
 }
-
-/// The reviews every PR gets before its first fix.
-pub(super) const REVIEWS: [ReviewKind; 2] = [ReviewKind::Code, ReviewKind::Behaviour];
 
 /// The `seen` of a `finding_stuck` park: one line per stuck finding, its id
 /// and then the first line of its text when `first_line` gives one, and a

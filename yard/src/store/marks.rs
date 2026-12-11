@@ -626,6 +626,7 @@ mod tests {
             only_marked: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
+            forms: Default::default(),
             redactor: None,
             held: None,
             branch_heads: None,
