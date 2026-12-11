@@ -3,8 +3,9 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, FileCommand, JobCommand, JournalCommand,
-    LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand,
+    ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
+    JournalCommand, LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs,
+    WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -203,7 +204,7 @@ pub fn authorize(
             },
             // Any role edits any open ticket, whoever filed it: the event
             // keeps the text it replaced (descriptions.md D3, D-88-1).
-            TicketCommand::Edit { .. } => match who {
+            TicketCommand::Edit(crate::cli::EditArgs { .. }) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("edit a ticket: only a role or admin may"),
@@ -224,7 +225,7 @@ pub fn authorize(
             },
             // A role or admin marks a ticket for a host (identities.md
             // section 3).
-            TicketCommand::Mark { .. } => match who {
+            TicketCommand::Mark(crate::cli::MarkArgs { .. }) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("mark a ticket for a host"),
@@ -250,7 +251,7 @@ pub fn authorize(
             },
             // move.md section 3: a role can set a hold on any ticket that is
             // not running; switchyard is a role.
-            TicketCommand::Hold { .. } => match who {
+            TicketCommand::Hold(crate::cli::HoldArgs { .. }) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's holds"),
@@ -376,10 +377,10 @@ pub fn authorize(
         // role, with its own token (section 4a). Admin is the owner over
         // SSH, but an owner answer needs the owner's own words heard in a
         // session, so it records none.
-        Command::Answer {
+        Command::Answer(crate::cli::AnswerArgs {
             owner_said: Some(_),
             ..
-        }
+        })
         | Command::Decision { .. } => match who {
             _ if role => Ok(()),
             _ => refuse(
@@ -387,7 +388,7 @@ pub fn authorize(
                  session",
             ),
         },
-        Command::Answer { .. } => match who {
+        Command::Answer(crate::cli::AnswerArgs { .. }) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("answer a ticket's questions"),
@@ -406,10 +407,36 @@ pub fn authorize(
             Lane(_) | Who::Reviewer => Ok(()),
             _ => refuse("end a job: only the lane running it does"),
         },
+        // A helper job is an activation's (harness.md, section 1): only a
+        // role starts or reads one, and the store holds the start to the
+        // activation behind the token and the read to the role's own.
+        Command::Job {
+            command: JobCommand::Run { .. },
+        } => match who {
+            _ if role => Ok(()),
+            _ => refuse("start a helper job: only a role's activation does"),
+        },
+        Command::Job {
+            command: JobCommand::Wait { .. },
+        } => match who {
+            _ if role => Ok(()),
+            _ => refuse("wait for a helper job: only the role whose activation started it does"),
+        },
         Command::Job { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("stop, move or show a ticket's jobs"),
+        },
+        // A lane takes and frees a build slot for its own ticket's job;
+        // yardd checks the job is the lane's.
+        Command::Build(BuildCommand::Slot { .. }) => match who {
+            Lane(_) => Ok(()),
+            _ => refuse("take a build slot: only a lane does, for its own job"),
+        },
+        Command::Build(BuildCommand::Cache { .. }) => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("clear a repo's build cache"),
         },
         // Any role may deploy the tools it uses; no grant.
         Command::Tools { .. } => match who {
@@ -453,6 +480,18 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("set a host's caps"),
+        },
+        // Every role and admin; no lane and no worker (settings.md). That a
+        // value admin set is admin's is the store's rule.
+        Command::Set(_) => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("set an operating setting"),
+        },
+        Command::Settings => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the operating settings"),
         },
         Command::Work {
             command: WorkCommand::List,
@@ -591,6 +630,15 @@ pub fn authorize(
             }
             _ => refuse("set a ledger measure or outcome: only the stand-up's chair does"),
         },
+        // A tool call put to the owner (harness.md, H12): only a role's
+        // activation asks, which the store checks; no token answers here,
+        // the owner answers on the console.
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } if role => Ok(()),
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } => refuse("ask the owner for a permission: only a role's activation does"),
         // A read of what a role's activation would be told.
         Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
@@ -612,7 +660,7 @@ pub fn authorize(
         },
         // Looking things up (roles.md, section 10): a role's or the owner's
         // token, never a lane's. The store holds a role to its own journal.
-        Command::Search { .. } | Command::Query { .. } => match who {
+        Command::Search(crate::cli::SearchArgs { .. }) | Command::Query { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("search or query the store: only a role, the owner or admin may"),
@@ -683,6 +731,12 @@ pub fn authorize(
             _ => Err(Refusal(
                 "only admin manages the owner's passkeys".to_string(),
             )),
+        },
+        // A new key pair for notifications (console-api.md, Amendment
+        // 2026-12-05 (9)).
+        Command::Push { .. } => match who {
+            Admin => Ok(()),
+            _ => Err(Refusal("only admin rotates the push key".to_string())),
         },
     }
 }
@@ -799,6 +853,7 @@ pub fn always_applied(command: &Command) -> bool {
         command,
         Command::Token { .. }
             | Command::Owner { .. }
+            | Command::Push { .. }
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Host { .. }
@@ -808,15 +863,17 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }
+            | Command::Set(_)
+            | Command::Settings
             | Command::Decision { .. }
-            | Command::Answer {
+            | Command::Answer(crate::cli::AnswerArgs {
                 owner_said: Some(_),
                 ..
-            }
+            })
             | Command::GhToken { .. }
             | Command::Credential { .. }
             | Command::Ticket {
-                command: TicketCommand::Edit { .. } | TicketCommand::Mark { .. }
+                command: TicketCommand::Edit(crate::cli::EditArgs { .. }) | TicketCommand::Mark(crate::cli::MarkArgs { .. })
             }
             | Command::Topic { .. }
             // move.md section 3: the import files tickets and holds as its
@@ -843,7 +900,7 @@ pub fn always_applied(command: &Command) -> bool {
             // New with the stand-up (roles.md, section 4).
             | Command::Ledger { .. }
             // New with search and query (roles.md, section 10): the same.
-            | Command::Search { .. }
+            | Command::Search(crate::cli::SearchArgs { .. })
             | Command::Query { .. }
             // New with sessions (roles.md, section 10, R15) and the session
             // log (harness.md section 3).
@@ -854,14 +911,19 @@ pub fn always_applied(command: &Command) -> bool {
                     | crate::cli::SessionCommand::Reset { .. }
             }
             | Command::Activation {
-                command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
+                command: ActivationCommand::Start { .. }
+                    | ActivationCommand::Stop { .. }
+                    | ActivationCommand::CompactNote
+                    | ActivationCommand::Restore
+                    | ActivationCommand::Restored { .. }
+                    // New with permission prompts (harness.md, H12).
+                    | ActivationCommand::Permission { .. }
             }
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
 
     use super::*;
     use crate::cli::Cli;
@@ -1021,6 +1083,22 @@ mod tests {
         assert!(!always_applied(&command(&["activation", "list"])));
     }
 
+    /// A helper job is a role's (harness.md section 1, H9): a lane, a
+    /// worker, the owner and admin may neither start one nor wait for one,
+    /// under every `enforce` value. The store holds a start to the
+    /// activation behind the token.
+    #[test]
+    fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
+        let facts = holding();
+        let run = ["job", "run", "--model", "model-a", "--prompt-file", "p.md"];
+        let wait = ["job", "wait", "7"];
+        //                      oasfslwru
+        row(&run, &facts, "--yyy----");
+        row(&wait, &facts, "--yyy----");
+        assert!(always_applied(&command(&run)));
+        assert!(always_applied(&command(&wait)));
+    }
+
     /// harness.md section 2 (H6): a note to the lane is a role's or the
     /// owner's, never a lane's, under every `enforce` value; any other post
     /// keeps its warn period.
@@ -1133,6 +1211,7 @@ mod tests {
         row(&["ticket", "ready"], &facts, "yyyyyyyy-");
         row(&["events", "t-1"], &facts, "yyyyyyyy-");
         row(&["status"], &facts, "yyyyyyyy-");
+        row(&["settings"], &facts, "-yyyy----");
         // Setting a role's status line: the caller's name is checked against
         // `--role` outside the table, like `--by`.
         row(
@@ -1256,6 +1335,27 @@ mod tests {
             &facts,
             "-yyyy----",
         );
+        // settings.md: every role and admin; a lane and a worker never,
+        // whatever `enforce`.
+        row(
+            &["set", "waits.ci_minutes", "90", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["set", "waits.ci_minutes", "--clear", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["settings"], &facts, "-yyyy----");
+        assert!(always_applied(&command(&[
+            "set",
+            "models.fix",
+            "[\"a\"]",
+            "--why",
+            "W"
+        ])));
+        assert!(always_applied(&command(&["settings"])));
         row(&["job", "stop", "t-1", "--why", "W"], &facts, "-yyyy----");
         row(&["job", "cancel", "t-1", "--why", "W"], &facts, "-yyyy----");
         // A lane may not move its own job to other tools.

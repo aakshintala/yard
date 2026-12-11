@@ -13,6 +13,7 @@
 //! lease, which the runner and each job read and cannot write.
 
 pub mod protocol;
+pub mod rotate;
 pub mod runner;
 pub mod tools;
 
@@ -115,6 +116,12 @@ pub struct WorkerConfig {
     /// worktrees, where its `git` calls run.
     pub clones: PathBuf,
     pub worktrees: PathBuf,
+    /// The `PATH` every job and check on this host runs with, and a bare
+    /// harness program is looked up on. Required and not empty: nothing of
+    /// the worker's or the runner's own `PATH` reaches a job (settings.md,
+    /// "What a check runs with").
+    #[serde(default)]
+    pub path: String,
     /// Optional: this host's own ceiling on lanes and on builds. Absent is
     /// no ceiling; `yardd` takes the lower of this and its own cap.
     #[serde(default)]
@@ -223,6 +230,17 @@ fn runner_socket() -> PathBuf {
     PathBuf::from(RUNNER_SOCKET)
 }
 
+/// How the worker logs a refusal. Before its token is proven yardd says
+/// only `refused` and logs why (contracts.md, the worker listener).
+fn refused_text(reason: &str) -> String {
+    match reason {
+        crate::service::workers::REFUSED => {
+            "yardd refused the register; the reason is in yardd's log".to_string()
+        }
+        reason => format!("yardd refused this worker: {reason}"),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerError {
     #[error("worker config {path}: {message}")]
@@ -237,7 +255,7 @@ pub enum WorkerError {
         addr: String,
         source: std::io::Error,
     },
-    #[error("yardd refused this worker: {0}")]
+    #[error("{}", refused_text(.0))]
     Refused(String),
     #[error("yardd: {0}")]
     Protocol(String),
@@ -281,6 +299,11 @@ impl WorkerConfig {
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<WorkerConfig, toml::de::Error> {
         let mut config: WorkerConfig = toml::from_str(text)?;
+        if config.path.is_empty() {
+            return Err(serde::de::Error::custom(crate::config::no_jobs_path(
+                "path",
+            )));
+        }
         for path in [
             &mut config.token_file,
             &mut config.yard,
@@ -336,12 +359,13 @@ impl WorkerConfig {
             builds: None,
             lease: Some(self.lease()),
             yard: self.yard.clone(),
-            path: None,
+            path: self.path.clone().into(),
             state: self.state.clone(),
             briefs: PathBuf::new(),
             models: Default::default(),
             check: "false".to_string(),
             check_tests: None,
+            format: None,
             base_branch: "main".to_string(),
             clones: self.clones.clone(),
             worktrees: self.worktrees.clone(),
@@ -362,6 +386,7 @@ impl WorkerConfig {
             api_url: None,
             own_uid_sends: false,
             send_dir: Some(self.send_dir()),
+            cache_max_gb: None,
             test_threads: self.test_threads,
         }
     }
@@ -615,12 +640,55 @@ pub struct Worker {
     /// Raised by `SIGHUP`: the worker rereads its config's ceilings and sends
     /// a fresh `capacity`, at once or as its next connection's first.
     hup: Arc<AtomicBool>,
-    token: String,
+    /// The token the worker last registered with from `token_file`, or
+    /// renamed there: what its pushes and the processes it starts use,
+    /// never `<token_file>.next` before it is renamed.
+    token: Mutex<String>,
+    /// Pushes hold it while they use the token; a rotate takes it whole.
+    gate: rotate::TokenGate,
+    /// The last register with `.next` was refused as not proven: the next
+    /// tries `token_file`, and the one after `.next` again.
+    skip_next: AtomicBool,
+    /// When the last rotate succeeded and was last tried, and whether one
+    /// is under way.
+    rotation: Mutex<Rotation>,
+    /// How long after a rotate that ended in `registered` the worker
+    /// rotates no more; a day but in tests.
+    pub rotate_rest: Duration,
+    /// Tests: what asks yardd for the new token, and the steps made to fail.
+    #[cfg(test)]
+    pub(crate) rotate_with: Mutex<Option<RotateWith>>,
+    #[cfg(test)]
+    pub(crate) faults: Mutex<Vec<&'static str>>,
+    /// Tests: how many steps a fault made fail, and a stop on `registered`
+    /// held until a message comes.
+    #[cfg(test)]
+    pub(crate) fault_hits: AtomicU64,
+    #[cfg(test)]
+    pub(crate) stop_hold: Mutex<Option<mpsc::Receiver<()>>>,
+    /// Tests: the token each push ran with.
+    #[cfg(test)]
+    pub(crate) pushed_with: Mutex<Vec<String>>,
+    /// Tests: how many times a rotate was begun.
+    #[cfg(test)]
+    pub(crate) rotates_begun: AtomicU64,
+    /// Tests: how many heartbeat acks were taken in.
+    #[cfg(test)]
+    pub(crate) acks_taken: AtomicU64,
     /// The number of the live connection; 0 while none is.
     live: AtomicU64,
     connections: AtomicU64,
     /// The live connection's writer, by its number.
     writer: Mutex<Option<(u64, TcpStream)>>,
+    /// The connection being registered, by its number, until it is the live
+    /// one: a rotate that starts meanwhile hangs up on it.
+    registering: Mutex<Option<(u64, TcpStream)>>,
+    /// The runner link of the live connection: a push that waited out a
+    /// rotate finds its own closed and takes this one.
+    current_link: Mutex<Option<Arc<Link>>>,
+    /// A directory sync after a rename failed: the next register syncs it
+    /// before it serves.
+    unsynced: AtomicBool,
     /// The number of the last connection yardd registered.
     registered: AtomicU64,
     /// Calls being answered on their own threads.
@@ -652,10 +720,55 @@ pub struct Worker {
     /// lists the jobs until it has removed what none names, so a version
     /// the GC found unused is not taken by a job started meanwhile.
     tools_gate: std::sync::RwLock<()>,
+    /// The jobs this worker has sent `finished` for, held while a
+    /// `finished` or a heartbeat is sent, so no heartbeat sent after a
+    /// job's `finished` counts it (`docs/design/worker.md` section 2).
+    finished: Mutex<Finished>,
+    /// Held by a heartbeat from its read of the jobs to its send, so no
+    /// older heartbeat, of a connection since replaced, is in flight when a
+    /// newer one lets a finished job go.
+    beat_gate: Mutex<()>,
     /// Tests: treat the runner as another user, as on the box.
     #[cfg(test)]
     pub(crate) pretend_split: AtomicBool,
+    /// Tests: the next heartbeat whose jobs read counts a running job says
+    /// so on the first sender and waits on the receiver before it is sent.
+    #[cfg(test)]
+    pub(crate) hold_beat: Mutex<Option<(Sender<()>, mpsc::Receiver<()>)>>,
 }
+
+/// The jobs a worker has sent `finished` for, each with the number of
+/// `finished` it was: a heartbeat whose read of the jobs began after that
+/// number and found the job no longer running lets it go, as it can never
+/// run again.
+#[derive(Default)]
+struct Finished {
+    count: u64,
+    keys: std::collections::HashMap<String, u64>,
+}
+
+/// Where the worker stands with rotating its token.
+#[derive(Debug, Default)]
+struct Rotation {
+    /// When a register with a rotated token was last answered `registered`.
+    succeeded: Option<Instant>,
+    /// When the last rotate that did not get that far failed, and the pause
+    /// before the next: [`backoff`]'s.
+    failed: Option<(Instant, Duration)>,
+    busy: bool,
+    /// A rotate got its new token and is writing `.next` or has hung up, and
+    /// the register that follows has not been answered yet: an ack still read from the old connection
+    /// meanwhile, with the old token's expiry, begins no other rotate.
+    registering: bool,
+}
+
+/// Tests: asks yardd to rotate the token given, and returns the new one.
+#[cfg(test)]
+pub(crate) type RotateWith = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+/// How long after a rotate that ended in `registered` the worker rotates no
+/// more.
+pub const ROTATE_REST: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The worker's connection to its runner: one per connection to yardd, so
 /// a call the runner holds belongs to the yardd connection that sent it.
@@ -766,6 +879,16 @@ impl Link {
     }
 }
 
+/// Gives up the token gate when the answer to a `register` is in, whatever
+/// it was.
+struct Ending<'a>(&'a rotate::TokenGate);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
 impl Worker {
     pub fn new(config: WorkerConfig) -> Result<Worker, WorkerError> {
         bare_root(&config.bare())?;
@@ -776,7 +899,25 @@ impl Worker {
             })?;
         Ok(Worker {
             sends: SendOrder::default(),
-            token: token.trim().to_string(),
+            token: Mutex::new(token.trim().to_string()),
+            gate: rotate::TokenGate::default(),
+            skip_next: AtomicBool::new(false),
+            rotation: Mutex::new(Rotation::default()),
+            rotate_rest: ROTATE_REST,
+            #[cfg(test)]
+            rotate_with: Mutex::new(None),
+            #[cfg(test)]
+            faults: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            fault_hits: AtomicU64::new(0),
+            #[cfg(test)]
+            stop_hold: Mutex::new(None),
+            #[cfg(test)]
+            pushed_with: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            rotates_begun: AtomicU64::new(0),
+            #[cfg(test)]
+            acks_taken: AtomicU64::new(0),
             path: None,
             ceiling: Mutex::new(Ceiling::of(&config)),
             hup: Arc::new(AtomicBool::new(false)),
@@ -784,6 +925,9 @@ impl Worker {
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
             writer: Mutex::new(None),
+            registering: Mutex::new(None),
+            current_link: Mutex::new(None),
+            unsynced: AtomicBool::new(false),
             registered: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
             restart: AtomicBool::new(false),
@@ -796,8 +940,12 @@ impl Worker {
             silence: SILENCE,
             warned: AtomicBool::new(false),
             tools_gate: std::sync::RwLock::new(()),
+            finished: Mutex::new(Finished::default()),
+            beat_gate: Mutex::new(()),
             #[cfg(test)]
             pretend_split: AtomicBool::new(false),
+            #[cfg(test)]
+            hold_beat: Mutex::new(None),
         })
     }
 
@@ -816,6 +964,9 @@ impl Worker {
     /// attempts fail; a connection that registered starts the pause again.
     /// `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
+        if let Some(note) = rotate::cannot_rotate(&self.config.token_file) {
+            eprintln!("yard worker: {note}");
+        }
         let mut pause = None;
         loop {
             let before = self.connections.load(Ordering::SeqCst);
@@ -824,7 +975,9 @@ impl Worker {
                 return Ok(());
             }
             match served {
-                Err(WorkerError::Refused(reason)) => return Err(WorkerError::Refused(reason)),
+                // A refused token is tried again, reread from its files: a
+                // rotate left half done, or a new token written by hand,
+                // registers on a later try.
                 Err(error @ WorkerError::ToolsWritable(_)) => return Err(error),
                 Err(error) => eprintln!("yard worker: {error}"),
                 Ok(()) => eprintln!("yard worker: yardd closed the connection"),
@@ -849,10 +1002,18 @@ impl Worker {
         let worker = Arc::downgrade(self);
         let link = Link::connect(&self.config.runner, move |link, key, ended| {
             if let Some(worker) = worker.upgrade() {
+                // The job leaves the count heartbeats send before its
+                // `finished` goes, under the lock each heartbeat is sent
+                // under.
+                let mut finished = worker.lock_finished();
+                finished.count += 1;
+                let number = finished.count;
+                finished.keys.insert(key.clone(), number);
                 worker.send(&Message::Finished {
                     key: key.clone(),
                     ended,
                 });
+                drop(finished);
                 // The version this job held may be free now. Its own thread:
                 // the reader of this link is what answers the GC's calls.
                 let link = link.clone();
@@ -910,8 +1071,16 @@ impl Worker {
     /// ends.
     pub fn serve(self: &Arc<Worker>, stream: TcpStream) -> Result<(), WorkerError> {
         let link = self.link()?;
+        *self
+            .current_link
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(link.clone());
         let served = self.serve_with(stream, &link);
         link.close();
+        *self
+            .registering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         served
     }
 
@@ -926,13 +1095,25 @@ impl Worker {
             .set_read_timeout(Some(self.silence))
             .map_err(protocol)?;
         let mut writer = stream.try_clone().map_err(protocol)?;
+        *self
+            .registering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some((number, stream.try_clone().map_err(protocol)?));
         let jobs = self
             .jobs(link)
             .map_err(|e| WorkerError::Protocol(format!("listing the runner's jobs: {e}")))?;
         let sent = SystemTime::now();
+        let (token, from_next) = self.presented();
+        // A rotate's new token: no push uses the old one from here until the
+        // worker has registered with the new one and renamed it.
+        if from_next {
+            self.gate.begin();
+        }
+        let ending = Ending(&self.gate);
         let register = Message::Register {
             host: self.config.host.clone(),
-            token: self.token.clone(),
+            token: token.clone(),
             version: VERSION.to_string(),
             clones: self.config.clones.clone(),
             worktrees: self.config.worktrees.clone(),
@@ -942,7 +1123,7 @@ impl Worker {
                 .tools
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
-            jobs,
+            jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
             },
@@ -952,14 +1133,34 @@ impl Worker {
             .map_err(protocol)?;
         let mut reader = BufReader::new(stream);
         let stop = match read(&mut reader).map_err(protocol)? {
-            Some(Message::Registered { lease_secs, stop }) => {
+            Some(Message::Registered {
+                lease_secs,
+                stop,
+                token_expires_at,
+            }) => {
                 self.registered.store(number, Ordering::SeqCst);
                 self.lease_secs.store(lease_secs, Ordering::SeqCst);
                 // `registered` answers the `register` sent at `sent`.
                 self.renew(sent);
+                if let Err(error) = self.took(&token, from_next) {
+                    // The token is not the worker's until `token_file` holds
+                    // it: no push runs meanwhile, and the next register,
+                    // with `.next` still there, finishes the rotate.
+                    std::mem::forget(ending);
+                    return Err(WorkerError::Protocol(error));
+                }
+                drop(ending);
+                if let Some(expires_at) = token_expires_at {
+                    self.consider_rotate(number, expires_at);
+                }
                 stop
             }
-            Some(Message::Refused { reason }) => return Err(WorkerError::Refused(reason)),
+            Some(Message::Refused { reason }) => {
+                // A refusal removes nothing: the next try is the other file's
+                // token, and the one after this one's again.
+                self.skip_next.store(from_next, Ordering::SeqCst);
+                return Err(WorkerError::Refused(reason));
+            }
             other => {
                 return Err(WorkerError::Protocol(format!(
                     "expected registered: {other:?}"
@@ -970,6 +1171,15 @@ impl Worker {
         // tombstone each that has not started, so it never does. One that
         // cannot be stopped ends the connection: the next `register` lists
         // it again, and no call is served meanwhile.
+        #[cfg(test)]
+        if let Some(held) = self
+            .stop_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let _ = held.recv();
+        }
         for key in &stop {
             if let Err(error) = stop_named(link, key) {
                 eprintln!("yard worker: stopping {key}, as yardd asked: {error}");
@@ -1001,11 +1211,19 @@ impl Worker {
                     self.restart.store(true, Ordering::SeqCst);
                     break;
                 }
-                Message::HeartbeatAck { seq } => {
+                Message::HeartbeatAck {
+                    seq,
+                    token_expires_at,
+                } => {
                     let beat = self.lock_beats().remove(&seq);
                     if let Some(sent) = beat {
                         self.renew(sent);
                     }
+                    if let Some(expires_at) = token_expires_at {
+                        self.consider_rotate(number, expires_at);
+                    }
+                    #[cfg(test)]
+                    self.acks_taken.fetch_add(1, Ordering::SeqCst);
                     continue;
                 }
                 Message::LogNext { job, next } => {
@@ -1061,6 +1279,199 @@ impl Worker {
         Ok(())
     }
 
+    /// The token to register with, and whether it is `<token_file>.next`'s:
+    /// `.next` while it holds one, unless the last try with it was refused,
+    /// else `token_file`'s, read afresh at each try; what the worker last
+    /// held when neither file reads.
+    fn presented(&self) -> (String, bool) {
+        let file = &self.config.token_file;
+        let skip = self.skip_next.swap(false, Ordering::SeqCst);
+        if !skip && let Some(next) = rotate::read_token(&rotate::next_path(file)) {
+            return (next, true);
+        }
+        let token = rotate::read_token(file).unwrap_or_else(|| self.token());
+        (token, false)
+    }
+
+    /// The token the worker's pushes and the processes it starts use.
+    pub fn token(&self) -> String {
+        self.token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether a test made `step` fail.
+    fn fault(&self, step: &str) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self
+            .faults
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&step)
+        {
+            self.fault_hits.fetch_add(1, Ordering::SeqCst);
+            return Err(std::io::Error::other(format!(
+                "{step} failed, as the test asked"
+            )));
+        }
+        let _ = step;
+        Ok(())
+    }
+
+    /// yardd registered the worker with `token`. A `.next` token is renamed
+    /// over `token_file` and its directory synced, and only then is it the
+    /// worker's own: when either fails the worker serves nothing on this
+    /// connection and the next register, with `.next` or the renamed
+    /// `token_file`, finishes the rotate. Registered with `token_file`, a
+    /// `.next` left is a rotate that never completed, and is removed.
+    fn took(&self, token: &str, from_next: bool) -> Result<(), String> {
+        let file = &self.config.token_file;
+        let next = rotate::next_path(file);
+        let dir = rotate::dir_of(file);
+        let sync = || {
+            self.fault("sync")
+                .and_then(|()| rotate::sync_dir(dir))
+                .map_err(|e| format!("syncing {}: {e}", dir.display()))
+        };
+        if from_next {
+            let mut rotation = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
+            rotation.succeeded = Some(Instant::now());
+            rotation.failed = None;
+            rotation.registering = false;
+            drop(rotation);
+            self.fault("rename")
+                .and_then(|()| fs::rename(&next, file))
+                .map_err(|e| format!("renaming {} over {}: {e}", next.display(), file.display()))?;
+            // A rename that is not synced can be undone by a crash, after
+            // yardd revoked the old token: until it is, it is not done.
+            if let Err(error) = sync() {
+                self.unsynced.store(true, Ordering::SeqCst);
+                return Err(error);
+            }
+        } else {
+            // Registered with `token_file` after a rotate hung up: its
+            // `.next` was not taken, so the rotate failed.
+            let mut rotation = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
+            if std::mem::take(&mut rotation.registering) {
+                let pause = backoff(rotation.failed.map(|(_, pause)| pause));
+                rotation.failed = Some((Instant::now(), pause));
+            }
+            drop(rotation);
+            if self.unsynced.load(Ordering::SeqCst) {
+                sync()?;
+                self.unsynced.store(false, Ordering::SeqCst);
+            }
+            if next.exists() {
+                match fs::remove_file(&next) {
+                    Ok(()) => eprintln!(
+                        "yard worker: registered with {}: removed {}, a rotate that did not complete",
+                        file.display(),
+                        next.display()
+                    ),
+                    Err(error) => eprintln!("yard worker: removing {}: {error}", next.display()),
+                }
+            }
+        }
+        *self.token.lock().unwrap_or_else(PoisonError::into_inner) = token.to_string();
+        Ok(())
+    }
+
+    /// With fewer than [`rotate::ROTATE_DAYS`] left on the token yardd says
+    /// expires at `expires_at`, rotate it on its own thread: never within a
+    /// [`Worker::rotate_rest`] of a rotate that ended in `registered`, and
+    /// after one that failed, again once its [`backoff`] pause is over.
+    fn consider_rotate(self: &Arc<Worker>, number: u64, expires_at: i64) {
+        let now = i64::try_from(epoch_ms(SystemTime::now())).unwrap_or(i64::MAX);
+        if !rotate::due(expires_at, now) {
+            return;
+        }
+        let mut rotation = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
+        let rested = rotation
+            .succeeded
+            .is_some_and(|at| at.elapsed() < self.rotate_rest);
+        let pausing = rotation
+            .failed
+            .is_some_and(|(at, pause)| at.elapsed() < pause);
+        if rotation.busy || rotation.registering || rested || pausing {
+            return;
+        }
+        rotation.busy = true;
+        drop(rotation);
+        #[cfg(test)]
+        self.rotates_begun.fetch_add(1, Ordering::SeqCst);
+        let worker = self.clone();
+        std::thread::spawn(move || {
+            let rotated = worker.rotate(number);
+            let mut rotation = worker
+                .rotation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            rotation.busy = false;
+            if !rotated {
+                let pause = backoff(rotation.failed.map(|(_, pause)| pause));
+                rotation.failed = Some((Instant::now(), pause));
+            }
+        });
+    }
+
+    /// Ask yardd for a new token, write it to `.next` and sync it, then hang
+    /// up connection `number`, so the worker registers with it. The gate is
+    /// held from before the ask until that register is answered; a failure
+    /// gives it up, and the old token stays live.
+    fn rotate(&self, number: u64) -> bool {
+        self.gate.begin();
+        let file = &self.config.token_file;
+        let rotated = self.ask_rotate().and_then(|token| {
+            // Before `.next` exists, so the register that takes it, however
+            // soon, finds this set and clears it.
+            self.rotation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .registering = true;
+            self.fault("write")
+                .and_then(|()| rotate::write_next_with(file, &token, |step| self.fault(step)))
+                .map_err(|e| format!("writing {}: {e}", rotate::next_path(file).display()))
+        });
+        match rotated {
+            Ok(()) => {
+                eprintln!("yard worker: rotated the worker token; registering with it");
+                self.hang_up(number);
+                true
+            }
+            Err(error) => {
+                self.rotation
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .registering = false;
+                eprintln!("yard worker: rotating the worker token: {error}");
+                self.gate.end();
+                false
+            }
+        }
+    }
+
+    /// The new token `yard token rotate` gives for the worker's own.
+    fn ask_rotate(&self) -> Result<String, String> {
+        let token = self.token();
+        #[cfg(test)]
+        if let Some(with) = self
+            .rotate_with
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            return with(&token);
+        }
+        let command = crate::cli::Command::Token {
+            command: crate::cli::TokenCommand::Rotate,
+        };
+        let text = ask_yardd(&self.config, &token, command).map_err(|e| e.to_string())?;
+        Some(text)
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| "yardd gave no token".to_string())
+    }
+
     /// Close connection `number` to yardd, if it is the live one: its read
     /// ends and [`Worker::run`] connects again.
     fn hang_up(&self, number: u64) {
@@ -1068,6 +1479,17 @@ impl Worker {
             && *n == number
         {
             let _ = writer.shutdown(std::net::Shutdown::Both);
+        }
+        // Still registering, when the stop yardd named takes long: the live
+        // writer is not there yet, and the connection is hung up all the same.
+        if let Some((n, stream)) = self
+            .registering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            && *n == number
+        {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
         }
     }
 
@@ -1078,6 +1500,10 @@ impl Worker {
 
     fn lock_writer(&self) -> std::sync::MutexGuard<'_, Option<(u64, TcpStream)>> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_finished(&self) -> MutexGuard<'_, Finished> {
+        self.finished.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock_beats(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u64, SystemTime>> {
@@ -1195,20 +1621,59 @@ impl Worker {
                     worker.hang_up(number);
                     return;
                 }
+                let _gate = worker
+                    .beat_gate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if worker.live.load(Ordering::SeqCst) != number {
+                    return;
+                }
                 seq += 1;
-                let running = worker
-                    .jobs(&link)
+                let read_after = worker.lock_finished().count;
+                // A listing that failed proves nothing about which jobs
+                // are gone: it counts none and lets no finished job go.
+                let listed = worker.jobs(&link).ok();
+                let listed_ok = listed.is_some();
+                let running: std::collections::HashSet<String> = listed
                     .unwrap_or_default()
-                    .iter()
+                    .into_iter()
                     .filter(|job| job.state == JobDirState::Running)
-                    .count() as u32;
+                    .map(|job| job.key)
+                    .collect();
                 let gauges = Some(worker.config.gauges());
+                #[cfg(test)]
+                if !running.is_empty() {
+                    let held = worker
+                        .hold_beat
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                    if let Some((built, release)) = held {
+                        let _ = built.send(());
+                        let _ = release.recv();
+                    }
+                }
+                // A job whose `finished` went while the jobs were read, or
+                // after, is not counted: a heartbeat sent after a job's
+                // `finished` never counts it. The runner may still list it
+                // running a moment past its end (a check's base run).
+                let mut finished = worker.lock_finished();
+                if listed_ok {
+                    finished
+                        .keys
+                        .retain(|key, number| *number > read_after || running.contains(key));
+                }
+                let running = running
+                    .iter()
+                    .filter(|key| !finished.keys.contains_key(*key))
+                    .count() as u32;
                 worker.lock_beats().insert(seq, SystemTime::now());
                 worker.send(&Message::Heartbeat {
                     seq,
                     running,
                     gauges,
                 });
+                drop(finished);
             }
         });
     }
@@ -1333,7 +1798,7 @@ impl Worker {
                     self.answer(number, Message::Error { id, error });
                     return;
                 }
-                self.launch(link, id, key, order, token)
+                self.launch(link, id, key, *order, token)
             }
             Message::Tools {
                 sha,
@@ -1427,6 +1892,7 @@ impl Worker {
             | Message::Tokens { .. }
             | Message::Fetch { .. }
             | Message::Cancel { .. }
+            | Message::Cache { .. }
             | Message::Git { .. }) => self.forward(link, call),
             Message::HeartbeatAck { .. } | Message::Capacity { .. } => return,
             other => {
@@ -1496,7 +1962,7 @@ impl Worker {
         let call = || Message::Launch {
             id,
             key: key.clone(),
-            order: order.clone(),
+            order: Box::new(order.clone()),
             token: token.clone(),
         };
         let _picking = self
@@ -1589,7 +2055,7 @@ impl Worker {
                 serde_json::from_value(value).map_err(|e| format!("the runner's tree: {e}"))?
             }
             None => tools::tree_of(
-                &self.config.host_git(Some(&self.token)),
+                &self.config.host_git(Some(&self.token())),
                 &self.config.clones,
                 repo,
                 sha,
@@ -1609,7 +2075,7 @@ impl Worker {
         let mut command = Command::new(&self.config.yard);
         command
             .args(["gh-token", "--read-only", "--repo", repo])
-            .env("YARD_TOKEN", &self.token)
+            .env("YARD_TOKEN", self.token())
             .env_remove("YARD_GIT_TOKEN")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1723,7 +2189,7 @@ impl Worker {
                 ));
             }
         };
-        let issued = fetch_token_from(&self.config, &self.token, &review.repo)?;
+        let issued = fetch_token_from(&self.config, &self.token(), &review.repo)?;
         review.fetch_token = Some(job_runner::LaneToken(issued));
         Ok(())
     }
@@ -1765,6 +2231,10 @@ impl Worker {
     /// pushes from there with its own token, so no git that holds a token
     /// that can write runs where a lane can write (identities.md, ticket 16).
     /// A delete needs nothing of the lane's.
+    ///
+    /// A push waits for a rotate under way and takes the token it left; one
+    /// that fails while a rotate replaced the token under it is run once
+    /// more with the new one.
     fn write(
         &self,
         link: &Link,
@@ -1772,6 +2242,57 @@ impl Worker {
         base_branch: &str,
         call: GitCall,
         token: Option<String>,
+    ) -> Result<serde_json::Value, PortError> {
+        let first = {
+            let _holding = self.gate.hold();
+            let held = self.token();
+            let rebound = self.rebound(link);
+            let written = self.write_as(
+                rebound.as_deref().unwrap_or(link),
+                ticket,
+                base_branch,
+                call.clone(),
+                token.clone(),
+                &held,
+            );
+            (written, held)
+        };
+        match first {
+            (Err(_), used) if used != self.token() => {
+                let _holding = self.gate.hold();
+                let now = self.token();
+                let rebound = self.rebound(link);
+                let link = rebound.as_deref().unwrap_or(link);
+                self.write_as(link, ticket, base_branch, call, token, &now)
+            }
+            (written, _) => written,
+        }
+    }
+
+    /// The link a push uses in place of its own: when a rotate hung its
+    /// connection up while it waited for the token, the link of the
+    /// connection that registered with the new token, so it lands with that
+    /// token. `None` while its own link is alive.
+    fn rebound(&self, own: &Link) -> Option<Arc<Link>> {
+        if own.is_alive() {
+            return None;
+        }
+        self.current_link
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|current| current.is_alive())
+    }
+
+    /// [`Worker::write`], pushing with the worker's token `worker_token`.
+    fn write_as(
+        &self,
+        link: &Link,
+        ticket: TicketId,
+        base_branch: &str,
+        call: GitCall,
+        token: Option<String>,
+        worker_token: &str,
     ) -> Result<serde_json::Value, PortError> {
         use crate::ports::git::live::bundle::{Bundled, Outgoing, PushTo, repo_of};
         let git_failed = |message: String| PortError::Failed {
@@ -1819,7 +2340,7 @@ impl Worker {
         bare.credential_config = LiveGit::credential_config_from_env();
         bare.yard = Some(self.config.yard.clone());
         bare.url = self.config.url.clone();
-        bare.token = Some(self.token.clone());
+        bare.token = Some(worker_token.to_string());
         // Everything the runner's bundle call and the push need checking runs
         // once the repository's lock is held (`push_bundled`): a push that
         // waited behind another ticket's finds, after the wait, its
@@ -1862,6 +2383,11 @@ impl Worker {
                 "git for {ticket}: the connection that sent it has dropped"
             )));
         }
+        #[cfg(test)]
+        self.pushed_with
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(worker_token.to_string());
         match call {
             GitCall::Push { worktree } => {
                 let repo = worktree_repo(&worktree)?;
@@ -1903,27 +2429,37 @@ impl Worker {
 /// set, else on the socket `config.socket` names, which a review worker with
 /// no network API uses (identities.md section 1).
 fn fetch_token_from(config: &WorkerConfig, token: &str, repo: &str) -> Result<String, PortError> {
+    let command = crate::cli::Command::GhToken {
+        repo: repo.to_string(),
+        workflows: false,
+        read_only: false,
+    };
+    ask_yardd(config, token, command)
+        .map_err(|error| failed(format!("the fetch token for {repo}: {error}")))
+}
+
+/// The trimmed text of `command`'s answer, asked of `yardd` with `token`: by
+/// the network API at `config.url` when it is set, else on the socket
+/// `config.socket` names.
+fn ask_yardd(
+    config: &WorkerConfig,
+    token: &str,
+    command: crate::cli::Command,
+) -> Result<String, String> {
     let request = crate::service::server::Request {
-        command: crate::cli::Command::GhToken {
-            repo: repo.to_string(),
-            workflows: false,
-            read_only: false,
-        },
+        command,
         stdin: String::new(),
         token: Some(token.to_string()),
     };
-    let issued = match (&config.url, &config.socket) {
+    let answered = match (&config.url, &config.socket) {
         (Some(url), _) => crate::service::server::ask_url(url, &request),
         (None, Some(socket)) => crate::service::server::ask(socket, &request),
         (None, None) => {
-            return Err(failed(
-                "the review worker has neither `socket` nor `url` to ask for its fetch token"
-                    .to_string(),
-            ));
+            return Err("the worker has neither `socket` nor `url` to ask yardd".to_string());
         }
     }
-    .map_err(|error| failed(format!("the fetch token for {repo}: {error}")))?;
-    Ok(issued.text.trim().to_string())
+    .map_err(|error| error.to_string())?;
+    Ok(answered.text.trim().to_string())
 }
 
 /// Stop the job `key` that `registered.stop` names. A check's base run

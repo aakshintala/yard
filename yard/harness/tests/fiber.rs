@@ -17,6 +17,9 @@
 //! once. A `close` with `now` ends the turn `cancelled` and exits 0, as
 //! Fiber's docs/invocation.md says.
 
+#[path = "../../src/testing/hermetic.rs"]
+mod hermetic;
+
 use harness::{Clock, Driver, Ended, Event, Handle, Spec, Usage};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -224,6 +227,7 @@ fn spec(hub: &Hub) -> Spec {
         tool_idle: Duration::from_secs(30),
         deadline: None,
         grace: Duration::from_secs(2),
+        prompt_tool: None,
     }
 }
 
@@ -260,7 +264,17 @@ fn a_clean_end() {
     assert!(done.cost_estimated);
     assert!(matches!(events[0], Event::Told(_)));
     assert_eq!(events[1], Event::Session(SESSION.into()));
-    assert!(events.contains(&Event::Usage(done.usage)));
+    // The usage came as the hub reported it, and sums to the run's.
+    let mut given = Usage::default();
+    let mut gave = 0;
+    for event in &events {
+        if let Event::Usage(more) = event {
+            given.add(more);
+            gave += 1;
+        }
+    }
+    assert_eq!(given, done.usage);
+    assert!(gave >= 1);
     // The model's text and the tool call with its result, as they happened.
     let said_and_run: Vec<&Event> = events
         .iter()
@@ -642,6 +656,37 @@ fn usage_seen_before_the_hub_was_lost_is_kept() {
     );
 }
 
+/// Usage the hub recorded is given as it arrives, not when the attempt
+/// returns: a run killed while the hub still holds its turn (t-456: a
+/// supervisor that died mid-attempt) has already given what it incurred.
+#[test]
+fn usage_is_given_while_the_turn_is_still_running() {
+    let all = stream("fiber-clean-end");
+    // turn_started, usage_recorded, tool_call_requested: the hub then holds.
+    let lines = vec![all[0].clone(), all[3].clone(), all[2].clone()];
+    let h = hub(vec![Turn::Hold(lines)]);
+    let handle = Handle::default();
+    let mut given = Usage::default();
+    let done = harness::run(&spec(&h), &handle, &mut |event| {
+        if let Event::Usage(more) = event {
+            given.add(more);
+            // Only a usage given mid-turn reaches here: the hub holds the
+            // turn until this stop.
+            handle.stop();
+        }
+    });
+    assert_eq!(done.last.ended, Ended::Stopped);
+    assert_eq!(
+        given,
+        Usage {
+            input: 5542,
+            output: 88,
+            cache_read: 0,
+            cache_write: 0
+        }
+    );
+}
+
 /// harness.md section 2, H5: the daemon's steer request against the real
 /// hub, through this crate's driver. A message sent while a tool call runs
 /// is answered `sent` once the hub applies the steer, and the model acts on
@@ -652,7 +697,7 @@ fn usage_seen_before_the_hub_was_lost_is_kept() {
 #[test]
 #[ignore = "starts a real model"]
 fn live_fiber_takes_a_steer_during_a_tool_call() {
-    let cwd = std::env::temp_dir().join(format!("harness-steer-{}", std::process::id()));
+    let cwd = hermetic::temp_path("harness-steer");
     std::fs::create_dir_all(&cwd).unwrap();
     let started = cwd.join("started");
     let _ = std::fs::remove_file(&started);
@@ -660,8 +705,8 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
         driver: Driver::Fiber,
         program: "fiber".into(),
         cwd: cwd.clone(),
-        model: std::env::var("HARNESS_FIBER_MODEL")
-            .unwrap_or_else(|_| "fiber/codex/gpt-6-luna".to_string()),
+        model: hermetic::opt_in("HARNESS_FIBER_MODEL")
+            .unwrap_or_else(|| "fiber/codex/gpt-6-luna".to_string()),
         effort: None,
         prompt: format!(
             "Run exactly this one shell command and wait for it: `touch {} && sleep 20`. \
@@ -675,6 +720,7 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
         tool_idle: Duration::from_secs(120),
         deadline: None,
         grace: Duration::from_secs(5),
+        prompt_tool: None,
     };
     let handle = Handle::default();
     let h = handle.clone();

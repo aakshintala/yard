@@ -16,7 +16,9 @@ pub struct Run {
     pub host: String,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
-    /// How the run ended: `done`, `wait`, `park`, `error` or `claim_lost`.
+    /// How the run ended: `done`, `wait`, `park`, `error`, `claim_lost`, or
+    /// `needs_yardd` (a `--direct` run stopped before a job only `yardd` can
+    /// read).
     pub outcome: Option<String>,
 }
 
@@ -216,6 +218,8 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             // The jobs table keeps neither: a ticket's spend sums its jobs.
             cost_per_session: None,
             duration_ms: None,
+            compactions: None,
+            last_context: None,
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -290,15 +294,17 @@ impl Store {
 
     /// How many of the ticket's latest runs started after its event `seq`
     /// ended in `error`, counting back to the latest run with another outcome.
-    /// A run with no outcome yet, or one that lost its claim (`claim_lost`, as
-    /// a close request causes), neither counts nor breaks the count, and a run
+    /// A run with no outcome yet, one that lost its claim (`claim_lost`, as
+    /// a close request causes), or a `--direct` run that stopped for `yardd`
+    /// (`needs_yardd`), neither counts nor breaks the count, and a run
     /// recorded before runs noted their event is taken to precede every event.
     pub fn errors_in_a_row(&self, ticket: TicketId, seq: i64) -> Result<u32, StoreError> {
         let count = self.conn.query_row(
             "SELECT COUNT(*) FROM runs
              WHERE ticket_id = ?1 AND COALESCE(after_seq, 0) >= ?2 AND outcome = 'error'
                AND id > (SELECT COALESCE(MAX(id), 0) FROM runs
-                         WHERE ticket_id = ?1 AND outcome NOT IN ('error', 'claim_lost'))",
+                         WHERE ticket_id = ?1
+                           AND outcome NOT IN ('error', 'claim_lost', 'needs_yardd'))",
             params![ticket.0, seq],
             |row| row.get(0),
         )?;
@@ -571,7 +577,8 @@ impl Store {
                  input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
                  cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
                  session_id = ?12, harness = ?13, harness_version = ?14,
-                 model_reported = ?15, retries = ?16, sends_refused = ?17
+                 model_reported = ?15, retries = ?16, sends_refused = ?17,
+                 cost_source = ?18
              WHERE id = ?1",
             params![
                 job.0,
@@ -591,6 +598,7 @@ impl Store {
                 usage.model_reported,
                 usage.retries,
                 usage.sends_refused,
+                usage.cost_source(),
             ],
         )?;
         // A run stored while the job ran holds what the job row knew then:
@@ -737,7 +745,7 @@ mod tests {
 
         use crate::ports::clock::SystemClock;
 
-        let path = std::env::temp_dir().join(format!("yard-runs-stop-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("runs-stop.db");
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let id = ticket(&store, "work", &[]).id;

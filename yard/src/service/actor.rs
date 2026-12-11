@@ -28,7 +28,7 @@ impl Actor {
     /// The name records carry: a role's is its bare name.
     pub fn name(&self) -> String {
         match self {
-            Actor::Owner => "owner".to_string(),
+            Actor::Owner => crate::store::OWNER.to_string(),
             Actor::Admin => "admin".to_string(),
             Actor::Identity(name) => role_of(name).unwrap_or(name).to_string(),
             Actor::Uid(uid) => format!("uid:{uid}"),
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn the_peer_uid_of_a_connection_from_this_process_is_its_own() {
-        let dir = std::env::temp_dir().join(format!("yard-peer-{}", std::process::id()));
+        let dir = crate::testing::temp_path("peer");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.sock");

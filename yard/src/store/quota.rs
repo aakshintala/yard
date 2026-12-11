@@ -124,7 +124,7 @@ mod tests {
     /// and the reading outlives the connection that wrote it.
     #[test]
     fn a_depleted_reading_holds_until_its_reset_and_survives_a_restart() {
-        let dir = std::env::temp_dir().join(format!("yard-quota-{}", std::process::id()));
+        let dir = crate::testing::temp_path("quota");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");

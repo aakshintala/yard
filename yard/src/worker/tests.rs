@@ -53,25 +53,22 @@ impl Drop for TempDir {
 pub(crate) fn temp_dir(name: &str) -> TempDir {
     // The guard's counter keeps two tests that pick the same name from
     // sharing a directory or the runner socket derived from it.
-    let dir = crate::testing::TempDir::new("worker", name);
+    temp_dir_in(crate::testing::TempDir::new("worker", name))
+}
+
+/// [`temp_dir`] where a second user's process can reach it: for the test that
+/// runs the runner as the lane user.
+fn shared_temp_dir(name: &str) -> TempDir {
+    temp_dir_in(crate::testing::TempDir::shared("worker", name))
+}
+
+fn temp_dir_in(dir: crate::testing::TempDir) -> TempDir {
     // A check run under `dir` must not start the machine's sccache.
     crate::ports::job_runner::live::no_rustc_wrapper(&dir);
     TempDir(dir)
 }
 
-/// Names the built `yard` binary for a test process another test runs.
-pub(crate) const YARD_TEST_BINARY: &str = "YARD_TEST_BINARY";
-
-/// The `yard` binary, which runs the job supervisor, built if a filtered
-/// test run left it out. A test process run by another test, whose cargo may
-/// not work, is handed the binary its parent built in `YARD_TEST_BINARY` and
-/// builds nothing.
-pub(crate) fn yard_binary() -> PathBuf {
-    if let Some(built) = std::env::var_os(YARD_TEST_BINARY) {
-        return PathBuf::from(built);
-    }
-    crate::testing::yard_binary()
-}
+use crate::testing::yard_binary;
 
 pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfig {
     let token_file = dir.join("worker.token");
@@ -86,6 +83,10 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         // Roots yard.toml does not name: git runs in the worker.
         clones: dir.join("worker/clones"),
         worktrees: dir.join("worker/worktrees"),
+        // The test's own PATH, as a host's file names its toolchain's.
+        path: crate::testing::path_with(&["git", "sh"])
+            .into_string()
+            .unwrap(),
         lanes: None,
         builds: None,
         jobs: None,
@@ -273,6 +274,7 @@ fn check_order(lane: &Path) -> Order {
             check_env: Vec::new(),
             base_timeout_ms: None,
             failed_test_pattern: None,
+            cache_max_gb: None,
             running_test_pattern: None,
         }),
         job_timeout_ms: None,
@@ -280,10 +282,14 @@ fn check_order(lane: &Path) -> Order {
         env: Vec::new(),
         start_within_secs: Some(60),
         harness: None,
+        permission: None,
+        format: None,
         token: None,
         tools: None,
         pin_tools: false,
         review: None,
+        slot: None,
+        head: None,
     }
 }
 
@@ -390,6 +396,34 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     );
 }
 
+/// A worker's file must give `path`, the `PATH` its jobs and checks run
+/// with: without it, or with it empty, the load is refused, naming the key,
+/// the file and the worker's own `PATH` to copy in (D-268-1).
+#[test]
+fn worker_toml_without_path_is_refused_naming_the_key_and_this_path() {
+    let example = include_str!("../../worker.example.toml");
+    let line = example
+        .lines()
+        .find(|line| line.starts_with("path = "))
+        .unwrap();
+    // hermetic: the refusal names this process's own PATH, and the test compares it.
+    let copy = crate::config::path_line(&std::env::var("PATH").unwrap());
+    let dir = temp_dir("no-path");
+    for text in [
+        example.replacen(line, "", 1),
+        example.replacen(line, "path = \"\"", 1),
+    ] {
+        let file = dir.join("worker.toml");
+        fs::write(&file, &text).unwrap();
+        let error = WorkerConfig::load(&file).unwrap_err().to_string();
+        assert!(error.contains(&file.display().to_string()), "{error}");
+        assert!(error.contains("path is not set"), "{error}");
+        assert!(error.contains(&copy), "{error}");
+    }
+    let config = WorkerConfig::parse(example, &dir).unwrap();
+    assert_eq!(config.live().path, std::ffi::OsString::from(&config.path));
+}
+
 #[test]
 fn worker_toml_needs_only_the_keys_its_doc_does_not_call_optional() {
     // Only the required keys: every other key the doc on `WorkerConfig`
@@ -403,6 +437,7 @@ state = "worker-jobs"
 check_tmp = "tmp"
 clones = "clones"
 worktrees = "worktrees"
+path = "/usr/bin:/bin"
 "#;
     let config = WorkerConfig::parse(text, Path::new("/etc/yard")).unwrap();
     assert_eq!(config.url, None);
@@ -668,7 +703,7 @@ fn a_job_on_a_host_reached_by_url_asks_yardd_with_the_lanes_token_and_no_config(
     let launch = Message::Launch {
         id: 1,
         key: "t-1-check-1000-1".to_string(),
-        order,
+        order: Box::new(order),
         token: Some(LANE.to_string()),
     };
     assert!(matches!(yardd.call(launch, 1), Message::Started { .. }));
@@ -877,6 +912,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         docs: String::new(),
         activation: None,
         token: None,
+        slot: None,
     };
     lane.jobs.start("t-1-check-1000-1", &spec).unwrap();
     let rc = |name: &str| worktree.path.join(name);
@@ -1012,6 +1048,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
         docs: String::new(),
         activation: None,
         token: None,
+        slot: None,
     };
     let error = lane.jobs.start("t-1-check-1000-1", &spec).unwrap_err();
     assert!(error.to_string().contains("no token for t-1"), "{error}");
@@ -1044,7 +1081,7 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
     let launch = Message::Launch {
         id: 2,
         key: key.clone(),
-        order: check_order(&lane),
+        order: Box::new(check_order(&lane)),
         token: None,
     };
     // The error is the reply to a launch that was refused under the lock, so
@@ -1056,7 +1093,7 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
     let launch = Message::Launch {
         id: 3,
         key: key.clone(),
-        order: check_order(&lane),
+        order: Box::new(check_order(&lane)),
         token: None,
     };
     assert!(matches!(yardd.call(launch, 3), Message::Started { .. }));
@@ -1171,7 +1208,7 @@ fn a_launch_held_on_the_ticket_lock_across_a_reconnect_never_starts() {
     yardd.send(&Message::Launch {
         id: 1,
         key: key.clone(),
-        order: check_order(&lane),
+        order: Box::new(check_order(&lane)),
         token: None,
     });
     wait_until("the launch to queue on the ticket lock", || {
@@ -1211,7 +1248,7 @@ fn a_launch_held_on_the_ticket_lock_is_refused_as_soon_as_yardd_drops() {
     yardd.send(&Message::Launch {
         id: 1,
         key: key.clone(),
-        order: check_order(&lane),
+        order: Box::new(check_order(&lane)),
         token: None,
     });
     let runner = runner_for(&worker.config);
@@ -1283,7 +1320,7 @@ fn a_restarted_worker_sends_finished_for_a_job_it_did_not_launch() {
         Message::Launch {
             id: 1,
             key: key.clone(),
-            order,
+            order: Box::new(order),
             token: None,
         },
         1,
@@ -1348,13 +1385,9 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
     // supervisor. The worker must wait on it and not read the job as lost
     // while `exit` is missing: give it many polls (20 ms each) to get it wrong.
     let pid = std::process::id();
-    let start = std::process::Command::new("ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .env("LC_ALL", "C")
-        .output()
-        .unwrap();
-    let start = String::from_utf8(start.stdout).unwrap();
-    fs::write(job.join("lock.tmp"), format!("{pid} {}", start.trim())).unwrap();
+    // The start time as the runner reads it, in this process's own zone.
+    let start = crate::ports::job_runner::live::process_start(pid).unwrap();
+    fs::write(job.join("lock.tmp"), format!("{pid} {start}")).unwrap();
     fs::rename(job.join("lock.tmp"), job.join("lock")).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     yardd
@@ -1471,7 +1504,9 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
         })),
     };
     wait_until("the reserve", || shared.lock().awaiting.is_empty());
-    assert_eq!(shared.slots("lane-host").in_use(), 1);
+    // A build job holds a job slot, not a build slot (D-178-2).
+    assert_eq!(shared.slots("lane-host").in_use(), 0);
+    assert_eq!(shared.slots("lane-host").jobs_in_use(), 1);
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
 }
@@ -1522,7 +1557,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
 const BUILD_GATE: &str = ": BUILD_GATE";
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
+    let status = crate::testing::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -1892,6 +1927,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         check_env: Vec::new(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        cache_max_gb: None,
         running_test_pattern: None,
     });
 
@@ -1970,6 +2006,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         check_env: Vec::new(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        cache_max_gb: None,
         running_test_pattern: None,
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
@@ -2005,6 +2042,89 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A `yard set` of a model list lands between two jobs of one pass run by
+/// the real dispatcher: the job started before it keeps the model its
+/// `job.model_picked` recorded, and the next launch picks the new list.
+#[test]
+fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_ones() {
+    use crate::ports::job_runner::FreshJobs;
+    use crate::service::{Ports, run_pass};
+    let lane = Lane::new("set-next", "test -f widget.txt");
+    let held = EndsItself {
+        jobs: &lane.jobs,
+        store: &lane.store,
+        ticket: lane.ticket,
+    };
+    let launches = std::cell::Cell::new(0);
+    let fresh = crate::settings::fresh(&lane.config, &lane.store, |now, launch| {
+        // The second launch of the pass follows a `yard set` made while the
+        // first job ran.
+        launches.set(launches.get() + 1);
+        // A set value re-parses the file's text, which does not carry the
+        // paths this lane's config was given after its load.
+        let mut now = now.clone();
+        now.jobs.briefs = lane.config.jobs.briefs.clone();
+        now.harness = lane.config.harness.clone();
+        let now = &now;
+        let runner = RemoteJobRunner {
+            lane_token: no_lane_token(),
+            workers: lane.shared.workers.clone(),
+            host: "lane-host".to_string(),
+            policy: crate::cli::live_ports(
+                now,
+                &yard_binary(),
+                Some("example/widgets"),
+                &Default::default(),
+            )
+            .unwrap()
+            .jobs,
+            review: None,
+            send_mid_run: true,
+        };
+        launch(&EndsItself {
+            jobs: &runner,
+            store: &lane.store,
+            ticket: lane.ticket,
+        });
+        true
+    });
+    let before = std::cell::Cell::new(false);
+    let setting = |launch: crate::settings::Launch<'_>| {
+        if launches.get() == 1 && !before.replace(true) {
+            crate::settings::set(
+                &lane.config,
+                &lane.store,
+                "models.build",
+                Some("[\"model-a-large\"]"),
+                "flywheel",
+                "claude weekly at 9%",
+            )
+            .unwrap();
+        }
+        fresh(launch)
+    };
+    let jobs = FreshJobs {
+        held: &held,
+        fresh: &setting,
+    };
+    let ports = Ports {
+        store: &lane.store,
+        github: &lane.github,
+        jobs: &jobs,
+        git: &lane.git,
+    };
+    let _ = run_pass(ports, &lane.config, &lane.shared, "lane-host", lane.ticket);
+    let picked: Vec<String> = lane
+        .events()
+        .into_iter()
+        .filter(|event| event.name == "job.model_picked")
+        .map(|event| event.payload["model"].as_str().unwrap().to_string())
+        .collect();
+    assert!(picked.len() >= 2, "{:?}", lane.names());
+    assert_eq!(picked[0], "model-a", "the first job kept its own");
+    assert_eq!(picked[1], "model-a-large", "the next job took the list");
+}
+
 #[test]
 fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let lane = Lane::new("e2e", "test -f widget.txt");
@@ -2023,6 +2143,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "wip.saved",
         "build.done",
         "job.started",
+        "check.started",
         "wip.saved",
         "check.done",
         "push.done",
@@ -2049,7 +2170,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         .to_string();
     let remote = lane.dir.join("remote.git");
     let has = |what: &str| {
-        std::process::Command::new("git")
+        crate::testing::command("git")
             .arg("-C")
             .arg(&remote)
             .args(["cat-file", "-e", what])
@@ -2495,7 +2616,7 @@ fn git_err(yardd: &mut FakeYardd, id: u64, call: GitCall) -> String {
 }
 
 fn on_remote(dir: &Path, reference: &str) -> bool {
-    std::process::Command::new("git")
+    crate::testing::command("git")
         .arg("-C")
         .arg(dir.join("remote.git"))
         .args(["rev-parse", "--verify", "--quiet", reference])
@@ -2587,7 +2708,7 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
     let launch = Message::Launch {
         id: 10,
         key: "t-1-check-1000-1".to_string(),
-        order: check_order(&lane),
+        order: Box::new(check_order(&lane)),
         token: None,
     };
     match yardd.call(launch, 10) {
@@ -2689,7 +2810,7 @@ fn plant(dir: &Path, tag: &str, marker: &Path) -> PathBuf {
 }
 
 fn git_out(dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = crate::testing::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -3241,6 +3362,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(wait::bound()).unwrap();
@@ -3603,6 +3725,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            slot: None,
         };
         let case = format!("reconnect: {reconnect}");
         let before = gate.start("t-1-check-1000-1", &spec);
@@ -3723,9 +3846,10 @@ fn capacity_follows_registered_and_a_reread_sends_the_new_ceiling() {
     let file = dir.join("worker.toml");
     let text = |lanes: u32| {
         format!(
-            "yardd = {:?}\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+            "yardd = {:?}\nhost = \"lane-host\"\npath = {:?}\ntoken_file = {:?}\nyard = {:?}\n\
              state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\nworktrees = {:?}\nlanes = {lanes}\n",
             config.yardd,
+            config.path,
             config.token_file,
             config.yard,
             config.state,
@@ -3790,9 +3914,10 @@ fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capac
     fs::write(
         &file,
         format!(
-            "yardd = \"unused\"\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+            "yardd = \"unused\"\nhost = \"lane-host\"\npath = {:?}\ntoken_file = {:?}\nyard = {:?}\n\
              state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
              worktrees = {:?}\nlanes = 3\nbuilds = 0\n",
+            config.path,
             config.token_file,
             config.yard,
             config.state,
@@ -4047,7 +4172,11 @@ fn accept_with(listener: &TcpListener, lease_secs: u64, stop: Vec<String>) -> (F
     };
     assert!(matches!(register, Message::Register { .. }), "{register:?}");
     let mut yardd = FakeYardd { stream, reader };
-    yardd.send(&Message::Registered { lease_secs, stop });
+    yardd.send(&Message::Registered {
+        lease_secs,
+        stop,
+        token_expires_at: None,
+    });
     (yardd, register)
 }
 
@@ -4118,7 +4247,7 @@ fn a_launch_held_past_its_start_within_secs_starts_nothing_while_heartbeats_go_o
     yardd.send(&Message::Launch {
         id: 1,
         key: key.clone(),
-        order,
+        order: Box::new(order),
         token: None,
     });
     wait_until("the launch to queue on the ticket lock", || {
@@ -4172,7 +4301,10 @@ fn heartbeats_carry_seq_and_each_ack_renews_the_lease_from_when_its_heartbeat_we
     let received = now_ms();
     assert_eq!(seq, 1);
     std::thread::sleep(Duration::from_millis(300));
-    yardd.send(&Message::HeartbeatAck { seq });
+    yardd.send(&Message::HeartbeatAck {
+        seq,
+        token_expires_at: None,
+    });
     wait_until("the ack to renew the lease", || lease() > first);
     assert!(
         lease() <= received + 600_000,
@@ -4214,7 +4346,7 @@ fn a_worker_cut_off_past_its_lease_has_stopped_its_job() {
         Message::Launch {
             id: 1,
             key: key.clone(),
-            order: check_order(&lane),
+            order: Box::new(check_order(&lane)),
             token: None,
         },
         1,
@@ -4235,7 +4367,7 @@ fn a_worker_cut_off_past_its_lease_has_stopped_its_job() {
         Message::Launch {
             id: 2,
             key: "t-1-check-1000-2".to_string(),
-            order: check_order(&lane),
+            order: Box::new(check_order(&lane)),
             token: None,
         },
         2,
@@ -4263,7 +4395,7 @@ fn a_launch_held_on_the_ticket_lock_across_a_partition_past_the_lease_never_star
     yardd.send(&Message::Launch {
         id: 1,
         key: key.clone(),
-        order: check_order(&lane),
+        order: Box::new(check_order(&lane)),
         token: None,
     });
     wait_until("the launch to queue on the ticket lock", || {
@@ -4301,7 +4433,7 @@ fn a_pending_launch_named_in_registered_stop_leaves_a_tombstone_and_never_starts
     yardd.send(&Message::Launch {
         id: 1,
         key: key.clone(),
-        order: check_order(&lane),
+        order: Box::new(check_order(&lane)),
         token: None,
     });
     wait_until("the launch to queue on the ticket lock", || {
@@ -4336,7 +4468,12 @@ fn a_pending_launch_named_in_registered_stop_leaves_a_tombstone_and_never_starts
 /// Connect to a listener at `addr` as `lane-host` with a `register`, as a
 /// worker would, and return the connection.
 fn register_raw(dir: &Path, addr: &str) -> FakeYardd {
-    let config = worker_config(dir, addr, RIGHT);
+    register_raw_with(dir, addr, RIGHT)
+}
+
+/// [`register_raw`], carrying `token`.
+fn register_raw_with(dir: &Path, addr: &str, token: &str) -> FakeYardd {
+    let config = worker_config(dir, addr, token);
     let stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(wait::bound())).unwrap();
     let mut worker = FakeYardd {
@@ -4345,7 +4482,7 @@ fn register_raw(dir: &Path, addr: &str) -> FakeYardd {
     };
     worker.send(&Message::Register {
         host: config.host,
-        token: RIGHT.to_string(),
+        token: token.to_string(),
         version: protocol::VERSION.to_string(),
         clones: config.clones,
         worktrees: config.worktrees,
@@ -4447,6 +4584,122 @@ fn a_failed_removal_of_a_forgotten_worktree_ends_the_registration_and_the_next_o
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Issue `token` to `worker:lane-host` in `config`'s store, with no expiry.
+fn issue_worker_token(config: &Config, token: &str) -> i64 {
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let new = crate::store::NewToken {
+        identity: "worker:lane-host".to_string(),
+        hash: crate::service::actor::hash(token),
+        scope: serde_json::json!({}),
+        bind_uid: None,
+        ticket: None,
+        claim_gen: None,
+        expires_at: None,
+    };
+    store.issue_token(&new, "admin").unwrap().id
+}
+
+/// A token revoked while yardd waits on a forgotten worktree's removal ends
+/// the registration at once: the connection is not in the table yet, and the
+/// revoke still reaches it, with no line from the worker, none acked and
+/// nothing a buffered line did.
+#[test]
+fn a_revoke_during_forgotten_worktree_cleanup_ends_the_registration() {
+    let dir = temp_dir("removal-revoked");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let ticket = forgotten_ticket(&config);
+    let issued = "yard_worker_lane-host-issued-for-the-cleanup-test";
+    let id = issue_worker_token(&config, issued);
+
+    let mut worker = register_raw_with(&dir, &addr, issued);
+    removal_call(&mut worker, ticket);
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    shared
+        .workers
+        .revoking(|| store.revoke_tokens(&crate::store::Revoke::Id(id), "admin"))
+        .unwrap();
+    // The worker's next line would be acked if the token were live.
+    let end = worker.recv("refusal at the revoke");
+    assert!(matches!(end, Message::Refused { .. }), "{end:?}");
+    let end = read(&mut worker.reader);
+    assert!(closed_by_peer(&end), "yardd kept the connection: {end:?}");
+    assert!(shared.workers.get("lane-host").is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A worker registered with the file keeps its acks until a token is
+/// issued, also while yardd waits on a forgotten worktree's removal; its
+/// next heartbeat is not acked and the connection closes.
+#[test]
+fn an_issue_during_forgotten_worktree_cleanup_closes_a_link_on_the_file() {
+    let dir = temp_dir("removal-issued");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let ticket = forgotten_ticket(&config);
+
+    let mut worker = register_raw(&dir, &addr);
+    removal_call(&mut worker, ticket);
+    worker.send(&Message::Heartbeat {
+        seq: 1,
+        running: 0,
+        gauges: None,
+    });
+    let ack = worker.recv("heartbeat_ack");
+    assert!(
+        matches!(ack, Message::HeartbeatAck { seq: 1, .. }),
+        "{ack:?}"
+    );
+    issue_worker_token(&config, "yard_worker_lane-host-issued-after-the-file");
+    worker.send(&Message::Heartbeat {
+        seq: 2,
+        running: 0,
+        gauges: None,
+    });
+    let end = read(&mut worker.reader);
+    assert!(closed_by_peer(&end), "yardd kept the connection: {end:?}");
+    assert!(shared.workers.get("lane-host").is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_heartbeat_during_forgotten_worktree_cleanup_sets_the_hosts_gauges() {
+    let dir = temp_dir("removal-gauges");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let ticket = forgotten_ticket(&config);
+
+    let mut worker = register_raw(&dir, &addr);
+    let id = removal_call(&mut worker, ticket);
+    // The worker's immediate first heartbeat arrives while yardd waits on
+    // the removal.
+    let reading = crate::gauges::Gauges {
+        min_avail_mem_pct: 10,
+        ..Default::default()
+    };
+    worker.send(&Message::Heartbeat {
+        seq: 1,
+        running: 0,
+        gauges: Some(reading.clone()),
+    });
+    let ack = worker.recv("heartbeat_ack");
+    assert!(
+        matches!(ack, Message::HeartbeatAck { seq: 1, .. }),
+        "{ack:?}"
+    );
+    worker.send(&Message::Reply {
+        id,
+        ok: serde_json::Value::Null,
+    });
+    wait_until("the registration to complete", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    let slots = shared.slots("lane-host");
+    assert!(!slots.unread(), "the heartbeat's gauges were dropped");
+    assert_eq!(slots.gauges(), Some(reading));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn forget_waits_for_a_registration_in_progress_and_then_refuses_because_the_worker_is_connected() {
     use crate::service::hosts::forget;
@@ -4510,7 +4763,7 @@ fn a_check_s_base_run_named_in_registered_stop_is_stopped_with_its_check() {
         fs::write(state.join(name).join("findings"), "[]").unwrap();
     }
     fs::write(state.join(&key).join("exit"), "exit 1").unwrap();
-    let mut supervisor = std::process::Command::new(yard_binary())
+    let mut supervisor = crate::testing::command(yard_binary())
         .arg("supervise")
         .arg("--dir")
         .arg(state.join(&base))
@@ -4761,7 +5014,8 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
     wait_until("the worker to register with the new yardd", || {
         shared.lock().awaiting.is_empty()
     });
-    assert_eq!(shared.slots("lane-host").in_use(), 1);
+    // A build job holds a job slot, not a build slot (D-178-2).
+    assert_eq!(shared.slots("lane-host").jobs_in_use(), 1);
     gate.open();
     let live = crate::cli::live_ports(
         &lane.config,
@@ -5165,7 +5419,7 @@ fn a_forgotten_worker_that_connects_again_runs_nothing_and_loses_the_worktree() 
         .call(|id| Message::Launch {
             id,
             key: format!("{}-check-9000-9", lane.ticket),
-            order,
+            order: Box::new(order),
             token: None,
         });
     match launched {
@@ -5702,7 +5956,7 @@ fn a_supervisor_whose_lease_is_past_starts_nothing_and_exits_lost() {
         fs::write(&lease, lease_ms.to_string()).unwrap();
         let _ = fs::remove_file(job.join("lock"));
         let _ = fs::remove_file(job.join("exit"));
-        let status = std::process::Command::new(yard_binary())
+        let status = crate::testing::command(yard_binary())
             .arg("supervise")
             .arg("--dir")
             .arg(&job)
@@ -5740,7 +5994,7 @@ fn a_passing_check_with_a_lease_is_not_held_like_a_model_job() {
     fs::write(&lease, u128::MAX.to_string()).unwrap();
     let ran = dir.join("watch-ran");
     fs::write(cwd.join("watch"), format!("touch {ran:?}\n")).unwrap();
-    let status = std::process::Command::new(yard_binary())
+    let status = crate::testing::command(yard_binary())
         .current_dir(&cwd)
         .arg("supervise")
         .arg("--dir")
@@ -5772,7 +6026,7 @@ fn a_worker_restarted_mid_job_finds_the_running_job_through_the_runner() {
     let launch = Message::Launch {
         id: 1,
         key: key.clone(),
-        order,
+        order: Box::new(order),
         token: None,
     };
     let Message::Started { handle, .. } = yardd.call(launch, 1) else {
@@ -5858,9 +6112,10 @@ fn a_confined_runner_starts_only_with_the_token_unreadable_and_the_lease_unwrita
     fs::write(
         &file,
         format!(
-            "yardd = \"unused\"\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+            "yardd = \"unused\"\nhost = \"lane-host\"\npath = {:?}\ntoken_file = {:?}\nyard = {:?}\n\
              state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
              worktrees = {:?}\nrunner = {:?}\nlease = {:?}\n",
+            config.path,
             config.token_file,
             config.yard,
             config.state,
@@ -5898,7 +6153,7 @@ impl Drop for Started {
 
 /// The command's one-line output.
 fn line_of(program: &str, args: &[&str]) -> String {
-    let output = std::process::Command::new(program).args(args).output();
+    let output = crate::testing::command(program).args(args).output();
     String::from_utf8_lossy(&output.unwrap().stdout)
         .trim()
         .to_string()
@@ -5919,7 +6174,7 @@ fn line_of(program: &str, args: &[&str]) -> String {
 /// root cannot make a second user.
 #[test]
 fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment() {
-    let Ok(lane_user) = std::env::var("YARD_TEST_LANE_USER") else {
+    let Some(lane_user) = crate::testing::opt_in("YARD_TEST_LANE_USER") else {
         eprintln!("skipped: set YARD_TEST_LANE_USER to a second user on a Linux box");
         return;
     };
@@ -5928,7 +6183,7 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
     let me = line_of("id", &["-un"]);
     let group = line_of("id", &["-gn"]);
     assert_ne!(lane_user, me, "the lane user must not be the test's own");
-    let dir = temp_dir("kernel");
+    let dir = shared_temp_dir("kernel");
     mode(&dir, 0o755).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -5960,10 +6215,11 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
     fs::write(
         &file,
         format!(
-            "yardd = {:?}\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+            "yardd = {:?}\nhost = \"lane-host\"\npath = {:?}\ntoken_file = {:?}\nyard = {:?}\n\
              state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
              worktrees = {:?}\nrunner = {:?}\nlease = {:?}\n",
             config.yardd,
+            config.path,
             config.token_file,
             config.yard,
             config.state,
@@ -5979,7 +6235,7 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
 
     // The runner, as the lane user in the test user's group; then the worker.
     let mut started = Started(Vec::new());
-    let runner = std::process::Command::new("sudo")
+    let runner = crate::testing::command("sudo")
         .args(["-n", "-u", &lane_user, "-g", &group])
         .arg(&yard)
         .args(["runner", "--confined", "--config"])
@@ -5988,7 +6244,7 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
         .unwrap();
     started.0.push(runner);
     wait_until("the runner's socket", || config.runner.exists());
-    let worker = std::process::Command::new(&yard)
+    let worker = crate::testing::command(&yard)
         .args(["worker", "--config"])
         .arg(&file)
         // Something in the worker's environment only it may read.
@@ -6010,7 +6266,7 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
     let launch = Message::Launch {
         id: 1,
         key: key.clone(),
-        order,
+        order: Box::new(order),
         token: None,
     };
     let reply = yardd.call(launch, 1);
@@ -6032,7 +6288,7 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
     assert!(err.contains("Permission denied"), "{err}");
     drop(started);
     // What the runner's user made is its own to remove.
-    let _ = std::process::Command::new("sudo")
+    let _ = crate::testing::command("sudo")
         .args(["-n", "-u", &lane_user, "rm", "-rf"])
         .args([&lane, &config.state, &config.check_tmp])
         .status();
@@ -6062,7 +6318,7 @@ fn tools_repo(dir: &Path, versions: &[(&str, &str)]) -> Vec<String> {
         fs::write(clone.join("skills/s.md"), skill).unwrap();
         git(&clone, &["add", "."]);
         git(&clone, &["commit", "--quiet", "-m", said]);
-        let out = std::process::Command::new("git")
+        let out = crate::testing::command("git")
             .arg("-C")
             .arg(&clone)
             .args(["rev-parse", "HEAD"])
@@ -6148,7 +6404,7 @@ fn launched(yardd: &mut FakeYardd, id: u64, key: &str, order: Order) -> Message 
     let launch = Message::Launch {
         id,
         key: key.to_string(),
-        order,
+        order: Box::new(order),
         token: None,
     };
     yardd.call(launch, id)
@@ -6233,6 +6489,73 @@ fn retool_moves_a_running_job_to_the_current_version() {
         to: Some("0000000000ff-00000000".to_string()),
     };
     assert!(matches!(yardd.call(retool, 3), Message::Error { .. }));
+    yardd.drop_connection();
+}
+
+/// A `retool` queued on the ticket's lock when its connection drops never
+/// moves the link: `yardd` may read the link on its next connection, find it
+/// unmoved and settle the written move as not made, and a move after that
+/// would leave the job's record naming a version it does not run. The read
+/// of the link waits on the same lock, so it never sees the link before a
+/// move that is under way.
+#[test]
+fn a_retool_held_on_the_ticket_lock_across_a_reconnect_never_moves_the_link() {
+    let dir = temp_dir("tools-retool-held");
+    let shas = tools_repo(&dir, &[("one", "skill one"), ("two", "skill two")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, listener, mut yardd, thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let key = "t-1-check-1000-1";
+    launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
+    wait_until("the job to start", || lane.join("a.ready").exists());
+    let v2 = version_of(&deploy(&mut yardd, &shas[1], 2));
+    let link = worker.config.state.join(key).join("tools");
+    let runner = runner_for(&worker.config);
+    let served = runner.served.load(Ordering::SeqCst);
+
+    let lock = ticket_lock(&worker.config.state, "t-1").unwrap();
+    lock.lock().unwrap();
+    let queued = runner.queued.load(Ordering::SeqCst);
+    yardd.send(&Message::Retool {
+        id: 2,
+        key: key.to_string(),
+        to: Some(v2.clone()),
+    });
+    wait_until("the retool to queue on the ticket lock", || {
+        runner.queued.load(Ordering::SeqCst) == queued + 1
+    });
+    yardd.drop_connection();
+    thread.join().unwrap();
+    let serving = worker.clone();
+    let _again = std::thread::spawn(move || serving.connect_once().unwrap());
+    let mut yardd = FakeYardd::accept(&listener);
+    wait_until("the new connection", || {
+        worker.live.load(Ordering::SeqCst) == 2
+    });
+    // yardd's recovery reads the link on the new connection.
+    yardd.send(&Message::ToolsOf {
+        id: 3,
+        key: key.to_string(),
+    });
+    wait_until("the read to queue on the ticket lock", || {
+        runner.queued.load(Ordering::SeqCst) == queued + 2
+    });
+    lock.unlock().unwrap();
+    let read = yardd.until("the read's reply", |line| match line {
+        Message::Reply { id: 3, ok } => Some(ok),
+        _ => None,
+    });
+    wait_until("the queued retool to be handled", || {
+        runner.served.load(Ordering::SeqCst) == served + 2
+    });
+    assert_eq!(read["version"], serde_json::json!(v1));
+    assert_eq!(
+        runner::link_version(link.parent().unwrap()).as_deref(),
+        Some(v1.as_str()),
+        "a retool from a dropped connection moved the link after yardd read it"
+    );
+    fs::write(lane.join("a.go"), "").unwrap();
     yardd.drop_connection();
 }
 
@@ -6437,7 +6760,7 @@ fn tools_origin_that_wants_a_token(dir: &Path, token: &str) -> (String, String) 
     git(&other, &["commit", "--quiet", "-am", "two"]);
     git(&other, &["push", "--quiet", "origin", "HEAD:main"]);
     let new = String::from_utf8(
-        std::process::Command::new("git")
+        crate::testing::command("git")
             .arg("-C")
             .arg(&other)
             .args(["rev-parse", "HEAD"])
@@ -6820,6 +7143,67 @@ fn a_model_job_with_its_exit_written_has_ended_and_fail_leaves_it() {
     assert!(!at.join("stderr").exists());
 }
 
+/// A running model job the worker fails, because its tools version is gone,
+/// has the reason in the log its result is read from as soon as its end can
+/// be seen: the stop lets the job's own watcher read the end and send
+/// `ended`, and the worker keeps that first result.
+#[test]
+fn a_failed_model_job_names_its_reason_before_its_stop_lets_its_end_be_read() {
+    use crate::ports::job_runner::live::process_start;
+    use std::io::{BufRead, Write};
+    let dir = temp_dir("tools-fail-model-order");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    // The job's `ctl` socket must fit a socket address, which a check's
+    // deep temp dir does not, so its state is a short dir under /tmp.
+    struct Short(PathBuf);
+    impl Drop for Short {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let short = Short(PathBuf::from(format!("/tmp/yfo-{}", std::process::id())));
+    let _ = fs::remove_dir_all(&short.0);
+    config.state = short.0.join("s");
+    let runner = Arc::new(runner::Runner::new(config));
+    let key = "t-1-build-1000-1";
+    let at = runner.config.state.join(key);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("kind"), "build").unwrap();
+    fs::write(at.join("findings"), "[]").unwrap();
+    let me = std::process::id();
+    fs::write(
+        at.join("lock"),
+        format!("{me} {}", process_start(me).unwrap()),
+    )
+    .unwrap();
+    // The job's supervisor: asked to stop, it stops its harness and writes
+    // `exit`, and the watcher reads the end before the stop returns.
+    let ctl =
+        std::os::unix::net::UnixListener::bind(at.join(crate::ports::job_runner::builtin::CTL))
+            .unwrap();
+    let supervisor = std::thread::spawn({
+        let (runner, at) = (runner.clone(), at.clone());
+        move || {
+            let (stream, _) = ctl.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "stop");
+            fs::write(at.join("exit"), "0").unwrap();
+            let ended = runner.ended(key).unwrap().expect("the job has ended");
+            let log = fs::read_to_string(at.join(&ended.log)).unwrap_or_default();
+            writeln!(&stream, "stopping").unwrap();
+            log
+        }
+    });
+    let note = "tools version v1 is gone and could not be installed again";
+    runner.fail(key, note).unwrap();
+    let log = supervisor.join().unwrap();
+    assert!(
+        log.contains(note),
+        "the end was read without the reason: {log:?}"
+    );
+}
+
 /// A model job dir with its `exit` written and a token file that cannot be
 /// removed: `token` is a dir holding a file. `release` puts a plain token
 /// file in its place, which can be.
@@ -7011,12 +7395,14 @@ fn a_deploys_gc_retries_the_token_file_of_a_job_it_could_not_fail() {
 /// A check whose shell has ended is still being waited on: that wait starts
 /// its base run, which runs through the check's link. Between the shell's
 /// `exit` and the base run's dir, no entry names the version, so the GC would
-/// take it.
+/// take it. The check's `base-wait` file holds it on disk, so a runner that
+/// restarts in that window, with no thread waiting yet, still counts it, and
+/// its `watch_unfinished` waits on the check again.
 #[test]
 fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run() {
     let dir = temp_dir("tools-check-base-window");
-    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
-    let state = &runner.config.state;
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let state = &config.state;
     let key = "t-1-check-1000-1";
     let check = state.join(key);
     fs::create_dir_all(&check).unwrap();
@@ -7024,6 +7410,7 @@ fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run()
     std::os::unix::fs::symlink(dir.join("tools/v1"), check.join("tools")).unwrap();
     fs::write(check.join("exit"), "1").unwrap();
     fs::write(check.join("lock"), "1").unwrap();
+    fs::write(check.join(crate::ports::job_runner::live::BASE_WAIT), "").unwrap();
     let entry = |runner: &runner::Runner| {
         runner
             .jobs()
@@ -7031,15 +7418,69 @@ fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run()
             .find(|job| job.key == key)
             .unwrap()
     };
-    // Waited on, no base run yet: it still counts.
-    runner.lock_watching().insert(key.to_string());
-    let waiting = entry(&runner);
+    // A runner started after the check's shell ended: nothing waits on the
+    // check in memory, and it still counts, on its version.
+    let restarted = runner::Runner::new(config.clone());
+    assert!(restarted.lock_watching().is_empty());
+    let waiting = entry(&restarted);
     assert_eq!(waiting.state, JobDirState::Running);
     assert_eq!(waiting.tools.as_deref(), Some("v1"));
     // The wait is over (the base run started and ended, or none was due):
     // the check has ended, and so does its claim on the version.
-    runner.lock_watching().remove(key);
-    assert_eq!(entry(&runner).state, JobDirState::Ended);
+    fs::remove_file(check.join(crate::ports::job_runner::live::BASE_WAIT)).unwrap();
+    assert_eq!(entry(&restarted).state, JobDirState::Ended);
+    // A check from before the file, waited on in memory, still counts.
+    restarted.lock_watching().insert(key.to_string());
+    assert_eq!(entry(&restarted).state, JobDirState::Running);
+}
+
+/// A check launched before the `base-wait` file existed, whose shell ended
+/// shortly before the runner started and whose base run has no dir yet, is
+/// given the file at start, so it is waited on and keeps its version; one
+/// whose exit is old, one that passed and one with a base run are not.
+#[test]
+fn a_runner_started_in_an_old_checks_base_window_keeps_its_version() {
+    use crate::ports::job_runner::live::BASE_WAIT;
+    let dir = temp_dir("tools-check-unmarked");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let state = &config.state;
+    let make = |key: &str, exit: &str| {
+        let check = state.join(key);
+        fs::create_dir_all(&check).unwrap();
+        fs::write(check.join("kind"), "check").unwrap();
+        std::os::unix::fs::symlink(dir.join("tools/v1"), check.join("tools")).unwrap();
+        fs::write(check.join("exit"), exit).unwrap();
+        fs::write(check.join("lock"), "1").unwrap();
+        check
+    };
+    let fresh = make("t-1-check-1000-1", "1");
+    let passed = make("t-1-check-1000-2", "0");
+    let based = make("t-1-check-1000-3", "1");
+    fs::create_dir_all(state.join("t-1-check-1000-3-base")).unwrap();
+    let old = make("t-1-check-1000-4", "1");
+    let long_ago = SystemTime::now() - Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(old.join("exit"))
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let runner = runner::Runner::new(config.clone());
+    let state_of = |key: &str| {
+        runner
+            .jobs()
+            .into_iter()
+            .find(|job| job.key == key)
+            .unwrap()
+            .state
+    };
+    assert_eq!(state_of("t-1-check-1000-1"), JobDirState::Ended);
+    runner.adopt_unmarked_checks();
+    assert!(fresh.join(BASE_WAIT).exists());
+    assert_eq!(state_of("t-1-check-1000-1"), JobDirState::Running);
+    for other in [&passed, &based, &old] {
+        assert!(!other.join(BASE_WAIT).exists(), "{}", other.display());
+    }
 }
 
 /// A host set to pin that has no `current` (removed after the worker
@@ -7143,7 +7584,7 @@ fn a_launch_in_flight_holds_the_gate_the_gc_needs() {
     yardd.send(&Message::Launch {
         id: 1,
         key: "t-1-check-1000-1".to_string(),
-        order: pinned_check(&lane, "a"),
+        order: Box::new(pinned_check(&lane, "a")),
         token: None,
     });
     wait_until("the launch to hold the gate", || {
@@ -7287,6 +7728,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         activation: None,
         docs: String::new(),
         not_harness: Vec::new(),
+        slot: None,
     };
     runner.start("t-1-check-1000-1", &spec).unwrap();
     assert!(
@@ -7453,7 +7895,7 @@ fn the_first_heartbeat_with_its_reading_goes_as_the_worker_connects() {
 
 /// `git rev-parse HEAD` in `dir`.
 fn head_of(dir: &Path) -> String {
-    let output = std::process::Command::new("git")
+    let output = crate::testing::command("git")
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "HEAD"])
@@ -7831,6 +8273,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         activation: None,
         not_harness: Vec::new(),
         token: None,
+        slot: None,
     };
     router.start(&before.key, &spec).unwrap();
     assert_eq!(lanes.started().len(), 1);
@@ -7953,6 +8396,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         token: Some(crate::ports::job_runner::LaneToken(
             "a-lane-token".to_string(),
         )),
+        slot: None,
     };
     for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
         assert_eq!(router.recorded_by(kind).as_deref(), Some(REVIEW_WORKER));
@@ -8162,6 +8606,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     let pick = runner.pick(&spec).unwrap();
     assert_eq!(pick.chosen, None);
@@ -8464,11 +8909,13 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
     let _ = fs::remove_file(&socket);
 }
 
+mod fit_pick;
 mod park_bundle;
+mod rotation;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.
 fn dead_pid() -> u32 {
-    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let mut child = crate::testing::command("true").spawn().unwrap();
     let pid = child.id();
     child.wait().unwrap();
     pid
@@ -8643,6 +9090,51 @@ fn a_runner_ends_an_old_empty_lock_job_as_lost() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A heartbeat that read the jobs while one ran, held until that job's
+/// `finished` has gone, does not count it when it is sent after.
+#[test]
+fn a_heartbeat_read_before_a_finished_and_sent_after_it_does_not_count_the_job() {
+    let dir = temp_dir("beat-across-finished");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    let (built, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    *worker.hold_beat.lock().unwrap() = Some((built, released));
+    let key = "t-1-check-1000-1";
+    // The job stays up until the test makes `release`, not for a time.
+    let mut order = check_order(&lane);
+    order.check.as_mut().unwrap().check =
+        "touch ran; while [ ! -e release ]; do sleep 0.05; done".to_string();
+    let reply = launched(&mut yardd, 1, key, order);
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+    held.recv_timeout(Duration::from_secs(30))
+        .expect("a heartbeat to read the job running");
+    wait_until("the job to run", || lane.join("ran").exists());
+    let lock = fs::read_to_string(worker.config.state.join(key).join("lock")).unwrap();
+    let pid: libc::pid_t = lock.split_whitespace().next().unwrap().parse().unwrap();
+    // SAFETY: kill takes plain integers; the pid is the job's supervisor.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    yardd.until("the job to finish", |line| match line {
+        Message::Finished { key: got, .. } if got == key => Some(()),
+        _ => None,
+    });
+    release.send(()).unwrap();
+    fs::write(lane.join("release"), "").unwrap();
+    let running = yardd.until("the held heartbeat", |line| match line {
+        Message::Heartbeat { running, .. } => Some(running),
+        _ => None,
+    });
+    assert_eq!(
+        running, 0,
+        "a heartbeat sent after the finish counted the job"
+    );
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A job whose supervisor is killed ends as it did: its `exit` is written
 /// `lost`, and `finished` goes out once.
 #[test]
@@ -8680,4 +9172,18 @@ fn a_job_whose_supervisor_is_killed_finishes_lost_once() {
     });
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A bare `refused` sends the reader to yardd's log; a proven refusal's
+/// reason is logged as yardd gave it.
+#[test]
+fn a_bare_refusal_says_the_reason_is_in_yardds_log() {
+    assert_eq!(
+        WorkerError::Refused("refused".to_string()).to_string(),
+        "yardd refused the register; the reason is in yardd's log"
+    );
+    assert_eq!(
+        WorkerError::Refused("worker version 1 is not yardd's 2".to_string()).to_string(),
+        "yardd refused this worker: worker version 1 is not yardd's 2"
+    );
 }

@@ -2,7 +2,8 @@
 /* Runs the real page in headless Chrome against fixtures, with no dependency. Run by check.sh; skipped, with a
    line saying so, when no Chrome is found (set CHROME to its path). Two things only a browser can show:
    - a post that tries to load things (raw HTML, an image, a script) makes no request, to any origin;
-   - at 390px a wide table and a long code line scroll inside the post and the page does not scroll sideways;
+   - at 390px a wide table and a long code line scroll inside the post, a long word outside code wraps inside it, and the
+     page does not scroll sideways;
    - a thread, and a Direct page, opens at its newest post and follows new ones, at 390px and at 1280px; scrolled up, a new
      post moves nothing and "New messages" shows and goes to the newest; scrolled up, a row added at the top, the bottom
      row removed, or a row above the screen growing leaves the first row on screen where it was;
@@ -24,6 +25,9 @@
      most 1,000px and centred; an event line starts at the posts' text;
    - at 390px and 1280px a question's card draws each option's prose inset under its label, with no For or Against label,
      and the recommendation first on the recommended option; an answered card is one row, and Show unfolds it into Hide;
+   - at 1280px and 390px section headings are 13px, weight 600, 14px above and 6px below; a day line is 12px with a hairline
+     each side, 14px above and 4px below; a channel entry has 10px above and below, its text 15px and cut at two lines (three
+     in a channel 560px wide or more);
    - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
      typing @ opens the roles above the box, inside the page, and a press on one writes @<name>; in the Direct composer
@@ -126,6 +130,7 @@ const measure = () => {
   document.getElementById("result").textContent = JSON.stringify({
     found: !!post, page: { scroll: de.scrollWidth, client: de.clientWidth }, body: d.body.scrollWidth, thread: { scroll: thread.scrollWidth, client: thread.clientWidth },
     tables: over("#post-99 .md table"), pres: over("#post-99 .md pre"),
+    rule: [...post.querySelectorAll(".md p")].filter(e => e.textContent.includes("─".repeat(65))).map(e => ({ scroll: e.scrollWidth, client: e.clientWidth, right: e.getBoundingClientRect().right, post: post.getBoundingClientRect().right, wrap: getComputedStyle(e).overflowWrap })),
     card: { closed, font: pre && getComputedStyle(pre).fontFamily, md: !!(det && det.querySelector(".md")), opened: over("#post-98 pre.detail") },
     loaders: d.querySelectorAll("#thread .md img, #thread .md iframe, #thread .md script, #thread .md link, #thread .md object, #thread .md embed, #thread .md svg, #thread .md source, #thread .md video, #thread .md audio").length
   });
@@ -304,6 +309,41 @@ function opened() {
   }));
 }
 </script>`;
+/* A running run (t-225, D-225-1 (3)): the page opens run 14 at `w` px, with no event yet. A big event arrives (/run-grow), so
+   the run first outgrows the window with this append; then a small one while the reader is at the end, one while
+   scrolled to the top, and one at the end again. Measured from the page's boxes: the box that scrolls is the thread's
+   column when it overflows, else the page. */
+const runHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#needs/s/14"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const list = () => D() && D().querySelector("#run-events");
+const count = () => list() ? list().querySelectorAll(".ev").length : -1;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+${settled}
+const box = () => { const t = D().getElementById("thread"); return W().getComputedStyle(t).overflowY === "auto" && t.scrollHeight > t.clientHeight ? t : D().scrollingElement; };
+const atEnd = () => { const b = box(); return b.scrollHeight - b.scrollTop - b.clientHeight < 4; };
+const settle = then => settled(W(), then, done);
+const grow = (label, lines, then) => { const n = count(); fetch("/run-grow?lines=" + lines).then(() => { W().refresh(); wait(label, () => count() > n, () => settle(then)); }); };
+const state = () => ({ top: box().scrollTop, end: atEnd(), thread: box() === D().getElementById("thread") });
+wait("the run with no event", () => list() && count() === 0 && /No events yet/.test(list().textContent), () => settle(() => {
+  const node = list();
+  out.start = state();
+  grow("the big event", 80, () => {
+    out.big = { ...state(), same: list() === node, empty: /No events yet/.test(list().textContent), overflows: box().scrollHeight > box().clientHeight };
+    box().scrollTop = 0;
+    wait("the top", () => box().scrollTop === 0, () => settle(() => grow("an event while scrolled up", 3, () => {
+      out.up = state();
+      box().scrollTop = box().scrollHeight;
+      wait("the end", atEnd, () => settle(() => grow("an event at the end", 3, () => { out.end = state(); done(); })));
+    })));
+  });
+}));
+</script>`;
+
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
    changes through /anchor-step, and the page polls). The page settles first (its faces loaded, its positions still). After
@@ -529,6 +569,55 @@ wait("the confirm card", () => D().querySelector("li.confirm .linkrow button"), 
   sheet.close();
   out.retract = press("[data-retract]");
   out.retractAction = (card.querySelector("[data-retract]") || {}).dataset && card.querySelector("[data-retract]").dataset.retract;
+  done();
+}, done));
+</script>`;
+
+/* Spacing (console-api.md Amendment 2026-12-07 (20)) at width w on page `hash`: each section heading shown in the left
+   column and the list (its size, weight, and the space between it and what comes before and after), each day line
+   (size, the hairline each side, the space before and after), and each channel entry (the space above its first line
+   and below its last, the size of its text, the lines it is cut at, and whether a long one is cut). */
+const spacingHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+const shown = e => e && e.checkVisibility();
+const box = e => e.getBoundingClientRect();
+const prevShown = e => { for (let p = e.previousElementSibling; p; p = p.previousElementSibling) if (shown(p)) return p; return null; };
+const nextShown = e => { for (let n = e.nextElementSibling; n; n = n.nextElementSibling) if (shown(n)) return n; return null; };
+wait("the page", () => D().querySelector("#list .t, #posts > .day, #thread #chat-posts .ew") && (${w} < 900 || D().querySelector(".work h2")), () => settled(W(), () => {
+  const d = D(), cs = (e, pseudo) => W().getComputedStyle(e, pseudo);
+  const heading = (h, around) => { const c = cs(h), p = prevShown(around), n = nextShown(around);
+    return { text: h.textContent, size: c.fontSize, weight: c.fontWeight, color: c.color,
+      above: p ? Math.round((box(h).top - box(p).bottom) * 10) / 10 : null, below: n ? Math.round((box(n).top - box(h).bottom) * 10) / 10 : null }; };
+  out.quiet = cs(d.documentElement).getPropertyValue("--quiet").trim();
+  const probe = d.createElement("span"); probe.style.color = "var(--quiet)"; d.body.appendChild(probe); out.quietColor = cs(probe).color; probe.remove();
+  out.left = [...d.querySelectorAll(".work h2")].filter(shown).map(h => heading(h, h));
+  out.list = [...d.querySelectorAll("#list header.sub")].filter(shown).map(hd => heading(hd.querySelector("h2"), hd));
+  out.days = [...d.querySelectorAll("#posts > .day")].filter(shown).map(e => { const c = cs(e), b = cs(e, "::before"), a = cs(e, "::after"), p = prevShown(e), n = nextShown(e);
+    return { size: c.fontSize, before: { line: b.borderTopWidth, style: b.borderTopStyle, w: parseFloat(b.width) }, after: { line: a.borderTopWidth, style: a.borderTopStyle, w: parseFloat(a.width) },
+      above: p ? Math.round((box(e).top - box(p).bottom) * 10) / 10 : null, below: n ? Math.round((box(n).top - box(e).bottom) * 10) / 10 : null }; });
+  const lineCut = (last, lc) => { const h = box(last).height; last.style.webkitLineClamp = "unset"; const full = box(last).height; last.style.webkitLineClamp = ""; return { lines: Math.round(h / parseFloat(lc.lineHeight) * 10) / 10, cut: full > h + 1 }; };
+  out.entries = [...d.querySelectorAll("#list .t:not(.e)")].filter(shown).map(t => { const kids = [...t.children].filter(k => shown(k) && k.tagName !== "TIME"), last = t.querySelector(".root"), lc = cs(last), mk = t.querySelector(":scope > .mark");
+    return { above: Math.round((Math.min(...kids.map(k => box(k).top)) - box(t).top - parseFloat(cs(t).borderTopWidth)) * 10) / 10,
+      below: Math.round((box(t).bottom - Math.max(...kids.map(k => box(k).bottom))) * 10) / 10,
+      mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, ...lineCut(last, lc) }; });
+  // A channel's chat entries, beside an open thread and on the channel on its own: the starter's mark, the root's text.
+  out.chat = [...d.querySelectorAll("#list .ew, #thread #chat-posts .ew")].filter(shown).map(ew => { const kids = [...ew.children].filter(shown), tx = ew.querySelector(".etext"), lc = cs(tx), mk = ew.querySelector(":scope > .mark"), eb = ew.querySelector(".eb"), inner = [...eb.children].filter(shown), pad = cs(ew);
+    const first = Math.min(...kids.map(k => box(k).top)), end = Math.max(...kids.map(k => k === eb ? Math.max(...inner.map(c => box(c).bottom)) : box(k).bottom));
+    const r = { above: Math.round((first - box(ew).top) * 10) / 10, below: Math.round((box(ew).bottom - end) * 10) / 10, padding: [pad.paddingTop, pad.paddingBottom],
+      mark: mk ? [box(mk).width, box(mk).height] : null, text: tx.textContent.trim().length, textShown: !!shown(tx) && box(tx).height > 0 && box(tx).width > 0, markShown: !!mk && !!shown(mk), size: lc.fontSize, clamp: lc.webkitLineClamp, owed: !!ew.querySelector(".t.ask"), ...lineCut(tx, lc) };
+    const hold = tx.innerHTML; tx.innerHTML = "<p>" + "a long root line that goes on and on. ".repeat(80) + "</p>"; r.long = lineCut(tx, lc); tx.innerHTML = hold; return r; });
+  out.listWidth = box(d.getElementById("list")).width;
+  const ps = d.getElementById("posts");
+  if (ps) { const mk = (cls, html) => { const e = d.createElement("div"); e.className = cls; e.innerHTML = html; ps.appendChild(e); return e; };
+    const ev = mk("event", "an event"), d1 = mk("day", "Tomorrow"), c = mk("post cont", "<div></div><div>a post right after midnight</div>"), p2 = mk("post", "<div></div><div>last</div>"), d2 = mk("day", "Next day");
+    out.synth = { eventToDay: Math.round((box(d1).top - box(ev).bottom) * 10) / 10, dayToCont: Math.round((box(c).top - box(d1).bottom) * 10) / 10, postToDay: Math.round((box(d2).top - box(p2).bottom) * 10) / 10 }; }
   done();
 }, done));
 </script>`;
@@ -914,6 +1003,7 @@ function olderPage(d) {
   const farLog = [];
   const farUrl = `http://127.0.0.1:${far.address().port}`;
   const nearLog = [], added = {}, older = new Set(), anchorSteps = {};
+  const runEvents = [];   // run 14's events, as /run-grow adds them
   let pad45 = false;
   const near = await serve((req, res) => {
     const url = new URL(req.url, "http://x");
@@ -923,12 +1013,15 @@ function olderPage(d) {
     if (url.pathname === "/anchor-step") { const f = url.searchParams.get("f"); (anchorSteps[f] = anchorSteps[f] || []).push(url.searchParams.get("s")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
+    if (url.pathname === "/run.html") return res.writeHead(200, { "content-type": "text/html" }).end(runHarness(url.searchParams.get("w")));
+    if (url.pathname === "/run-grow") { const n = runEvents.length, lines = Number(url.searchParams.get("lines")); runEvents.push({ run: 14, n, at: 1765380600000 + n * 1000, kind: "said", text: Array.from({ length: lines }, (_, i) => `event ${n} line ${i}`).join("\n"), meta: {} }); return res.writeHead(204).end(); }
     if (url.pathname === "/paging.html") return res.writeHead(200, { "content-type": "text/html" }).end(pagingHarness(url.searchParams.get("w")));
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
     if (url.pathname === "/files.html") return res.writeHead(200, { "content-type": "text/html" }).end(filesHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("role") || "design"));
     if (url.pathname === "/question.html") return res.writeHead(200, { "content-type": "text/html" }).end(questionHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
+    if (url.pathname === "/spacing.html") return res.writeHead(200, { "content-type": "text/html" }).end(spacingHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/confirm.html") return res.writeHead(200, { "content-type": "text/html" }).end(confirmHarness);
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
@@ -953,7 +1046,7 @@ function olderPage(d) {
         `![a diagram](${farUrl}/md-img.png)`, `[run it](javascript:fetch('${farUrl}/js-link'))`, `[open it](data:text/html,<script src="${farUrl}/data-link"></script>)`].join("\n");
       d.posts.find(p => p.id === 12).text += "\n\n" + hostile;
       d.title = TITLE;
-      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}`, headline: "A wide table and a long code line." });
+      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}\n\n${"─".repeat(65)}`, headline: "A wide table and a long code line." });
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 98, sender: "yardd", kind: "alert", card: true, headline: "Fix it (t-5) is stopped: CI failed",
         text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
       body = JSON.stringify(d);
@@ -967,6 +1060,12 @@ function olderPage(d) {
       d.last_id = 79;
       body = JSON.stringify(d);
     }
+    if (url.pathname === "/fixtures/threads/50.json") {   // the spacing harness: the thread's root a day before its replies, so a day line follows a post
+      const d = JSON.parse(body);
+      d.posts[0].at -= 86400000;
+      body = JSON.stringify(d);
+    }
+    if (url.pathname === "/fixtures/sessions/14/events.json") { const d = JSON.parse(body); d.events = runEvents.slice(); d.run.events = d.events.length; body = JSON.stringify(d); }
     if (pad45 && url.pathname === "/fixtures/threads.json") body = JSON.stringify(paddedThreads(JSON.parse(body)));
     // A page before (?before=) holds only threads that started earlier, as yardd's would: never one /follow-grow added,
     // which a page before fetched while the top of a Direct page shows would otherwise bring in as older (t-426).
@@ -1046,6 +1145,9 @@ function olderPage(d) {
     assert.ok(r.pres.length === 1 && r.pres[0].scroll > r.pres[0].client, "the long code line scrolls inside the post: " + JSON.stringify(r.pres));
     for (const e of r.tables.concat(r.pres)) assert.ok(/^(auto|scroll)$/.test(e.overflowX), "it scrolls on its own, not through its container: " + JSON.stringify(e));
     for (const e of r.tables.concat(r.pres)) assert.ok(e.right <= 390, "a post's table or code ends inside the 390px page: " + JSON.stringify(e));
+    // A 65-character run of ─ outside code wraps inside its post rather than widening it (t-361).
+    assert.ok(r.rule.length === 1 && r.rule[0].wrap === "anywhere" && r.rule[0].scroll <= r.rule[0].client && r.rule[0].right <= r.rule[0].post,
+      "a long word outside code is no wider than its post: " + JSON.stringify(r.rule));
     assert.ok(r.page.scroll <= r.page.client && r.body <= r.page.client, "the page does not scroll sideways: " + JSON.stringify(r));
     assert.ok(r.thread.scroll <= r.thread.client, "the thread does not scroll sideways: " + JSON.stringify(r.thread));
     // A card at 390px: its text is open, its detail closed under "Show the detail"; opened, it is fixed-width text, not
@@ -1112,6 +1214,25 @@ function olderPage(d) {
         if (f.includes("/direct/")) assert.ok(v.older && !v.older.button.shown, at + "Show older, with newer posts in older threads, shows no New messages" + show);
       }
     }
+    // A running run, at both widths: an append follows a reader at the end, even the one that first outgrows the window, and
+    // does not move a reader scrolled up (t-225).
+    for (const w of [390, 1280]) {
+      runEvents.length = 0;
+      const o = await dump(`${base}/run.html?w=${w}`, BUDGET);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `a run at ${w}px: the run harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+      const at = `a run at ${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.ok(v.start.end, at + "with no event the reader is at the end" + show);
+      assert.ok(v.big.overflows && v.big.same && !v.big.empty, at + "the first event is added to the list that stood, and the run now outgrows the window" + show);
+      assert.ok(v.big.end && v.big.top > 0, at + "the first event, which outgrows the window, is scrolled to for a reader at the end" + show);
+      assert.equal(v.big.thread, w >= 900, at + "the thread's column scrolls from 900px, else the page" + show);
+      assert.equal(v.up.top, 0, at + "an event arriving while the reader is at the top moves nothing" + show);
+      assert.ok(v.end.end, at + "an event arriving at the end is followed" + show);
+    }
+    console.log("ok   headless Chrome: a running run's new event is scrolled to for a reader at the end, including the event that first outgrows the window, and moves nothing for a reader scrolled up, at 390px and 1280px");
+
     // Scrolled up, rows changing above or below keep the first row on screen in place (t-368).
     for (const w of [390, 1280]) {
       for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["the Direct page", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
@@ -1261,6 +1382,59 @@ function olderPage(d) {
     }
     assert.ok(scrolled, "a long post's Show more, brought into view by Show less, is scrolled to in one case at least");
     console.log("ok   headless Chrome: at 390px and 1280px a long post and a code excerpt open with Show less after their last line, and Show less brings Show more into view, scrolling only when it is not");
+    // Spacing (Amendment 2026-12-07 (20)): section headings, day lines and channel entries at 1280px and 390px, and an
+    // entry's text cut at three lines in a channel 560px wide or more (700px, where the list fills the window).
+    for (const [w, hash] of [[1280, "needs"], [390, "needs"], [700, "needs"], [1280, "w/flaky-tests/topic/50"], [390, "w/flaky-tests/topic/50"], [1280, "w/identities"], [390, "w/identities"]]) {
+      const o = await dump(`${base}/spacing.html?w=${w}&hash=${encodeURIComponent(hash)}`, BUDGET);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${hash} at ${w}px: the spacing harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${hash} at ${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Standing", "Direct"], at + "the left column's headings" + show);
+      else assert.equal(v.left.length, 0, at + "the left column is a row of chips, with no headings" + show);
+      if (hash === "needs") assert.deepEqual(v.list.map(h => h.text), ["Yours, nothing needed", "Muted"], at + "the list's headings" + show);
+      for (const h of v.left.concat(v.list)) {
+        assert.deepEqual([h.size, h.weight, h.color], ["13px", "600", v.quietColor], at + `"${h.text}" is 13px, weight 600, in the quiet colour` + show);
+        assert.deepEqual([h.above, h.below], [14, 6], at + `"${h.text}" has 14px above and 6px below` + show);
+      }
+      if (hash.includes("/topic/")) {
+        assert.equal(v.days.length, 2, at + "the thread has two day lines" + show);
+        for (const d of v.days) {
+          assert.equal(d.size, "12px", at + "a day line is 12px" + show);
+          for (const side of [d.before, d.after]) assert.ok(side.line === "1px" && side.style === "solid" && side.w > 20, at + "a hairline each side of a day line" + show);
+          assert.equal(d.below, 4, at + "4px below a day line" + show);
+        }
+        assert.equal(v.synth.eventToDay, 14, at + "14px between an event line and the day line after it" + show);
+        assert.equal(v.synth.dayToCont, 4, at + "a post continuing its writer's, right after a day line, is 4px below it" + show);
+        assert.equal(v.days[1].above, 14, at + "14px between a post and the day line after it" + show);
+      }
+      if (hash === "w/identities" || (w >= 900 && hash.includes("/topic/"))) {
+        assert.ok(v.chat.length >= 3, at + "the channel holds chat entries" + show);
+        for (const e of v.chat) {
+          assert.deepEqual(e.padding, ["10px", "10px"], at + "10px above and below an entry" + show);
+          assert.ok(e.text > 0 && e.textShown, at + "an entry shows its root text" + show);
+          assert.ok(e.markShown, at + "an entry shows its mark" + show);
+          assert.equal(e.size, "15px", at + "an entry's root text is 15px" + show);
+          assert.deepEqual(e.mark, [34, 34], at + "an entry's mark is 34px" + show);
+          assert.equal(e.clamp, e.owed ? "none" : "8", at + "an entry's root is cut at eight lines, never where the owner owes" + show);
+          if (!e.owed) assert.ok(e.long.cut && Math.abs(e.long.lines - 8) < 0.05, at + "a long root is cut at eight lines, not three or two" + show);
+        }
+      }
+      if (hash === "needs") {   // a channel on its own draws chat entries, checked above
+        assert.ok(v.entries.length >= 3, at + "the list holds entries" + show);
+        const lines = hash === "needs" && w === 700 ? 3 : 2;
+        assert.ok(w !== 700 || v.listWidth >= 560, at + "the channel is 560px wide or more" + show);
+        assert.ok(w === 700 || v.listWidth < 560, at + "the channel is under 560px wide" + show);
+        for (const e of v.entries) {
+          assert.deepEqual([e.above, e.below], [10, 10], at + "10px above an entry's first line and below its last" + show);
+          assert.equal(e.size, "15px", at + "an entry's root text is 15px" + show);
+          assert.deepEqual(e.mark, [34, 34], at + "an entry's mark is 34px" + show);
+          assert.ok(e.clamp === String(lines) && e.lines <= lines + 0.05, at + `an entry's text is cut at ${lines} lines` + show);
+        }
+        if (lines === 2 && hash === "needs") assert.ok(v.entries.some(e => e.cut && Math.abs(e.lines - 2) < 0.05), at + "a long entry's text is cut at two lines" + show);
+      }
+    }
+    console.log("ok   headless Chrome: at 1280px and 390px section headings are 13px, weight 600 and quiet, with 14px above and 6px below; a day line is 12px with a hairline each side, 14px above and 4px below; a channel entry has 10px above and below and its 15px text cut at two lines, and at three in a channel 560px wide or more");
     // The confirm card at 390px (ticket 34).
     {
       const o = await dump(`${base}/confirm.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);

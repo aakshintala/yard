@@ -9,10 +9,14 @@
 # yardd's [service] worker_listen address, as host:port.
 yardd = "127.0.0.1:7879"
 # This host's name in yard.toml's [hosts]. That table's worker_token names
-# yardd's copy of the token.
+# yardd's fallback copy, read only while no worker:<host> token is issued.
 host = "lane-host"
-# The file holding this host's token (`openssl rand -hex 32`), readable only
-# by the worker's user.
+# The file holding this host's worker token, issued by yardd
+# (`yard token issue --identity worker:<host>`), readable only by the
+# worker's user. The worker rotates it with under 7 days left, through
+# <token_file>.next, so its directory must be one the worker writes:
+# /var/lib/yard-worker/worker.token on a split host (deploy/INSTALL.md
+# section 9). An install that has it in /etc/yard moves it there.
 token_file = "worker.token"
 # The yard binary, run as `yard supervise` to launch each job.
 yard = "/usr/local/bin/yard"
@@ -24,6 +28,11 @@ check_tmp = "tmp"
 # remote) and lane worktrees. yardd's git calls for this host run here.
 clones = "clones"
 worktrees = "worktrees"
+# The PATH every job and check on this host runs with, and a bare harness
+# program is looked up on: name each directory a check's programs (cargo, gh)
+# and the harnesses live in. Nothing of the worker's or the runner's own PATH
+# reaches a job, and a file without it does not load.
+path = "/home/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # Optional: yardd's network API, as [client] url takes it. Set, each job and
 # each git command in a worktree gets YARD_URL and the lane's token in
 # YARD_TOKEN, never this worker's, and no yard config path, so

@@ -7,6 +7,8 @@ const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
 const POLL_MS = 10000;
 const FETCH_MS = 8000; // a request that has not finished by then fails, so a stalled one cannot hold the poll
 const TRIAGE = "surveyor"; // [console] triage, by default
+const OWNER = "owner"; // the owner's name: a sender, an addressee, a member, a `by`
+const OWNER_KIND = "owner"; // the kind of an owner's decision or wait; stored, so it does not follow OWNER
 const state = {
   view: "needs", open: null,   // open: { kind: "topic" | "new" | "t" | "r", id }
   sel: null,                   // the post a reply quotes
@@ -19,7 +21,8 @@ const state = {
   everyone: new Set(),         // topics whose header lists every member, not only the active ones
   menu: null,                  // the post whose menu is open from 900px: { pid, keyed: when a key opened it }
   jump: null,                  // a post's address being opened: { topic, post }, until the thread is drawn
-  marked: null                 // the post a post's address opened, marked for 2 seconds: { id, until }
+  marked: null,                // the post a post's address opened, marked for 2 seconds: { id, until }
+  blockedAll: false            // System's "Blocked on a ticket" shows every row, not the first ten; the page's alone, never kept
 };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -50,12 +53,14 @@ function fixtureTopics(name, text) {
   const page = ts.slice(0, PAGE);
   return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_post : null });
 }
-const isDirect = t => !t.work && t.members.length === 2 && t.members.includes("owner");
-const owed = t => t.state === "open" && t.owes.includes("owner");
+/* Direct: no work, the owner and one role. A triage note (sent with no role named) whose root tags a role is General: tagging
+   the triage role, its addressee, adds no member (t-439). A thread sent to a role stays Direct whatever it tags. */
+const isDirect = t => !t.work && t.members.length === 2 && t.members.includes(OWNER) && !(t.triage_note && (t.root_tags || []).some(n => n !== OWNER));
+const owed = t => t.state === "open" && t.owes.includes(OWNER);
 function fixtureThreads(name, text) {
   const q = new URLSearchParams(name.split("?")[1]), st = q.get("state") || "open";
   const all = JSON.parse(text).topics, streams = new Set(((data.nav || {}).works || []).filter(w => w.kind === "stream").map(w => w.slug));
-  const mine = t => t.members.includes("owner") && (!streams.has(t.work) || owed(t));
+  const mine = t => t.members.includes(OWNER) && (!streams.has(t.work) || owed(t));
   const keep = t => (st === "any" || t.state === st) && (
     q.get("all") ? true : q.get("needs") ? owed(t) : q.get("work") ? t.work === q.get("work")
       : q.get("general") ? mine(t) && !t.work && !isDirect(t) : mine(t));
@@ -94,6 +99,7 @@ async function load(name) {
 /* The list behind a view. */
 function listSource(view = state.view) {
   if (view === "system") return "system";
+  if (view === "search") return "nav";   // search reads on each key, not on the poll
   if (view.startsWith("dm/")) return `direct/${encodeURIComponent(view.slice(3))}`;
   // A channel reads as a chat: every thread, open or done, by when it started (Amendment 2026-12-05 (5), (10)).
   if (view.startsWith("w/")) return `topics?work=${encodeURIComponent(view.slice(2))}&state=any&order=started`;
@@ -108,6 +114,7 @@ function openSources() {
   const id = encodeURIComponent(o.id);
   if (o.kind === "t") return [`tickets/${id}`, `topics?state=open&ticket=${id}`, `topics?state=closed&ticket=${id}`];
   if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`, `roles/${id}/activations?days=7`];
+  if (o.kind === "s") return [];   // a run's events are read by syncRun, which appends
   return [`topics/${id}`];
 }
 /* System's fix rounds by cause over the last 7 days (review-rounds.md section 1e). */
@@ -116,7 +123,7 @@ const ROUNDS = "rounds?days=7";
 const missSource = name => `roles/${encodeURIComponent(name)}/activations?days=7`;
 function systemSources() {
   if (state.view !== "system") return [];
-  return ["roles", ROUNDS, ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
+  return ["roles", ROUNDS, ...(data.roles ? data.roles.roles.filter(r => r.name !== OWNER).map(r => missSource(r.name)) : [])];
 }
 /* The open thread is read as soon as it is on screen: the page tells yardd the newest post it shows, when the
    thread opens and when a post arrives in it (console-api.md, Amendment 5). yardd keeps the highest.
@@ -162,6 +169,7 @@ async function refresh() {
       if (await syncChatOlder()) changed.push(true);
       if (chatOlder.want != null) await loadBackTo();   // a quote pressed while the list could not load
       if (await syncListOlder()) changed.push(true);
+      if (await syncSessions()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
@@ -280,7 +288,7 @@ function when(ms, now = Date.now()) {
   return `${d.getDate()} ${MONTH[d.getMonth()]} ${d.getFullYear()}`;
 }
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : "";
-const nameOf = n => n === "owner" ? "You" : n === "yardd" ? "Yard" : cap(n);
+const nameOf = n => n === OWNER ? "You" : n === "yardd" ? "Yard" : cap(n);
 const andList = a => a.length < 2 ? a.join("") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`;
 const firstLine = s => String(s || "").split("\n")[0];
 const headOf = p => p.headline || firstLine(p.text);
@@ -303,7 +311,7 @@ const failed = name => `<div class="empty">${errors[name] ? `Could not load: ${e
 const works = () => (data.nav ? data.nav.works : []);
 const workOf = slug => works().find(w => w.slug === slug);
 const roles = () => (data.nav ? data.nav.direct.map(d => d.role) : []);
-const placeOf = t => t.work ? (workOf(t.work) ? workOf(t.work).name : t.work) : isDirect(t) ? `Direct with ${nameOf(t.members.find(m => m !== "owner"))}` : "General";
+const placeOf = t => t.work ? (workOf(t.work) ? workOf(t.work).name : t.work) : isDirect(t) ? `Direct with ${nameOf(t.members.find(m => m !== OWNER))}` : "General";
 /* Role marks (console-api.md, Role marks): yardd's nav gives each role's glyph and colour names, and marks.json,
    the file yardd embeds, holds their drawings and values. The owner and yardd have fixed glyphs in the text colour.
    Until the file has loaded, or for a name it does not hold, a mark is the sender's initial. */
@@ -317,7 +325,7 @@ async function loadMarks() {
   } catch { return false; }
 }
 function markOf(n) {
-  if (n === "owner") return { glyph: "owner" };
+  if (n === OWNER) return { glyph: "owner" };
   if (n === "yardd") return { glyph: "yard" };   // a role may be named yard: only yardd's posts take the glyph
   const nav = data.nav || {}, row = (nav.direct || []).find(d => d.role === n);
   return ((nav.roles || {})[n] || {}).mark || (row && row.mark) || null;
@@ -342,7 +350,7 @@ function retryPictures() {
 }
 const ownPicture = () => !!((data.nav || {}).owner || {}).picture;
 function pictureUrl(n) {
-  const nav = data.nav || {}, hash = n === "owner" ? (nav.owner || {}).picture : n === "yardd" ? null : ((nav.roles || {})[n] || {}).picture;
+  const nav = data.nav || {}, hash = n === OWNER ? (nav.owner || {}).picture : n === "yardd" ? null : ((nav.roles || {})[n] || {}).picture;
   const url = hash ? `api/pictures/${encodeURIComponent(n)}?v=${encodeURIComponent(hash)}` : null;
   return url && !brokenPictures.has(url) ? url : null;
 }
@@ -476,6 +484,7 @@ function renderNav() {
   const sys = { running: ["ok", "all running"], paused: ["paused", "paused"], trouble: ["trouble", "needs a look"] }[d.system.state] || ["ok", d.system.state];
   const ws = d.works.filter(w => w.kind === "work" && !w.hidden), ss = d.works.filter(w => w.kind === "stream" && !w.hidden);
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
+    ${navButton("search", "Search", "", { cls: "search" })}
     ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
     <h2>Channels</h2>
     ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "", unseen: rowUnread(w) })).join("")}
@@ -510,21 +519,22 @@ function activityHtml(a) {
 }
 const activityFoot = a => { const h = activityHtml(a); return h ? `<p class="act" id="activity">${h}</p>` : ""; };
 function rowWhere(t, inWork) {
-  const roleNames = t.members.filter(m => m !== "owner" && m !== "yardd");
+  const roleNames = t.members.filter(m => m !== OWNER && m !== "yardd");
   const parts = [];
   if (!inWork) parts.push(placeOf(t));
   if (t.sightings_7d != null) parts.push(t.sightings_7d === 1 ? "Seen once in 7 days" : `Seen ${t.sightings_7d} times in 7 days`);
   else if (roleNames.length > 1) parts.push(`${roleNames.length} roles in the thread`);
-  if (state.view === "all" && !t.members.includes("owner")) parts.push("not you");
+  if (state.view === "all" && !t.members.includes(OWNER)) parts.push("not you");
   if (t.state === "closed") parts.push("Done");
   return parts.join(". ");
 }
 function threadRow(t, inWork) {
   const ask = owed(t), cur = state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id);
-  const who = nameOf(t.last_from), asks = ask && t.last_from !== "owner" && t.owes.includes("owner") && t.kind === "question" ? " asks" : "";
+  const who = nameOf(t.last_from), asks = ask && t.last_from !== OWNER && t.owes.includes(OWNER) && t.kind === "question" ? " asks" : "";
   return `<div class="trow${t.state === "closed" ? " is-done" : ""}${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
     <button type="button" class="t${ask ? " ask" : ""}${unread(t) ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>
-      <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${when(t.last_at)}</time>
+      ${mark(t.from)}<span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${when(t.last_at)}</time>
+      ${t.root_text ? `<span class="root">${esc(t.root_text)}</span>` : ""}
       <span class="last">${activityHtml(t.activity) || `${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${t.headline ? headHtml(t.headline) : esc(t.last)}`}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
     ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}` : ""}</div>`;
@@ -887,7 +897,8 @@ function render() {
   if (!pane() || (chatView() && state.open)) {   // a chat stands in the list column beside its open thread
     const list = $("#list"), first = list.dataset.view !== state.view;
     const box = wide() ? list : document.scrollingElement, held = !first && box && box.scrollTop > 0 ? anchorRow(box) : null;
-    list.innerHTML = chatView() ? chatListHtml() : listHtml();
+    if (state.view === "search") renderSearch(list, first);
+    else list.innerHTML = chatView() ? chatListHtml() : listHtml();
     list.dataset.view = state.view;
     if (held) holdRow(box, held);
     else if (first && chatView() && wide()) list.scrollTop = list.scrollHeight;   // it opens at the newest
@@ -912,8 +923,10 @@ function renderPane() {
     afterChat();
     return;
   }
+  const held = focusKey([col]);   // a rewrite of the pane (System's poll) keeps keyboard focus on the same control
   col.dataset.pane = d && chat ? state.view : ""; col.dataset.topic = "";
   col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : chatHtml(d);
+  restoreFocus(held, [col]);
   fitBox();
   if (d && chat) { standAfter(skey, chatSnap(d), was); afterChat(); }
 }
@@ -1086,7 +1099,7 @@ function optionHtml(o, p, ctx, a) {
   const chosen = !!a && !!a.opt && a.opt.key === o.key;
   const rec = o.recommended ? labelled(`<b>${esc(nameOf(p.sender))} recommends this.</b>`, recText(p.question.recommendation, o.key), ctx.ids, "rec") : "";
   const paras = Array.isArray(o.body) && o.body.length ? o.body : [...(o.for || []), ...(o.against || [])];
-  return `<div class="opt${chosen ? " chosen" : ""}"><p class="oh"><span class="k">${esc(o.key)}</span><b>${esc(o.label)}</b>${chosen ? `<span class="chose">${a.ans.sender === "owner" ? "Your answer" : `${esc(nameOf(a.ans.sender))}'s answer`}</span>` : ""}</p>
+  return `<div class="opt${chosen ? " chosen" : ""}"><p class="oh"><span class="k">${esc(o.key)}</span><b>${esc(o.label)}</b>${chosen ? `<span class="chose">${a.ans.sender === OWNER ? "Your answer" : `${esc(nameOf(a.ans.sender))}'s answer`}</span>` : ""}</p>
       <div class="ob">${rec}${paras.map(x => mdHtml(x, ctx.ids)).join("")}</div></div>`;
 }
 /* A question's card, under the asking post: the question in bold, the context, each option with the recommendation on the
@@ -1096,7 +1109,7 @@ function optionHtml(o, p, ctx, a) {
    writer's mark, name and time are the post's, above the card. */
 function questionHtml(p, t, ctx) {
   const q = p.question, a = answerOf(p, ctx), answered = p.answered != null;
-  const toOwner = p.kind === "question" && p.to === "owner", addressee = p.to || "a role";
+  const toOwner = p.kind === "question" && p.to === OWNER, addressee = p.to || "a role";
   const note = a && a.note ? mdHtml(a.note, ctx.ids, "qnote") : "";
   const aria = `Question for ${toOwner ? "you" : esc(addressee)}${answered ? ", answered" : ""}`;
   const toggle = open => `<button type="button" class="qshow" data-unfold="${esc(p.id)}" aria-expanded="${open}">${open ? "Hide" : "Show"}</button>`;
@@ -1106,20 +1119,28 @@ function questionHtml(p, t, ctx) {
     return `<section class="question done folded${hit}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}><div class="qrow"><span class="qtick" role="img" aria-label="Answered"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg></span><p class="head">${headHtml(headOf(p))}</p>${chip}${toggle(false)}</div>${note}</section>`;
   }
   const ans = a && a.ans;
-  const label = ans ? `${ans.sender === "owner" ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : answered ? "Answered" : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
+  const label = ans ? `${ans.sender === OWNER ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : answered ? "Answered" : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
   const opts = q.options.map(o => optionHtml(o, p, ctx, a)).join("");
   // With no option flagged, a recommendation is one block after the options; it is never dropped (D-390-1).
   const recw = !q.options.some(o => o.recommended) && String(q.recommendation || "").trim() ? mdHtml(q.recommendation, ctx.ids, "recw") : "";
   // The answer buttons sit in the card, after its last line, and only on the question the owner owes; an answered card shows the answer there.
   const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = a && a.opt;
   const latest = !!open && open.id === p.id;
-  const owed = toOwner && !answered && p.sender !== "owner" && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes("owner");
+  const owed = toOwner && !answered && p.sender !== OWNER && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes(OWNER);
   const answer = latest ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
-    : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
+    : picked ? `<p class="answered"><b>${ans.sender === OWNER ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
   return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}${hit}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
     <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
-    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
+    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${toOwner ? mergePast(t.ci_failed) : ""}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
+}
+/* Under a question to the owner while its ticket is stopped on a failing check (its last record a `ci_failed` park): the
+   console's own line, since yard never merges past red CI and the owner answers in the thread (console-api.md, the cards
+   table). yardd says only that the park is the last record, and the pull request. */
+function mergePast(red) {
+  if (!red) return "";
+  const url = httpsOnly(red.pr_url), pr = url ? `: <a href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(red.pr)}">pull request #${esc(red.pr)}</a>` : "";
+  return `<p class="mergepast">Yard will not merge it. Merging past it is yours alone, on GitHub${pr}.</p>`;
 }
 /* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
 function wholeChange(diffs, key = "") {
@@ -1263,8 +1284,8 @@ const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender 
    2026-12-07 (16)). A post takes focus, so a keyboard reaches its menu at every width. */
 function postHtml(p, ctx, prev) {
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
-  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You marked this thread done" : `${esc(nameOf(p.sender))} marked this thread done`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
-  const q = quotes(p, ctx), cont = inRun(p, prev), own = p.sender === "owner";
+  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === OWNER ? "You marked this thread done" : `${esc(nameOf(p.sender))} marked this thread done`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === OWNER ? tickHtml(p) : ""}</p>`;
+  const q = quotes(p, ctx), cont = inRun(p, prev), own = p.sender === OWNER;
   const quote = quoteHtml(q);
   const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
   const name = `${esc(nameOf(p.sender))}${p.kind === "answer" ? " answered" : ""}`;
@@ -1329,8 +1350,8 @@ function postsHtml(ctx) {
 /* The question in a thread the owner still owes an answer to, if any. */
 function openQuestion(t) {
   if (t.state !== "open") return null;
-  const qs = t.posts.filter(p => p.question && p.answered == null && p.to === "owner" && p.sender !== "owner");
-  return qs.length && t.owes.includes("owner") ? qs[qs.length - 1] : null;
+  const qs = t.posts.filter(p => p.question && p.answered == null && p.to === OWNER && p.sender !== OWNER);
+  return qs.length && t.owes.includes(OWNER) ? qs[qs.length - 1] : null;
 }
 function threadCtx(t) {
   return { thread: t, posts: t.posts, ids: new Set(t.posts.map(p => p.id)) };
@@ -1345,12 +1366,12 @@ function summaryHtml(t) {
 /* The place a thread's bar names (Amendment 2026-12-07 (19), D-382-1): its piece of work; a Direct thread, the owner
    and one role, names that role and links to their Direct conversation; any other thread with no work is General's. */
 function placeLink(t) {
-  const role = !t.work && isDirect(t) ? t.members.find(m => m !== "owner") : null;
+  const role = !t.work && isDirect(t) ? t.members.find(m => m !== OWNER) : null;
   const [href, name] = t.work ? [`#w/${t.work}`, placeOf(t)] : role ? [`#dm/${role}`, nameOf(role)] : ["#general", "General"];
   return `<a class="place" href="${esc(href)}" data-place>${esc(name)}</a>`;
 }
 /* The members, the owner first, then in the thread's own order. */
-const membersOf = t => t.members.slice().sort((a, b) => (b === "owner") - (a === "owner"));
+const membersOf = t => t.members.slice().sort((a, b) => (b === OWNER) - (a === OWNER));
 /* The members as overlapping marks and their count. Hovering or focusing names every member; pressing lists them. */
 function peopleButton(t) {
   const ms = membersOf(t), names = andList(ms.map(nameOf));
@@ -1427,7 +1448,7 @@ function namesOf(b) {
 }
 /* A Direct box, the Direct composer or a Direct thread's reply box, names its own role and no other (Amendment 2026-12-09
    (24)): the role, or null for any other box. */
-const directRole = c => c.direct || (c.thread && Array.isArray(c.thread.members) && isDirect(c.thread) ? c.thread.members.find(m => m !== "owner") : null);
+const directRole = c => c.direct || (c.thread && Array.isArray(c.thread.members) && isDirect(c.thread) ? c.thread.members.find(m => m !== OWNER) : null);
 const mayName = (c, name) => !directRole(c) || name === directRole(c);
 /* The box's picks as a send reads them: in a Direct box a pick of another role, restored with a draft, is dropped and its
    name stays as plain text. */
@@ -1609,8 +1630,8 @@ function composerFoot(c) {
 const sendLabel = () => state.pick ? "Send answer" : "Send";
 function composerHtml(c) {
   dropOthers(c);
-  const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
-  const label = c.isNew ? "The first message" : c.thread && c.thread.state === "closed" ? "Write in this thread, which reopens it" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : c.channel ? `Start a thread in ${chatTitle()}` : "Write in this thread";
+  const notice = c.thread && !c.thread.members.includes(OWNER) ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
+  const label = c.isNew ? "The first message" : c.thread && c.thread.state === "closed" ? "Write in this thread, which reopens it" : c.thread && !c.thread.members.includes(OWNER) ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : c.channel ? `Start a thread in ${chatTitle()}` : "Write in this thread";
   return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
     <div class="row"><button type="button" class="attach" data-attach><span class="lbl">Attach</span></button><label hidden>Attach files<input type="file" id="attach-input" multiple></label>
     <textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Message, # a channel, or @ a role" : "Message, or @ a role"}">${esc(draft.get(c.id))}</textarea>
@@ -1642,7 +1663,7 @@ const BACK = `<button type="button" class="back" data-back aria-label="Back">Bac
 /* The owner's part in an open park thread they owe: end the park or hand it to a role. Redrawn on each poll, so it goes
    when the park is moved or ended elsewhere. */
 function parkBar(t) {
-  if (t.kind !== "park" || !t.ticket || t.state !== "open" || !t.owes.includes("owner")) return "";
+  if (t.kind !== "park" || !t.ticket || t.state !== "open" || !t.owes.includes(OWNER)) return "";
   return `<div class="archbar"><p>${esc(t.ticket)} is stopped. Let it continue: it runs again from where it stopped, with your note if you give one. Hand to a role: the stop and this thread go to the role you pick, with your reason.</p>
     <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Hand to a role</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Let it continue</button></span></div>`;
 }
@@ -1702,6 +1723,7 @@ function renderOpen(full) {
     else syncComposer();   // nav may have just brought the roles and channels the panel lists
     return;
   }
+  if (o.kind === "s") { renderRun(full); return; }
   const [name, ...more] = openSources(), v = data[name];
   if (o.kind === "topic") {
     markSeen();
@@ -1738,8 +1760,8 @@ function renderOpen(full) {
 /* ---------- routing ----------
    The hash names the view and the open item: #needs, #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
    Every change goes through it, so a reload or a pasted link restores the view and Back works. */
-const VIEWS = ["needs", "general", "system", "all"];
-const KINDS = ["topic", "new", "t", "r"];
+const VIEWS = ["needs", "general", "system", "all", "search"];
+const KINDS = ["topic", "new", "t", "r", "s"];
 function parseRoute(hash) {
   const parts = String(hash || "").replace(/^#\/?/, "").split("/");
   let view = parts[0], rest = parts.slice(1);
@@ -1751,11 +1773,13 @@ function parseRoute(hash) {
   if (KINDS.includes(kind) && id.length && id[0]) { try { open = { kind, id: decodeURIComponent(id.join("/")) }; } catch { /* a bad escape: nothing open */ } }
   // A post's address: the thread's, with /post/<id> after it (Amendment 2026-12-07 (20), "Copy link").
   if (open && kind === "topic" && id.length === 3 && id[1] === "post" && /^\d+$/.test(id[2])) { try { open = { kind, id: decodeURIComponent(id[0]), post: Number(id[2]) }; } catch { open = null; } }
+  // A session run's page, at one event: #<view>/s/<run>/event/<n> (Amendment 26).
+  if (open && kind === "s") open = /^\d+$/.test(id[0]) && (id.length === 1 || (id.length === 3 && id[1] === "event" && /^\d+$/.test(id[2]))) ? { kind, id: id[0], ...(id.length === 3 ? { event: Number(id[2]) } : {}) } : null;
   if (open && open.kind === "new" && !["thread", "work", "stream"].includes(open.id)) open = null;
   return { view, open };
 }
 const enc = v => v.split("/").map(encodeURIComponent).join("/");
-const routeOf = (view, o) => o ? `${enc(view)}/${o.kind}/${encodeURIComponent(o.id)}` : enc(view);
+const routeOf = (view, o) => o ? `${enc(view)}/${o.kind}/${encodeURIComponent(o.id)}${o.kind === "s" && o.event != null ? `/event/${o.event}` : ""}` : enc(view);
 function navigate(view, open) {
   const h = routeOf(view, open);
   if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
@@ -1764,6 +1788,7 @@ function applyRoute({ view, open }) {
   closeMenu(false);
   state.jump = null;   // set at the end: the first drawing below opens the thread at its newest post
   const viewChanged = view !== state.view;
+  if (viewChanged && view === "search") search.from = state.view;   // Escape goes back here
   if (viewChanged) { state.view = view; window.scrollTo(0, 0); resetChatOlder(); resetListOlder(); }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (viewChanged || !same) { stand.key = null; stand.behind = false; }
@@ -1785,6 +1810,8 @@ function applyRoute({ view, open }) {
   if (viewChanged || !same) { render(); refresh(); }
   if (!open && pane()) renderPane();
   if (open && open.kind === "topic" && open.post != null) { state.jump = { topic: String(open.id), post: open.post }; jumpTo(); }
+  if (open && open.kind === "s" && open.event != null) { runJump = { run: String(open.id), n: open.event }; jumpRun(); }
+  if (view === "search" && viewChanged && !open) { const b = $("#sq"); if (b) b.focus(); }
 }
 /* A new open item starts with nothing quoted or answered and no panel open; its box keeps its draft and the draft's picks.
    A new thread starts where it was opened (startNew). */
@@ -1799,12 +1826,12 @@ window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)
 const PASSKEY_KIND = { built_in: "Built into this kind of device", separate: "Separate key or another device", unknown: "Not recorded" };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function pausedBy(l) {
-  const who = l.paused_by === "owner" ? "You paused it" : l.paused_by === "red-main" ? "A red main branch paused it" : `${cap(l.paused_by || "someone")} paused it`;
+  const who = l.paused_by === OWNER ? "You paused it" : l.paused_by === "red-main" ? "A red main branch paused it" : `${cap(l.paused_by || "someone")} paused it`;
   return `${who}${l.since != null ? ` at ${hm(l.since)}` : ""}${l.reason ? `: “${esc(l.reason)}”` : "."}`;
 }
 /* Each role's misses against its posts in the last 7 days, by the role and by others; a role whose days did not load is left out. */
 function missRows() {
-  return (data.roles ? data.roles.roles : []).filter(r => r.name !== "owner" && data[missSource(r.name)]).map(r => {
+  return (data.roles ? data.roles.roles : []).filter(r => r.name !== OWNER && data[missSource(r.name)]).map(r => {
     const days = data[missSource(r.name)].days;
     return { role: r.name, by_role: days.reduce((n, x) => n + x.misses_by_role, 0), by_others: days.reduce((n, x) => n + x.misses_by_others, 0) };
   });
@@ -1831,6 +1858,12 @@ function answerRow(a) {
   return `<li data-state="${esc(state)}">${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${when(a.said_at)}${thread}. ${LIFE_STATE[state] || ""}</p>
       <dl>${terms}</dl>${buttons ? `<div class="linkrow">${buttons}</div>` : ""}</li>`;
 }
+/* A worker host's token, as GET /api/system gives it when it needs saying. */
+function workerTokenLine(t) {
+  if (t.state === "not_issued") return "Worker token not issued";
+  if (t.state === "expires_soon") return `Worker token expires in ${Number(t.days)} days`;
+  return "Worker token expired";
+}
 /* The confirm card, for a pending record (console-api.md Amendment (8), D-284-1): five facts and no title. What was asked
    leads; then the owner's words as recorded, what it covers, how long it lasts and the role that recorded it. A keep-list
    item ends the covers line ("<covers>. Keep list: <item>."); with none, nothing is drawn for it. */
@@ -1845,11 +1878,11 @@ function systemHtml(d) {
   const cards = [];
   if (merged != null) cards.push(`<div><h3>Today</h3><p class="big">${Number(merged)}</p><p>merged.${d.merging ? ` ${d.merging.now} ${d.merging.now === 1 ? "is" : "are"} merging now, ${d.merging.waiting} ${d.merging.waiting === 1 ? "is" : "are"} waiting on CI.` : ""}</p></div>`);
   cards.push(`<div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${m.state === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl>${d.mains.filter(m => m.note).map(m => `<p class="mnote">${esc(cap(m.repo))}: ${esc(m.note)}</p>`).join("")}</div>`);
-  cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>${(h.past || []).length ? `<dt>${esc(cap(h.name))}, takes no work</dt><dd class="bad">past its ${esc(h.past.join(" and "))} floor</dd>` : ""}`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
+  cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>${(h.past || []).length ? `<dt>${esc(cap(h.name))}, takes no work</dt><dd class="bad">past its ${esc(h.past.join(" and "))} floor</dd>` : ""}${h.worker_token ? `<dt>${esc(cap(h.name))}, worker token</dt><dd class="${h.worker_token.state === "expired" ? "bad" : ""}">${workerTokenLine(h.worker_token)}</dd>` : ""}`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
   if (d.waiting) {
     const by = k => d.waiting.filter(w => w.kind === k).length;
-    cards.push(`<div><h3>Waiting on someone</h3><dl><dt>On you</dt><dd>${by("owner")}</dd><dt>On a role</dt><dd>${by("role")}</dd><dt>On a blocker</dt><dd>${by("blocker")}</dd></dl>
-      ${d.waiting.length ? `<ul class="waits">${d.waiting.map(w => `<li><a href="#system/t/${esc(w.ticket)}">${esc(w.title)}</a>: ${w.kind === "owner" ? "on you" : w.kind === "blocker" ? `blocked by ${esc(w.on)}` : `on ${esc(w.on)}`}, since ${hm(w.since)}</li>`).join("")}</ul>` : ""}</div>`);
+    cards.push(`<div><h3>Waiting on someone</h3><dl><dt>On you</dt><dd>${by(OWNER_KIND)}</dd><dt>On a role</dt><dd>${by("role")}</dd><dt>On a blocker</dt><dd>${by("blocker")}</dd></dl>
+      ${d.waiting.length ? `<ul class="waits">${d.waiting.map(w => `<li><a href="#system/t/${esc(w.ticket)}">${esc(w.title)}</a>: ${w.kind === OWNER_KIND ? "on you" : w.kind === "blocker" ? `blocked by ${esc(w.on)}` : `on ${esc(w.on)}`}, since ${hm(w.since)}</li>`).join("")}</ul>` : ""}</div>`);
   }
   const waits = d.conditions || [];
   cards.push(`<div><h3>Waits that clear by themselves</h3>${waits.length ? `<ul class="waits">${waits.map(c => `<li>${esc(c.name)}: ${plural(c.tickets.length, "ticket waits", "tickets wait")} since ${hm(c.since)}; ${c.alerted ? `${esc(cap(c.role))} was told` : "no alert yet"}.${c.detail ? ` ${esc(c.detail)}` : ""}</li>`).join("")}</ul>` : "<p>None.</p>"}</div>`);
@@ -1858,6 +1891,7 @@ function systemHtml(d) {
   const rounds = data[ROUNDS];
   if (rounds) cards.push(`<div><h3>Fix rounds by cause, last 7 days</h3>${rounds.by_cause.length ? `<table><thead><tr><th>Cause</th><th>Rounds</th><th>Share</th></tr></thead><tbody>${rounds.by_cause.map(c => `<tr><td>${esc(causeWords(c.cause))}</td><td>${Number(c.rounds).toFixed(1)}</td><td>${Number(c.share)}%</td></tr>`).join("")}</tbody></table>` : `<p>${noCauses(rounds)}</p>`}<p class="note">Over ${plural(rounds.tickets, "ticket", "tickets")} merged.</p></div>`);
   if (rounds) cards.push(heldCard(rounds));
+  if (rounds) cards.push(blockedCard(rounds));
   if (rounds) cards.push(parksCard(rounds));
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
@@ -1877,6 +1911,8 @@ function systemHtml(d) {
   // started that triage left unplaced and untagged for an hour (ticket 16): one line each, at the top.
   const trouble = (d.trouble || []).map(t => t.kind === "untriaged"
     ? `<p class="held">${esc(nameOf(t.role))} has not placed <a href="#system/topic/${esc(t.topic)}">a thread you started at ${hm(t.since)}</a> or brought anyone in.</p>`
+    : t.kind === "push"
+    ? `<p class="held">Notifications to ${plural(t.count, "device", "devices")} have been failing since ${hm(t.since)}.</p>`
     : `<p class="held">${esc(nameOf(t.role))} has no daily budget: ${plural(t.count, "post", "posts")} to it since ${hm(t.since)} started nothing.</p>`).join("");
   const lede = on ? "Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look." : "Paused. Trouble still shows up as a thread under Needs you.";
   return `${banner}${heldLine}${trouble}<h2>System</h2><p class="lede">${lede}</p><div class="sysgrid">${cards.join("")}</div>`;
@@ -1917,6 +1953,21 @@ function heldCard(r) {
     : `<p>No ticket waited in this window. Not recorded: ${unseen}.</p>`;
   return `<div><h3>Where waiting went, last 7 days${since}</h3>${table}<p class="note">Parked, held and blocked tickets are in <a href="#parks" data-jump="parks">the parks report</a>.</p></div>`;
 }
+/* Blocked time by the ticket that blocks, over the last 7 days (parks.md section 5a): ten rows, then "Show all <n>" opens
+   the rest in place from the rows already read, and "Show fewer" puts it back (D-343-1). */
+const BLOCKED_ROWS = 10;
+function blockedCard(r) {
+  const since = r.blocked_from > Date.now() - 7 * 864e5 ? ` (since ${day(r.blocked_from)})` : "";
+  const all = state.blockedAll, rows = all ? r.blocked : r.blocked.slice(0, BLOCKED_ROWS);
+  const body = rows.map(b => `<tr><td><a href="#system/t/${esc(b.ticket)}">${esc(b.ticket)}</a> ${esc(b.title)}</td><td>${esc(b.state)}</td><td>${Number(b.tickets)}</td><td>${secsWords(Number(b.total_secs))}</td><td>${secsWords(Number(b.sole_secs))}</td></tr>`).join("");
+  const table = r.blocked.length
+    ? `<table id="blocked-rows"><thead><tr><th>Blocking ticket</th><th>State</th><th>Tickets</th><th>Total</th><th>Only blocker (upper bound)</th></tr></thead><tbody>${body}</tbody></table>`
+    : "<p>None.</p>";
+  const more = r.blocked.length > BLOCKED_ROWS
+    ? `<button type="button" data-blocked-all aria-controls="blocked-rows" aria-expanded="${all}">${all ? "Show fewer" : `Show all ${r.blocked.length}`}</button>`
+    : "";
+  return `<div><h3>Blocked on a ticket, last 7 days${since}</h3>${table}${more}</div>`;
+}
 /* Unassisted merges, parks by reason and wait conditions over the last 7 days (parks.md section 5). */
 function parksCard(r) {
   const u = r.unassisted;
@@ -1933,7 +1984,7 @@ function findingRow(f) {
 }
 const day = ms => new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
 function decisionRow(d) {
-  const by = d.kind === "owner" ? "You" : d.decided_by || d.kind;
+  const by = d.kind === OWNER_KIND ? "You" : d.decided_by || d.kind;
   const line = [by, d.ratified_by ? `ratified by ${d.ratified_by}` : d.kind === "team" ? "not yet ratified" : "", day(d.at)].filter(Boolean).join(", ");
   return `<div class="row decision${d.replaced_by ? " replaced" : ""}">${mdHtml(d.text, null, "dtext")}
     <div class="meta">${esc(line)}${d.replaced_by ? ` · replaced by ${esc(d.replaced_by)}` : ""}</div><div class="id small">${esc(d.id)}</div></div>`;
@@ -1964,6 +2015,7 @@ function ticketView(t, [openTs, closedTs]) {
   const live = t.decisions.filter(d => !d.replaced_by), replaced = t.decisions.filter(d => d.replaced_by);
   h += `<div class="card" data-part="decisions"><h3>Decisions</h3>${live.length ? `<div class="list">${live.map(decisionRow).join("")}</div>` : `<p class="meta">None recorded.</p>`}
     ${replaced.length ? `<details class="replaced"><summary>Show replaced (${replaced.length})</summary><div class="list">${replaced.map(decisionRow).join("")}</div></details>` : ""}</div>`;
+  h += runsCard(sess[runsSource(t.id)]);
   if (openTs && closedTs && (openTs.topics.length || closedTs.topics.length || older.length)) h += `<h3 class="sec" data-part="topics">Threads</h3>${topicList(openTs.topics.concat(closedTs.topics, older), "None.")}${olderButton(closedTs.next_before)}`;
   if (t.steps.length) h += `<details class="card" data-part="steps"${t.park ? " open" : ""}><summary>Steps</summary><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></details>`;
   const links = [];
@@ -1974,6 +2026,174 @@ function ticketView(t, [openTs, closedTs]) {
   if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
   return h;
+}
+/* ---------- sessions (harness.md section 3; console-api.md, Amendment 26) ----------
+   A ticket's runs on its page, one run on a page of its own, and search over every run's events. These reads want the
+   owner signed in, so they are read apart from the others: a 401 offers Sign in where the content would be, and never
+   reads as yardd being down. Every event's text is drawn as plain text: it is what a session was given or wrote. */
+const sess = {};   // a ticket's runs, by read name: { status, data } or { status, error }
+const runs = {};   // run id -> { run, events, drawn: how many events are on screen, status, error }
+let runJump = null;   // { run, n }: the event a search hit opened, until it is drawn
+const search = { q: "", turn: 0, timer: null, answer: null, from: "needs" };
+const runsSource = id => `tickets/${encodeURIComponent(id)}/sessions`;
+async function sessRead(name) {
+  try {
+    const r = await getJSON(source(name));
+    const j = await r.text().then(JSON.parse).catch(() => null);
+    if (!r.ok || !j) return { status: r.status, error: (j && (j.detail || j.error)) || `HTTP ${r.status}` };
+    return { status: r.status, data: j };
+  } catch (e) { return { status: 0, error: e.message }; }
+}
+const sessFailed = s => s.status === 401
+  ? `<p class="meta">Sessions are read signed in.</p><button type="button" class="btn" data-sess-signin>Sign in</button>`
+  : `<p class="empty">Could not load: ${esc(s.error)}</p>`;
+/* The session reads behind what is on screen: the open ticket's runs, or the open run's new events. True when either changed. */
+async function syncSessions() {
+  const o = state.open;
+  if (o && o.kind === "t") {
+    const name = runsSource(o.id), was = JSON.stringify(sess[name]);
+    sess[name] = await sessRead(name);
+    return JSON.stringify(sess[name]) !== was;
+  }
+  return o && o.kind === "s" ? syncRun(String(o.id)) : false;
+}
+/* A run's events after the last held. A run that has ended has nothing more to read. */
+async function syncRun(id) {
+  const have = runs[id];
+  if (have && have.run && have.run.ended_at != null) return false;
+  const after = have && have.events.length ? have.events[have.events.length - 1].n : null;
+  const s = await sessRead(`sessions/${encodeURIComponent(id)}/events${after != null ? `?after=${after}` : ""}`);
+  if (s.error) {
+    const changed = !have || have.error !== s.error;
+    runs[id] = { ...(have || { run: null, events: [], drawn: 0 }), status: s.status, error: s.error };
+    return changed;
+  }
+  const fresh = s.data.events.filter(e => after == null || e.n > after);
+  const changed = !have || !have.run || !!have.error || fresh.length > 0 || have.run.ended_at !== s.data.run.ended_at;
+  runs[id] = { run: s.data.run, events: (have ? have.events : []).concat(fresh), drawn: have ? have.drawn : 0, status: s.status, error: null };
+  return changed;
+}
+const KIND_WORD = { told: "Told", said: "Said", tool: "Tool", compacted: "Context compacted", usage: "Usage", end: "Ended" };
+const runWhen = r => `started ${when(r.started_at)}${r.ended_at == null ? ", running" : `, ended ${when(r.ended_at)}`}`;
+function runsCard(s) {
+  let h = `<div class="card" data-part="sessions"><h3>Sessions</h3>`;
+  if (!s) return h + `<p class="meta">Loading…</p></div>`;
+  if (s.error) return h + sessFailed(s) + `</div>`;
+  if (!s.data.runs.length) return h + `<p class="meta">No sessions yet.</p></div>`;
+  return h + `<div class="list">${s.data.runs.map(r => `<button type="button" class="t run" data-open="s" data-id="${esc(r.id)}"><span class="title">${esc(cap(r.kind))}${r.side === "review" && r.kind !== "review" ? " (review)" : ""}${r.model ? ` · ${esc(r.model)}` : ""}</span><span class="meta">${esc(runWhen(r))} · ${esc(plural(r.events, "event", "events"))}</span></button>`).join("")}</div></div>`;
+}
+/* The run's one line: its ticket or role, kind, model and harness, when, and what was removed. */
+function runHead(r) {
+  const who = r.ticket ? `<a href="#${esc(state.view)}/t/${esc(r.ticket)}" data-ticket="${esc(r.ticket)}">${esc(r.ticket)}</a>` : esc(nameOf(r.role || ""));
+  const ran = [r.model, r.harness].filter(Boolean).map(esc).join(" in ");
+  return `<p class="meta" id="run-head">${who} · ${esc(r.kind)}${r.side === "review" && r.kind !== "review" ? " (review)" : ""}${ran ? ` · ${ran}` : ""} · ${esc(runWhen(r))}${r.removed ? ` · ${esc(plural(r.removed, "secret", "secrets"))} removed` : ""}</p>`;
+}
+const num = v => v == null ? "?" : Number(v).toLocaleString();
+function eventHtml(e) {
+  const m = e.meta || {}, at = `<time>${esc(hm(e.at))}</time>`, gone = m.removed ? ` <span class="meta">${esc(plural(m.removed, "secret", "secrets"))} removed</span>` : "";
+  const plain = text => text ? `<pre class="evt">${esc(text)}</pre>` : "";
+  let head = `<b>${KIND_WORD[e.kind] || esc(e.kind)}</b>`, body = "";
+  if (e.kind === "told" || e.kind === "said") body = plain(e.text);
+  else if (e.kind === "tool") {
+    head = `<b>${esc(m.name || "Tool")}</b>${m.failed ? ' <span class="tag">failed</span>' : ""}`;
+    body = `${e.text ? `<pre class="evt code">${esc(e.text)}</pre>` : ""}${m.result ? `<pre class="evt result">${esc(m.result)}</pre>` : ""}${m.left_out ? `<p class="meta">${esc(plural(m.left_out, "byte", "bytes"))} left out</p>` : ""}`;
+  } else if (e.kind === "compacted") body = m.before != null || m.after != null ? `<p class="meta">${num(m.before)} → ${num(m.after)} tokens</p>` : "";
+  else if (e.kind === "usage") body = `<p class="meta">In ${num(m.input)}, out ${num(m.output)}, cache read ${num(m.cache_read)}, cache write ${num(m.cache_write)}</p>`;
+  else if (e.kind === "end") body = `<p class="meta">${[m.status ? esc(m.status) : "", m.ended && m.ended !== "finished" ? esc(m.ended) : "", m.limit ? "stopped by a limit" : "", m.retries ? esc(plural(m.retries, "retry", "retries")) : ""].filter(Boolean).join(" · ")}</p>${plain(e.text)}`;
+  else body = plain(e.text);
+  return `<div class="ev ${esc(e.kind)}" id="ev-${esc(e.n)}" data-n="${esc(e.n)}"><p class="evh">${head} ${at}${gone}</p>${body}</div>`;
+}
+function runBody(r) {
+  if (!r) return `<p class="empty">Loading…</p>`;
+  if (!r.run) return sessFailed(r);
+  /* An error after the run loaded (a 401 once the owner's session ends) shows above the events, which stay: the notice is
+     its own element so a poll can set or clear it without drawing the events again. */
+  const events = r.run.pruned_at != null && !r.events.length
+    ? `<p class="empty">Its events were deleted ${esc(when(r.run.pruned_at))}, by age. The run's row stays.</p>`
+    : r.events.length ? r.events.map(eventHtml).join("") : `<p class="empty">No events yet.</p>`;
+  return `${runHead(r.run)}<div id="run-notice">${r.error ? sessFailed(r) : ""}</div><div class="events" id="run-events" data-run="${esc(r.run.id)}">${events}</div>`;
+}
+/* Whether the end of the events is in view: then an append keeps it in view; else the reader's place does not move. */
+function atEnd(box) { return box.scrollHeight - box.scrollTop - box.clientHeight < 4; }
+function renderRun(full) {
+  const col = $("#thread"), id = String(state.open.id), r = runs[id], list = col.querySelector("#run-events");
+  col.dataset.topic = ""; col.dataset.state = "";
+  if (!full && r && r.run && list && list.dataset.run === id) {   // a poll: the line and notice are redrawn and new events appended
+    const before = canMeasure() ? scrollBox(list) : null, end = before ? atEnd(before) : false;
+    col.querySelector("#run-head").outerHTML = runHead(r.run);
+    col.querySelector("#run-notice").innerHTML = r.error ? sessFailed(r) : "";
+    if (r.events.length > r.drawn) {
+      if (!r.drawn) list.innerHTML = "";   // the "No events yet." line, or the note that they were deleted
+      list.insertAdjacentHTML("beforeend", r.events.slice(r.drawn).map(eventHtml).join(""));
+      r.drawn = r.events.length;
+    }
+    /* The box is chosen again after the append: a run that just grew past the window scrolls in its column, not the page. */
+    if (end && canMeasure()) { const box = scrollBox(list); box.scrollTop = box.scrollHeight; }
+    jumpRun();
+    return;
+  }
+  col.innerHTML = `<header><div><h2>${BACK}Session ${esc(id)}</h2></div></header><div class="screen">${runBody(r)}</div>`;
+  if (r && r.run) r.drawn = r.events.length;
+  jumpRun();
+}
+/* A search hit opens the run at its event, scrolled to it and marked, once the event is drawn. */
+function jumpRun() {
+  const j = runJump;
+  if (!j || !state.open || state.open.kind !== "s" || String(state.open.id) !== j.run) return;
+  const e = document.querySelector(`#thread #ev-${j.n}`);
+  if (!e || !e.classList) return;
+  runJump = null;
+  e.classList.add("hit");
+  if (e.scrollIntoView) e.scrollIntoView({ block: "center" });
+}
+/* Search: Sessions as a kind (Amendment 11; Amendment 26). Until ticket 42 adds threads and tickets, it is the only kind,
+   so the place and sender chips are not drawn. */
+function openSearch() {
+  if (state.view === "search" && !state.open) { const b = $("#sq"); if (b) b.focus(); return; }
+  navigate("search", null);
+}
+function searchInput(q) {
+  search.q = q;
+  search.turn++;   // an answer to the query before this key is not drawn, while the next waits out its 200 ms
+  clearTimeout(search.timer);
+  search.timer = setTimeout(runSearch, 200);   // asked 200 ms after the last key
+}
+async function runSearch() {
+  const q = search.q.trim(), turn = ++search.turn;
+  if (new TextEncoder().encode(q).length < 2) { search.answer = null; drawResults(); return; }
+  const s = await sessRead(`sessions/search?q=${encodeURIComponent(q)}`);
+  if (turn !== search.turn) return;   // an answer to an older query is dropped
+  search.answer = { q, ...s };
+  drawResults();
+}
+/* The snippet, escaped, with each found word bold: the store marks a found word with [ and ]; a bracket that holds no word
+   of the query is the text's own and stays. */
+function snippetHtml(text, q) {
+  const words = String(q).toLowerCase().split(/[\s\p{P}]+/u).filter(Boolean);
+  return esc(text).replace(/\[([^[\]]*)\]/g, (all, w) => words.some(x => w.toLowerCase().startsWith(x)) ? `<b>${w}</b>` : all);
+}
+function hitRow(h, q) {
+  const who = h.ticket ? `${esc(h.ticket)}${h.title ? ` ${esc(h.title)}` : ""}` : esc(nameOf(h.role || ""));
+  const cur = state.open && state.open.kind === "s" && String(state.open.id) === String(h.run) && state.open.event === h.n;
+  return `<button type="button" class="t hit" data-open="s" data-id="${esc(h.run)}" data-event="${esc(h.n)}"${cur ? ' aria-current="true"' : ""}><span class="title">${who}</span><span class="meta">${esc(KIND_WORD[h.kind] || h.kind)} · ${esc(when(h.at))}</span><span class="snip">${snippetHtml(h.snippet, q)}</span></button>`;
+}
+function resultsHtml() {
+  const a = search.answer;
+  if (!a) return "";
+  if (a.error) return sessFailed(a);
+  return a.data.hits.length ? a.data.hits.map(h => hitRow(h, a.q)).join("") : `<p class="empty">No sessions match.</p>`;
+}
+function drawResults() {
+  const r = document.querySelector("#list #sres");
+  if (r && state.view === "search") r.innerHTML = resultsHtml();
+}
+/* The box is drawn once: a poll redraws only the results, so typing is never interrupted. */
+function renderSearch(list, first) {
+  if (!first && list.querySelector("#sq") && list.querySelector("#sres")) { drawResults(); return; }
+  list.innerHTML = `<header><h2 id="list-title">Search</h2></header>
+    <div class="field"><label class="sr" for="sq">Search</label><input type="search" id="sq" autocomplete="off" placeholder="Search" value="${esc(search.q)}"></div>
+    <div class="kchips" role="group" aria-label="Kind"><button type="button" class="kchip" aria-pressed="true" disabled>Sessions</button></div>
+    <div class="results" id="sres">${resultsHtml()}</div>`;
 }
 /* A role's usage per day (roles.md section 6): its activations beside the long session's recorded day. */
 const count = n => n == null ? "–" : Number(n).toLocaleString("en");
@@ -2642,7 +2862,7 @@ const oneLine = s => s.trim() && !/\n/.test(s) && new TextEncoder().encode(s).le
 const unsure = {};   // box -> {text, files, started, path, thread, answer, mine, reading, failed, maybe}
 const held = k => !!unsure[k] && !unsure[k].maybe;
 const sameIds = (a, b) => a.length === b.length && a.every(id => b.includes(id));
-const sentPost = (p, u) => p.sender === "owner" && p.at >= u.started && sameIds((p.files || []).map(f => f.id), u.files)
+const sentPost = (p, u) => p.sender === OWNER && p.at >= u.started && sameIds((p.files || []).map(f => f.id), u.files)
   && (u.answer ? p.kind === "answer" && (!u.text || String(p.text || "").trim().endsWith(u.text)) : String(p.text || "").trim() === u.text);
 async function readJSON(name) {
   const r = await getJSON(source(name));
@@ -2765,6 +2985,7 @@ document.addEventListener("paste", e => {
 });
 /* Typing @ (or # in a new thread) opens the panel at once: boxInput. */
 document.addEventListener("input", e => {
+  if (e.target && e.target.id === "sq") { searchInput(e.target.value); return; }
   const ta = e.target, k = ta.dataset && ta.dataset.draft;
   if (!k) return;
   if (ta.id === "reply-text") boxInput(ta, e.data, e.inputType); else draft.set(k, ta.value);
@@ -2788,6 +3009,12 @@ document.addEventListener("click", async e => {
   }
   const d = b.dataset;
   if (d.fold !== undefined) { toggleFold(b); return; }
+  if (d.blockedAll !== undefined) {
+    state.blockedAll = !state.blockedAll;
+    renderPane();
+    const c = $("[data-blocked-all]"); if (c) c.focus({ preventScroll: true });
+    return;
+  }
   if (d.go !== undefined) {
     if (d.go === "new-work" || d.go === "new-stream") { navigate(state.view, { kind: "new", id: d.go === "new-work" ? "work" : "stream" }); return; }
     const m = d.go.match(/^(.*)\/new\/thread$/);
@@ -2800,7 +3027,8 @@ document.addEventListener("click", async e => {
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.jump) { e.preventDefault(); const p = $(`#${d.jump}`); if (p) p.scrollIntoView({ block: "start" }); return; }
   if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`) || $(`[data-answer="${d.post}"]`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
-  if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
+  if (d.open) { navigate(state.view, { kind: d.open, id: d.id, ...(d.open === "s" && d.event != null ? { event: Number(d.event) } : {}) }); return; }
+  if (d.sessSignin !== undefined) { try { await signIn(); } catch (err) { toast(`Could not sign in: ${err.message}`); return; } refresh(); if (state.view === "search") runSearch(); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.done) { await done(d.done); return; }
   if (d.more) { moreSheet(d.more); return; }
@@ -2922,7 +3150,7 @@ document.addEventListener("click", async e => {
     if (!t || t.state !== "open") { toast("Already closed"); return; }
     if (!data.roles) await load("roles");
     if (!data.roles) { toast("Could not load roles"); return; }
-    const takers = data.roles.roles.map(r => r.name).filter(n => n !== "owner" && n !== t.to);
+    const takers = data.roles.roles.map(r => r.name).filter(n => n !== OWNER && n !== t.to);
     openSheet(`<h3 id="sheet-title">Hand ${esc(t.ticket)} to a role</h3><p class="q">${esc(t.title)}</p><p>The stop and this thread go to the role you pick, with your reason.</p>
       ${picker(takers.map(n => [n, ""]))}
       <div class="field"><label for="park-why">Why</label><textarea id="park-why" rows="3" placeholder="What the role should decide"></textarea></div>`,
@@ -3024,9 +3252,9 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
    dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
    does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
 const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
-  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["g then t", "Open a ticket by its number"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: its menu, Reply, Copy text and Copy link; with text selected in it, Quote"], ["Q, R, ⌘C or Ctrl + C", "In a post's menu: Quote, Reply, Copy text"], ["?", "This list"]];
+  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["g then t", "Open a ticket by its number"], ["⌘K or Ctrl + K", "Search sessions"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: its menu, Reply, Copy text and Copy link; with text selected in it, Quote"], ["Q, R, ⌘C or Ctrl + C", "In a post's menu: Quote, Reply, Copy text"], ["?", "This list"]];
 const G_VIEWS = { n: "needs", g: "general", s: "system" };
-function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, ticketBox }) {
+function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, ticketBox, searchBox }) {
   if (e.key === "Enter" && ticketBox) return e.isComposing || e.keyCode === 229 ? null : "goticket";
   // With the panel open, the box's Enter picks the marked row and the arrows move the mark.
   if (panel && typing && composer && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
@@ -3041,6 +3269,8 @@ function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, 
     return "send";
   }
   if (e.key === "Escape") return sheet ? null : "clear";   // the dialog closes itself on Esc
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "k" || e.key === "K")) return sheet ? null : "search";
+  if (searchBox && e.key === "ArrowDown") return "next";   // from the search box down to its rows
   if (typing || sheet || e.metaKey || e.ctrlKey || e.altKey) return null;
   if (g && G_VIEWS[e.key]) return `view:${G_VIEWS[e.key]}`;
   if (g && e.key === "t") return "ticket";
@@ -3070,7 +3300,7 @@ document.addEventListener("keydown", e => {
   if ((e.key === "Enter" || e.key === " ") && a && a.matches && a.matches("button[data-people]") && !e.repeat) { e.preventDefault(); peopleSheet(a.dataset.people); return; }
   if (state.menu) { menuKey(e); return; }   // an open post's menu takes every key (D-389-1)
   const post = focusedPost(a);
-  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel, ticketBox: !!a && a.id === "gt-num" });
+  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel, ticketBox: !!a && a.id === "gt-num", searchBox: !!a && a.id === "sq" });
   gAt = 0;
   if (!act) return;
   if (act === "postmenu") { if (wide() ? openMenu(post, null, true) : postSheet(post)) e.preventDefault(); return; }
@@ -3079,10 +3309,12 @@ document.addEventListener("keydown", e => {
   if (act === "send") { e.preventDefault(); const b = $("#thread [data-send]"); if (b) b.click(); return; }
   if (act === "goticket") { e.preventDefault(); goTicket(); return; }
   if (act === "ticket") { e.preventDefault(); ticketBox(); return; }
+  if (act === "search") { e.preventDefault(); openSearch(); return; }
   if (act === "clear") {
     if (state.full != null) { showFull(false); return; }
     if (state.panel) { state.panel = null; syncComposer(); return; }
     if (state.open) navigate(state.view, null);
+    else if (state.view === "search") navigate(search.from, null);   // Escape closes search, back where it was opened
     return;
   }
   if (act.startsWith("view:")) { navigate(act.slice(5), null); return; }

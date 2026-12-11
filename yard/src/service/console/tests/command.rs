@@ -3,8 +3,6 @@
 
 use std::time::Duration;
 
-use clap::Parser;
-
 use super::*;
 use crate::cli::{Cli, CliError, Output};
 use crate::service::actor;
@@ -124,27 +122,141 @@ fn command(argv: &[&str]) -> Command {
 /// the value and in its text) is the same time with other digits. Shorter
 /// numbers, such as the ticket in a refusal's `lane:t-1`, stay as they are.
 fn same(socket: &Response, http: &Response) -> bool {
-    let flat = |response: &Response| {
-        let text = serde_json::to_string(response).unwrap();
-        let mut flat = String::new();
-        let mut run = String::new();
-        for c in text.chars().chain(std::iter::once(' ')) {
-            if c.is_ascii_digit() {
-                run.push(c);
-                continue;
-            }
-            if run.len() >= 13 {
-                flat.push('#');
-            } else {
-                flat.push_str(&run);
-            }
-            run.clear();
-            flat.push(c);
-        }
-        flat.pop();
-        flat
-    };
     flat(socket) == flat(http)
+}
+
+/// An answer as [`same`] compares it: its JSON, with each run of 13 digits
+/// or more as `#`.
+fn flat(response: &Response) -> String {
+    let text = serde_json::to_string(response).unwrap();
+    let mut flat = String::new();
+    let mut run = String::new();
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_digit() {
+            run.push(c);
+            continue;
+        }
+        if run.len() >= 13 {
+            flat.push('#');
+        } else {
+            flat.push_str(&run);
+        }
+        run.clear();
+        flat.push(c);
+    }
+    flat.pop();
+    flat
+}
+
+/// When the two answers to `at` are not [`same`], what a failure prints to
+/// say why (t-337): the command, both answers as [`same`] compared them,
+/// and the first byte where they differ with 80 bytes either side.
+fn mismatch(at: &str, socket: &Response, http: &Response) -> Option<String> {
+    let (a, b) = (flat(socket), flat(http));
+    if a == b {
+        return None;
+    }
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let first = x
+        .iter()
+        .zip(y)
+        .position(|(p, q)| p != q)
+        .unwrap_or(x.len().min(y.len()));
+    // 80 bytes before the differing byte and 80 after it, widened outward to
+    // whole characters so no byte is replaced.
+    let near = |text: &str| {
+        let mut from = first.saturating_sub(80).min(text.len());
+        let mut to = (first + 81).min(text.len());
+        while !text.is_char_boundary(from) {
+            from -= 1;
+        }
+        while !text.is_char_boundary(to) {
+            to += 1;
+        }
+        text[from..to].to_string()
+    };
+    Some(format!(
+        "the answers differ: {at}\n\
+         socket: {a}\n\
+         http:   {b}\n\
+         first difference at byte {first}:\n\
+         socket near it: {}\n\
+         http near it:   {}",
+        near(&a),
+        near(&b)
+    ))
+}
+
+/// Records in `wrong` that the answers to `at` differ, first printing
+/// [`mismatch`]'s report so a failure in CI says why.
+fn compare(at: &str, socket: &Response, http: &Response, wrong: &mut Vec<String>) {
+    compare_to(&mut std::io::stderr(), at, socket, http, wrong);
+}
+
+/// [`compare`], printing to `out`.
+fn compare_to(
+    out: &mut impl std::io::Write,
+    at: &str,
+    socket: &Response,
+    http: &Response,
+    wrong: &mut Vec<String>,
+) {
+    if let Some(report) = mismatch(at, socket, http) {
+        writeln!(out, "{report}").unwrap();
+        wrong.push(format!("{at}: socket {socket:?}, http {http:?}"));
+    }
+}
+
+#[test]
+#[should_panic(expected = "[\"status\"] as lane: socket")]
+fn a_command_answered_differently_prints_both_answers_and_fails() {
+    let text =
+        |tail: &str| Response::Error(format!("{}{tail}{}", "a".repeat(100), "z".repeat(100)));
+    let (socket, http) = (text("socket"), text("http"));
+    let at = "[\"status\"] as lane";
+    let report = mismatch(at, &socket, &http).unwrap();
+    let mut out = Vec::new();
+    let mut wrong = Vec::new();
+    compare_to(&mut out, at, &socket, &socket, &mut wrong);
+    assert!(out.is_empty() && wrong.is_empty());
+    compare_to(&mut out, at, &socket, &http, &mut wrong);
+    // What is printed is the whole report, before the failure below.
+    assert_eq!(String::from_utf8(out).unwrap(), format!("{report}\n"));
+    assert_eq!(wrong.len(), 1);
+    let (a, b) = (flat(&socket), flat(&http));
+    // `{"error":"` is 10 bytes, then the 100 `a`s: `s` and `h` differ next.
+    let first = 110;
+    assert!(report.contains(at), "{report}");
+    assert!(report.contains(&format!("socket: {a}\n")), "{report}");
+    assert!(report.contains(&format!("http:   {b}\n")), "{report}");
+    assert!(report.contains(&format!("at byte {first}:")), "{report}");
+    assert!(
+        report.contains(&format!(
+            "socket near it: {}\n",
+            &a[first - 80..=first + 80]
+        )),
+        "{report}"
+    );
+    assert!(
+        report.ends_with(&format!("http near it:   {}", &b[first - 80..=first + 80])),
+        "{report}"
+    );
+    assert!(mismatch(at, &socket, &socket).is_none());
+    // The parity test's own assertion, unchanged.
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_context_around_a_difference_keeps_whole_characters() {
+    let text = |tail: &str| {
+        Response::Error(format!(
+            "{}{tail}{}",
+            "é".repeat(60),
+            "x".to_string() + &"ü".repeat(60)
+        ))
+    };
+    let report = mismatch("x", &text("a"), &text("b")).unwrap();
+    assert!(!report.contains('\u{fffd}'), "{report}");
 }
 
 #[test]
@@ -418,6 +530,17 @@ fn refusal(error: &str) -> bool {
 /// CLI yet, and its owner answer is the `decision record` row here.
 #[test]
 fn the_network_api_answers_each_command_as_the_socket_does() {
+    // The table is long and a debug build's frames are large: the body runs
+    // on a thread with room, as a test thread's 2 MiB is nearly all used.
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(the_network_api_answers_each_command_body)
+        .unwrap()
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+fn the_network_api_answers_each_command_body() {
     use crate::ports::github::live::stub::{Stub, reply};
     use crate::ports::github::live::tests::key_file;
     let stub = Stub::serve(|line| match line {
@@ -433,7 +556,7 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
     });
     let key = key_file("command-parity");
     // The new body `unpark --body` sends, read by the client from a file.
-    let body = std::env::temp_dir().join(format!("command-parity-body-{}", std::process::id()));
+    let body = crate::testing::temp_path("command-parity-body");
     std::fs::write(&body, "The new body\n").unwrap();
     let body: &'static str = Box::leak(body.to_string_lossy().into_owned().into_boxed_str());
     let with_body: &'static [&'static str] =
@@ -574,9 +697,7 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
             } else {
                 by_http(&http, argv, token)
             };
-            if !same(&a, &b) {
-                wrong.push(format!("{at}: socket {a:?}, http {b:?}"));
-            }
+            compare(&at, &a, &b, &mut wrong);
             if snapshot(&socket) != snapshot(&http) {
                 let (x, y) = (snapshot(&socket), snapshot(&http));
                 let diff: Vec<_> = x
@@ -793,9 +914,8 @@ fn a_role_token_is_refused_over_the_network_whatever_enforce_says() {
 /// The `yard` binary with no config, reaching yardd by `YARD_URL` alone.
 fn yard_by_url(world: &World, token: &str, args: &[&str], stdin: &str) -> std::process::Output {
     use std::io::Write as _;
-    let mut child = std::process::Command::new(crate::worker::tests::yard_binary())
+    let mut child = crate::testing::command(crate::testing::yard_binary())
         .args(args)
-        .env_remove("YARD_CONFIG")
         .env("YARD_URL", url(world))
         .env("YARD_TOKEN", token)
         .stdin(std::process::Stdio::piped())
@@ -916,10 +1036,9 @@ fn a_job_given_yardds_environment_ends_as_its_lane_over_the_network_api() {
     let config = world.dir.join("yard.toml");
     std::fs::write(&config, crate::config::testing::text("yard.db")).unwrap();
 
-    let mut command = std::process::Command::new(crate::worker::tests::yard_binary());
+    let mut command = crate::testing::command(crate::testing::yard_binary());
     command
         .env("YARD_CONFIG", &config)
-        .env_remove("YARD_URL")
         .env("YARD_TOKEN", LANE)
         .env("YARD_JOB", &job.key);
     crate::ports::job_runner::live::reach_at(&mut command, &address);
@@ -1026,7 +1145,7 @@ fn a_token_yardd_issued_for_a_host_registers_and_gets_git_tokens_over_the_networ
         &text,
     );
     tokens(&world);
-    let dir = std::env::temp_dir().join(format!("yard-mac-token-{}", std::process::id()));
+    let dir = crate::testing::temp_path("mac-token");
     std::fs::create_dir_all(&dir).unwrap();
     let issued = dir.join("mac-worker.token");
     std::fs::write(&issued, format!("{WORKER}\n")).unwrap();
@@ -1087,11 +1206,8 @@ fn a_loopback_http_url_ignores_the_environments_proxy() {
     let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     proxy.set_nonblocking(true).unwrap();
     let address = format!("http://{}", proxy.local_addr().unwrap());
-    let mut child = std::process::Command::new(crate::worker::tests::yard_binary())
+    let mut child = crate::testing::command(crate::testing::yard_binary())
         .args(["status"])
-        .env_remove("YARD_CONFIG")
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy")
         .env("YARD_URL", url(&world))
         .env("YARD_TOKEN", LANE)
         .env("HTTP_PROXY", &address)
@@ -1129,9 +1245,8 @@ fn a_plain_http_url_to_another_host_is_refused_before_the_token_is_sent() {
         matches!(&refused, Err(CliError::Usage(message)) if message.contains("not loopback")),
         "{refused:?}"
     );
-    let out = std::process::Command::new(crate::worker::tests::yard_binary())
+    let out = crate::testing::command(crate::testing::yard_binary())
         .args(["status"])
-        .env_remove("YARD_CONFIG")
         .env("YARD_URL", "http://192.0.2.1:9")
         .env("YARD_TOKEN", LANE)
         .output()
@@ -1220,4 +1335,76 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
     );
     assert_eq!(status(&quick), "200", "{quick}");
     drop(clients);
+}
+
+/// `yard activation permission ask` over the network with a running activation's
+/// token stores a request and waits; the owner's answer ends the wait with
+/// the request's state. A lane's token asks nothing (harness.md, H12).
+#[test]
+fn an_activation_asks_the_owner_and_waits_for_the_answer() {
+    let world = world_from(
+        "command-permission",
+        Duration::from_secs(5),
+        None,
+        None,
+        &enforced(),
+    );
+    tokens(&world);
+    let activation = crate::store::testing::running_activation(&world.store, "surveyor");
+    let token = "yard_role_activationtokenforpermission";
+    world
+        .store
+        .issue_activation_token(
+            activation,
+            "surveyor",
+            &actor::hash(token),
+            Timestamp(i64::MAX),
+        )
+        .unwrap();
+    let request = r#"{"tool":"Bash","input":"{\"command\":\"git push\"}","removed":0,"reason":"to ship","input_hash":"h"}"#;
+
+    let out = yard_by_url(
+        &world,
+        LANE,
+        &["activation", "permission", "ask", "--json"],
+        request,
+    );
+    assert!(!out.status.success());
+    assert!(world.store.permission_request(1).is_err());
+
+    let mut asking = crate::testing::command(crate::testing::yard_binary())
+        .args(["activation", "permission", "ask", "--json"])
+        .env("YARD_URL", url(&world))
+        .env("YARD_TOKEN", token)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        let mut stdin = asking.stdin.take().unwrap();
+        stdin.write_all(request.as_bytes()).unwrap();
+    }
+    wait_until("the request is stored", || {
+        world.store.permission_request(1).is_ok()
+    });
+    let waiting = world.store.permission_request(1).unwrap();
+    assert_eq!(
+        (waiting.activation, waiting.state.as_str()),
+        (activation, "waiting")
+    );
+    assert_eq!(waiting.reason, "to ship");
+    world
+        .store
+        .answer_permission(1, true, None, "owner")
+        .unwrap();
+    let asked = asking.wait_with_output().unwrap();
+    assert!(
+        asked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&asked.stderr)
+    );
+    let value: Value = serde_json::from_slice(&asked.stdout).unwrap();
+    assert_eq!(value["state"], "allowed", "{value}");
 }

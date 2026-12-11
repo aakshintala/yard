@@ -22,6 +22,8 @@
     "switchyard",
     "flywheel"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": 2,
   "last_id": 52,
   "last_from": "switchyard",
@@ -92,6 +94,7 @@
   ],
   "summary": null,
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",

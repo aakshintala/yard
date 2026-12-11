@@ -33,6 +33,7 @@ pub enum Reason {
     Github,
     MainRed,
     Merge,
+    MergeLock,
     OwnLimit,
     NoModel,
     Pass,
@@ -40,7 +41,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 22] = [
+    pub const ALL: [Reason; 23] = [
         Reason::LaneCap,
         Reason::Outranked,
         Reason::RepoLanes,
@@ -59,6 +60,7 @@ impl Reason {
         Reason::Github,
         Reason::MainRed,
         Reason::Merge,
+        Reason::MergeLock,
         Reason::OwnLimit,
         Reason::NoModel,
         Reason::Pass,
@@ -86,6 +88,7 @@ impl Reason {
             Reason::Github => "github",
             Reason::MainRed => "main_red",
             Reason::Merge => "merge",
+            Reason::MergeLock => "merge_lock",
             Reason::OwnLimit => "own_limit",
             Reason::NoModel => "no_model",
             Reason::Pass => "pass",
@@ -294,6 +297,8 @@ impl Store {
                     [last],
                 )?;
             }
+            // No pass of the last run is left, so no merge call is under way.
+            self.conn.execute("DELETE FROM merge_attempts", [])?;
             let now = self.now().0;
             self.conn.execute(
                 "INSERT INTO yardd_runs (started_at, last_seen_at) VALUES (?1, ?1)",

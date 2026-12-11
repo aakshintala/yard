@@ -373,7 +373,7 @@ fn an_answer_is_refused_with_the_status_the_table_names() {
         );
     }
     assert_eq!(topic(&world, note).replies.len(), 0);
-    world.store.close_topic(question, "surveyor", None).unwrap();
+    world.store.close_topic(question, "owner", None).unwrap();
     assert_eq!(
         refused(world.addr, &phone, &path, r#"{"option": "A"}"#),
         "409"
@@ -1204,7 +1204,10 @@ fn stop_lane_tells_the_owner_when_the_report_to_flywheel_was_not_posted() {
         text.starts_with(&format!("Stopped {running}; it is parked")),
         "{text}"
     );
-    assert!(text.contains("report to flywheel was not posted"), "{text}");
+    assert!(
+        text.contains("report to the role that takes the park was not posted"),
+        "{text}"
+    );
     assert_eq!(world.lanes.stopped(), [running]);
 }
 
@@ -1822,7 +1825,7 @@ fn park_reasons(world: &World, id: TicketId) -> Vec<String> {
 }
 
 #[test]
-fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all() {
+fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all() {
     let (world, phone) = enrolled_with("w-stop-slot", false);
     let id = widget(&world, "build");
     let mine = crate::service::holder(&world.config.service.host);
@@ -1832,8 +1835,8 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         .store
         .start_run(id, &world.config.service.host)
         .unwrap();
-    let job = world.store.new_job(run, id, JobKind::Build).unwrap();
-    // The host's one build slot is taken, so the build waits for it.
+    let job = world.store.new_job(run, id, JobKind::Check).unwrap();
+    // The host's one build slot is taken, so the check waits for it.
     world
         .shared
         .slots(&world.config.service.host)
@@ -1864,6 +1867,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
 
     let building = std::thread::spawn(move || {
@@ -1883,10 +1887,10 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
             queue: Duration::from_secs(600),
             retry: Duration::from_secs(60),
         };
-        let build = gate.start(&job.key, &spec(JobKind::Build));
+        let build = gate.start(&job.key, &spec(JobKind::Check));
         let answer = runner.answer();
         // Once Stop has parked the ticket, a start reads the park. (Not a
-        // build: the one build slot is the first build's.)
+        // check: the one build slot is the first check's.)
         let again = gate.start("t-1-review-1-99", &spec(JobKind::Review));
         (build, answer, again, runner.seen.take())
     });
@@ -1902,7 +1906,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
 
     assert_eq!(code, "200", "{value}");
     assert!(build.is_ok(), "{build:?}");
-    // The build started before the park, and before Stop's scan for the
+    // The check started before the park, and before Stop's scan for the
     // ticket's jobs, which so finds it.
     assert_eq!(seen, [(false, false)]);
     assert_eq!(world.lanes.stopped(), [id]);
@@ -1960,4 +1964,143 @@ fn a_failed_post_lookup_is_a_server_error_not_a_bad_request() {
     let db = StoreError::from(rusqlite::Error::InvalidQuery);
     let error = in_root(Err(db), 1).unwrap_err();
     assert_eq!(super::super::writes::Refusal::from(error).status, 500);
+}
+
+/// A permission request of a running activation, waiting on the owner.
+fn permission_request(world: &World) -> i64 {
+    let activation = crate::store::testing::running_activation(&world.store, "flywheel");
+    let ask = crate::store::PermissionAsk {
+        activation,
+        tool: "Bash".to_string(),
+        input: r#"{"command":"git push"}"#.to_string(),
+        removed: 0,
+        reason: String::new(),
+        session: None,
+        input_hash: "h".to_string(),
+    };
+    match world.store.ask_permission(&ask, 600_000, 5).unwrap() {
+        crate::store::Asked::Waiting(request) => request.id,
+        crate::store::Asked::OverLimit => panic!("over the limit"),
+    }
+}
+
+/// The owner answers a waiting request once, in a console session; a
+/// second answer, and an answer to an expired request, are 409 `answered`
+/// (D-283-1, 3).
+#[test]
+fn a_permission_request_is_answered_once_in_a_session() {
+    let (world, phone) = enrolled("w-permission");
+    let id = permission_request(&world);
+    let path = format!("/api/permissions/{id}");
+    let (status, value) = post_json(
+        world.addr,
+        &phone,
+        &path,
+        r#"{"answer": "deny", "note": "not now"}"#,
+    );
+    assert_eq!(status, "200", "{value}");
+    assert_eq!(value["state"], "denied");
+    let request = world.store.permission_request(id).unwrap();
+    assert_eq!(request.note.as_deref(), Some("not now"));
+    assert!(!topic(&world, request.post.unwrap()).open);
+
+    let (status, value) = post_json(world.addr, &phone, &path, r#"{"answer": "allow"}"#);
+    assert_eq!(
+        (status.as_str(), &value["error"]),
+        ("409", &json!("answered")),
+        "{value}"
+    );
+    assert_eq!(world.store.permission_request(id).unwrap().state, "denied");
+
+    let expired = permission_request(&world);
+    world
+        .store
+        .expire_permission(expired, crate::store::ExpiredWhy::Timeout)
+        .unwrap();
+    let path = format!("/api/permissions/{expired}");
+    let (status, value) = post_json(world.addr, &phone, &path, r#"{"answer": "allow"}"#);
+    assert_eq!(
+        (status.as_str(), &value["error"]),
+        ("409", &json!("answered")),
+        "{value}"
+    );
+
+    assert_eq!(
+        refused(
+            world.addr,
+            &phone,
+            "/api/permissions/99999",
+            r#"{"answer": "allow"}"#
+        ),
+        "404"
+    );
+    let path = format!("/api/permissions/{}", permission_request(&world));
+    assert_eq!(
+        refused(world.addr, &phone, &path, r#"{"answer": "maybe"}"#),
+        "400"
+    );
+}
+
+/// An owner's answer past a still-waiting request's deadline, with nothing
+/// polling, is 409 `answered` and the expiry survives the write's own
+/// transaction: the request is `expired` with `timeout`, its topic closed,
+/// `permission.expired` written, and the call is not allowed (D-283-5).
+#[test]
+fn a_late_answer_over_http_keeps_the_expiry() {
+    let (world, phone) = enrolled("w-permission-late");
+    let id = permission_request(&world);
+    world
+        .clock
+        .advance(std::time::Duration::from_millis(600_000));
+    let path = format!("/api/permissions/{id}");
+    let (status, value) = post_json(world.addr, &phone, &path, r#"{"answer": "allow"}"#);
+    assert_eq!(
+        (status.as_str(), &value["error"]),
+        ("409", &json!("answered")),
+        "{value}"
+    );
+    let request = world.store.permission_request(id).unwrap();
+    assert_eq!(
+        (request.state.as_str(), request.why.as_deref()),
+        ("expired", Some("timeout"))
+    );
+    assert!(!topic(&world, request.post.unwrap()).open);
+    let events = world.store.permission_events().unwrap();
+    assert_eq!(events.last().unwrap().0, "permission.expired");
+}
+
+/// Only a console session answers: a role's token or the admin token as a
+/// bearer, and no session at all, are 401 `sign_in`, and the request
+/// still waits.
+#[test]
+fn a_permission_answer_without_a_session_is_refused() {
+    let (world, _phone) = enrolled("w-permission-bearer");
+    let id = permission_request(&world);
+    let path = format!("/api/permissions/{id}");
+    let body = r#"{"answer": "allow"}"#;
+    let role = "yard_role_permissionanswertoken";
+    let activation = world.store.permission_request(id).unwrap().activation;
+    world
+        .store
+        .issue_activation_token(
+            activation,
+            "flywheel",
+            &crate::service::actor::hash(role),
+            Timestamp(i64::MAX),
+        )
+        .unwrap();
+    // Admin is yardd's own socket user, which has no bearer token and no
+    // command that answers; a token in its place is no session either.
+    let admin = "yard_admin_permissionanswer";
+    for head in [
+        format!("Authorization: Bearer {role}\r\n"),
+        format!("Authorization: Bearer {admin}\r\n"),
+        String::new(),
+    ] {
+        let answer = send_with(world.addr, None, "POST", &path, body, &head);
+        assert_eq!(status(&answer), "401", "{head}: {answer}");
+        let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
+        assert_eq!(value["error"], "sign_in", "{value}");
+    }
+    assert_eq!(world.store.permission_request(id).unwrap().state, "waiting");
 }

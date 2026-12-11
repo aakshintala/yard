@@ -448,8 +448,9 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |
 | `failed` | The job failed (`delegate` status other than `DONE` or `DONE_WITH_CONCERNS`) |
+| `compacted` | The harness compacted the session and `yard activation restore` did not record it (section 10); the session is reset |
 
-An `unsettled`, `timeout` or `failed` activation is started once more, fresh, with the earlier activation's final text added to the subject. A `stopped` one is not started again, and the next event on its subject starts fresh too, with the earlier final text when there is one (D-172-1). A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names (console-api.md Amendment 15 says when the owner gets it) and starts nothing more.
+An `unsettled`, `timeout`, `failed` or `compacted` activation is started once more, fresh, with the earlier activation's final text added to the subject. A `stopped` one is not started again, and the next event on its subject starts fresh too, with the earlier final text when there is one (D-172-1). A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names (console-api.md Amendment 15 says when the owner gets it) and starts nothing more. Every `compacted` stop also posts an alert to the role listing that activation's writes; when it is the second in a row, the one alert carries both the failure and the writes (D-207-1).
 
 ### Rules for starts and stops
 
@@ -461,7 +462,7 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 
 ### An activation delegates
 
-An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `delegate run` until harness.md H9 lands and with `yard job run` (harness.md section 1) after it, or subagents of its own harness.
+An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: helper jobs, started with `yard job run` and read with `yard job wait` (harness.md section 1, H9), or subagents of its own harness.
 
 - A job an activation starts does not delegate further. Its brief says so, as a sub-orchestrator's lane brief does today. How deep delegation may go is the roles' to decide as a team: it is a line of `briefs/activation.md`, changed by a pull request, and `yardd` enforces no depth. Whatever the depth, every job in the tree carries the activation's id, counts against the role's day and is stopped when the activation ends.
 - It reads and computes, and the activation makes every write to the store itself. The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`. With `YARD_DELEGATED` set, the `yard` CLI refuses every write before it looks for a token, so it does not fall back to the role user's token file (identities.md section 2); reads still work.
@@ -469,12 +470,9 @@ An activation starts with no file read, and a ruling can need the PR's diff, two
 - A delegated job runs plain commands (a build, a test run, `gh`, a read). It never runs a command that starts jobs of its own or drives a ticket's fix round: that is the lane's work.
 - A delegated job runs on the control host. A test that needs another host, such as a suite that only builds on a Mac, is not delegated: the activation asks for it in its `unpark` note or `answer`, and the ticket's own job runs it on a host that can.
 - When the activation ends, `yardd` stops any of its jobs still running. Their time is inside `activation_max_minutes`.
-- Their tokens count against the role's `max_tokens_per_day`. `activations` gains `delegated_jobs` (a count) and `delegated_tokens`, filled at the end from the `delegate` job records that carry the activation's id. A harness subagent's tokens are already in the activation's own usage.
+- Their tokens count against the role's `max_tokens_per_day`. An activation's `delegated_jobs` (a count) and `delegated_tokens` are sums over its helper rows: jobs of kind `helper` whose `parent` is the activation. A helper with no reported usage adds 0 to the day cap and leaves `delegated_tokens` marked unknown: the known rows add up, and the total says how many were not, never a silent 0 (D-223-1). With no helpers both are 0. A harness subagent's tokens are already in the activation's own usage.
 
-Until harness.md H9 lands, R11 is built on `delegate` and these two changes in its own repo hold (D-196-4). H9 then makes a helper job a yard job with the activation as its parent and withdraws them:
-
-- A job record keeps no environment and no parent today. `delegate` gains a tag: `DELEGATE_TAG` in the caller's environment is stored on the job record, copied to a resumed job, and `delegate list --tag <tag>` prints the ids that carry it. The activation's job runs with `DELEGATE_TAG=activation:<id>`; `yardd` lists by that tag to sum tokens and to cancel, one id at a time. `yardd` puts a `delegate` shim first on the activation's `PATH`, which runs the real binary (its path from config) with `YARD_TOKEN` removed and `YARD_DELEGATED=1` set, so a job started through it holds no token and its writes are refused. The shim stops a forgotten prefix, not a hostile activation: one that calls the real binary by its full path gives its job the token and no `YARD_DELEGATED`, and that job could write as the role. This is accepted, as the third point above accepts a job unsetting the variable: the job is trusted as far as the activation that started it, and its writes are recorded under the role's name. A delegated job whose record has no `result.usage` adds 0 to the day cap and makes `delegated_tokens` NULL, shown as "unknown", as an activation's own unreported usage is; with no delegated jobs both counts are 0 (D-196-4).
-- The environment reaches a job on every route but `fiber/*`, whose jobs run in a hub that does not get it. There `YARD_DELEGATED` would not arrive and the write refusal would not hold. `delegate` knows nothing of yard, so the switch is its own: with `DELEGATE_NO_FIBER=1` in the environment, `delegate run` and `delegate resume` refuse a `fiber/*` route with exit 2, naming the reason. `yardd` sets it beside `DELEGATE_TAG` on every activation, until Fiber carries an environment per turn.
+R11 was first to be built on two changes in `delegate`'s repo, a job tag (`DELEGATE_TAG`) and a switch refusing a harness whose jobs run in a daemon (`DELEGATE_NO_FIBER`) (D-196-4). Harness.md H9 withdrew both: a helper is a yard job with the activation as its parent, listed and summed by that parent, and `yard job run` refuses a model whose harness has `carries_env = false`, since `YARD_DELEGATED` would not reach it.
 
 Rejected: no delegation, as the first brief text said. One context then reads everything, which is the cost this design removes, and thirty minutes is not enough for a wide read. Rejected: a delegated job writing to the store under the role's token. A ruling would then be made by a job nobody asked.
 
@@ -549,7 +547,7 @@ Each input has a byte budget. Items are rendered whole in the stated order until
 | The owner's words: every `note` and `answer` from `owner` to the role in the last 7 days, each cut at 1,000 bytes, those in the period marked new. A thing said twice shows as two entries | Newest first | 16,000 |
 | `misses` rows against the role's posts (section 9), with the post's first 300 bytes, and its `spec_gap` misses; then the role's `--not-a-gap` rulings of the period, one line each (D-173-1, 4) | Misses newest first, then the rulings | 8,000 |
 | Parks routed to the role: ticket, reason, how each ended, and the activation that took it | Newest first | 8,000 |
-| Retries: each activation that ended `unsettled`, `timeout` or `failed`, its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
+| Retries: each activation that ended `unsettled`, `timeout`, `failed` or `compacted`, its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
 | Refused `yard` commands on the role's subjects, grouped by error text, with a count, one refusal's id to cite and every activation id of the group; a group is kept or left out whole | Largest count first | 8,000 |
 | Cost (tokens are input, output, cache read and cache write): activations and tokens by subject kind and end reason; median and 90th percentile tokens per activation by subject kind, against the previous period; the 10 costliest activations with subject, tokens and `brief_bytes` | Fixed | 6,000 |
 | Every other activation: one line of subject, ticket, end reason and tokens | Newest first | 8,000 |
@@ -652,7 +650,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 6,000, fixed | 1,500 | Yes | Fixed text; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 6,500, fixed | 1,600 | Yes | Fixed text; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
@@ -664,7 +662,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. The `improve` brief has none: its inputs (section 4) already list the period's writes |
 | 7b | The role's journal | 4,000 (`journal_max_bytes`) and 2,000 (`journal_session_max_bytes`) | 1,500 | No | Section 10, The journal. The `improve` brief has none: the period's lines are one of its inputs |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
-| | Total | 96,000, within `brief_max_bytes` 98,304 | 24,000 | | |
+| | Total | 96,500, within `brief_max_bytes` 98,304 | 24,100 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn, of every subject at once. A full brief is at most about 24k tokens. A subject takes a median of 1 wake or 3 turns, so most sessions stay near their brief; one that runs long grows to `compact_window_tokens` and is compacted with its state put back (section 10). The budgets are defaults sized to what a first prompt needs, not limits on what a session may read: every part ends with the command that prints the rest.
 
@@ -883,7 +881,7 @@ Evidence: twelve compactions of one long session on Claude Code. Each of the ele
 
 - Before a compaction, `yard activation compact-note` gives the harness its instruction for the summary: leave out what is between the fixed-state lines, keep the id of every record named, and keep every item the session said it is holding.
 - After it, `yard activation restore` prints the brief as it would be built now, with a subject header in place of part 6, and the harness adds that to the session. The header is what the summary loses first, being the oldest: the ticket's id, title, state and done-when list, or a topic's root post, within 4,000 bytes, with the command for the rest. After it come the subject's newest posts, whole, within `restore_posts_max_bytes` (default 12,000), so that the words a session was answering are never only a summary's paraphrase. What the session read or ran in the activation itself is not put back: the journal is where a session keeps what it must not lose, and the rest is in its log.
-- `restore` adds a row to `compactions` (`session_id`, `activation`, `at`) and adds one to `sessions.compactions`.
+- `restore` adds a row to `compactions` (`session_id`, `activation`, `at`) and adds one to `sessions.compactions`. The row is added once the text has been printed, by the command itself, so a restore that never reached the harness is not counted as one that did. It also stores the hash of the fixed part its text carried as the session's `fixed_hash`, so a charter or lesson that changes back before the next activation is sent again. A compaction is told apart by the harness's id for it, or by the transcript's size when no boundary line is there yet, so a hook that runs twice for one compaction counts once. A compaction no turn followed before the job ended counts as unrestored unless `restore` recorded it. A self-improvement run has no subject: its brief as built now is what `restore` puts back. A post too large for the budget is left out whole, with `yard read --id <post>`, never cut.
 
 Rejected: relying on the harness to keep the newest part of the session. Rejected: the fixed part only, leaving the rest to be looked up. It is pure pull at the moment the session has lost the most.
 
@@ -927,7 +925,7 @@ Superseded by harness.md section 3, which keeps a session log in the store and g
 
 `yardd` writes the hook settings into the directory an activation runs in, a directory it owns for the role. It changes no setting of the role's account.
 
-No session of a role runs on after a compaction without its state put back. On a harness that cannot do the middle two, a session is therefore never compacted on purpose: a session whose last turn read more than half of `compact_window_tokens` is not resumed, and its next activation starts fresh from a full brief. The harness layer's parser reports a compaction, as the session log's `compacted` event (harness.md section 3). An activation whose run shows a compaction that `restore` did not record is stopped with end reason `compacted`, its session is reset, and the subject is started again fresh. If the test below fails on Claude Code, this is the rule there until it passes. What it leaves open: a session that grows from under half the window to past it within one activation can act between the compaction and the stop. The stop is the remedy, and such an activation's writes are listed in the alert that the stop posts to the role.
+No session of a role runs on after a compaction without its state put back. On a harness that cannot do the middle two, a session is therefore never compacted on purpose: a session whose last turn read more than half of `compact_window_tokens` is not resumed, and its next activation starts fresh from a full brief. The harness layer's parser reports a compaction, as the session log's `compacted` event (harness.md section 3). An activation whose run shows a compaction that `restore` did not record is stopped with end reason `compacted`, its session is reset, and the subject is started again fresh. If the test below fails on Claude Code, this is the rule there until it passes. What it leaves open: a session that grows from under half the window to past it within one activation can act between the compaction and the stop. The stop is the remedy, and such an activation's writes are listed in the alert that the stop posts to the role. The list holds its posts, decisions, journal lines, commitments, lessons, tickets filed, misses and every action it took on a ticket (a priority, an edit, an unpark, a close request, a label, a hold); a list too long for the alert's line is whole under its detail, one write to a line, or grouped by kind with runs of consecutive numbers as ranges when it is more than the post holds. A `restore` that cannot name its compaction (no mark, and no transcript to take a size from) records nothing, so that compaction stays one more than were recorded and the activation is stopped as `compacted` (D-207-4).
 
 Tested on Claude Code 2.1.336, in sessions `delegate` started and resumed: an automatic compaction fires mid-session and, before the first reply, on the resume of a session already past the window; the window is read from the environment of each run; both hooks run from the working directory's settings alone, with no prompt; the `SessionStart` output reaches the session; and the `PreCompact` output is added to the summary's instruction.
 
@@ -1030,7 +1028,7 @@ Done when:
 - [ ] `yardd` queues an activation for each subject event in section 3's table for a role with `activations = true`, including a `note` from `owner` to the role, and starts it as job kind `activation` on `[service] host` through the job runner, with `YARD_ACTIVATION` set.
 - [ ] Moving an activation to `running` sets `last_applied_at` and `last_applied_activation` on every lesson in its brief and fills `lessons_applied` and `lessons_left_out`, in one transaction.
 - [ ] The rules of section 5 hold: one per subject, one per ticket, `max_parallel`; a test shows two parks on one ticket run in turn and two tickets run together.
-- [ ] End reasons are recorded from the store at job end; one restart after `unsettled`, `timeout` or `failed`, then an alert. (It went to `owner` as built; console-api.md Amendment 15 and its ticket 50 send it to a role.)
+- [ ] End reasons are recorded from the store at job end; one restart after `unsettled`, `timeout`, `failed` or `compacted`, then an alert. (It went to `owner` as built; console-api.md Amendment 15 and its ticket 50 send it to a role.)
 - [ ] The rules for starts and stops of section 3 hold, with a test each: `yard activation stop` ends `stopped` with no restart and no alert, and a later event on the subject starts an activation; the cap counts a UTC day, a blocked start runs when the day turns, three blocked starts give one alert, and an owner's note starts past the cap; a park starts one activation and a post in its topic starts no second; a `wake_on` match settles on a clean exit.
 - [ ] `activation_max_minutes` and `max_tokens_per_day` hold, with tests on the fake runner and clock.
 - [ ] `yard activation list|show|start|stop` exist.
@@ -1110,14 +1108,13 @@ Done when:
 
 ### R11. An activation delegates
 
-Depends on: R5, R6.
+Depends on: R5, R6, harness.md H9. Built on H9's helper jobs, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`, which are withdrawn.
 
 Done when:
-- [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs; a delegated job does not delegate (the one line that sets the depth) and does not write to the store; every write is the activation's own.
-- [ ] A job an activation starts has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
-- [ ] `activations` gains `delegated_jobs` and `delegated_tokens`, filled at the end from the job records carrying the activation's id; `max_tokens_per_day` counts them. The `delegate` tag and `delegate list --tag` land first.
-- [ ] `yardd` starts every activation with `DELEGATE_TAG=activation:<id>` and `DELEGATE_NO_FIBER=1`; `delegate` refusing a `fiber/*` route under that switch lands first, in its own repo.
-- [ ] At an activation's end `yardd` stops its jobs still running; a test on the fake runner shows it.
+- [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs with `yard job run` and `yard job wait`; a delegated job does not delegate (the one line that sets the depth) and does not write to the store; every write is the activation's own.
+- [ ] A helper job has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN` (H9 sets them). With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
+- [ ] `delegated_jobs` and `delegated_tokens` are sums over the activation's helper rows, and `max_tokens_per_day` counts them (H9).
+- [ ] At an activation's end `yardd` stops its helper jobs still running (H9); a test on the fake runner shows it.
 - [ ] `yard activation cost` reports delegated tokens beside the activation's own.
 
 ### R12. The `park:<reason>` scope, and a role's decisions by command

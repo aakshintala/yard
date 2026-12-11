@@ -35,15 +35,17 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 0 460 800 bg=#e0e0e0 ink=#202020
 needs "" 300 0 460 800 bg=#e0e0e0 ink=#202020
 - "Needs you" 316 14 428 21 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 56 320 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 78 320 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 680 67 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 106 323 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 128 323 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 683 117 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 156 323 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 178 323 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 683 167 61 12 bg=#e0e0e0 ink=#808080
+needs-recorded "" 300 48 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 56 428 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 92 320 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 350 114 320 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 680 103 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 142 323 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 350 164 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 683 153 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 192 323 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 214 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 683 203 61 12 bg=#e0e0e0 ink=#808080
 rail "" 760 0 440 800 bg=#e0e0e0 ink=#202020
 thread "" 760 0 440 800 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 0 440 48 bg=#e0e0e0 ink=#202020
@@ -51,13 +53,39 @@ back "" 776 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 788 14 31 20 bg=#e0e0e0 ink=#202020
 thread-title "Create the 22 eval repos now?" 839 14 345 21 bg=#e0e0e0 ink=#202020
 thread-posts "" 760 48 440 680 bg=#e0e0e0 ink=#202020
-thread-top "" 776 48 408 53 bg=#e0e0e0 ink=#202020
-thread-whole-title "Create the 22 eval repos now?" 776 60 408 21 bg=#e0e0e0 ink=#202020
-thread-members "Coordinator, You" 776 85 408 12 bg=#e0e0e0 ink=#606060
-- "Wed 2 Dec 2026" 936 113 88 12 bg=#e0e0e0 ink=#606060
-- "Coordinator" 814 141 74 20 bg=#e0e0e0 ink=#202020
-- "12:10" 894 145 26 12 bg=#e0e0e0 ink=#808080
-- "Create the 22 eval repos now?" 814 163 370 22 bg=#e0e0e0 ink=#202020
-reply "" 776 741 344 51 bg=#e0e0e0 ink=#808080
+thread-top "" 776 -405 408 53 empty
+thread-whole-title "Create the 22 eval repos now?" 776 -393 408 21 empty
+thread-members "Coordinator, You" 776 -368 408 12 empty
+- "Wed 2 Dec 2026" 936 -340 88 12 empty
+- "Coordinator" 814 -312 74 20 empty
+- "12:10" 894 -308 26 12 empty
+- "Asks you" 826 -278 346 12 empty
+- "Create the 22 eval repos now?" 826 -258 346 20 empty
+- "•" 826 -230 10 45 empty
+- "The eval needs one private repo per task, 22 in all." 842 -230 330 45 empty
+- "•" 826 -177 10 22 empty
+- "Each repo is empty until a run writes to it." 842 -177 330 22 empty
+- "A" 832 -142 8 12 empty
+- "Create them now" 854 -146 318 20 empty
+- "Coordinator recommends this." 854 -122 318 20 empty
+- "The run tonight is the point, and empty repos cost nothing." 854 -98 318 45 empty
+- "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 854 -50 318 67 bg=#e0e0e0 ink=#e0e0e0
+- "The run tonight is the point: it is the first full pass over every task, and \u{2066}tomorrow's\u{2069} work reads its results." 854 22 318 67 bg=#e0e0e0 ink=#202020
+- "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped." 854 93 318 67 bg=#e0e0e0 ink=#202020
+- "B" 832 172 7 12 bg=#202020 ink=#e0e0e0
+- "Create each repo when its task first runs" 854 168 318 20 bg=#e0e0e0 ink=#202020
+- "The eval creates a \u{2066}task's\u{2069} repo the first time that task runs, so no repo exists before it is used." 854 192 318 45 bg=#e0e0e0 ink=#202020
+- "No empty repos sit in the account, and a task that never runs never gets one." 854 241 318 45 bg=#e0e0e0 ink=#202020
+- "The first run waits on 22 creations, one after another, and a failed creation stops that \u{2066}task's\u{2069} run partway." 854 290 318 67 bg=#e0e0e0 ink=#202020
+- "C" 832 369 8 12 bg=#202020 ink=#e0e0e0
+- "Create the first 5 now and the rest later" 854 365 318 20 bg=#e0e0e0 ink=#202020
+- "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled." 854 389 318 67 bg=#e0e0e0 ink=#202020
+- "\u{2066}Tonight's\u{2069} run starts on time, and fewer empty repos wait." 854 460 318 45 bg=#e0e0e0 ink=#202020
+- "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one." 854 509 318 67 bg=#e0e0e0 ink=#202020
+- "A, Create them now" 838 592 322 20 bg=#e0e0e0 ink=#202020
+- "B, Create each repo when its task first runs" 838 634 322 20 bg=#e0e0e0 ink=#202020
+- "C, Create the first 5 now and the rest later" 838 676 322 20 bg=#e0e0e0 ink=#202020
+- "Attach" 788 757 41 20 bg=#e0e0e0 ink=#202020
+reply "" 849 741 272 51 bg=#e0e0e0 ink=#808080
 send "" 1128 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
 - "Send" 1140 743 32 20 bg=#e0e0e0 ink=#808080
