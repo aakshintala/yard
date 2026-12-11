@@ -1,7 +1,7 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -5841,7 +5841,10 @@ fn ticket_command(
             );
             Output::new(capture, text)
         }
-        TicketCommand::Ready => ready(store.ready_ordered(&config.milestones())?),
+        TicketCommand::Ready => ready(
+            store.ready_ordered(&config.milestones())?,
+            &store.started()?,
+        ),
         TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
@@ -6439,16 +6442,24 @@ fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     Output::new(value, text)
 }
 
-/// `yard ticket ready`: each ticket's line and its priority, in start order.
-fn ready(ready: Vec<(Ticket, Effective)>) -> Result<Output, CliError> {
+/// `yard ticket ready`: each ticket's line and its priority, in start order,
+/// with `started` on a ticket whose build has finished.
+fn ready(
+    ready: Vec<(Ticket, Effective)>,
+    started: &BTreeSet<TicketId>,
+) -> Result<Output, CliError> {
     let text = ready
         .iter()
         .map(|(ticket, effective)| {
-            format!(
+            let mut line = format!(
                 "{}\t{}",
                 ticket_line(ticket),
                 priority_text(ticket, effective)
-            )
+            );
+            if started.contains(&ticket.id) {
+                line += "\tstarted";
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -6458,6 +6469,7 @@ fn ready(ready: Vec<(Ticket, Effective)>) -> Result<Output, CliError> {
             let mut value = serde_json::to_value(ticket)?;
             value["priority_effective"] = json!(effective.level);
             value["priority_from"] = json!(effective.from);
+            value["started"] = json!(started.contains(&ticket.id));
             Ok(value)
         })
         .collect::<Result<Vec<_>, serde_json::Error>>()?;
@@ -10060,6 +10072,19 @@ mod tests {
             "t-2\topen\ttask\texample/widgets\tplain\turgent (own low, inherits from t-1), set by flywheel"
         );
         assert_eq!(ready.value[0]["priority_effective"], "urgent");
+        assert_eq!(ready.value[0]["started"], false);
+        // Once its build has finished the row says it is started.
+        world
+            .store
+            .append_event(TicketId(2), "build.done", &json!({}))
+            .unwrap();
+        let ready = world.yard(&["ticket", "ready"]).unwrap();
+        assert!(
+            ready.text.ends_with("set by flywheel\tstarted"),
+            "{}",
+            ready.text
+        );
+        assert_eq!(ready.value[0]["started"], true);
         let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
         assert!(
             shown
@@ -10451,6 +10476,7 @@ mod tests {
         let mut ready = first.clone();
         ready["priority_effective"] = json!("normal");
         ready["priority_from"] = json!(null);
+        ready["started"] = json!(false);
         assert_eq!(world.value(&["ticket", "ready"]), json!([ready]));
     }
 
