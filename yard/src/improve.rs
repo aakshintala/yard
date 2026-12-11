@@ -6,7 +6,8 @@
 
 use crate::brief::{Brief, Part, fit, hold, whole};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, JournalCommand, LessonCommand, TicketCommand,
+    ActivationCommand, Command, CommitmentCommand, JournalCommand, LessonCommand, PostArgs,
+    TicketCommand,
 };
 use crate::config::Role;
 use crate::store::{ImprovePeriod, OWNER, PostKind, Store, StoreError};
@@ -203,10 +204,11 @@ pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, Stri
 pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
     let allowed = match command {
         Command::Events { .. }
-        | Command::Read { .. }
+        | Command::Read(_)
         | Command::Status { .. }
         | Command::Wait { .. }
         | Command::Improve { .. }
+        // Its supervisor puts its permission prompts to the owner (harness.md).
         | Command::Ticket {
             command: TicketCommand::Show { .. }
                 | TicketCommand::Template { .. }
@@ -238,7 +240,8 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
                 ActivationCommand::List { .. }
                 | ActivationCommand::Show { .. }
                 | ActivationCommand::Brief { .. }
-                | ActivationCommand::Cost { .. },
+                | ActivationCommand::Cost { .. }
+                | ActivationCommand::Permission { .. },
         } => true,
         Command::Miss { post, .. } => {
             return match store.post(*post) {
@@ -248,7 +251,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
                 )),
             };
         }
-        Command::Post {
+        Command::Post(PostArgs {
             to,
             kind,
             reply_to: None,
@@ -256,7 +259,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
             tags,
             cc,
             ..
-        } => {
+        }) => {
             let to = to.as_deref().unwrap_or_default();
             let only_owner = |names: &[String]| names.iter().all(|name| name == OWNER);
             let report = *kind == PostKind::Report && to == role;
@@ -318,7 +321,6 @@ mod tests {
     }
 
     fn refused(args: &[&str]) -> Option<String> {
-        use clap::Parser;
         let (store, _) = crate::store::testing::store();
         let args = ["yard", "--config", "unused.toml"]
             .into_iter()

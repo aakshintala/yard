@@ -456,9 +456,10 @@ impl LiveGit {
     }
 
     /// Add a detached worktree at `checkout` on the tip of `origin/<base>` as
-    /// last fetched, made from the lane worktree at `lane`. Nothing is
-    /// fetched. Holds the clone's lock. A `checkout` already there is kept:
-    /// whoever got the lock first made it.
+    /// last fetched, made from the lane worktree at `lane`, for the base run
+    /// of a check that holds no slot. Nothing is fetched. Holds the clone's
+    /// lock. A `checkout` already there is kept: whoever got the lock first
+    /// made it.
     pub fn add_base_worktree(
         &self,
         lane: &Path,
@@ -478,9 +479,59 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Make the build slot's checkout at `checkout` ready to build `rev`
+    /// (repos.md section 3): a worktree of the clone the lane at `lane`
+    /// belongs to, made once, then reset (`git reset --hard`), cleaned
+    /// (`git clean -fdx`) and checked out at `rev`, detached. Git rewrites
+    /// only the files that differ, so paths never change and file times
+    /// change only where content did. Returns once the head is read and is
+    /// the commit `rev` names; any step that fails, or another head, is an
+    /// error. Nothing is fetched. Holds the clone's lock.
+    pub fn ready_slot_checkout(
+        &self,
+        lane: &Path,
+        checkout: &Path,
+        rev: &str,
+    ) -> Result<CommitSha, PortError> {
+        let _clone = self.lock_clone_at(lane)?;
+        let want = self.git(
+            lane,
+            &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+        )?;
+        if !checkout.join(".git").exists() {
+            if checkout.exists() {
+                fs::remove_dir_all(checkout)
+                    .map_err(|error| failed(format!("removing {}: {error}", checkout.display())))?;
+            }
+            if let Some(parent) = checkout.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| failed(format!("making {}: {error}", parent.display())))?;
+            }
+            self.git(lane, &["worktree", "prune"])?;
+            let path = path_text(checkout)?;
+            self.git(
+                lane,
+                &["worktree", "add", "--quiet", "--detach", path, &want],
+            )?;
+        }
+        self.git(checkout, &["reset", "--quiet", "--hard"])?;
+        // Forced twice: once leaves an untracked directory that holds a Git
+        // repository of its own, which a check may have made.
+        self.git(checkout, &["clean", "-q", "-f", "-f", "-d", "-x"])?;
+        self.git(checkout, &["checkout", "--quiet", "--detach", &want])?;
+        let head = self.git(checkout, &["rev-parse", "--verify", "HEAD"])?;
+        if head != want {
+            return Err(failed(format!(
+                "the slot checkout {} is at {head}, not {want} ({rev})",
+                checkout.display()
+            )));
+        }
+        Ok(CommitSha(head))
+    }
+
     /// Whether the lane at `lane` lacks the head of `base` as last fetched: the
     /// branch is behind it, so a failed check may be main's fix not yet merged
-    /// in. Nothing is fetched, as for [`LiveGit::add_base_worktree`].
+    /// in. Nothing is fetched, as for [`LiveGit::ready_slot_checkout`].
     pub fn lacks_base(&self, lane: &Path, base: &str) -> Result<bool, PortError> {
         let rev = format!("refs/remotes/{REMOTE}/{base}");
         self.contains(lane, &rev, "HEAD").map(|held| !held)
@@ -2205,6 +2256,19 @@ impl Git for LiveGit {
             true => "no change".to_string(),
             false => stat,
         })
+    }
+
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
+        // Intent-to-add puts each untracked file in the index with no
+        // content, so the diff shows it as a new file; ignored files stay
+        // out.
+        self.git(&worktree.path, &["add", "--intent-to-add", "--", "."])?;
+        let args = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        Ok(output.stdout)
     }
 
     fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
@@ -5525,6 +5589,40 @@ mod tests {
         fs::create_dir_all(clone.parent().unwrap()).unwrap();
         sandbox.clone_to(&clone);
         git
+    }
+
+    /// review-rounds.md section 2e: the worktree's diff against its head
+    /// holds a change to a tracked file and a new untracked file whole, and
+    /// is empty with nothing changed. Reading it leaves the head and the
+    /// files where they were.
+    #[test]
+    fn the_worktree_diff_holds_an_untracked_new_file() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "lib.rs", "fn one() {}\n");
+        let head = sandbox.git.commit(&worktree, "t-7: lib").unwrap();
+        assert_eq!(sandbox.git.worktree_diff(&worktree).unwrap(), "");
+
+        sandbox.write(&worktree.path, "tests/drops.rs", "#[test]\nfn drops() {}\n");
+        let diff = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(diff.contains("new file mode"), "{diff}");
+        assert!(diff.contains("+++ b/tests/drops.rs"), "{diff}");
+        assert!(diff.contains("+fn drops() {}"), "{diff}");
+        assert!(diff.ends_with('\n'), "{diff:?}");
+
+        sandbox.write(&worktree.path, "lib.rs", "fn one() {}\nfn two() {}\n");
+        let diff = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(diff.contains("+fn two() {}"), "{diff}");
+        assert!(diff.contains("+++ b/tests/drops.rs"), "{diff}");
+        assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
+        // A save after the read holds the new file.
+        let saved = sandbox.git.save_wip(&worktree).unwrap();
+        let file = format!("{}:tests/drops.rs", saved.0);
+        assert!(
+            sandbox
+                .run(&worktree.path, &["show", &file])
+                .contains("fn drops()")
+        );
     }
 
     /// parks.md section 3: a clean worktree's save pushes its head to the

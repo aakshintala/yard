@@ -22,6 +22,7 @@ use crate::conductor::{Conductor, Config, Outcome};
 use crate::ports::clock::Clock;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
+use crate::ports::github::TestPatterns;
 use crate::ports::job_runner::fake::FakeJobRunner;
 use crate::store::testing::store;
 use crate::store::{NewTicket, Store, StoreError, TicketKind};
@@ -1412,6 +1413,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             receipt_days: 0,
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
+            title_max: 80,
         },
     };
 
@@ -1560,6 +1562,112 @@ fn rerun_failed_reruns_each_failed_first_attempt_once_and_names_the_failed_tests
         posts(&stub),
         ["POST /repos/example/widgets/actions/runs/1/rerun-failed-jobs"]
     );
+}
+
+#[test]
+fn a_failed_job_whose_log_names_no_test_is_named_by_its_workflow_and_job() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100&page=1",
+            200,
+            r#"{"total_count": 1, "workflow_runs": [{"id": 1, "name": "CI",
+                "run_attempt": 1, "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/1/attempts/1/jobs?per_page=100&page=1",
+            200,
+            r#"{"total_count": 2, "jobs": [
+                {"id": 11, "name": "lint", "status": "completed", "conclusion": "failure"},
+                {"id": 12, "name": "test", "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/11/logs",
+            200,
+            "error: unused\n",
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/12/logs",
+            200,
+            "test store::b ... FAILED\n",
+        ),
+        rerun_post(1, 201, "{}"),
+    ]);
+    let Rerun::Requested { tests, .. } = rerun_c1(&stub, "rerun-job-name") else {
+        panic!("expected a rerun");
+    };
+    assert_eq!(tests, ["job:CI/lint", "store::b"]);
+}
+
+fn one_failed_job_run(log: Reply) -> Vec<Reply> {
+    vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100&page=1",
+            200,
+            r#"{"total_count": 1, "workflow_runs": [{"id": 1, "name": "CI",
+                "run_attempt": 1, "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/1/attempts/1/jobs?per_page=100&page=1",
+            200,
+            r#"{"total_count": 1, "jobs": [
+                {"id": 12, "name": "console", "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        log,
+        rerun_post(1, 201, "{}"),
+    ]
+}
+
+/// CI reads a failed job's log with the repo's `failed_test_pattern`, the
+/// patterns of a list one by one, past GitHub's timestamp on each line.
+#[test]
+fn ci_reads_failed_jobs_with_the_repos_failed_test_pattern() {
+    let log = "2026-12-01T10:00:00.1234567Z test store::a ... FAILED\n\
+               2026-12-01T10:00:01.1234567Z app.test.js: FAIL the role sheet shows a day\n\
+               2026-12-01T10:00:02.1234567Z FAIL headless Chrome: timed out\n";
+    let stub = Stub::start(one_failed_job_run(reply(
+        "GET /repos/example/widgets/actions/jobs/12/logs",
+        200,
+        log,
+    )));
+    let h = harness(&stub, "rerun-pattern");
+    let patterns = TestPatterns::Many(vec![
+        r"^test (\S+) \.\.\. FAILED$".to_string(),
+        r"^app\.test\.js: FAIL (.+)$".to_string(),
+        r"^FAIL (headless Chrome):".to_string(),
+    ]);
+    let github = h.github.with_failed_test_patterns(HashMap::from([(
+        REPO.to_string(),
+        patterns.compile().unwrap(),
+    )]));
+    let Rerun::Requested { tests, .. } = github
+        .rerun_failed(REPO, &CommitSha("c1".to_string()))
+        .unwrap()
+    else {
+        panic!("expected a rerun");
+    };
+    assert_eq!(
+        tests,
+        ["store::a", "the role sheet shows a day", "headless Chrome"]
+    );
+}
+
+/// A failed job whose log cannot be had still counts: it is named by its
+/// workflow and job, so a retry it passes records a flake.
+#[test]
+fn a_failed_job_with_no_log_is_named_by_its_workflow_and_job() {
+    let stub = Stub::start(one_failed_job_run(reply(
+        "GET /repos/example/widgets/actions/jobs/12/logs",
+        404,
+        r#"{"message": "Not Found"}"#,
+    )));
+    let Rerun::Requested { tests, .. } = rerun_c1(&stub, "rerun-no-log") else {
+        panic!("expected a rerun");
+    };
+    assert_eq!(tests, ["job:CI/console"]);
 }
 
 #[test]

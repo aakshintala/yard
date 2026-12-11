@@ -2,7 +2,8 @@
 /* Runs the real page in headless Chrome against fixtures, with no dependency. Run by check.sh; skipped, with a
    line saying so, when no Chrome is found (set CHROME to its path). Two things only a browser can show:
    - a post that tries to load things (raw HTML, an image, a script) makes no request, to any origin;
-   - at 390px a wide table and a long code line scroll inside the post and the page does not scroll sideways;
+   - at 390px a wide table and a long code line scroll inside the post, a long word outside code wraps inside it, and the
+     page does not scroll sideways;
    - a thread, and a Direct page, opens at its newest post and follows new ones, at 390px and at 1280px; scrolled up, a new
      post moves nothing and "New messages" shows and goes to the newest; scrolled up, a row added at the top, the bottom
      row removed, or a row above the screen growing leaves the first row on screen where it was;
@@ -26,7 +27,9 @@
      and the recommendation first on the recommended option; an answered card is one row, and Show unfolds it into Hide;
    - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
-     typing @ opens the roles above the box, inside the page, and a press on one writes @<name>;
+     typing @ opens the roles above the box, inside the page, and a press on one writes @<name>; in the Direct composer
+     and a Direct thread's box it lists the thread's role only, with a line of text under it, and letters of another role
+     show the line alone; "Direct" in the left column has no "+";
    - at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, and a post that
      arrives while it has focus is drawn and leaves its text, cursor and selection as they were. */
 const http = require("node:http");
@@ -124,6 +127,7 @@ const measure = () => {
   document.getElementById("result").textContent = JSON.stringify({
     found: !!post, page: { scroll: de.scrollWidth, client: de.clientWidth }, body: d.body.scrollWidth, thread: { scroll: thread.scrollWidth, client: thread.clientWidth },
     tables: over("#post-99 .md table"), pres: over("#post-99 .md pre"),
+    rule: [...post.querySelectorAll(".md p")].filter(e => e.textContent.includes("─".repeat(65))).map(e => ({ scroll: e.scrollWidth, client: e.clientWidth, right: e.getBoundingClientRect().right, post: post.getBoundingClientRect().right, wrap: getComputedStyle(e).overflowWrap })),
     card: { closed, font: pre && getComputedStyle(pre).fontFamily, md: !!(det && det.querySelector(".md")), opened: over("#post-98 pre.detail") },
     loaders: d.querySelectorAll("#thread .md img, #thread .md iframe, #thread .md script, #thread .md link, #thread .md object, #thread .md embed, #thread .md svg, #thread .md source, #thread .md video, #thread .md audio").length
   });
@@ -148,6 +152,57 @@ const measure = (d, b) => {
   document.getElementById("result").textContent = JSON.stringify({ hit: hit && (hit.closest(".showmore") ? "showmore" : hit.className || hit.tagName), swipe: !!d.querySelector('[data-row="85"] .swipe') });
 };
 wait("Show more on the entry", b85, look);
+</script>`;
+
+/* A channel's entry whose root holds Markdown (t-491), at width w: cut, then whole after Show more, it draws bold, a list,
+   a quote and inline code as a post does, no button in an entry holds a block or a link, a press on the text opens the
+   thread, and a press on a link in it follows the link. */
+const entryHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#w/identities"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+${settled}
+const CUT = "Status: **bold** and \`code\`\\n\\n- one\\n- two\\n\\n> quoted\\n\\nSee [General](#general) and **unclosed";
+const WHOLE = "Status: **bold** and \`code\`\\n\\n- one\\n- two\\n\\n> quoted\\n\\nSee [General](#general) and the rest.";
+const row = () => D().querySelector('.trow.entry[data-row="85"]');
+const look = () => {
+  const r = row(), x = r.querySelector(".etext"), cs = e => e && W().getComputedStyle(e);
+  const b = r.querySelector("blockquote"), code = r.querySelector("code"), li = r.querySelector("li");
+  return { strong: !!r.querySelector("strong") && cs(r.querySelector("strong")).fontWeight, li: li && cs(li).display,
+    quote: b && cs(b).borderLeftWidth, code: code && /monospace|Menlo/.test(cs(code).fontFamily), link: !!r.querySelector(".etext a"),
+    inPage: x.getBoundingClientRect().right <= W().innerWidth, ends: x.textContent.trim().slice(-1), more: (r.querySelector(".showmore") || {}).textContent,
+    blocky: [...D().querySelectorAll(".trow.entry button")].filter(e => e.querySelector("p, div, ul, ol, li, blockquote, pre, table, a")).length };
+};
+const press = e => { const q = e.getBoundingClientRect(), hit = D().elementFromPoint(q.left + 4, q.top + q.height / 2); out.hit = hit && hit.tagName; hit.click(); };
+const fail = e => done(e);
+wait("the entry", row, () => {
+  W().eval(\`Object.assign(chatTopics(data["topics?work=identities&state=any&order=started"]).find(t => t.id === 85), { root_text: \${JSON.stringify(CUT)}, root_more: true }); renderPane()\`);
+  settled(W(), () => {
+    out.cut = look();
+    row().querySelector(".showmore").click();
+    wait("the whole root", () => row().querySelector('.showmore[aria-expanded="true"]'), () => {
+      W().eval(\`data["topics/85"].posts[0].text = \${JSON.stringify(WHOLE)}; renderPane()\`);
+      settled(W(), () => {
+        out.whole = look();
+        row().scrollIntoView({ block: "center" });
+        press(row().querySelector(".etext li"));
+        wait("the thread", () => /topic\\/85$/.test(W().location.hash), () => {
+          out.opened = W().location.hash;
+          W().location.hash = "#w/identities";
+          wait("the channel again", () => row() && !/topic/.test(W().location.hash), () => settled(W(), () => {
+            row().scrollIntoView({ block: "center" });
+            press(row().querySelector(".etext a"));
+            wait("the link", () => W().location.hash !== "#w/identities", () => { out.linked = W().location.hash; done(); });
+          }, fail));
+        });
+      }, fail);
+    });
+  }, fail);
+});
 </script>`;
 
 /* A wait that begins late in the page's life, 10 s of virtual time in, still ends inside the page's budget and names what it
@@ -251,6 +306,41 @@ function opened() {
   }));
 }
 </script>`;
+/* A running run (t-225, D-225-1 (3)): the page opens run 14 at `w` px, with no event yet. A big event arrives (/run-grow), so
+   the run first outgrows the window with this append; then a small one while the reader is at the end, one while
+   scrolled to the top, and one at the end again. Measured from the page's boxes: the box that scrolls is the thread's
+   column when it overflows, else the page. */
+const runHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#needs/s/14"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const list = () => D() && D().querySelector("#run-events");
+const count = () => list() ? list().querySelectorAll(".ev").length : -1;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+${settled}
+const box = () => { const t = D().getElementById("thread"); return W().getComputedStyle(t).overflowY === "auto" && t.scrollHeight > t.clientHeight ? t : D().scrollingElement; };
+const atEnd = () => { const b = box(); return b.scrollHeight - b.scrollTop - b.clientHeight < 4; };
+const settle = then => settled(W(), then, done);
+const grow = (label, lines, then) => { const n = count(); fetch("/run-grow?lines=" + lines).then(() => { W().refresh(); wait(label, () => count() > n, () => settle(then)); }); };
+const state = () => ({ top: box().scrollTop, end: atEnd(), thread: box() === D().getElementById("thread") });
+wait("the run with no event", () => list() && count() === 0 && /No events yet/.test(list().textContent), () => settle(() => {
+  const node = list();
+  out.start = state();
+  grow("the big event", 80, () => {
+    out.big = { ...state(), same: list() === node, empty: /No events yet/.test(list().textContent), overflows: box().scrollHeight > box().clientHeight };
+    box().scrollTop = 0;
+    wait("the top", () => box().scrollTop === 0, () => settle(() => grow("an event while scrolled up", 3, () => {
+      out.up = state();
+      box().scrollTop = box().scrollHeight;
+      wait("the end", atEnd, () => settle(() => grow("an event at the end", 3, () => { out.end = state(); done(); })));
+    })));
+  });
+}));
+</script>`;
+
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
    changes through /anchor-step, and the page polls). The page settles first (its faces loaded, its positions still). After
@@ -292,7 +382,7 @@ wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => 
 /* The thread's header and a post's menu at width w (Amendment 2026-12-07 (16)). Thread 10 is served with a 120-byte title. */
 const TITLE = "A title of exactly one hundred and twenty bytes, written to be longer than one line of the header at any width of it, ok";
 /* The box of a reply, a new thread or Direct, at one width (Amendment 2026-12-07 (17)). */
-const boxHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+const boxHarness = (w, hash, role) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
 const f = document.getElementById("f"), out = {};
@@ -309,13 +399,32 @@ wait("the box and the roles", () => D().querySelector("#thread .composer textare
   out.placeholder = ta.placeholder;
   ta.focus(); ta.value += "@"; ta.setSelectionRange(ta.value.length, ta.value.length);
   ta.dispatchEvent(new (W().InputEvent)("input", { data: "@", inputType: "insertText", bubbles: true }));
-  wait("the panel", () => form.querySelector(".picker [data-tag='design']"), () => {
+  // "Direct" in the left column: its heading and its rows, up to the column's foot, hold no "+" (Amendment 2026-12-09 (24)).
+  const h = [...D().querySelectorAll("#nav h2")].find(e => e.textContent.trim() === "Direct");
+  let direct = "";
+  for (let e = h; e && !e.matches(".foot"); e = e.nextElementSibling) direct += e.textContent + (e.getAttribute("aria-label") || "");
+  out.direct = { found: !!h, plus: direct.includes("+") };
+  const pick = "${role}", note = () => form.querySelector(".picker .note");
+  wait("the panel", () => form.querySelector(".picker [data-tag='" + pick + "']"), () => {
     const panel = form.querySelector(".picker"), de = D().documentElement;
+    const shown = e => e.checkVisibility() && R(e).width > 0;
     out.panel = { shown: panel.checkVisibility(), above: R(panel).bottom <= R(ta).top + 1, left: R(panel).left, right: R(panel).right, width: de.clientWidth, scroll: de.scrollWidth,
-      rows: [...panel.querySelectorAll("[data-tag]")].map(b => b.dataset.tag), copy: [...panel.querySelectorAll("[data-cc]")].map(b => b.textContent.trim()) };
-    panel.querySelector("[data-tag='design']").click();
-    out.after = { text: ta.value, panel: !!form.querySelector(".picker") };
-    done();
+      rows: [...panel.querySelectorAll("[data-tag]")].map(b => b.dataset.tag), copy: [...panel.querySelectorAll("[data-cc]")].map(b => b.textContent.trim()),
+      note: note() ? { text: note().textContent, shown: shown(note()), under: R(note()).top >= R(panel.querySelector("[data-tag]")).bottom - 1, control: note().matches("button, a, [tabindex]") || !!note().querySelector("button, a, [tabindex]") } : null };
+    // Letters that match only another role: the line alone, and nothing in the panel a pointer or Tab reaches.
+    const before = ta.value;
+    ta.value += "des"; ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.dispatchEvent(new (W().InputEvent)("input", { data: "s", inputType: "insertText", bubbles: true }));
+    const p2 = form.querySelector(".picker");
+    out.other = { rows: p2.querySelectorAll("li").length, note: note() ? note().textContent : null, shown: !!note() && shown(note()),
+      reach: [...p2.querySelectorAll("button, a, input, [tabindex]")].filter(shown).length };
+    ta.value = before; ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.dispatchEvent(new (W().InputEvent)("input", { inputType: "deleteContentBackward", bubbles: true }));
+    wait("the roles again", () => form.querySelector(".picker [data-tag='" + pick + "']"), () => {
+      form.querySelector(".picker [data-tag='" + pick + "']").click();
+      out.after = { text: ta.value, panel: !!form.querySelector(".picker") };
+      done();
+    });
   });
 }, done));
 </script>`;
@@ -430,6 +539,37 @@ wait("the thread", () => D().querySelector("#posts .question.owed") && D().query
 }, done));
 </script>`;
 
+/* The confirm card (console-api.md Amendment (8), ticket 34) on System at 390px: its parts in order, each inside the page,
+   the two buttons with their size, whether the page scrolls sideways, and whether Confirm opens its sheet. */
+const confirmHarness = `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:390px;height:900px;border:0" src="index.html?fixtures=1#system"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+wait("the confirm card", () => D().querySelector("li.confirm .linkrow button"), () => settled(f.contentWindow, () => {
+  const d = D(), card = d.querySelector("li.confirm"), r = card.getBoundingClientRect();
+  out.card = { left: r.left, right: r.right };
+  out.parts = [...card.children].map(e => e.className || e.tagName.toLowerCase());
+  out.facts = [...card.querySelectorAll("dt")].map(e => e.textContent);
+  out.buttons = [...card.querySelectorAll(".linkrow button")].map(b => { const x = b.getBoundingClientRect(); return { label: b.textContent, h: x.height, left: x.left, right: x.right }; });
+  out.edge = getComputedStyle(card).boxShadow;
+  out.page = { scroll: d.documentElement.scrollWidth, client: d.documentElement.clientWidth };
+  const sheet = d.getElementById("sheet");
+  // Each button is hit where its centre is on the phone, so a button another element covers does not count.
+  const press = sel => { const b = card.querySelector(sel); b.scrollIntoView({ block: "center" }); const x = b.getBoundingClientRect(), hit = d.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2);
+    const covered = !(hit === b || b.contains(hit)); b.click(); return { covered, open: sheet.open, body: d.getElementById("sheet-body").textContent, ok: d.querySelector("#sheet [data-sheet=ok]") ? d.querySelector("#sheet [data-sheet=ok]").textContent : null }; };
+  out.confirm = press("[data-confirm-answer]");
+  sheet.close();
+  out.retract = press("[data-retract]");
+  out.retractAction = (card.querySelector("[data-retract]") || {}).dataset && card.querySelector("[data-retract]").dataset.retract;
+  done();
+}, done));
+</script>`;
+
 /* A question's card (console-api.md Amendment 2026-12-07 (20)) at width w on thread `hash`. A folded card is measured as
    a row, then Show is pressed. The open card's options are read: the key's left edge, the prose's left edge, the number of
    prose paragraphs, where the recommendation sits and how it starts. Also any For or Against label, and whether the card
@@ -443,8 +583,15 @@ const done = msg => { if (msg) out.error = msg; document.getElementById("result"
 ${settled}
 window.onerror = m => done("the harness threw: " + m);
 ${pageWait}
+const edgeOf = card => {
+  const d = D(), probe = d.createElement("i"); probe.style.color = "var(--lamp)"; d.body.appendChild(probe);
+  const lamp = getComputedStyle(probe).color; probe.remove();
+  const cs = getComputedStyle(card);
+  return { lamp, shadow: cs.boxShadow, border: cs.borderLeftColor, owed: card.classList.contains("owed") };
+};
 const open = () => {
   const d = D(), card = d.querySelector("#posts .question:not(.folded)"), cr = card.getBoundingClientRect();
+  out.openEdge = edgeOf(card);
   out.options = [...card.querySelectorAll(".opt")].map(o => ({
     key: o.querySelector(".k").textContent,
     keyLeft: o.querySelector(".k").getBoundingClientRect().left,
@@ -465,6 +612,7 @@ wait("the card", () => D().querySelector("#posts .question"), () => settled(f.co
   const row = folded.querySelector(".qrow"), line = parseFloat(getComputedStyle(folded.querySelector(".head")).lineHeight);
   out.folded = { height: row.getBoundingClientRect().height, line, chip: (folded.querySelector(".qchip") || {}).textContent || null,
     show: folded.querySelector(".qshow").textContent, opts: folded.querySelectorAll(".opt").length };
+  out.foldedEdge = edgeOf(folded);
   folded.querySelector(".qshow").click();
   wait("the unfolded card", () => D().querySelector("#posts .question:not(.folded) .opt"), () => settled(f.contentWindow, () => {
     out.hide = D().querySelector("#posts .question .qshow").textContent;
@@ -803,6 +951,7 @@ function olderPage(d) {
   const farLog = [];
   const farUrl = `http://127.0.0.1:${far.address().port}`;
   const nearLog = [], added = {}, older = new Set(), anchorSteps = {};
+  const runEvents = [];   // run 14's events, as /run-grow adds them
   let pad45 = false;
   const near = await serve((req, res) => {
     const url = new URL(req.url, "http://x");
@@ -812,15 +961,19 @@ function olderPage(d) {
     if (url.pathname === "/anchor-step") { const f = url.searchParams.get("f"); (anchorSteps[f] = anchorSteps[f] || []).push(url.searchParams.get("s")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
+    if (url.pathname === "/run.html") return res.writeHead(200, { "content-type": "text/html" }).end(runHarness(url.searchParams.get("w")));
+    if (url.pathname === "/run-grow") { const n = runEvents.length, lines = Number(url.searchParams.get("lines")); runEvents.push({ run: 14, n, at: 1765380600000 + n * 1000, kind: "said", text: Array.from({ length: lines }, (_, i) => `event ${n} line ${i}`).join("\n"), meta: {} }); return res.writeHead(204).end(); }
     if (url.pathname === "/paging.html") return res.writeHead(200, { "content-type": "text/html" }).end(pagingHarness(url.searchParams.get("w")));
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
     if (url.pathname === "/files.html") return res.writeHead(200, { "content-type": "text/html" }).end(filesHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
-    if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
+    if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("role") || "design"));
     if (url.pathname === "/question.html") return res.writeHead(200, { "content-type": "text/html" }).end(questionHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
+    if (url.pathname === "/confirm.html") return res.writeHead(200, { "content-type": "text/html" }).end(confirmHarness);
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
+    if (url.pathname === "/entry.html") return res.writeHead(200, { "content-type": "text/html" }).end(entryHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/showmore.html") return res.writeHead(200, { "content-type": "text/html" }).end(showMoreHarness);
     if (url.pathname === "/fold.html") return res.writeHead(200, { "content-type": "text/html" }).end(foldHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/late.html") return res.writeHead(200, { "content-type": "text/html" }).end(lateHarness);
@@ -840,7 +993,7 @@ function olderPage(d) {
         `![a diagram](${farUrl}/md-img.png)`, `[run it](javascript:fetch('${farUrl}/js-link'))`, `[open it](data:text/html,<script src="${farUrl}/data-link"></script>)`].join("\n");
       d.posts.find(p => p.id === 12).text += "\n\n" + hostile;
       d.title = TITLE;
-      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}`, headline: "A wide table and a long code line." });
+      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}\n\n${"─".repeat(65)}`, headline: "A wide table and a long code line." });
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 98, sender: "yardd", kind: "alert", card: true, headline: "Fix it (t-5) is stopped: CI failed",
         text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
       body = JSON.stringify(d);
@@ -854,6 +1007,7 @@ function olderPage(d) {
       d.last_id = 79;
       body = JSON.stringify(d);
     }
+    if (url.pathname === "/fixtures/sessions/14/events.json") { const d = JSON.parse(body); d.events = runEvents.slice(); d.run.events = d.events.length; body = JSON.stringify(d); }
     if (pad45 && url.pathname === "/fixtures/threads.json") body = JSON.stringify(paddedThreads(JSON.parse(body)));
     // A page before (?before=) holds only threads that started earlier, as yardd's would: never one /follow-grow added,
     // which a page before fetched while the top of a Direct page shows would otherwise bring in as older (t-426).
@@ -933,6 +1087,9 @@ function olderPage(d) {
     assert.ok(r.pres.length === 1 && r.pres[0].scroll > r.pres[0].client, "the long code line scrolls inside the post: " + JSON.stringify(r.pres));
     for (const e of r.tables.concat(r.pres)) assert.ok(/^(auto|scroll)$/.test(e.overflowX), "it scrolls on its own, not through its container: " + JSON.stringify(e));
     for (const e of r.tables.concat(r.pres)) assert.ok(e.right <= 390, "a post's table or code ends inside the 390px page: " + JSON.stringify(e));
+    // A 65-character run of ─ outside code wraps inside its post rather than widening it (t-361).
+    assert.ok(r.rule.length === 1 && r.rule[0].wrap === "anywhere" && r.rule[0].scroll <= r.rule[0].client && r.rule[0].right <= r.rule[0].post,
+      "a long word outside code is no wider than its post: " + JSON.stringify(r.rule));
     assert.ok(r.page.scroll <= r.page.client && r.body <= r.page.client, "the page does not scroll sideways: " + JSON.stringify(r));
     assert.ok(r.thread.scroll <= r.thread.client, "the thread does not scroll sideways: " + JSON.stringify(r.thread));
     // A card at 390px: its text is open, its detail closed under "Show the detail"; opened, it is fixed-width text, not
@@ -999,6 +1156,25 @@ function olderPage(d) {
         if (f.includes("/direct/")) assert.ok(v.older && !v.older.button.shown, at + "Show older, with newer posts in older threads, shows no New messages" + show);
       }
     }
+    // A running run, at both widths: an append follows a reader at the end, even the one that first outgrows the window, and
+    // does not move a reader scrolled up (t-225).
+    for (const w of [390, 1280]) {
+      runEvents.length = 0;
+      const o = await dump(`${base}/run.html?w=${w}`, BUDGET);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `a run at ${w}px: the run harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+      const at = `a run at ${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.ok(v.start.end, at + "with no event the reader is at the end" + show);
+      assert.ok(v.big.overflows && v.big.same && !v.big.empty, at + "the first event is added to the list that stood, and the run now outgrows the window" + show);
+      assert.ok(v.big.end && v.big.top > 0, at + "the first event, which outgrows the window, is scrolled to for a reader at the end" + show);
+      assert.equal(v.big.thread, w >= 900, at + "the thread's column scrolls from 900px, else the page" + show);
+      assert.equal(v.up.top, 0, at + "an event arriving while the reader is at the top moves nothing" + show);
+      assert.ok(v.end.end, at + "an event arriving at the end is followed" + show);
+    }
+    console.log("ok   headless Chrome: a running run's new event is scrolled to for a reader at the end, including the event that first outgrows the window, and moves nothing for a reader scrolled up, at 390px and 1280px");
+
     // Scrolled up, rows changing above or below keep the first row on screen in place (t-368).
     for (const w of [390, 1280]) {
       for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["the Direct page", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
@@ -1054,6 +1230,9 @@ function olderPage(d) {
           assert.ok(v.folded && v.folded.opts === 0 && v.folded.show === "Show" && v.folded.chip === "A. Move now with 2 workers", at + "folded to a row with the chosen option and Show" + show);
           if (w >= 900) assert.ok(v.folded.height < v.folded.line * 2, at + "the folded card is one row" + show);
           assert.equal(v.hide, "Hide", at + "Show unfolds the card and becomes Hide" + show);
+          for (const [k, e] of [["folded", v.foldedEdge], ["unfolded", v.openEdge]]) {
+            assert.ok(e && !e.owed && e.shadow === "none" && e.border !== e.lamp && !e.shadow.includes(e.lamp), at + `the ${k} answered card has no yellow edge` + show);
+          }
         }
         for (const x of v.options) assert.ok(x.bodyLeft > x.keyLeft + 10 && Math.abs(x.bodyLeft - x.labelLeft) <= 2, at + `option ${x.key}'s prose is inset under its label` + show);
         const recs = v.options.filter(x => x.rec);
@@ -1145,6 +1324,43 @@ function olderPage(d) {
     }
     assert.ok(scrolled, "a long post's Show more, brought into view by Show less, is scrolled to in one case at least");
     console.log("ok   headless Chrome: at 390px and 1280px a long post and a code excerpt open with Show less after their last line, and Show less brings Show more into view, scrolling only when it is not");
+    // The confirm card at 390px (ticket 34).
+    {
+      const o = await dump(`${base}/confirm.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], "the confirm harness wrote a result");
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), show = " " + m[1];
+      assert.ok(!v.error, v.error + show);
+      assert.deepEqual(v.parts, ["asked", "said md", "kv", "linkrow"], "what was asked leads, then the words, the facts and the buttons" + show);
+      assert.deepEqual(v.facts, ["Covers", "Lasts", "Recorded by"], show);
+      assert.ok(v.card.left >= 0 && v.card.right <= 390, "the card is inside the 390px page" + show);
+      assert.deepEqual(v.buttons.map(b => b.label), ["Confirm", "Not what I said"], show);
+      for (const b of v.buttons) assert.ok(b.h >= 44 && b.left >= 0 && b.right <= 390, "each button is 44px tall and inside the page" + show);
+      assert.match(v.edge, /inset/, "the card waiting on the owner is edged" + show);
+      assert.ok(v.page.scroll <= v.page.client, "the page does not scroll sideways" + show);
+      assert.ok(v.confirm.open && !v.confirm.covered, "Confirm opens its sheet and nothing covers it" + show);
+      assert.ok(v.retract.open && !v.retract.covered && v.retractAction === "D-131-1", "Not what I said opens its sheet and nothing covers it" + show);
+      assert.notEqual(v.retract.body, v.confirm.body, "the two buttons open different sheets" + show);
+    }
+    console.log("ok   headless Chrome: at 390px the confirm card leads with what was asked, then the words, what it covers, its life and who recorded it, inside the page, with Confirm and Not what I said at 44px; Confirm opens its sheet");
+    // A channel's entry draws its root as Markdown, cut and whole, outside its button, at both widths (t-491).
+    for (const w of [390, 1280]) {
+      const o = await dump(`${base}/entry.html?w=${w}`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m, `${w}px: the entry harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      for (const k of ["cut", "whole"]) {
+        const e = v[k];
+        assert.ok(Number(e.strong) >= 700 && e.li === "list-item" && e.quote === "3px" && e.code && e.link, `${at}the ${k} root draws bold, a list, a quote, code and a link` + show);
+        assert.ok(e.inPage, `${at}the ${k} root ends inside the page` + show);
+        assert.equal(e.blocky, 0, `${at}no button in an entry holds a block or a link` + show);
+      }
+      assert.notEqual(v.cut.ends, "…", at + "a cut entry ends with no …" + show);
+      assert.equal(v.cut.more, "Show more", at + "a cut entry has Show more" + show);
+      assert.equal(v.whole.more, "Show less", at + show);
+      assert.equal(v.opened, "#w/identities/topic/85", at + "a press on the text opens the thread" + show);
+      assert.equal(v.linked, "#general", at + "a press on a link follows the link, not the thread" + show);
+    }
+    console.log("ok   headless Chrome: at 390px and 1280px a channel's entry draws its root as Markdown, cut and whole, no button holds a block or link, the text opens the thread and a link in it its own place");
     // Quoting a part of a post at both widths (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/quote.html?w=${w}`, BUDGET);
@@ -1169,8 +1385,10 @@ function olderPage(d) {
     console.log("ok   headless Chrome: text selected in a post shows Quote below it at 390px and above it at 1280px, none over two posts; Quote writes it into the box, and the menu key offers it from 900px");
     // The box at both widths: the text and Send, no role control or chip; @ opens the roles above it (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
-      for (const [what, hash, holder] of [["a reply", "needs/topic/10", "Message, or @ a role"], ["a new thread", "needs/new/thread", "Message, # a channel, or @ a role"], ["Direct", "dm/coordinator", "Message, or @ a role"]]) {
-        const o = await dump(`${base}/box.html?w=${w}&hash=${encodeURIComponent(hash)}`, BUDGET);
+      for (const [what, hash, holder, direct] of [["a reply", "needs/topic/10", "Message, or @ a role"], ["a new thread", "needs/new/thread", "Message, # a channel, or @ a role"],
+        ["Direct", "dm/coordinator", "Message, or @ a role", "coordinator"], ["a Direct thread", "dm/coordinator/topic/90", "Message, or @ a role", "coordinator"]]) {
+        const role = direct || "design";
+        const o = await dump(`${base}/box.html?w=${w}&hash=${encodeURIComponent(hash)}&role=${role}`, BUDGET);
         const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
         assert.ok(m, `${what} at ${w}px: the box harness wrote a result`);
         const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
@@ -1180,8 +1398,19 @@ function olderPage(d) {
         assert.equal(v.placeholder, holder, at + show);
         assert.ok(v.panel.shown && v.panel.above, at + "@ opens the roles above the box" + show);
         assert.ok(v.panel.left >= 0 && v.panel.right <= v.panel.width && v.panel.scroll <= v.panel.width, at + "inside the page" + show);
-        assert.ok(v.panel.rows.includes("design") && v.panel.copy.every(c => c === "Copy"), at + "each row ends in Copy" + show);
-        assert.ok(v.after.text.endsWith("@design ") && !v.after.panel, at + "a press writes @design and closes the panel" + show);
+        assert.ok(v.panel.copy.every(c => c === "Copy") && v.panel.copy.length === v.panel.rows.length, at + "each row ends in Copy" + show);
+        assert.ok(v.direct.found && !v.direct.plus, at + "\"Direct\" has no +" + show);
+        const LINE = "For another role, start a thread in a channel.";
+        if (direct) {
+          // A Direct box (Amendment 2026-12-09 (24)): its own role only, the line under it, and the line alone for another.
+          assert.deepEqual(v.panel.rows, [direct], at + "the thread's role only" + show);
+          assert.ok(v.panel.note && v.panel.note.text === LINE && v.panel.note.shown && v.panel.note.under && !v.panel.note.control, at + "the line of text is under the role" + show);
+          assert.ok(v.other.rows === 1 && v.other.note === LINE && v.other.shown && v.other.reach === 0, at + "letters of another role show the line alone, with nothing to press" + show);
+        } else {
+          assert.deepEqual(v.panel.rows, ["surveyor", "flywheel", "switchyard", "coordinator", "design"], at + "every role" + show);
+          assert.equal(v.panel.note, null, at + show);
+        }
+        assert.ok(v.after.text.endsWith(`@${role} `) && !v.after.panel, at + `a press writes @${role} and closes the panel` + show);
       }
     }
     // Files (ticket 44): images within the post and 360px, their space reserved from width and height, loaded lazily and

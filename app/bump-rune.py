@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Moves the app's Rune pin to another commit of Rune's dev branch, and checks and reports the
+bump (yard/docs/design/app.md, The toolkit; ticket 18).
+
+    python3 app/bump-rune.py [COMMIT] [--from COMMIT] [--out FILE]
+
+COMMIT is any commit of Rune's repository, the tip of `dev` when left out. The script:
+
+1. rewrites every Rune `rev` in Cargo.toml, the `[patch.crates-io]` entries to the list in
+   Rune's own Cargo.toml at that commit, and rust-toolchain.toml's channel to Rune's;
+2. builds for each platform: this host, and on a Mac the iPhone and its simulator, and runs
+   `cargo clippy --all-targets -- -D warnings`;
+3. runs the tests with UPDATE_SCREENS=1, so a rendered screen that moved is rewritten in
+   screens/ rather than failing, and its diff is reported;
+4. on a Mac, runs the start check (`yard-app --start-check`, ticket 9) once a file under src/ names
+   the flag and the host build passed;
+5. writes the report for the bump's pull request: what changed in Rune between the two commits,
+   what the bump changed in the app, each step's result, and the diff of the rendered screens.
+
+The report goes to target/rune-bump.md unless --out names another file. The exit status is 1
+when a step failed, 3 when none failed but a step that needs a Mac was skipped (the bump is not
+complete), 2 when the script refused to start; the report is written whenever the bump ran. Fix
+what the bump broke and run the script again with --from naming the old commit, since Cargo.toml
+then already holds the new one; the app's side of the bump is read back from target/rune-bump.json.
+Runs on the Mac's own python3 (3.9), so it reads TOML with patterns rather than tomllib.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent
+IOS_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
+# A Rune line in Cargo.toml: `<name> = { git = "<url>", rev = "<commit>" ... }`.
+RUNE_LINE = re.compile(r'^([A-Za-z0-9_-]+)\s*=\s*\{\s*git\s*=\s*"([^"]+)",\s*rev\s*=\s*"([0-9a-f]+)"')
+TABLE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+
+
+class Refused(Exception):
+    """Stops the bump before anything is changed."""
+
+
+def run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> tuple[bool, str]:
+    """Runs `cmd`, echoing its output; whether it passed, and the last lines it wrote."""
+    print(f"$ {' '.join(cmd)}", flush=True)
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env={**os.environ, **(env or {})},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    except OSError as e:
+        message = f"could not run {cmd[0]}: {e}"
+        print(message, flush=True)
+        return False, message
+    sys.stdout.write(proc.stdout)
+    tail = "\n".join(proc.stdout.rstrip().splitlines()[-15:])
+    return proc.returncode == 0, tail
+
+
+def git(repo: Path, *args: str) -> str:
+    out = subprocess.run(
+        ["git", "-C", str(repo), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    if out.returncode != 0:
+        raise Refused(f"git {' '.join(args)} failed in {repo}: {out.stderr.strip()}")
+    return out.stdout
+
+
+def sections(text: str) -> list[tuple[str, list[str]]]:
+    """A TOML file's lines grouped by table, the lines before the first under ""."""
+    out: list[tuple[str, list[str]]] = [("", [])]
+    for line in text.splitlines(keepends=True):
+        m = TABLE.match(line)
+        if m:
+            out.append((m.group(1).strip(), []))
+        out[-1][1].append(line)
+    return out
+
+
+def rune_pin(manifest: str) -> tuple[str, str]:
+    """The one URL and commit every Rune line of the app's Cargo.toml names."""
+    pins = {(m.group(2), m.group(3)) for line in manifest.splitlines() if (m := RUNE_LINE.match(line))}
+    if len(pins) != 1:
+        raise Refused(f"Cargo.toml should pin Rune to one URL and commit; it names {sorted(pins) or 'none'}")
+    return pins.pop()
+
+
+def patch_names(manifest: str) -> list[str]:
+    """The crates a Cargo.toml's `[patch.crates-io]` table names, in its order."""
+    names: list[str] = []
+    for table, lines in sections(manifest):
+        if table == "patch.crates-io":
+            for line in lines[1:]:
+                m = re.match(r"^([A-Za-z0-9_-]+)\s*=", line)
+                if m:
+                    names.append(m.group(1))
+    return names
+
+
+def toolchain(text: str) -> str | None:
+    m = re.search(r'^\s*channel\s*=\s*"([^"]+)"', text, re.M)
+    return m.group(1) if m else None
+
+
+def rewrite_manifest(manifest: str, url: str, new: str, patches: list[str]) -> str:
+    """Cargo.toml with every Rune rev at `new` and the patch table holding `patches`."""
+    out = []
+    for table, lines in sections(manifest):
+        if table == "patch.crates-io":
+            # The entries become Rune's list; the comments and blank lines before the first
+            # entry and after the last stay where they were.
+            entries = [i for i, line in enumerate(lines) if i and re.match(r"^[A-Za-z0-9_-]+\s*=", line)]
+            first, last = (entries[0], entries[-1] + 1) if entries else (len(lines), len(lines))
+            ours = [f'{name} = {{ git = "{url}", rev = "{new}" }}\n' for name in patches]
+            lines = lines[:first] + ours + lines[last:]
+        out.append("".join(lines))
+    text = "".join(out)
+    return re.sub(r'(git\s*=\s*"' + re.escape(url) + r'",\s*rev\s*=\s*")[0-9a-f]+(")', r"\g<1>" + new + r"\2", text)
+
+
+def rune_clone(app: Path, url: str) -> Path:
+    """A clone of Rune under target/, fetched up to date."""
+    clone = app / "target" / "rune-src"
+    if not (clone / ".git").exists() and not (clone / "HEAD").exists():
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        print(f"$ git clone --bare --filter=blob:none {url} {clone}", flush=True)
+        if subprocess.run(["git", "clone", "--quiet", "--bare", "--filter=blob:none", url, str(clone)]).returncode:
+            raise Refused(f"could not clone Rune from {url}")
+    else:
+        git(clone, "fetch", "--quiet", "--force", url, "+refs/heads/*:refs/heads/*")
+    return clone
+
+
+def commit(clone: Path, rev: str) -> str:
+    return git(clone, "rev-parse", "--verify", f"{rev}^{{commit}}").strip()
+
+
+def show(clone: Path, rev: str, path: str) -> str:
+    return git(clone, "show", f"{rev}:{path}")
+
+
+def rune_changes(clone: Path, url: str, old: str, new: str) -> list[str]:
+    """The report's section on Rune: its changelog entries and commits between the two."""
+    lines = [f"## What changed in Rune, {old[:12]} to {new[:12]}", ""]
+    if url.startswith("https://github.com/"):
+        lines += [f"Compare: {url.removesuffix('.git')}/compare/{old}...{new}", ""]
+    if git(clone, "merge-base", old, new).strip() != old:
+        lines += [f"{old[:12]} is not an ancestor of {new[:12]}: this bump moves the pin back or sideways.", ""]
+    log = git(clone, "log", "--format=%h %s", f"{old}..{new}").splitlines()
+    added = [
+        line[1:]
+        for line in git(clone, "diff", "--unified=0", old, new, "--", "CHANGELOG.md").splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    notes = git(clone, "diff", "--name-only", "--diff-filter=A", old, new, "--", "changelog/").split()
+    lines += ["### Changelog", ""]
+    lines += ["Rune's CHANGELOG.md lists the changes that can move an app's output without a code change."]
+    lines += [""] + (added if any(a.strip() for a in added) else ["No entry added to CHANGELOG.md."]) + [""]
+    for path in notes:
+        lines += [f"#### {path}", "", show(clone, new, path).rstrip(), ""]
+    lines += [f"### Commits ({len(log)})", ""] + [f"- {entry}" for entry in log] + [""]
+    return lines
+
+
+def takes_start_check(app: Path) -> bool:
+    """Whether any source file under src/ names the start check's flag."""
+    return any("--start-check" in p.read_text() for p in sorted((app / "src").rglob("*.rs")))
+
+
+def screens_diff(app: Path) -> list[str]:
+    """The report's section on the rendered screens the tests rewrote."""
+    # Against the commit the bump started from, so a drawing staged before a rerun still shows.
+    stat = git(app, "diff", "HEAD", "--stat", "--", "screens/").rstrip()
+    new = git(app, "ls-files", "--others", "--exclude-standard", "--", "screens/").split()
+    lines = ["## Rendered screens", ""]
+    if not stat and not new:
+        return lines + ["No rendered screen changed.", ""]
+    if stat:
+        lines += ["```", stat, "```", "", "<details><summary>The diff</summary>", ""]
+        lines += ["```diff", git(app, "diff", "HEAD", "--", "screens/").rstrip(), "```", "", "</details>", ""]
+    lines += [f"New drawing: `{path}`" for path in new] + ([""] if new else [])
+    lines += ["Say in the pull request why each screen moved."]
+    return lines + [""]
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("commit", nargs="?", default="dev", help="Rune commit to pin; the tip of dev by default")
+    parser.add_argument("--from", dest="old", help="the commit the bump moves from; Cargo.toml's pin by default")
+    parser.add_argument("--out", type=Path, help="the report; target/rune-bump.md by default")
+    parser.add_argument("--app", type=Path, default=APP_DIR, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    app: Path = args.app.resolve()
+    out: Path = args.out or app / "target" / "rune-bump.md"
+    manifest_path, toolchain_path = app / "Cargo.toml", app / "rust-toolchain.toml"
+
+    try:
+        manifest = manifest_path.read_text()
+        url, pinned = rune_pin(manifest)
+        clone = rune_clone(app, url)
+        new = commit(clone, args.commit)
+        pinned = commit(clone, pinned)
+        old = commit(clone, args.old or pinned)
+        if old == new:
+            raise Refused(f"the pin is already {new[:12]}; name the commit it moved from with --from")
+        rune_manifest = show(clone, new, "Cargo.toml")
+        patches = patch_names(rune_manifest)
+        if not patches:
+            raise Refused(f"Rune's Cargo.toml at {new[:12]} has no [patch.crates-io] entries; check its README")
+        channel = toolchain(show(clone, new, "rust-toolchain.toml"))
+    except Refused as e:
+        print(f"bump-rune: {e}", file=sys.stderr)
+        return 2
+
+    # What the app held before the bump. A rerun finds the files already bumped, so it reads the
+    # first run's record when that was made from the commit --from names.
+    state_path = app / "target" / "rune-bump.json"
+    before_patches, before_channel = patch_names(manifest), toolchain(toolchain_path.read_text())
+    if pinned != new:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"pin": old, "patches": before_patches, "channel": before_channel}))
+    else:
+        try:
+            state = json.loads(state_path.read_text())
+            if state["pin"] == old:
+                before_patches, before_channel = state["patches"], state["channel"]
+        except (OSError, ValueError, KeyError):
+            pass
+    # The app's order is kept, so an unchanged list leaves an unchanged table.
+    patches = [n for n in before_patches if n in patches] + [n for n in patches if n not in before_patches]
+    manifest_path.write_text(rewrite_manifest(manifest, url, new, patches))
+    if channel and channel != toolchain(toolchain_path.read_text()):
+        toolchain_path.write_text(
+            re.sub(r'^(\s*channel\s*=\s*")[^"]+(")', r"\g<1>" + channel + r"\2", toolchain_path.read_text(), flags=re.M)
+        )
+
+    app_lines = ["## What the bump changed in the app", ""]
+    app_lines.append(f"- Every Rune `rev` in Cargo.toml: {old[:12]} to {new[:12]}.")
+    gone = [n for n in before_patches if n not in patches]
+    came = [n for n in patches if n not in before_patches]
+    app_lines.append(
+        "- `[patch.crates-io]`: "
+        + ("; ".join(filter(None, [came and f"added {', '.join(came)}", gone and f"removed {', '.join(gone)}"])) or "the same crates")
+        + ", as Rune's Cargo.toml lists them."
+    )
+    channel = channel or before_channel
+    app_lines.append(f"- Rust toolchain: {before_channel} to {channel}." if channel != before_channel else f"- Rust toolchain: {before_channel}, unchanged.")
+    app_lines.append("")
+
+    steps: list[tuple[str, bool | None, str]] = []
+
+    def step(name: str, cmd: list[str], env: dict[str, str] | None = None) -> bool:
+        ok, tail = run(cmd, app, env)
+        steps.append((name, ok, tail))
+        return ok
+
+    mac = sys.platform == "darwin"
+    incomplete: list[str] = []  # steps that need a Mac, skipped here
+    host_ok = step("Build for this host", ["cargo", "build", "--all-targets"])
+    for target in IOS_TARGETS:
+        if mac:
+            step(f"Build for {target}", ["cargo", "build", "--target", target])
+        else:
+            steps.append((f"Build for {target}", None, "skipped: the iPhone builds need a Mac"))
+            incomplete.append(f"Build for {target}")
+    step("Clippy", ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"])
+    step("Tests, rewriting moved screens", ["cargo", "test"], {"UPDATE_SCREENS": "1"})
+    if not takes_start_check(app):
+        steps.append(("Start check", None, "skipped: no file under src/ takes --start-check yet (app.md, ticket 9)"))
+    elif not mac:
+        steps.append(("Start check", None, "skipped: it checks the Mac's application delegate and needs a Mac"))
+        incomplete.append("Start check")
+    elif not host_ok:
+        steps.append(("Start check", None, "skipped: the host build failed, so there is no fresh yard-app to run"))
+    else:
+        step("Start check", [str(app / "target" / "debug" / "yard-app"), "--start-check"])
+
+    failed = [name for name, ok, _ in steps if ok is False]
+    report = [f"# Rune bump: {old[:12]} to {new[:12]}", ""]
+    verdict = (
+        "Failed: " + ", ".join(failed) + "."
+        if failed
+        else "Incomplete, run it on a Mac: skipped " + ", ".join(incomplete) + "."
+        if incomplete
+        else "Every step passed."
+    )
+    report += [f"Made by `app/bump-rune.py`. {verdict}", ""]
+    report += ["## Checks", "", "| Step | Result |", "|---|---|"]
+    for name, ok, tail in steps:
+        report.append(f"| {name} | {'passed' if ok else 'FAILED' if ok is False else tail} |")
+    report.append("")
+    for name, ok, tail in steps:
+        if ok is False:
+            report += [f"### {name}: the last lines", "", "```", tail, "```", ""]
+    report += app_lines + screens_diff(app) + rune_changes(clone, url, old, new)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(report).rstrip() + "\n")
+    print(f"\nbump-rune: report written to {out}")
+    if failed:
+        print(f"bump-rune: failed: {', '.join(failed)}", file=sys.stderr)
+    if incomplete and not failed:
+        print(f"bump-rune: incomplete: {', '.join(incomplete)} need a Mac", file=sys.stderr)
+    return 1 if failed else 3 if incomplete else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
