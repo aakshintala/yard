@@ -10,7 +10,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +19,9 @@ use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner};
 use yard::ports::job_runner::{JobHandle, JobKind, JobRunner, JobState};
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::Tier;
+
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
 
 const SESSION: &str = "s_36e63d22c39750e1";
 
@@ -54,6 +56,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        cache_max_gb: None,
         running_test_pattern: None,
         job_timeout: None,
         harness: Harnesses {
@@ -137,13 +140,11 @@ fn job_dir(root: &Path, key: &str, harness: Value, model: &str) -> PathBuf {
 }
 
 fn supervise(dir: &Path, home: &Path) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_yardd"))
+    hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .args(["supervise", "--dir"])
         .arg(dir)
         .arg("--builtin")
         .env("FIBER_HOME", home)
-        .env_remove("YARD_JOB")
-        .env_remove("YARD_CONFIG")
         .spawn()
         .unwrap()
 }

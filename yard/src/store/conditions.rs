@@ -13,9 +13,11 @@
 //! | `host:<name>:memory` | the host's memory under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | `[alerts] host` |
 //! | `main:<repo>` | the repo's main red | flywheel |
+//! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | flywheel |
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | flywheel |
+//! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] host` |
 //!
 //! Each alert to a role is the root of a topic, which `yardd` closes with
 //! the clearing line when the condition ends (console-api.md Amendment 15).
@@ -72,9 +74,9 @@ pub struct WaitStat {
 pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
     match name.split_once(':').map_or(name, |(kind, _)| kind) {
         "github" if name == "github" => ("switchyard", &["flywheel"]),
-        "host" | "ci" => ("switchyard", &[]),
-        "main" | "quota" => ("flywheel", &[]),
-        _ => ("owner", &[]),
+        "host" | "ci" | "fit" => ("switchyard", &[]),
+        "main" | "release" | "quota" => ("flywheel", &[]),
+        _ => (OWNER, &[]),
     }
 }
 
@@ -104,6 +106,15 @@ pub fn harness_condition(host: &str) -> String {
 /// The host of a `host:<name>:harness` condition, or `None` for any other.
 pub fn harness_host(name: &str) -> Option<&str> {
     name.strip_prefix("host:")?.strip_suffix(":harness")
+}
+
+/// Clears `flag` when dropped, on every return path of the post that set it.
+struct ResetFlag<'a>(&'a std::cell::Cell<bool>);
+
+impl Drop for ResetFlag<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 /// Minutes from `since` to `now`, never below zero.
@@ -148,10 +159,18 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "main" => format!(
             "Main of {what} has been red for {minutes} minutes; {tickets} tickets wait on it."
         ),
+        "release" => format!("{}.", release_headline(what)),
         "ci" => format!("{tickets} tickets of {what} wait past the limit on one head's checks."),
         "quota" => format!(
             "No entry of the {what} model list has quota to run, for {minutes} minutes; \
              {tickets} tickets wait."
+        ),
+        "fit" => format!(
+            "No host can run every step of the pipeline of {tickets} tickets, the first \
+             blocked being {what}: each host refuses the harness of, or the ticket's marks \
+             pass over, every entry of the step it is named for below; the tickets stay \
+             ready. The cure is an entry on a harness a host runs, added to the list, or \
+             that harness on a host."
         ),
         _ => String::new(),
     };
@@ -165,9 +184,28 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
     format!("Wait {name}: {body}")
 }
 
+/// The headline of the alert that `repo`'s release run is red (order.md,
+/// Amendment 2026-12-09).
+pub fn release_headline(repo: &str) -> String {
+    format!("The nightly release is red on {repo}, so merges are held")
+}
+
+/// The line that closes the alert that `repo`'s release run was red.
+pub fn release_cleared(repo: &str) -> String {
+    format!("A release run passed on {repo}. Merges go on.")
+}
+
+/// The condition a red release run of `repo` holds merges under.
+pub fn release_condition(repo: &str) -> String {
+    format!("release:{repo}")
+}
+
 /// The note that condition `name`, open `minutes`, cleared.
 fn clearing_note(name: &str, minutes: i64) -> String {
     let (kind, what) = name.split_once(':').unwrap_or((name, ""));
+    if kind == "release" {
+        return release_cleared(what);
+    }
     let what = match kind {
         "github" if what.is_empty() => "The GitHub outage".to_string(),
         "github" => format!("The GitHub outage on {what}"),
@@ -182,6 +220,7 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "ci" => format!("The CI wait on {what}"),
         "ci-queued" => format!("The queued CI job on {what}"),
         "quota" => format!("The quota wait on the {what} list"),
+        "fit" => format!("A host fits the {what} step again: the wait"),
         _ => name.to_string(),
     };
     format!("Wait {name}: {what} cleared after {minutes} minutes.")
@@ -432,6 +471,36 @@ impl Store {
         Ok(())
     }
 
+    /// Open condition `name` when it is not, keeping its holders, with
+    /// `detail` as what its alert names. For a condition `yardd` opens on
+    /// what it reads and that holds whether or not a ticket waits on it: a
+    /// red release run (order.md, Amendment 2026-12-09).
+    pub fn condition_open(&self, name: &str, detail: Option<&str>) -> Result<(), StoreError> {
+        let tx = self.join()?;
+        let key = self.condition_key(name)?;
+        self.open_condition(&key, name)?;
+        self.conn.execute(
+            "UPDATE conditions SET detail = ?2 WHERE key = ?1",
+            params![key, detail],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// The repos whose release run `yardd` last read red: each with an open
+    /// `release:<repo>` condition.
+    pub fn release_held(&self) -> Result<std::collections::BTreeSet<String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT substr(key, 9) FROM conditions WHERE key LIKE 'release:%'")?;
+        let repos = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(repos)
+    }
+
     /// Keep quota condition `name` (`docs/design/models.md`, section 4) for
     /// a reader that sees only some of its holders, in one transaction that
     /// reads the holders it keeps: those now holding it for which `keeps` is
@@ -597,7 +666,7 @@ impl Store {
         let detail = detail.map(str::to_string).or(stored);
         // A red main's alert names its failed checks: with none read yet, it
         // waits for the read, which the dispatcher retries every tick.
-        if detail.is_none() && name.starts_with("main:") {
+        if detail.is_none() && (name.starts_with("main:") || name.starts_with("release:")) {
             return Ok(false);
         }
         let tickets: i64 = self.conn.query_row(
@@ -660,7 +729,7 @@ impl Store {
                 continue;
             }
             let after = match open.name.split_once(':') {
-                Some(("ci" | "ci-queued", _)) => 0,
+                Some(("ci" | "ci-queued" | "fit", _)) => 0,
                 _ => after_minutes,
             };
             if self.condition_alert(&open.name, after, None)? {
@@ -686,7 +755,10 @@ impl Store {
             [&key],
             |row| row.get(0),
         )?;
-        let closed = left == 0 && self.close_condition(&key, name)?;
+        // A red release run's condition is open while the run is red, held or
+        // not: only the dispatcher's read closes it.
+        let closed =
+            left == 0 && !name.starts_with("release:") && self.close_condition(&key, name)?;
         if !closed && harness_host(name).is_some() {
             self.harness_detail(name, None)?;
         }
@@ -821,6 +893,7 @@ impl Store {
         match alert_kind(name) {
             Some(kind) => kind.role(alerts).to_string(),
             None if name.starts_with("host:") && !host_wait(name) => alerts.host.clone(),
+            None if name.starts_with("fit:") => alerts.host.clone(),
             None => condition_roles(name).0.to_string(),
         }
     }
@@ -993,19 +1066,33 @@ impl Store {
         let (role, also) = self.condition_roles_now(name);
         let role = role.as_str();
         let mut first = 0;
+        // `fit:<step>` names each host and the harness it refuses: the post
+        // redactor's host mask would read "[host]" for each (models.md M6).
+        self.keep_hosts.set(name.starts_with("fit:"));
+        let _reset = ResetFlag(&self.keep_hosts);
         for to in std::iter::once(role).chain(also.iter().copied()) {
             let reply_to = match alert {
                 Some(alert) if to != role => self.alert_copy(alert, to)?,
                 alert => alert,
             };
-            let post = self.new_post(&NewPost {
-                sender: "yardd".to_string(),
-                addressee: Some(to.to_string()),
-                kind,
-                ticket: None,
-                reply_to,
-                body: body.to_string(),
-            })?;
+            // A red release run's alert carries its own headline.
+            let headline = match (kind, name.strip_prefix("release:")) {
+                (PostKind::Alert, Some(repo)) => Some(release_headline(repo)),
+                _ => None,
+            };
+            let post = self.new_post_headed(
+                &NewPost {
+                    sender: "yardd".to_string(),
+                    addressee: Some(to.to_string()),
+                    kind,
+                    ticket: None,
+                    reply_to,
+                    body: body.to_string(),
+                },
+                &[],
+                &[],
+                headline.as_deref(),
+            )?;
             if to == role {
                 first = post.id;
             }
@@ -1119,6 +1206,45 @@ mod tests {
                 .condition_alert("ci-queued:r", 0, Some("down again"))
                 .unwrap()
         );
+    }
+
+    /// models.md M6: the `fit:<step>` alert names each host. The post
+    /// redactor masks configured host names in every other post.
+    #[test]
+    fn the_fit_alert_names_the_hosts_the_post_redactor_would_mask() {
+        let (store, _) = store();
+        let store = store.with_redactor(crate::ports::github::redact::Known::new(
+            vec![],
+            None,
+            vec!["lane-host".to_string()],
+        ));
+        let a = ticket(&store, "a", &[]).id;
+        let detail = "lane-host: review: codex (this host refuses harness codex)";
+        store.condition_hold("fit:review", a).unwrap();
+        assert!(
+            store
+                .condition_alert("fit:review", 0, Some(detail))
+                .unwrap()
+        );
+        let alerts = posts_to(&store, "switchyard");
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert!(alerts[0].body.contains(detail), "{}", alerts[0].body);
+
+        // Any other post still has the host masked, including the next
+        // one the alert's own write made.
+        let note = store
+            .new_post(&crate::store::posts::NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("all".to_string()),
+                kind: PostKind::Note,
+                ticket: None,
+                reply_to: None,
+                body: "see lane-host".to_string(),
+            })
+            .unwrap();
+        assert_eq!(note.body, "see [host]");
+        // The clearing note names no host and closes the topic.
+        assert!(store.condition_release("fit:review", a).unwrap());
     }
 
     #[test]

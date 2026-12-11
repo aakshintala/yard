@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::describe;
 use super::event::{Event, Listed, Skipped};
 use super::evidence;
+use super::fix_quotes;
 use super::measure::measure;
 use super::pipeline::Pipeline;
 use super::position::{
@@ -31,9 +32,9 @@ use crate::ports::job_runner::{
 };
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, PostKind,
-    ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
-    command_hash,
+    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, OWNER,
+    PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
+    WIP_SAVED, command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -462,6 +463,33 @@ impl Conductor<'_> {
                 },
                 position => position,
             };
+            // The merge hold wins over every other wait at merge (D-252-1):
+            // a pending check, a PR read that is stale or has no checks, or
+            // an exhausted run of refusals shows the hold, not itself. Work that is not the merge (a rerun, a merge of
+            // main) goes on.
+            let at_merge = match &position {
+                Position::Run(Step::Merge) => true,
+                Position::Wait {
+                    step: Step::Merge,
+                    on:
+                        Wait::ChecksPending
+                        | Wait::Rerun
+                        | Wait::FailedRunNotDone
+                        | Wait::Pr(_)
+                        | Wait::PrNotRead,
+                } => true,
+                Position::Park(report) => {
+                    report.step == Step::Merge && report.reason == ParkReason::MergeRefused
+                }
+                _ => false,
+            };
+            let position = match self.store.merge_hold(ticket.id)? {
+                Some(hold) if at_merge => Position::Wait {
+                    step: Step::Merge,
+                    on: merge_held(&hold),
+                },
+                _ => position,
+            };
             let outcome = match position {
                 Position::Finished => Outcome::Done,
                 Position::Wait { step, on } => Outcome::Wait { step, on },
@@ -546,77 +574,6 @@ impl Conductor<'_> {
         }
     }
 
-    /// A CI park with a PR open and a required check red on its head leaves a
-    /// check no rerun can clear: merging past it is the owner's call. The
-    /// park means the conductor has no rerun left (refused or used). One
-    /// alert per park on a head sha (`docs/design/console-api.md`, the
-    /// Activity row; D-356-1). A failed check that is not required is not
-    /// that: when the repo names its required checks, only those count.
-    /// Returns the head and the alert's body, or `None` when the park needs
-    /// no alert.
-    fn red_check_alert(
-        &self,
-        ticket: &Ticket,
-        report: &ParkReport,
-        facts: &Facts,
-        pr: Option<&PrRead>,
-    ) -> Option<(String, crate::store::cards::Card)> {
-        if report.reason != ParkReason::CiFailed {
-            return None;
-        }
-        let (Some(number), Some(head), Some(PrRead::Ready(snapshot))) =
-            (facts.pr, &facts.pushed, pr)
-        else {
-            return None;
-        };
-        let required = &self.config.required_checks;
-        let red: Vec<Check> = snapshot
-            .checks
-            .iter()
-            .filter(|check| {
-                check.state == CheckState::Failed
-                    && (required.is_empty() || required.contains(&check.name))
-            })
-            .cloned()
-            .collect();
-        if snapshot.head != *head || red.is_empty() {
-            return None;
-        }
-        // The park may come from an optional check that cannot be rerun while
-        // a required one has its rerun still to come: that is no alert yet.
-        // GitHub's refusal is the end of reruns whatever else is red.
-        let (_, fresh, stale) = failed_checks(facts, &red);
-        if (fresh || stale) && !report.seen.contains(RERUN_REFUSED) {
-            return None;
-        }
-        let checks: Vec<crate::store::cards::FailedCheck> = red
-            .iter()
-            .map(|check| crate::store::cards::FailedCheck {
-                name: check.name.clone(),
-                url: check.run.map(|run| {
-                    format!(
-                        "https://github.com/{}/actions/runs/{}",
-                        ticket.repo, run.run
-                    )
-                }),
-            })
-            .collect();
-        let url = format!("https://github.com/{}/pull/{}", ticket.repo, number.0);
-        let role = self
-            .store
-            .park_taker("ci_failed", ticket.id)
-            .unwrap_or_else(|_| "flywheel".to_string());
-        let card = crate::store::cards::red_check_card(
-            &ticket.title,
-            ticket.id,
-            (number.0, &url),
-            &checks,
-            &role,
-            &format!("head {}\n{}", head.0, report.seen),
-        );
-        Some((head.0.clone(), card))
-    }
-
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
     /// 1; D-148-1). A ticket whose GitHub calls wait on an outage holds
     /// `github` (switchyard's) and `github:<repo>` (the owner's), each
@@ -694,6 +651,19 @@ impl Conductor<'_> {
             }
         ) {
             return Ok(());
+        }
+        // A pass that goes on, or waits on anything but a merge held by the
+        // release run, no longer waits on it (order.md, Amendment
+        // 2026-12-09). The condition stays open while the run is red.
+        if !matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::Held(_, crate::ports::HeldBy::ReleaseRed),
+                ..
+            }
+        ) {
+            self.store
+                .condition_release(&crate::store::release_condition(repo), ticket.id)?;
         }
         // A pass that goes on, or waits on anything but main, no longer waits
         // on it. A held merge is a wait on a rate limit, which returned above.
@@ -1024,10 +994,10 @@ impl Conductor<'_> {
     /// open findings, which a role settles without the claim: the record is
     /// read again inside the write transaction, and the park is written only
     /// when it is still what the record places. Returns whether it was
-    /// written; when not, the caller places the ticket again. The owner's
-    /// red-check alert, when the park needs one, is written in the same
-    /// transaction: a pass that stops mid-write leaves neither, and the next
-    /// pass writes both.
+    /// written; when not, the caller places the ticket again. A `ci_failed`
+    /// park sends the owner nothing: it goes to the role that takes it, and
+    /// only that role may ask the owner to merge past the failing check
+    /// (console-api.md, the cards table).
     fn append_park(
         &self,
         ticket: &Ticket,
@@ -1048,10 +1018,9 @@ impl Conductor<'_> {
         ) || (report.reason == ParkReason::Environment
             && report.step == Step::Fix
             && !facts.environment_findings().is_empty());
-        let alert = self.red_check_alert(ticket, report, facts, pr);
         let mut written = true;
         let mut failure = None;
-        self.store.append_held_if_then(self.held(ticket.id), |rows| {
+        self.store.append_held_if(self.held(ticket.id), |rows| {
             if from_findings {
                 let mut events = Vec::with_capacity(rows.len());
                 for row in rows {
@@ -1092,12 +1061,6 @@ impl Conductor<'_> {
             }
             self.spec_gap_alert(ticket, report)?;
             Ok(Some((name, payload)))
-        }, |_| {
-            // After the park: the alert is once for each park (D-356-1).
-            if let Some((head, card)) = alert {
-                self.store.red_check_alert(ticket.id, &head, card)?;
-            }
-            Ok(())
         })?;
         failure.map_or(Ok(written), Err)
     }
@@ -1228,6 +1191,23 @@ impl Conductor<'_> {
             }
         }
         Ok(format!("{brief}{section}"))
+    }
+
+    /// The latest verify quote, with its verify job, for each of `open`
+    /// that a verify of the ticket kept open with one (t-292).
+    fn verify_quotes(
+        &self,
+        ticket: TicketId,
+        open: &[FindingId],
+    ) -> Result<Vec<(FindingId, JobId, crate::ports::job_runner::Quote)>, ConductorError> {
+        let mut verifies = Vec::new();
+        for event in self.events(ticket)? {
+            if let Event::Verified { job, open, .. } = event {
+                let form = self.store.handoff(job)?.map(|handoff| handoff.form);
+                verifies.push((job, open, form));
+            }
+        }
+        Ok(fix_quotes::latest_quotes(&verifies, open))
     }
 
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
@@ -1436,6 +1416,7 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
             builds: None,
+            slot: None,
             command: Some(command.to_string()),
         };
         let (job, state, result, _) =
@@ -1681,6 +1662,7 @@ impl Conductor<'_> {
                 merge_review: None,
                 activation: None,
                 docs: String::new(),
+                slot: None,
             };
             self.job(step, run, &spec, on)
         };
@@ -1980,6 +1962,7 @@ impl Conductor<'_> {
                     merge_review: None,
                     activation: None,
                     docs: String::new(),
+                    slot: None,
                 };
                 let (job, state, result, _) =
                     self.run_job(step, run, &spec, Some(&commit), false)?;
@@ -2380,6 +2363,7 @@ impl Conductor<'_> {
                             merge_review: Some(sections.join("\n\n")),
                             activation: None,
                             docs: String::new(),
+                            slot: None,
                         };
                         self.job(step, run, &spec, Some(&commit))?
                     }
@@ -2443,6 +2427,10 @@ impl Conductor<'_> {
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);
+                // Under each finding a verify kept open, that verify's file,
+                // line and `why`, as it wrote them (t-292).
+                let quotes = self.verify_quotes(ticket.id, &sent)?;
+                let findings = fix_quotes::with_quotes(findings, &quotes);
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
                 // The head is where the worktree is, not what the record says:
                 // a crash after the commit leaves nothing to commit on the
@@ -2487,6 +2475,19 @@ impl Conductor<'_> {
                 // noted and left out.
                 let mut evidence_notes = Vec::new();
                 let mut events = Vec::new();
+                // A claim that answers a verify's reason as not fixed or
+                // already fixed and quotes none of it is a smell (D-292-1).
+                for (finding, line, why) in
+                    fix_quotes::unquoted_answers(&form_claims(&form), &quotes)
+                {
+                    events.push(Event::PipelineSmell {
+                        job,
+                        finding,
+                        smell: fix_quotes::WHY_NOT_QUOTED.to_string(),
+                        line,
+                        why,
+                    });
+                }
                 for (finding, text) in form_evidence(&form) {
                     match sent.contains(&finding) {
                         true => events.push(Event::FindingEvidence { job, finding, text }),
@@ -2684,6 +2685,10 @@ impl Conductor<'_> {
                 return Ok(());
             }
             Step::Merge => {
+                // A merge hold wins over every other rule at merge, the
+                // `fixes_main` pass through a red main included (move.md,
+                // section 3): the ticket keeps its place and waits.
+                self.check_merge_hold(ticket.id)?;
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
@@ -2719,7 +2724,20 @@ impl Conductor<'_> {
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
                 }
-                let commit = match github.merge(&ticket.repo, pr, head) {
+                // The merge check can run for minutes: a hold set while it
+                // ran is read again here. The read and a record that the call
+                // is under way are one transaction, and a hold set after it
+                // is refused until the call ends (however long it takes), so
+                // no hold that was set is passed by the merge.
+                if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
+                    return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
+                }
+                let merged = github.merge(&ticket.repo, pr, head);
+                if let Err(error) = self.store.end_merge(ticket.id) {
+                    // The record is cleared by the ticket's next claim.
+                    eprintln!("yardd: ending {}'s merge record: {error}", ticket.id);
+                }
+                let commit = match merged {
                     Err(PortError::NotMergeable { message, .. }) => {
                         let event = Event::MergeRefused {
                             commit: head.clone(),
@@ -2736,6 +2754,14 @@ impl Conductor<'_> {
             Step::AfterMerge => return self.after_merge(ticket, facts),
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// A wait at merge if the ticket carries a merge hold.
+    fn check_merge_hold(&self, ticket: TicketId) -> Result<(), Halt> {
+        match self.store.merge_hold(ticket)? {
+            Some(hold) => Err(Halt::Wait(Step::Merge, merge_held(&hold))),
+            None => Ok(()),
+        }
     }
 
     /// The effective review tier of a job the step launches. The first time the
@@ -2849,7 +2875,7 @@ impl Conductor<'_> {
             .filter(|decision| pr_lists(decision))
             .map(|decision| {
                 let by = match decision.kind {
-                    DecisionKind::Owner => "owner",
+                    DecisionKind::Owner => OWNER,
                     _ => decision.decided_by.as_deref().unwrap_or("a role"),
                 };
                 format!("- {} ({by}): {}", decision.name(), decision.text)
@@ -3539,6 +3565,7 @@ impl Conductor<'_> {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            slot: None,
         };
         let job = match recovered {
             Some(done) => done.id,
@@ -3662,6 +3689,7 @@ impl Conductor<'_> {
                     merge_review: None,
                     activation: None,
                     docs: String::new(),
+                    slot: None,
                 };
                 let (job, state, result) = loop {
                     let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);
@@ -4314,7 +4342,7 @@ impl Conductor<'_> {
         }
         for decision in &settled {
             let who = match decision.kind {
-                DecisionKind::Owner => "owner",
+                DecisionKind::Owner => OWNER,
                 DecisionKind::OwnerSession => "owner, in session",
                 DecisionKind::Team => "team",
                 DecisionKind::Role => "role",
@@ -4470,7 +4498,7 @@ impl Conductor<'_> {
             ..spec.clone()
         };
         let picked = self.jobs.pick(spec);
-        self.track_harness(&ticket, spec.kind, spec.tier, picked.as_ref())?;
+        self.track_harness(&ticket)?;
         // Every entry of the list the ticket's marks pass over now, past the
         // one chosen too: the entry an earlier pass left a job's inputs
         // written for may sit after the one this pick takes.
@@ -4479,12 +4507,26 @@ impl Conductor<'_> {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
+                harness_gap,
                 ..
             }) => {
                 let why = no_entry(spec.kind, spec.tier, &skipped);
                 let log = format!("{}{why}", crate::store::NOT_STARTED);
                 self.store
                     .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
+                // Every entry passed over for a harness the host refuses or
+                // the ticket's marks: time does not cure that, so the ticket
+                // parks and its lane frees (`docs/design/models.md`, M6).
+                if harness_gap {
+                    let host = self.config.holder.strip_prefix("run@");
+                    let host = host.unwrap_or(&self.config.holder);
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::HostFit,
+                        seen: format!("host {host} can run no entry of the step: {why}"),
+                        logs: Vec::new(),
+                    }));
+                }
                 // An entry quota keeps out, or a review's family rule does,
                 // makes it a wait on quota (`docs/design/models.md`, section
                 // 4): a review with no family left waits as one with no
@@ -4596,36 +4638,15 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// Keep `host:<name>:harness` (D-164-1): a ticket marked `host:<name>`
-    /// whose `kind` job finds no harness entry that host can run holds it,
-    /// naming the step; a pick that finds one, or a ticket with no host
-    /// mark, lets go of any it held. Nothing parks and no lane is held: the
-    /// pass waits as for any job with no usable entry.
-    fn track_harness(
-        &self,
-        ticket: &Ticket,
-        kind: JobKind,
-        tier: Tier,
-        picked: Option<&crate::ports::job_runner::Pick>,
-    ) -> Result<(), StoreError> {
-        let gap = picked.is_some_and(|pick| pick.harness_gap);
-        let holds = match (&ticket.host_mark, gap) {
-            (Some(host), true) => Some(crate::store::harness_condition(host)),
-            _ => None,
-        };
+    /// Let go of any `host:<name>:harness` wait `ticket` holds (D-164-1).
+    /// A pick that finds no entry its host can run now parks the ticket
+    /// (`docs/design/models.md`, M6) instead of waiting, so no pass holds
+    /// one; a wait opened before that rule ends with the ticket's next pass.
+    fn track_harness(&self, ticket: &Ticket) -> Result<(), StoreError> {
         for held in self.store.conditions_held(ticket.id)? {
-            if held.ends_with(":harness") && Some(&held) != holds.as_ref() {
+            if crate::store::harness_host(&held).is_some() {
                 self.store.condition_release(&held, ticket.id)?;
             }
-        }
-        if let Some(name) = holds {
-            self.store.harness_hold(
-                &name,
-                ticket.id,
-                &kind.to_string(),
-                tier,
-                &ticket.not_harness,
-            )?;
         }
         Ok(())
     }
@@ -4875,6 +4896,15 @@ impl Conductor<'_> {
                     if fresh && crate::store::author_side(started.kind) {
                         self.store
                             .brief_lane_notes(started.ticket, &job.key, &started.brief)?;
+                    }
+                    // A check names the build slot it holds (repos.md
+                    // section 3), so a restart keeps it on that slot.
+                    if let Some(slot) = self.jobs.slot(&job.key) {
+                        let (name, payload) = Event::CheckStarted { job: job.id, slot }
+                            .to_row()
+                            .map_err(StoreError::Json)?;
+                        self.store
+                            .append_held(self.held(spec.ticket), &name, &payload)?;
                     }
                     handle
                 }
@@ -5486,6 +5516,11 @@ fn retry_chain_of(
         last = false;
     }
     (tried, same)
+}
+
+/// The wait a merge hold puts a ticket at merge on, naming who held it and why.
+fn merge_held(hold: &crate::store::MergeHold) -> Wait {
+    Wait::MergeHeld(format!("held by {}: {}", hold.by, hold.why))
 }
 
 /// Main of a repo while it is red (`docs/design/order.md`, section 4): its
@@ -6670,7 +6705,7 @@ pub(crate) fn decision_amendment(decision: &crate::store::Decision) -> Amendment
         ""
     };
     let by = match decision.kind {
-        DecisionKind::Owner | DecisionKind::OwnerSession => "owner".to_string(),
+        DecisionKind::Owner | DecisionKind::OwnerSession => OWNER.to_string(),
         _ => decision
             .decided_by
             .clone()
@@ -7048,7 +7083,7 @@ mod tests {
 
     #[test]
     fn a_report_cut_inside_a_utf8_character_still_reaches_the_build_brief() {
-        let path = std::env::temp_dir().join(format!("yard-report-{}", std::process::id()));
+        let path = crate::testing::temp_path("report");
         // The tail of `é`, then the report.
         std::fs::write(&path, b"\xa9 the cause is the widget\n").unwrap();
         let facts = Facts {
@@ -7190,7 +7225,7 @@ mod tests {
 
     #[test]
     fn a_pass_lock_is_free_once_dropped_though_a_copy_of_its_file_is_open() {
-        let dir = std::env::temp_dir().join(format!("yard-passes-{}", std::process::id()));
+        let dir = crate::testing::temp_path("passes");
         let id = TicketId(1);
         let held = lock_pass(&dir, id).unwrap().unwrap();
         let copy = held.0.try_clone().unwrap();

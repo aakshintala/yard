@@ -162,6 +162,11 @@ fn world_from(
 ) -> World {
     let dir = crate::testing::TempDir::new("console", name);
     let mut config = Config::parse(text, &dir).unwrap();
+    // A `[console] push_contact` in `text` is kept by the consoles below.
+    let push_contact = config
+        .console
+        .as_ref()
+        .and_then(|console| console.push_contact.clone());
     // An upload here takes any disk: a test machine may have little free.
     for host in config.hosts.values_mut() {
         host.disks.push(crate::gauges::DiskFloor {
@@ -186,6 +191,11 @@ fn world_from(
         file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
         time_zone: None,
         app_ids: Vec::new(),
+        push_hosts: crate::config::DEFAULT_PUSH_HOSTS
+            .iter()
+            .map(|h| h.to_string())
+            .collect(),
+        push_contact: push_contact.clone(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -216,6 +226,11 @@ fn world_from(
             file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
             time_zone: None,
             app_ids: Vec::new(),
+            push_hosts: crate::config::DEFAULT_PUSH_HOSTS
+                .iter()
+                .map(|h| h.to_string())
+                .collect(),
+            push_contact,
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -358,6 +373,11 @@ fn the_typeface_is_served_by_yardd() {
         (
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2",
             FONT_REGULAR,
+        ),
+        ("/fonts/AtkinsonHyperlegibleNext-Medium.woff2", FONT_MEDIUM),
+        (
+            "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2",
+            FONT_SEMIBOLD,
         ),
         ("/fonts/AtkinsonHyperlegibleNext-Bold.woff2", FONT_BOLD),
     ] {
@@ -506,6 +526,42 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 /// marked, and each says whether it holds; one recorded 31 days ago that
 /// still holds, and so replaces an answer the owner said before it, is
 /// listed too.
+/// Order O7: `mains[].note` names a red release run, alone and with a red
+/// main.
+#[test]
+fn api_system_mains_note_names_the_release_hold() {
+    let world = world("system-release", Duration::from_secs(5));
+    let note = || {
+        let answer = get(world.addr, "/api/system");
+        let value: Value = serde_json::from_str(body(&answer)).unwrap();
+        value["mains"].clone()
+    };
+    let red = crate::service::hold::Release::Red(crate::service::hold::RedRun {
+        run: 7,
+        url: String::new(),
+        failed: Vec::new(),
+        since: Timestamp(1),
+    });
+    world
+        .shared
+        .lock()
+        .release
+        .insert("example/widgets".to_string(), red);
+    assert_eq!(
+        note(),
+        json!([{"repo": "widgets", "state": "green", "note": "the release run is red, so merges are held"}])
+    );
+    world
+        .shared
+        .lock()
+        .red
+        .insert("example/widgets".to_string());
+    assert_eq!(
+        note(),
+        json!([{"repo": "widgets", "state": "red", "note": "main is red and the release run is red, so merges are held"}])
+    );
+}
+
 #[test]
 fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
     let world = world("system-answers", Duration::from_secs(5));
@@ -1204,6 +1260,7 @@ mod files;
 mod parks;
 mod passkey;
 mod pictures;
+mod push;
 mod roles;
 mod rounds;
 mod sessions;
@@ -1274,4 +1331,75 @@ fn the_app_site_association_lists_app_ids_and_is_404_while_unset() {
     assert_eq!(header(&answer, "content-type"), Some("application/json"));
     let file: Value = serde_json::from_str(body(&answer)).unwrap();
     assert_eq!(file, json!({ "webcredentials": { "apps": apps } }));
+}
+
+#[test]
+fn the_app_site_association_is_read_on_the_bare_rp_id_host() {
+    // The owner forwards the file from port 443 of the `rp_id` host to an
+    // origin on another port, so it arrives with the bare host.
+    let world = world_with(
+        "aasa-host",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net:8443"),
+    );
+    let mut config = world.config.clone();
+    let console_config = config.console.as_mut().unwrap();
+    console_config.rp_id = Some("Box.example.ts.net".to_string());
+    console_config.app_ids = vec!["ABCDE12345.com.example.yard".to_string()];
+    let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let path = "/.well-known/apple-app-site-association";
+    for host in [
+        "box.example.ts.net",
+        "Box.Example.ts.net",
+        "box.example.ts.net:443",
+        "box.example.ts.net:8443",
+    ] {
+        let answer = send(
+            addr,
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status(&answer), "200", "{host}: {answer}");
+        let file: Value = serde_json::from_str(body(&answer)).unwrap();
+        assert_eq!(
+            file,
+            json!({ "webcredentials": { "apps": ["ABCDE12345.com.example.yard"] } })
+        );
+        let head = send(
+            addr,
+            format!("HEAD {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status(&head), "200", "{host}: {head}");
+    }
+    // Every other path, and a write to this one, keeps the Host check.
+    for host in ["box.example.ts.net", "box.example.ts.net:443"] {
+        for request in [
+            format!("GET /api/system HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            format!("GET /auth/origin HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n"),
+        ] {
+            assert_eq!(status(&send(addr, request.as_bytes())), "421", "{request}");
+        }
+    }
+    // Another host is refused on this path as well.
+    for host in [
+        "attacker.example",
+        "box.example.ts.net:80",
+        "example.ts.net",
+    ] {
+        let answer = send(
+            addr,
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status(&answer), "421", "{host}");
+    }
 }

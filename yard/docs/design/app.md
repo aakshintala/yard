@@ -70,7 +70,34 @@ The app signs in with the passkey the console already holds. Reads need no sign-
 - That file is normally fetched through the platform maker's servers, which cannot reach a console on a tailnet. The app's entitlement names the console's host with `?mode=developer`, which makes the device fetch it directly. Apple's documentation: "only apps that you sign with a development profile can use developer mode, and users must opt-in on any device they use." This is why the app is installed signed for development.
 - The device must be on the tailnet to fetch that file and to sign in. A notification still arrives off it, since the push service is not on the tailnet.
 - Both capabilities the app needs, push and associated domains, need a paid Apple developer membership; a free team has neither.
-- Not confirmed, and ticket 3 confirms each first: that the Mac behaves as the iPhone does here (its developer mode is switched on with `swcutil developer-mode`, which needs an administrator); what origin the device writes into the assertion; and whether an associated domain may name a port. If it may not, the file is served on port 443 of the console's host.
+- Every write the app sends carries `Origin` set to the console's origin (the address the app was given), and the two sign-in requests carry no token, so they are held to the `Origin` rule: without it, a write with no session is answered 403 before `yardd` can say `sign_in`, and the sheet would never open. A write that carries a live session's token is not held to the rule. The app drops the token it holds for the console before signing in, since a token that is no longer a live session is refused on every request.
+- A token is bound to the origin it was given by: the app sends it only on requests to that origin, so a console's token is never sent to another, whatever order a restore and an address change come in.
+- The token is kept in the Keychain, which holds one credential per service, so each console has a service of its own, `dev.yard.app.session:<origin>`, with the origin as its account. Signing in to a second console leaves the first's token where it was. At launch, and when the address changes, the app sends the token kept for that origin, and none when there is none. If the Keychain refuses the token, sign-in has not worked: the sheet stays and says so, and the app holds no token that the Keychain does not.
+- A write is sent through the sheet only on 401 `sign_in`. A 401 `assertion_required` or `challenge_required` is the console's refusal of that write, and shows as "Not sent: <the console's words>"; signing in again would not answer it.
+
+### What each device does
+
+Written from Apple's documentation (D-296-1), then rewritten from the owner's sign-in on each device on 2026-12-11, run against `main` at 73433a72 (t-522).
+
+- iPhone: developer mode for associated domains works for an app signed with a development profile, once switched on under Settings, Developer, Associated Domains Development. Seen on an iPhone: the app installed with `install.py iphone` signed in with its passkey, and `yardd` accepted the assertion.
+- Mac: developer mode works the same way, and is switched on with `sudo swcutil developer-mode -e true`. That needs an administrator, so it is the owner's own act. Seen on a Mac: with developer mode switched on, the app installed with `install.py mac` signed in with its passkey, and `yardd` accepted the assertion.
+- Port: the entry names a host and no port, so the console is served on port 443 of its host (`tailscale serve`); the install script refuses a `console_host` with a port. Seen on an iPhone and a Mac: both signed in against that entry.
+- Origin in the assertion: the device writes `https://<rp_id>`, the console's origin on port 443, into the assertion's client data, which is what `yardd` checks. Seen on an iPhone and a Mac: `yardd` logged `(its origin: "https://<rp_id>")` for each, the bare `rp_id` with no port (the next bullet).
+- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. Seen on a device on 2026-12-11: the app's sign-in on an iPhone was accepted, and `yardd` logged `console passkey: assertion accepted (its origin: "https://<rp_id>")`, the bare `rp_id`. (An earlier run on an iPhone was refused as not `[console] origin`; the log line did not then name the origin.) `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`), and only while `[console] app_ids` is set. A cookie sign-in, registration and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign (D-2608, option b).
+
+The owner signed in once on each device; on the Mac, the owner first ran `sudo swcutil developer-mode -e true`. Had the Mac not signed in, the iPhone's part would have merged alone and the Mac's sheet would read "Sign-in on this Mac is not ready yet. Use the console in a browser to write.", with one button, "Close". The Mac signed in, so its sheet is the same as the iPhone's.
+
+### The sign-in sheet
+
+- It opens when a write is answered 401 `sign_in`. Title "Sign in to Yard", the line "Use your passkey to continue.", and the buttons "Sign in" and "Cancel".
+- "Sign in" asks `POST /auth/login/options` and then the device: the sign-in route above, which `console-api.md` (Sign in) gives. D-296-1 named `POST /auth/challenge` here; that is the signed write's route (Each signed write) and answers 401 `sign_in` to a request with no live session (`console-api.md`), so it cannot start one.
+- The owner cancels the device's prompt: the sheet stays, with "Sign-in was cancelled."
+- 409: "No passkey is registered for Yard. Register one in the console first.", and "Sign in" is not offered.
+- 503: "Yard cannot sign you in right now. Try again in a moment."
+- No answer: "Cannot reach Yard. Check that this device is on the tailnet."
+- Success: the sheet closes and the write that was refused is sent once more, by itself, once. If that is also refused, nothing is sent again and "Not sent: sign in to Yard first" shows.
+- "Cancel": the sheet closes, the draft is kept, and "Not sent: sign in to Yard first" shows. That line shows in no other case. A sign-in still waiting on the device's prompt when the owner cancels is ended with the sheet: its answer, when it comes, changes nothing, and a sheet opened since is not closed by it.
+- Each failure line is announced to VoiceOver when it appears. The sheet's buttons are reached by the keyboard on the Mac.
 
 Rejected: opening the console's sign-in page inside the app. A passkey prompt in an embedded page is the same check, with a web view added.
 
@@ -107,7 +134,7 @@ A device that holds both the installed page and the app would be sent each notif
 | Where | Change |
 |---|---|
 | `/auth/login` | A body with `"token": true` is answered with `"token"` and `"expires_at"` (Unix ms) and no cookie: a new session of the cookie's kind, ended by `session_days`, `POST /auth/logout` sent with it, and `yard owner revoke`. `Authorization: Bearer` is accepted wherever the session cookie is: a request with it is authenticated by it alone, the cookie unread; a live session's token is not held to the `Origin` rule, and any other value is 401 even with a good cookie. A role's or a worker's token is no console session, and a console session's token is unknown to `/v1/command` |
-| `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset |
+| `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset. Besides the hosts every path takes, `Host` may be the `rp_id` host bare or on port 443, so the file can be forwarded from port 443 when `origin` names another port (`console-api.md`, #115) |
 | `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form; `environment` is `sandbox` or `production` |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
 

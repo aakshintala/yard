@@ -9,6 +9,7 @@
   "intro": "Pane titles drift after a rename; the tab bar should match the pane.",
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": "Flywheel holds it until t-38 lands: both touch the dispatcher.",
   "park": null,
   "position": "ready",

@@ -51,7 +51,9 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
   const listedPort = await listen(listed);
 
   const profile = path.join(work, "profile");
-  const browser = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check",
+  // The Rust test starts this with a HOME of its own and no Keychain in it; --use-mock-keychain keeps Chrome from
+  // waiting on the login Keychain to store the session cookie, where it hung until the timeout (t-428).
+  const browser = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
     `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--ignore-certificate-errors", "--no-pings",
     `--host-resolver-rules=MAP cdnjs.cloudflare.com 127.0.0.1:${listedPort}, MAP far.example 127.0.0.1:${farPort}`, "about:blank"],
     { stdio: "ignore" });

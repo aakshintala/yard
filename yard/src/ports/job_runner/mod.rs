@@ -4,8 +4,10 @@
 pub mod builtin;
 pub mod fake;
 pub mod live;
+pub mod permission;
 pub mod reading;
 pub mod remote;
+pub mod slots;
 pub mod supervise;
 
 use std::fmt;
@@ -39,6 +41,11 @@ pub enum JobKind {
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
     Activation,
+    /// A job an activation starts with `yard job run`
+    /// (`docs/design/harness.md`, section 1): it reads and computes for
+    /// the activation, its parent, and writes nothing to the store. A row
+    /// in `jobs` with no run.
+    Helper,
     /// The console's summary of a topic (`console-api.md`, "Summarise"): one
     /// short model session the owner waits for. It is outside the job cap
     /// (D-340-1): it takes no job slot and no build slot.
@@ -57,8 +64,12 @@ pub struct ActivationJob {
     pub timeout_ms: u64,
     /// The role's token for this activation, set in the job's environment
     /// as `YARD_TOKEN`: valid while the activation runs (roles.md
-    /// section 7).
+    /// section 7). Empty for a helper job, which runs with no token.
     pub token: String,
+    /// `[owner] permission_wait_secs`: the session gets yard's permission
+    /// prompt tool, and a prompt waits this long for the owner (harness.md,
+    /// H12). `None`: no prompt tool.
+    pub permission_wait_secs: Option<u64>,
 }
 
 // The token is a credential: it is never printed.
@@ -140,6 +151,11 @@ pub struct JobSpec {
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
     pub head: Option<crate::types::CommitSha>,
+    /// The build slot a check holds, numbered from 1 (repos.md section 3):
+    /// it runs in that slot's checkout with `check_env` filled for it. Set
+    /// by the gate as it takes the slot; `None` before, and for every job
+    /// that takes none.
+    pub slot: Option<u32>,
     /// For a check run at the merge step: the repo's `merge_check`, run in
     /// place of its check, with no base run. `None` for every other job,
     /// the local check included.
@@ -697,6 +713,14 @@ pub trait JobRunner {
     /// runner cannot tell: such a check neither uses a receipt nor writes
     /// one.
     fn check_command(&self) -> Option<Vec<String>> {
+        None
+    }
+
+    /// The number of the build slot the job started under `key` holds, from
+    /// 1, when its runner gives slots numbers: the check's `check.started`
+    /// records it. `None` otherwise.
+    fn slot(&self, key: &str) -> Option<u32> {
+        let _ = key;
         None
     }
 

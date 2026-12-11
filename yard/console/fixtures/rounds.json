@@ -1,4 +1,15 @@
 {
+  "blocked": [
+    {
+      "sole_secs": 1800,
+      "state": "open",
+      "ticket": "t-5",
+      "tickets": 1,
+      "title": "Stuck",
+      "total_secs": 1800
+    }
+  ],
+  "blocked_from": 90400000,
   "by_cause": [
     {
       "cause": "spec_gap",

@@ -25,6 +25,7 @@ fn migrated_from(rows: &[(&str, &str, Option<&str>)]) -> Store {
         caller: None,
         caller_job: None,
         once_days: 7,
+        keep_hosts: Default::default(),
     };
     let all = crate::store::MIGRATIONS;
     let upto = all.iter().position(|(name, _)| *name == MIGRATION).unwrap();
@@ -152,10 +153,8 @@ fn the_config_list_seeds_the_order_once_then_first_use_follows() {
 fn an_open_that_waited_for_the_lock_does_not_seed_again() {
     use crate::ports::clock::SystemClock;
     use std::sync::Arc;
-    let path = std::env::temp_dir().join(format!("yard-milestones-seed-{}.db", std::process::id()));
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-    }
+    let dir = crate::testing::TempDir::new("milestones", "seed");
+    let path = dir.path().join("yard.db");
     let first = Store::open(&path, Arc::new(SystemClock)).unwrap();
     in_repo(&first, W, "a", "v1");
     in_repo(&first, W, "b", "v2");
@@ -178,9 +177,6 @@ fn an_open_that_waited_for_the_lock_does_not_seed_again() {
     let second = waiting.join().unwrap();
     assert_eq!(ranks(&second), owned(&[(W, "v1", 1), (W, "v2", 2)]));
     drop((first, second));
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-    }
 }
 
 #[test]

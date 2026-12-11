@@ -181,20 +181,21 @@ impl Store {
     ) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, kind, at, body FROM posts
-             WHERE sender = 'owner' AND addressee = ?1 AND kind IN ('note', 'answer')
+             WHERE sender = ?3 AND addressee = ?1 AND kind IN ('note', 'answer')
                AND at >= ?2
              ORDER BY at DESC, id DESC",
         )?;
-        let rows = statement.query_map(params![role, period.now.0 - WEEK_MS], |row| {
-            let (id, kind, at, body): (i64, String, i64, String) =
-                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
-            let new = if at >= period.since.0 { " (new)" } else { "" };
-            Ok(format!(
-                "### P-{id} {kind} from owner, {}{new}\n{}\n\n",
-                when(Timestamp(at)),
-                cut(&plain(body.trim_end()), OWNER_ENTRY_MAX)
-            ))
-        })?;
+        let rows =
+            statement.query_map(params![role, period.now.0 - WEEK_MS, super::OWNER], |row| {
+                let (id, kind, at, body): (i64, String, i64, String) =
+                    (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+                let new = if at >= period.since.0 { " (new)" } else { "" };
+                Ok(format!(
+                    "### P-{id} {kind} from owner, {}{new}\n{}\n\n",
+                    when(Timestamp(at)),
+                    cut(&plain(body.trim_end()), OWNER_ENTRY_MAX)
+                ))
+            })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1479,7 +1480,7 @@ mod tests {
     fn a_retry_reads_the_restarts_final_text_too() {
         let (store, _) = store(24);
         let now = 10 * DAY_MS;
-        let dir = std::env::temp_dir().join(format!("yard-improve-retries-{}", std::process::id()));
+        let dir = crate::testing::temp_path("improve-retries");
         std::fs::create_dir_all(&dir).unwrap();
         let (first, second) = (dir.join("first.log"), dir.join("second.log"));
         std::fs::write(&first, "the first ran out of time").unwrap();

@@ -123,7 +123,7 @@ pub(super) fn fixture(name: &str) -> Value {
 /// The fixture `name` is the reply the seeded store gives. Run with
 /// `YARD_WRITE_FIXTURES=1` to write it; otherwise the file must match.
 pub(super) fn rebuilt(name: &str, reply: &Value) {
-    if std::env::var_os("YARD_WRITE_FIXTURES").is_some() {
+    if crate::testing::opt_in("YARD_WRITE_FIXTURES").is_some() {
         let path = format!("{}/console/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let text = serde_json::to_string_pretty(reply).unwrap();
         std::fs::write(path, text + "\n").unwrap();
@@ -443,6 +443,11 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             Some("flywheel"),
         )
         .unwrap();
+    // Its merge waits on a measured stretch (move.md, section 3).
+    world
+        .store
+        .set_merge_hold(flight, true, "flywheel", Some("wait for a measured week"))
+        .unwrap();
     at(&world, 1_796_219_400_000);
 
     let list = json_of(&world, "/api/tickets");
@@ -529,6 +534,10 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["problem"], "The notice stays up.");
     assert_eq!(one["after"], "The notice fades.");
     assert_eq!(one["review"], Value::Null);
+    assert_eq!(
+        one["merge_hold"],
+        json!({"by": "flywheel", "why": "wait for a measured week", "since": 1_796_216_280_000_i64})
+    );
 
     let one = json_of(&world, &format!("/api/tickets/{parked}"));
     rebuilt("tickets/t-49.json", &one);

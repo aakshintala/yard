@@ -212,6 +212,21 @@ fn every_placement_refusal_maps_to_its_reason() {
             Reason::Host,
             "no connected host lists a/b",
         ),
+        (
+            Unplaced::NoFit {
+                hosts: vec![
+                    ("box".into(), JobKind::Review),
+                    ("mac".into(), JobKind::Build),
+                ],
+            },
+            Reason::Host,
+            "box (review), mac (build)",
+        ),
+        (
+            Unplaced::FitUnread("box".into()),
+            Reason::Host,
+            "whether box can run",
+        ),
     ];
     for (unplaced, reason, text) in cases {
         assert_eq!(unplaced.reason(), reason, "{unplaced:?}");
@@ -244,6 +259,12 @@ fn every_wait_maps_to_its_reason() {
             Some("full"),
         ),
         (held(HeldBy::MainRed), false, Reason::MainRed, None),
+        (
+            held(HeldBy::ReleaseRed),
+            false,
+            Reason::Merge,
+            Some("release_red"),
+        ),
         (
             held(HeldBy::JobCap {
                 ahead: None,
