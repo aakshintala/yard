@@ -4570,7 +4570,7 @@ mod tests {
             .unwrap();
         // The note that fires `post:note` is about `t1`.
         write(&store, PostKind::Note, Some(t1), "Another note.");
-        store.close_topic(root.id, "surveyor", None).unwrap();
+        store.close_topic(root.id, "owner", None).unwrap();
         assert_eq!(store.commitment(on_topic.id).unwrap().ticket, None);
         assert_eq!(store.commitment(on_post.id).unwrap().ticket, None);
         for commitment in [on_post.id, on_topic.id] {

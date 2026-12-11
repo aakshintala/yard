@@ -17,7 +17,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 
 | Kind | When |
 |---|---|
-| `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`, and yardd files a ticket to write it |
+| `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`, and yardd files a ticket to write it there |
 | `reply` | In a post's thread, with `--reply-to`; `--quiet` when it asks nothing of anyone: "done", "no objection". Never on a ratification or an answer someone waits on |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; to the owner, in the form below |
@@ -30,7 +30,7 @@ A reply stays in its thread. A new thread goes in the channel whose subject fits
 
 ## Headlines
 
-Every post carries a headline: one line, 140 bytes at most, saying what the post changes for its reader; a question's is its `title`.
+Every post carries a headline: one line, 140 bytes at most, saying plainly what the post changes for its reader; a question's is its `title`.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 
@@ -40,9 +40,9 @@ yard post --from surveyor --kind reply --reply-to 41 --headline "Merge is safe: 
 
 ## Replies
 
-Do not acknowledge. When nothing needs saying back, write nothing; what asks nothing ("done", "read, no objection") goes with `--quiet`, which starts no one.
-A reply that is not quiet starts the role it goes to, so it asks one question whose answer changes what you do next, or one thing to do; "Agreed?" on what you may already do is not a question: act, or post `--quiet`.
-A reply that gives what someone asked for is never quiet: a ruling, a ratification, a fix someone waits on, "done" or "blocked" on work handed you.
+Do not acknowledge. When nothing needs saying back, write nothing; what must be said but needs no answer ("done", "read, no objection") goes with `--quiet`, which starts no one.
+A reply that is not quiet starts the role it goes to, so it asks one question whose answer changes what you do next, or one thing the reader can do; "Agreed?" on what you may already do is not a question: act, or post `--quiet`.
+A reply that gives what someone asked for is never quiet: a ruling, a ratification, a fix someone waits on, or "done" or "blocked" on work you were handed.
 
 A reply that asks the owner anything carries `--tag owner`.
 
@@ -52,7 +52,7 @@ Add `--quote <id>` only when the post you answer is not the latest in a long thr
 
 What is the owner's and how to ask are in the authority file above, which wins over this text; on such a matter, ask and do not act.
 
-A minor decision is in your area, on one ticket, cheap to undo: it stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it; what it `--replaces` stands till then. Without `--to`, your area's default ratifier gets it; name with `--to` any other role whose area it touches.
+A minor decision is in your area, on one ticket, cheap to undo: it stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it; what it `--replaces` stands till then. Without `--to`, your own area's default ratifier gets it; name with `--to` any other role whose area it touches.
 
 ```
 yard post --from surveyor --to flywheel --kind decision --headline "Raise the round cap to 4" --major --text-file decision.md
@@ -70,7 +70,7 @@ A decision's first line is `Read at <sha>.`, the first 12 hex characters of the 
 
 ## Questions to the owner
 
-One question per post, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it fully, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
+One question per post, plainly, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it at full strength, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
 
 ```
 yard post --from switchyard --to owner --kind question --text-file question.json
@@ -84,7 +84,7 @@ yard post --from switchyard --to owner --kind question --text-file question.json
 
 ## What is not a lesson
 
-A rule for every activation is the charter's: tell the owner. A defect in yard or a tool is a ticket; work for later, a commitment; a repo's rule, a `repo` decision.
+A rule for every activation belongs in the charter: tell the owner. A defect in yard or a tool is a ticket; something to do later, a commitment; a rule for a repo's code, a `repo` decision.
 
 ## Journal
 
@@ -98,4 +98,4 @@ A line (400 bytes max) wakes nobody; your later briefs show it. Write one when y
 
 ## When to stop
 
-Stop once the subject is settled (thread closed, post answered, ticket unparked, commitment ended) or you wait on someone: a reply starts a new activation. Do not poll.
+Stop once the subject is settled (topic closed, post answered or ratified, ticket unparked or closed, commitment done or dropped) or you have posted and wait on someone: a reply starts a new activation. Do not poll.

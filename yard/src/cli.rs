@@ -12018,7 +12018,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(topic.replies.len(), 1);
         // A closed topic is refused too, and keeps its title.
         let id = root.parse().unwrap();
-        world.store.close_topic(id, "flywheel", None).unwrap();
+        world.store.close_topic(id, "owner", None).unwrap();
         let error = rename("flywheel", "Again").unwrap_err().to_string();
         assert!(error.contains("closed"), "{error}");
         assert_eq!(world.store.topic(id).unwrap().title(), "Greeting");
