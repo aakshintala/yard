@@ -59,5 +59,6 @@ jobs:
           echo "build: $(( $(date +%s) - start )) s; target: $(du -sh target | cut -f1)"
       - if: steps.scope.outputs.skip != 'true'
         run: cargo clippy --locked --all-targets -- -D warnings
-      - if: steps.scope.outputs.skip != 'true'
+      # Light-gate trial: a PR gets fmt and clippy; the tests run on main.
+      - if: steps.scope.outputs.skip != 'true' && github.event_name == 'push'
         run: cargo test --locked
