@@ -48,6 +48,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         models: Default::default(),
         check: "true".to_string(),
         check_tests: None,
+        format: None,
         base_branch: "main".to_string(),
         clones: root.join("clones"),
         worktrees: root.join("worktrees"),
