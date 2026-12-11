@@ -41,6 +41,8 @@ pub struct FakeJobRunner {
     resumed: RefCell<Vec<(JobHandle, String)>>,
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
+    confirmed: std::cell::Cell<Option<u32>>,
+    pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
     tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
     on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
@@ -98,6 +100,8 @@ impl FakeJobRunner {
             resumed: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
+            confirmed: std::cell::Cell::new(None),
+            pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
             tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
@@ -127,6 +131,19 @@ impl FakeJobRunner {
     /// until `hold(false)`.
     pub fn hold(&self, held: bool) {
         self.held.set(held);
+    }
+
+    /// Say how many compactions every job's transcript shows a later turn
+    /// after, running or ended, from now on; `None`, the default, for a
+    /// runner that cannot tell.
+    pub fn use_compactions_confirmed(&self, count: Option<u32>) {
+        self.confirmed.set(count);
+    }
+
+    /// Say how many compactions every job's transcript shows that no turn
+    /// followed: counted once the job has ended, not while it runs.
+    pub fn use_compactions_pending(&self, count: u32) {
+        self.pending.set(count);
     }
 
     /// Say what every job's record gives for its usage from now on.
@@ -533,6 +550,22 @@ impl JobRunner for FakeJobRunner {
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
         Ok(self.tokens.get())
+    }
+
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let _ = job;
+        Ok(match ended {
+            true => self
+                .confirmed
+                .get()
+                .or((self.pending.get() > 0).then_some(0))
+                .map(|seen| seen + self.pending.get()),
+            false => self.confirmed.get(),
+        })
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

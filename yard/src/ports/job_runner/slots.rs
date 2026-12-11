@@ -193,9 +193,7 @@ mod tests {
 
     #[test]
     fn a_slot_directory_over_the_cap_is_removed_and_the_cache_kept() {
-        let root = std::env::temp_dir().join(format!("yard-slots-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        crate::testing::remove_at_exit(&root);
+        let root = crate::testing::TempDir::new("slots", "cap");
         let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         fs::create_dir_all(paths.slot_dir.join("target")).unwrap();
         fs::write(paths.slot_dir.join("target/big"), vec![0u8; 2048]).unwrap();
@@ -212,9 +210,7 @@ mod tests {
 
     #[test]
     fn slot_directories_are_listed_and_a_repo_cache_is_removed_whole() {
-        let root = std::env::temp_dir().join(format!("yard-slot-dirs-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        crate::testing::remove_at_exit(&root);
+        let root = crate::testing::TempDir::new("slots", "dirs");
         let repo = Path::new("o/r");
         let paths = SlotPaths::new(&root, repo, 2);
         fs::create_dir_all(&paths.slot_dir).unwrap();
