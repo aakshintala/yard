@@ -14852,9 +14852,16 @@ mod brief_posts {
         // An unindented fence ends the list: the line after it is not a continuation.
         assert!(warned("- item\n```\ncode\n```\n  continuation\n").is_some());
         // An indented fence stays in the list.
-        assert_eq!(warned("- item\n  ```\n  code\n  ```\n  continuation\n"), None);
+        assert_eq!(
+            warned("- item\n  ```\n  code\n  ```\n  continuation\n"),
+            None
+        );
         // The excerpt keeps trailing spaces within the first 40 characters.
-        assert!(warned("x\n  diagram  \n").unwrap().contains("\"  diagram  \""));
+        assert!(
+            warned("x\n  diagram  \n")
+                .unwrap()
+                .contains("\"  diagram  \"")
+        );
         // A non-indented line ends the list.
         assert!(warned("- one\nEnd.\n  indented\n").is_some());
         // The run rule applies inside a list.
