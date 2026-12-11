@@ -278,13 +278,24 @@ fn channel(nav: &Nav, work: Option<&str>) -> String {
     }
 }
 
-/// The header: "Yard" and the status line under it.
-fn header(home: &Home, k: &Kit) -> El {
+/// The header: "Yard", the status line under it and, under 900 points, the Settings gear at the
+/// top right (console-api.md Amendment 2026-12-09 (23)); from 900 the left column's foot has it.
+fn header(home: &Home, settings: bool, k: &Kit) -> El {
     let title = text("Yard")
         .font(k.ty.body_medium)
         .color(k.c.text_base)
         .key("home-title");
-    let mut out = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(2.0).child(title);
+    let top = match settings {
+        true => row().w_full().center_y().child(title.grow(1.0)).child(
+            Button::new("Settings")
+                .variant(ButtonVariant::Ghost)
+                .on_press(super::settings::open)
+                .build(k)
+                .key("home-settings"),
+        ),
+        false => title,
+    };
+    let mut out = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(2.0).child(top);
     if let Read::Ready(Lists { system, .. }) = &home.read {
         out = out.child(match system {
             Some(s) => text(status(s))
@@ -687,7 +698,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .key("home")
         .w_full()
         .h_full()
-        .child(header(home, k))
+        .child(header(home, true, k))
         .children(warning(device, k))
         .child(list(home, body))
 }
@@ -725,7 +736,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
         .key("home")
         .h_full()
         .fill(k.c.bg_base)
-        .child(header(home, k))
+        .child(header(home, false, k))
         .children(warning(device, k))
         .child(list(home, body))
         .child(

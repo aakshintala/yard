@@ -92,6 +92,8 @@ pub struct Fake {
     session: Mutex<Option<String>>,
     /// While set, a write is recorded but its answer is held back.
     writes_held: (Mutex<bool>, Condvar),
+    /// While set, a read of this path is recorded but its answer is held back.
+    reads_held: (Mutex<Option<String>>, Condvar),
     /// Every upload: its URL, its `X-Yard-File-Name` and its bytes.
     uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
     /// The answer to every upload, or `None` to store each under the next id.
@@ -125,6 +127,7 @@ impl Fake {
             auth: Mutex::default(),
             session: Mutex::default(),
             writes_held: (Mutex::new(false), Condvar::new()),
+            reads_held: (Mutex::new(None), Condvar::new()),
             uploads: Mutex::default(),
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
@@ -240,6 +243,17 @@ impl Fake {
         *self.writes_held.0.lock().unwrap() = true;
     }
 
+    /// Holds back the answer to every read of `path`, once it is recorded, until `release_reads`.
+    pub fn hold_reads(&self, path: &str) {
+        *self.reads_held.0.lock().unwrap() = Some(path.to_owned());
+    }
+
+    /// Lets the held reads go.
+    pub fn release_reads(&self) {
+        *self.reads_held.0.lock().unwrap() = None;
+        self.reads_held.1.notify_all();
+    }
+
     /// Lets the held answers go.
     pub fn release_writes(&self) {
         *self.writes_held.0.lock().unwrap() = false;
@@ -320,6 +334,11 @@ impl Fetch for Fake {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
         let path = path(url);
+        let mut held = self.reads_held.0.lock().unwrap();
+        while held.as_deref() == Some(path.as_str()) {
+            held = self.reads_held.1.wait(held).unwrap();
+        }
+        drop(held);
         if let (Mode::Console, Some(body)) = (
             &*self.mode.lock().unwrap(),
             self.bodies.lock().unwrap().get(&path),

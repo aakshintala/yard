@@ -3,6 +3,8 @@
 //! menu. It reads `GET /api/settings` and `GET /api/system` and draws five groups, each row
 //! opening its screen, and a foot with the two versions and "Change address".
 
+use std::sync::Arc;
+
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
@@ -51,10 +53,12 @@ pub fn open(st: &mut State) {
     load(st);
 }
 
-/// The Mac's "Settings…" on Command-comma.
+/// The Mac's "Settings…" on Command-comma. An open thread is closed: kept above Settings it
+/// would cover the main column in a window of 900 to 1100 points and be the only screen below
+/// 900.
 pub fn open_from_menu(st: &mut State, _: &mut Tx) {
     if !matches!(st.top(), Screen::Settings(_)) {
-        open(st);
+        super::bar::leave(st, open);
     }
 }
 
@@ -112,25 +116,46 @@ pub(super) fn last(st: &State) -> (Option<Read>, Option<System>) {
         .unwrap_or_default()
 }
 
+/// A write, as `send` keeps it so a refused one can be made once more.
+type Job = Arc<dyn Fn(&dyn Fetch, &str) -> Result<String, WriteError> + Send + Sync>;
+
 /// Sends a write off the UI thread with the kept origin, for the screen drawn. `done` lands its
 /// answer on that screen, if it is still open: one that has gone, or been replaced by another of
 /// the same kind, is not touched. Then Settings reads again, so every screen shows what the
-/// write changed.
+/// write changed. A 401 `sign_in` opens the sign-in sheet, and the write is sent once more when
+/// it is signed in (app.md, Sign-in); the screen stays as it was meanwhile.
 pub(super) fn send(
     st: &mut State,
-    job: impl FnOnce(&dyn Fetch, &str) -> Result<String, WriteError> + Send + 'static,
+    job: impl Fn(&dyn Fetch, &str) -> Result<String, WriteError> + Send + Sync + 'static,
     done: fn(&mut Screen, Result<String, WriteError>),
 ) {
     let id = *st.nav.top();
+    dispatch(st, id, Arc::new(job), done, false);
+}
+
+fn dispatch(st: &mut State, id: u64, job: Job, done: fn(&mut Screen, Result<String, WriteError>), again: bool) {
     let Some(origin) = st.kept() else {
         return land(st, id, done, Err(WriteError::NoAnswer));
     };
+    let held = Arc::clone(&job);
     let started = super::run(
         st,
-        move |f| job(f, &origin),
-        move |st, answer, _| {
-            land(st, id, done, answer);
-            load(st);
+        move |f| held(f, &origin),
+        move |st, answer, _| match answer {
+            Err(WriteError::SignIn) if !again => {
+                let then: super::signin::Again = Box::new(move |st, signed| {
+                    if signed {
+                        dispatch(st, id, job, done, true);
+                    } else {
+                        land(st, id, done, Err(WriteError::SignIn));
+                    }
+                });
+                super::signin::refused(st, then);
+            }
+            answer => {
+                land(st, id, done, answer);
+                load(st);
+            }
         },
     );
     if !started {
@@ -241,9 +266,8 @@ fn devices(system: Option<&System>, k: &Kit) -> El {
     match system {
         None => out = out.child(note("Could not read your passkeys", k)),
         Some(s) => {
-            let shown: Vec<_> = s.passkeys.iter().filter(|p| p.kind != "unknown").collect();
             let only = s.passkeys.len() == 1;
-            for p in shown {
+            for p in &s.passkeys {
                 let used = p
                     .last_used_at
                     .map_or("Never used".to_owned(), |at| format!("Last used {}", super::when(at)));
@@ -965,15 +989,24 @@ mod tests {
         let mut rt = pass_errors(&fake);
         fill(&mut rt, "setting-value", "4");
         fill(&mut rt, "setting-why", "calmer");
+        // The console reads 4 once the write is stored; that read is held until the owner has
+        // typed again.
+        fake.after_write("/api/settings", with("limits.pass_errors", json!(4), json!("owner")));
+        fake.hold_reads("/api/settings");
         click(&mut rt, "setting-set");
-        // The owner types again before the read lands; the read does not take it back.
+        until(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if !s.busy));
+        assert!(
+            read(&mut rt, |st| st.settings_landed != st.settings_read),
+            "the read after the write is still out"
+        );
         fill(&mut rt, "setting-value", "9");
+        fake.release_reads();
         settled(&mut rt);
         let held = read(&mut rt, |st| match st.top() {
-            Screen::Setting(s) => s.value.text.clone(),
-            _ => String::new(),
+            Screen::Setting(s) => (s.value.text.clone(), s.op.value.clone()),
+            _ => unreachable!("still on the setting"),
         });
-        assert_eq!(held, "9");
+        assert_eq!(held, ("9".to_owned(), json!(4)), "the read landed and left the typed value");
     }
 
     #[test]
@@ -1128,6 +1161,171 @@ mod tests {
         let bar = crate::ui_tests::rect(&rt, "home-bar");
         let reply = crate::ui_tests::rect(&rt, "reply");
         assert!(reply[1] + reply[3] <= bar[1] + 0.5, "{reply:?} {bar:?}");
+    }
+
+    const NOT_SENT: &str = "Not sent: sign in to Yard first";
+
+    /// A console that wants a session, and the passkey that gives one.
+    fn signed_out() -> (Arc<Fake>, Arc<crate::fixtures::Passkeys>) {
+        let fake = Arc::new(Fake::console());
+        fake.answer_auth(
+            "/auth/login/options",
+            200,
+            r#"{"publicKey":{"challenge":"c-login","rpId":"yard.example.ts.net"}}"#,
+        );
+        fake.answer_auth(
+            "/auth/login",
+            200,
+            r#"{"ok":true,"text":"Signed in with phone","token":"tok-1","expires_at":1}"#,
+        );
+        fake.require_session("tok-1");
+        (fake, Arc::new(crate::fixtures::Passkeys::signing()))
+    }
+
+    fn with_passkey(rt: &mut Runtime<State>, passkey: &Arc<crate::fixtures::Passkeys>) {
+        let passkey = Arc::clone(passkey);
+        rt.update(move |st, _| st.passkey = passkey);
+    }
+
+    /// The writes sent under `/api/`, refused ones included, as `(url, body)`.
+    fn api_writes(fake: &Fake) -> Vec<(String, Value)> {
+        sent(fake).into_iter().filter(|(url, _)| url.contains("/api/")).collect()
+    }
+
+    fn sheet_open(rt: &mut Runtime<State>) {
+        until(rt, |st| st.signin.open);
+    }
+
+    #[test]
+    fn a_setting_refused_for_want_of_a_session_signs_in_and_is_sent_once_more() {
+        let (fake, passkey) = signed_out();
+        let mut rt = pass_errors(&fake);
+        with_passkey(&mut rt, &passkey);
+        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-why", "calmer");
+        click(&mut rt, "setting-set");
+        sheet_open(&mut rt);
+        assert_eq!(api_writes(&fake).len(), 1, "the refused write");
+        click(&mut rt, "signin-go");
+        until(&mut rt, |st| !st.signin.open);
+        settled(&mut rt);
+        let write = (
+            format!("{KEPT}/api/settings"),
+            json!({"key": "limits.pass_errors", "value": "4", "why": "calmer"}),
+        );
+        assert_eq!(
+            api_writes(&fake),
+            [write.clone(), write],
+            "the refused write, then the same one once more after sign-in"
+        );
+        assert!(fake.heads().last().unwrap().contains(&("Authorization".into(), "Bearer tok-1".into())));
+        assert!(texts(&rt).contains(&"Done".to_owned()), "{:?}", texts(&rt));
+        assert!(has(&rt, "setting"), "the owner is still on the setting");
+    }
+
+    #[test]
+    fn a_stopping_write_refused_for_want_of_a_session_signs_in_and_is_sent_once_more() {
+        let (fake, passkey) = signed_out();
+        let mut rt = settings(&fake);
+        with_passkey(&mut rt, &passkey);
+        reach(&mut rt, "settings-restart-workers");
+        click(&mut rt, "settings-restart-workers");
+        click(&mut rt, "act-confirm");
+        sheet_open(&mut rt);
+        click(&mut rt, "signin-go");
+        until(&mut rt, |st| !st.signin.open);
+        settled(&mut rt);
+        let write = (format!("{KEPT}/api/actions/restart-workers"), json!({}));
+        assert_eq!(api_writes(&fake), [write.clone(), write], "refused, then sent once more");
+        assert!(fake.heads().last().unwrap().contains(&("Authorization".into(), "Bearer tok-1".into())));
+        assert!(texts(&rt).contains(&"Done".to_owned()), "{:?}", texts(&rt));
+        assert!(has(&rt, "act"));
+    }
+
+    #[test]
+    fn a_passkey_write_and_a_retraction_open_the_sheet_too() {
+        let (fake, passkey) = signed_out();
+        let mut rt = settings(&fake);
+        with_passkey(&mut rt, &passkey);
+        click(&mut rt, "settings-passkey-2");
+        click(&mut rt, "passkey-rename");
+        sheet_open(&mut rt);
+        click(&mut rt, "signin-cancel");
+        until(&mut rt, |st| !st.signin.open);
+        settled(&mut rt);
+        assert!(texts(&rt).contains(&NOT_SENT.to_owned()));
+        click(&mut rt, "back");
+        reach(&mut rt, "settings-answers");
+        click(&mut rt, "settings-answers");
+        click(&mut rt, "retract-D-131-1");
+        click(&mut rt, "retract-confirm-D-131-1");
+        sheet_open(&mut rt);
+    }
+
+    #[test]
+    fn cancelling_the_sheet_does_not_send_again_and_says_not_sent() {
+        let (fake, passkey) = signed_out();
+        let mut rt = pass_errors(&fake);
+        with_passkey(&mut rt, &passkey);
+        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-why", "calmer");
+        click(&mut rt, "setting-set");
+        sheet_open(&mut rt);
+        click(&mut rt, "signin-cancel");
+        until(&mut rt, |st| !st.signin.open);
+        settled(&mut rt);
+        assert_eq!(api_writes(&fake).len(), 1, "only the refused write; no second try");
+        assert!(texts(&rt).contains(&NOT_SENT.to_owned()), "{:?}", texts(&rt));
+        let busy = read(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if s.busy));
+        assert!(!busy, "the field is writable again");
+    }
+
+    #[test]
+    fn a_passkey_with_no_recorded_kind_still_has_its_row() {
+        let fake = Arc::new(Fake::console());
+        let mut system: Value = serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        for p in system["passkeys"].as_array_mut().unwrap() {
+            p["kind"] = json!("unknown");
+        }
+        fake.serve("/api/system", system.to_string());
+        let mut rt = settings(&fake);
+        for id in [1, 2] {
+            assert!(has(&rt, &format!("settings-passkey-{id}")), "passkey {id}");
+        }
+        click(&mut rt, "settings-passkey-2");
+        assert!(has(&rt, "passkey-rename") && has(&rt, "passkey-remove"));
+    }
+
+    #[test]
+    fn the_menu_brings_settings_to_the_front_over_an_open_thread() {
+        let fake = Arc::new(Fake::console());
+        // Under 900 the thread is the one screen shown, from 900 to 1100 it covers the main
+        // column, and from 1100 it sits in the rail.
+        for size in [PHONE, (800.0, 720.0), (1000.0, 720.0), MAC] {
+            let mut rt = home(&fake, size);
+            rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+            until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+            rt.update(open_from_menu);
+            until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+            assert!(has(&rt, "settings") && !has(&rt, "thread"), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn home_has_the_settings_gear_at_the_top_right_on_the_iphone_and_it_opens_settings() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        assert!(has(&rt, "home-settings") && has(&rt, "bar-settings"));
+        let gear = crate::ui_tests::rect(&rt, "home-settings");
+        let title = crate::ui_tests::rect(&rt, "home-title");
+        assert!(gear[0] > PHONE.0 / 2.0 && gear[1] < 60.0, "top right: {gear:?}");
+        assert!(gear[0] > title[0], "{gear:?} {title:?}");
+        click(&mut rt, "home-settings");
+        until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+        assert!(has(&rt, "settings"));
+        // From 900 the left column's foot has it instead.
+        let rt = home(&fake, MAC);
+        assert!(!has(&rt, "home-settings") && has(&rt, "side-settings"));
     }
 
     #[test]

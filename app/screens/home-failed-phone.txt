@@ -1,11 +1,12 @@
 home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 12 358 21 bg=#e0e0e0 ink=#202020
-home-list "" 0 41 390 737 bg=#e0e0e0 ink=#202020
-home-error "Could not reach Yard at https://yard.example.ts.net" 16 49 358 20 bg=#e0e0e0 ink=#202020
-try-again "" 16 81 82 24 bg=#e0e0e0 ink=#202020 label="Try again"
-- "Try again" 28 83 58 20 bg=#e0e0e0 ink=#202020
-change-address "" 106 81 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
-- "Change address" 118 83 102 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 14 283 21 bg=#e0e0e0 ink=#202020
+- "Settings" 311 14 51 20 bg=#e0e0e0 ink=#202020
+home-list "" 0 44 390 734 bg=#e0e0e0 ink=#202020
+home-error "Could not reach Yard at https://yard.example.ts.net" 16 52 358 20 bg=#e0e0e0 ink=#202020
+try-again "" 16 84 82 24 bg=#e0e0e0 ink=#202020 label="Try again"
+- "Try again" 28 86 58 20 bg=#e0e0e0 ink=#202020
+change-address "" 106 84 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
+- "Change address" 118 86 102 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
 - "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020

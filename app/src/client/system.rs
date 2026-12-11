@@ -37,7 +37,7 @@ pub struct Passkey {
     /// Its row id, as `POST /api/passkeys/{id}` takes it (D-326-3).
     pub id: i64,
     pub label: String,
-    /// `built_in`, `separate`, or `unknown`, which Settings leaves out.
+    /// `built_in`, `separate`, or `unknown`. Settings does not draw it: every passkey has its row.
     pub kind: String,
     #[serde(default)]
     pub last_used_at: Option<i64>,
