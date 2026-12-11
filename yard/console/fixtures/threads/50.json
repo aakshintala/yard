@@ -94,6 +94,7 @@
   ],
   "summary": null,
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",

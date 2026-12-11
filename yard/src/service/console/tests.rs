@@ -361,6 +361,11 @@ fn the_typeface_is_served_by_yardd() {
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2",
             FONT_REGULAR,
         ),
+        ("/fonts/AtkinsonHyperlegibleNext-Medium.woff2", FONT_MEDIUM),
+        (
+            "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2",
+            FONT_SEMIBOLD,
+        ),
         ("/fonts/AtkinsonHyperlegibleNext-Bold.woff2", FONT_BOLD),
     ] {
         let head = send(

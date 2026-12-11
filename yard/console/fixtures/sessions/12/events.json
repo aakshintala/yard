@@ -1,0 +1,88 @@
+{
+  "run": {
+    "id": 12,
+    "job": "t-49-build-1",
+    "session_id": "5b1f0c2e",
+    "ticket": "t-49",
+    "role": null,
+    "kind": "build",
+    "side": "author",
+    "outside": false,
+    "harness": "claude",
+    "model": "claude-opus-5-5",
+    "started_at": 1765380000000,
+    "ended_at": 1765380540000,
+    "removed": 1,
+    "events": 6,
+    "pruned_at": null
+  },
+  "events": [
+    {
+      "run": 12,
+      "n": 0,
+      "at": 1765380000000,
+      "kind": "told",
+      "text": "# Build t-49\n\nMake the change the ticket asks for, with tests.",
+      "meta": {}
+    },
+    {
+      "run": 12,
+      "n": 1,
+      "at": 1765380020000,
+      "kind": "said",
+      "text": "I will read the parser first, then add the narrow fix.",
+      "meta": {}
+    },
+    {
+      "run": 12,
+      "n": 2,
+      "at": 1765380030000,
+      "kind": "tool",
+      "text": "{\"command\":\"cargo test parser\"}",
+      "meta": {
+        "name": "Bash",
+        "result": "running 3 tests\ntest parser::empty ... FAILED",
+        "failed": true,
+        "left_out": 412
+      }
+    },
+    {
+      "run": 12,
+      "n": 3,
+      "at": 1765380200000,
+      "kind": "compacted",
+      "text": "",
+      "meta": {
+        "before": 180000,
+        "after": 42000
+      }
+    },
+    {
+      "run": 12,
+      "n": 4,
+      "at": 1765380300000,
+      "kind": "usage",
+      "text": "",
+      "meta": {
+        "input": 1200,
+        "output": 800,
+        "cache_read": 95000,
+        "cache_write": 3000
+      }
+    },
+    {
+      "run": 12,
+      "n": 5,
+      "at": 1765380540000,
+      "kind": "end",
+      "text": "",
+      "meta": {
+        "status": "DONE",
+        "ended": "finished",
+        "limit": false,
+        "retries": 0,
+        "removed": 1
+      }
+    }
+  ]
+}

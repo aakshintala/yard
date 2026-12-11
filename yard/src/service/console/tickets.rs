@@ -929,6 +929,7 @@ fn step_text(event: &Event) -> Option<String> {
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
+        | Event::CheckStarted { .. }
         | Event::Unknown => return None,
     })
 }

@@ -560,6 +560,7 @@ pub(crate) mod tests {
     ) -> crate::ports::job_runner::JobSpec {
         crate::ports::job_runner::JobSpec {
             command: None,
+            slot: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,

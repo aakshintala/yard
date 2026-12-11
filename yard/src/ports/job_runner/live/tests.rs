@@ -146,6 +146,7 @@ impl Setup {
             api_url: None,
             own_uid_sends: false,
             send_dir: None,
+            cache_max_gb: None,
             test_threads: 4,
         }
     }
@@ -307,6 +308,7 @@ impl Setup {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            slot: None,
         }
     }
 }
@@ -559,6 +561,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -604,6 +607,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
             model: "example/reader".to_string(),
             timeout_ms: 60_000,
             token: String::new(),
+            permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Helper)
     };
@@ -1386,6 +1390,17 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
         .split_whitespace()
         .count();
     assert!(words < 120, "{words} words");
+}
+
+/// A job that builds runs each build through `yard slot run`, so it holds
+/// a build slot only while it builds (repos.md section 3).
+#[test]
+fn the_build_fix_and_merge_briefs_name_yard_slot_run() {
+    for brief in ["build", "fix", "merge"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{brief}.md"));
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("`yard slot run --"), "{brief}");
+    }
 }
 
 /// Both question briefs carry the description check of
@@ -3179,6 +3194,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
         check_env: Vec::new(),
         base_timeout_ms: Some(600_000),
         failed_test_pattern: None,
+        cache_max_gb: None,
         running_test_pattern: None,
     };
     let runner = LiveJobRunner::new(setup.config().with_check(&order));
@@ -3626,6 +3642,178 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
 }
 
+/// Block until a stop is waiting on `start`: it counts itself in under the
+/// start's lock before it waits, so this holds no matter how late its thread
+/// ran. The bound only fails a test whose stop never waits.
+fn wait_until_waited(start: &super::Setup) {
+    let state = start.state.lock().unwrap();
+    let (_state, timeout) = start
+        .done
+        .wait_timeout_while(state, Duration::from_secs(60), |state| state.waiting == 0)
+        .unwrap();
+    assert!(!timeout.timed_out(), "no stop waited on the start");
+}
+
+/// The stop of a check is made on a runner of its own, not the one whose wait
+/// began the base run's start: it must still wait for that start, which may
+/// be changing the slot's checkout, before the slot is freed.
+#[test]
+fn a_stop_on_another_runner_waits_for_the_base_start_the_first_began() {
+    let setup = Setup::new("check-base-stop-other-runner");
+    let started = LiveJobRunner::new(setup.config());
+    let stopper = LiveJobRunner::new(setup.config());
+    let base = base_key("t-3-check-1-1");
+    // A start in progress, as the first runner's wait registered it.
+    let running = Arc::new(super::Setup::default());
+    super::SETUPS
+        .lock()
+        .unwrap()
+        .insert(started.dir(&base), running.clone());
+    let (returned, stopped) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        stopper.await_base_start(&base);
+        returned.send(()).unwrap();
+    });
+    // The waiter says it has reached the wait; until then nothing is known.
+    wait_until_waited(&running);
+    // The start is still going: the stop has not returned.
+    assert!(
+        stopped.try_recv().is_err(),
+        "the stop returned while the base start ran"
+    );
+    running.finish(Ok(()));
+    stopped.recv().unwrap();
+    waiter.join().unwrap();
+}
+
+/// The stop of a check waits for the start of its rerun that is readying the
+/// slot's checkout, as it does for the base run's: the slot is freed only
+/// once that start has ended.
+#[test]
+fn a_stop_waits_for_a_rerun_start_that_is_readying_the_slots_checkout() {
+    let setup = Setup::new("check-rerun-stop-waits");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "sleep 30 & wait".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    runner.start(key, &spec).unwrap();
+    let rerun_dir = runner.dir(&rerun_key(key));
+    // A rerun start in progress, as `start_rerun` registers it.
+    let running = Arc::new(super::Setup::default());
+    super::SETUPS
+        .lock()
+        .unwrap()
+        .insert(rerun_dir, running.clone());
+    let (returned, stopped) = mpsc::channel();
+    let stopper = std::thread::spawn(move || {
+        runner.stop(key).unwrap();
+        returned.send(()).unwrap();
+    });
+    wait_until_waited(&running);
+    assert!(
+        stopped.try_recv().is_err(),
+        "the stop returned while the rerun start ran"
+    );
+    running.finish(Ok(()));
+    stopped.recv().unwrap();
+    stopper.join().unwrap();
+}
+
+/// Two starts of one rerun overlap (the worker's watcher and a result request
+/// both wait on the check). The first to end must not finish the entry: the
+/// stop waits until the other, which may still be resetting the checkout, has
+/// ended too.
+#[test]
+fn a_stop_waits_for_every_overlapping_rerun_start_not_the_last_registered() {
+    let setup = Setup::new("check-rerun-overlap");
+    let stopper = LiveJobRunner::new(setup.config());
+    let rerun = rerun_key("t-3-check-1-1");
+    let dir = stopper.dir(&rerun);
+    let first = super::RerunStart::register(dir.clone());
+    let second = super::RerunStart::register(dir.clone());
+    let entry = super::SETUPS.lock().unwrap().get(&dir).cloned().unwrap();
+    let (returned, stopped) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        stopper.await_base_start(&rerun);
+        returned.send(()).unwrap();
+    });
+    wait_until_waited(&entry);
+    // The later start ends first, as when it sees the tombstone.
+    drop(second);
+    assert!(
+        !entry.state.lock().unwrap().finished,
+        "the entry finished while the first start was still running"
+    );
+    assert!(stopped.try_recv().is_err());
+    drop(first);
+    stopped.recv().unwrap();
+    waiter.join().unwrap();
+    assert!(!super::SETUPS.lock().unwrap().contains_key(&dir));
+}
+
+/// A rerun that blocks on the clone's lock while it readies the slot's
+/// checkout is registered as a start for that long, so the stop of its check
+/// can wait for it; it is dropped from the registry once the start ends.
+#[test]
+fn a_rerun_is_registered_as_a_start_while_it_readies_the_slots_checkout() {
+    let setup = Setup::new("check-rerun-registered");
+    let lane = setup.repo();
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let mut config = setup.config();
+    config.check_env = vec!["CARGO_TARGET_DIR={slot_dir}/target".to_string()];
+    config.check = setup.script(
+        "check.sh",
+        "mkdir -p \"$CARGO_TARGET_DIR\"\n\
+         if [ ! -e \"$CARGO_TARGET_DIR/ran\" ]; then\n\
+         touch \"$CARGO_TARGET_DIR/ran\"\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n\
+         fi\n\
+         echo 'test widgets::a ... ok'\n",
+    );
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: Some(CommitSha(head)),
+        worktree: lane,
+        slot: Some(2),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    let rerun_dir = runner.dir(&rerun_key(key));
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    // Held, so the rerun cannot get past readying the checkout.
+    let lock_path = setup.root.join("clones/.yard-locks/example/widgets");
+    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    held.lock().unwrap();
+    let waiter = thread::spawn(move || runner.wait(&job));
+    let deadline = Instant::now() + wait::bound();
+    while !super::SETUPS.lock().unwrap().contains_key(&rerun_dir) {
+        assert!(
+            Instant::now() < deadline,
+            "the rerun start was never registered"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(held);
+    assert_eq!(waiter.join().unwrap().unwrap(), JobState::Succeeded);
+    assert!(!super::SETUPS.lock().unwrap().contains_key(&rerun_dir));
+}
+
 /// A base run whose checkout exists but whose supervisor has not locked
 /// yet: the stop of its check takes the run, and the supervisor that
 /// arrives late is refused and runs nothing.
@@ -3650,13 +3838,13 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
     runner.write_base_inputs(&base).unwrap();
     runner
         .git
-        .add_base_worktree(&lane, &checkout, "main")
+        .ready_slot_checkout(&lane, &checkout, "refs/remotes/origin/main")
         .unwrap();
 
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
     let late = runner
-        .base_command(&base, &dir, &checkout, &shell, None)
+        .base_command(&base, &dir, &checkout, &shell, &runner.check_order())
         .unwrap();
     runner.spawn_supervisor(&dir, late).unwrap();
 
@@ -3730,13 +3918,37 @@ fn adding_a_base_worktree_that_is_already_there_keeps_it() {
     let checkout = setup.root.join("state/t-3-check-1-1-base/checkout");
     runner
         .git
-        .add_base_worktree(&lane, &checkout, "main")
+        .ready_slot_checkout(&lane, &checkout, "refs/remotes/origin/main")
         .unwrap();
     runner
         .git
-        .add_base_worktree(&lane, &checkout, "main")
+        .ready_slot_checkout(&lane, &checkout, "refs/remotes/origin/main")
         .unwrap();
     assert!(checkout.exists());
+}
+
+/// A check that left an untracked directory with a repository of its own in
+/// the slot's checkout does not show it to the next check.
+#[test]
+fn a_slot_checkout_is_cleaned_of_an_untracked_nested_repository() {
+    let setup = Setup::new("slot-nested-repo");
+    let lane = setup.repo();
+    let runner = setup.runner();
+    let checkout = setup.root.join("state/t-3-check-1-1-base/checkout");
+    let rev = "refs/remotes/origin/main";
+    runner
+        .git
+        .ready_slot_checkout(&lane, &checkout, rev)
+        .unwrap();
+    let nested = checkout.join("vendor/inner");
+    fs::create_dir_all(&nested).unwrap();
+    run_git(&nested, &["init", "--quiet"]);
+    fs::write(nested.join("left"), "x").unwrap();
+    runner
+        .git
+        .ready_slot_checkout(&lane, &checkout, rev)
+        .unwrap();
+    assert!(!checkout.join("vendor").exists());
 }
 
 #[test]
@@ -4294,6 +4506,7 @@ fn in_process_jobs_under_a_yard_config() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -4342,6 +4555,7 @@ fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -4513,6 +4727,7 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -5074,6 +5289,7 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         base_timeout_ms: None,
         failed_test_pattern: None,
         running_test_pattern: None,
+        cache_max_gb: None,
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
     let both = |n: &str| {
@@ -5364,6 +5580,435 @@ fn a_local_runner_with_send_mid_run_off_answers_ended() {
     assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
 }
 
+/// A check given a slot runs in that slot's own checkout at the commit it
+/// checks, with `{slot_dir}` filled; a later check in the same slot runs in
+/// the same path. What a check left in the checkout, a new file and a
+/// changed tracked one, is gone for the next, and the slot's build
+/// directory, outside the checkout, is kept.
+#[test]
+fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_directory() {
+    let setup = Setup::new("slot-checkout");
+    let lane = setup.repo();
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let mut config = setup.config();
+    config.check_env = vec!["CARGO_TARGET_DIR={slot_dir}/target".to_string()];
+    config.check = setup.script(
+        "check.sh",
+        "pwd\n\
+         git rev-parse HEAD\n\
+         echo \"target $CARGO_TARGET_DIR\"\n\
+         if [ -e left.txt ]; then echo 'saw left.txt'; fi\n\
+         if ! git diff --quiet; then echo 'saw a change'; fi\n\
+         if [ -e \"$CARGO_TARGET_DIR/built\" ]; then echo 'build kept'; fi\n\
+         mkdir -p \"$CARGO_TARGET_DIR\" && touch \"$CARGO_TARGET_DIR/built\"\n\
+         echo left > left.txt\n\
+         echo changed >> lib.rs\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let check = |key: &str, slot: u32| {
+        let spec = JobSpec {
+            head: Some(CommitSha(head.clone())),
+            worktree: lane.clone(),
+            slot: Some(slot),
+            ..setup.spec(JobKind::Check)
+        };
+        let job = runner.start(key, &spec).unwrap();
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(JobState::Succeeded)
+        );
+        fs::read_to_string(runner.result(&job).unwrap().log).unwrap()
+    };
+    let worktrees = setup.root.join("worktrees");
+    let first = check("t-3-check-1-1", 1);
+    let second = check("t-3-check-2-1", 2);
+    let again = check("t-3-check-3-1", 1);
+    let slot = |n: u32| worktrees.join(format!(".slots/example/widgets/{n}"));
+    let target = |n: u32| worktrees.join(format!(".cache/example/widgets/slot-{n}/target"));
+    let first: Vec<&str> = first.lines().collect();
+    assert_eq!(Path::new(first[0]), fs::canonicalize(slot(1)).unwrap());
+    assert_eq!(first[1], head);
+    assert_eq!(first[2], format!("target {}", target(1).display()));
+    assert_eq!(first.len(), 3, "{first:?}");
+    let second: Vec<&str> = second.lines().collect();
+    assert_eq!(Path::new(second[0]), fs::canonicalize(slot(2)).unwrap());
+    let again: Vec<&str> = again.lines().collect();
+    assert_eq!(again[0], first[0]);
+    assert_eq!(again[1..], [head.as_str(), first[2], "build kept"]);
+    // The lane's own worktree is left as it was.
+    assert!(!lane.join("left.txt").exists());
+}
+
+/// A failed check's base run uses the same slot's checkout, at the base
+/// branch's tip, and the check's own changes there are gone.
+#[test]
+fn a_failed_checks_base_run_uses_the_same_slot() {
+    let setup = Setup::new("slot-base");
+    let lane = setup.repo();
+    let tip = setup.advance_main();
+    run_git(&lane, &["merge", "--quiet", "--no-edit", "origin/main"]);
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo \"at $(pwd) $(git rev-parse HEAD)\"\n\
+         if [ -e left.txt ]; then echo 'saw left.txt'; fi\n\
+         echo left > left.txt\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: Some(CommitSha(head.clone())),
+        worktree: lane,
+        slot: Some(2),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let checkout = fs::canonicalize(setup.root.join("worktrees/.slots/example/widgets/2")).unwrap();
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert!(
+        log.contains(&format!("at {} {head}", checkout.display())),
+        "{log}"
+    );
+    let base = setup.root.join(format!("state/{key}-base"));
+    let log = fs::read_to_string(base.join("stdout")).unwrap();
+    assert!(
+        log.contains(&format!("at {} {tip}", checkout.display())),
+        "{log}"
+    );
+    assert!(!log.contains("saw left.txt"), "{log}");
+}
+
+/// A failed check's rerun runs in the slot's checkout too, made ready again
+/// at the commit the check tested, with `{slot_dir}` filled: not in the
+/// lane's worktree at its later head, and not in a literal `{slot_dir}`.
+#[test]
+fn a_failed_checks_rerun_uses_the_same_slot_at_the_commit_it_checked() {
+    let setup = Setup::new("slot-rerun");
+    let lane = setup.repo();
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    // The lane moves on after the commit to check was named.
+    run_git(
+        &lane,
+        &["commit", "--quiet", "--allow-empty", "-m", "later"],
+    );
+    let mut config = setup.config();
+    config.check_env = vec!["CARGO_TARGET_DIR={slot_dir}/target".to_string()];
+    config.check = setup.script(
+        "check.sh",
+        "echo \"at $(pwd) $(git rev-parse HEAD) $CARGO_TARGET_DIR\"\n\
+         if [ -e left.txt ]; then echo 'saw left.txt'; fi\n\
+         echo left > left.txt\n\
+         mkdir -p \"$CARGO_TARGET_DIR\"\n\
+         if [ ! -e \"$CARGO_TARGET_DIR/ran\" ]; then\n\
+         touch \"$CARGO_TARGET_DIR/ran\"\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n\
+         fi\n\
+         echo 'test widgets::a ... ok'\n",
+    );
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: Some(CommitSha(head.clone())),
+        worktree: lane,
+        slot: Some(2),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let worktrees = setup.root.join("worktrees");
+    let checkout = fs::canonicalize(worktrees.join(".slots/example/widgets/2")).unwrap();
+    let target = worktrees.join(".cache/example/widgets/slot-2/target");
+    let log = rerun_log(&setup, key);
+    assert!(
+        log.contains(&format!(
+            "at {} {head} {}",
+            checkout.display(),
+            target.display()
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("saw left.txt"), "{log}");
+    assert!(!log.contains("{slot_dir}"), "{log}");
+}
+
+/// A check whose checkout cannot be made ready, here because the commit
+/// it names does not exist, fails to start and runs nothing.
+#[test]
+fn a_check_whose_slot_checkout_cannot_be_readied_runs_no_check() {
+    let setup = Setup::new("slot-bad-head");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    let ran = setup.root.join("ran");
+    config.check = format!("touch {}", ran.display());
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        head: Some(CommitSha("0".repeat(40))),
+        worktree: lane,
+        slot: Some(1),
+        ..setup.spec(JobKind::Check)
+    };
+    assert!(runner.start("t-3-check-1-1", &spec).is_err());
+    assert!(!ran.exists());
+}
+
+/// An activation on Claude Code gets yard's permission prompt tool. Each
+/// call the harness makes is put to the owner by the ask command, its input
+/// shown with its secrets removed; `allow` gives the harness the input as
+/// it asked it, and `deny` the ruled message with the owner's note. Two
+/// prompts are two requests, and the second is asked while the first
+/// waits. The MCP client's timeout is above the wait (harness.md, H12). That
+/// the wait holds the idle windows is `permission::tests` and the harness's
+/// `a_hold_keeps_the_idle_windows_from_firing`, on clocks the tests move.
+#[test]
+fn an_activation_puts_its_permission_prompts_to_the_owner() {
+    let setup = Setup::new("pm");
+    let runner = setup.runner();
+    setup.record("DONE", "Asked.");
+    let key = "t-0-activation-1-9";
+    let socket = setup.job_dir(key).join(super::super::permission::ASK);
+    // The stand-in plays the harness's side of MCP: it starts the server
+    // its argv names and makes two calls at once.
+    let calls = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"permission","arguments":{"tool_name":"Bash","input":{"command":"echo role-token-for-9"},"tool_use_id":"a"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"permission","arguments":{"tool_name":"Bash","input":{"command":"rm -rf build"},"tool_use_id":"b"}}}"#,
+    ];
+    let pre = format!(
+        "printf '%s\\n' {} | {} supervise --permission-mcp {} > \"$dir/mcp-$n.out\"\n\
+         printf '%s' \"$MCP_TOOL_TIMEOUT\" > \"$dir/run-$n.mcp\"\n",
+        calls.map(|call| format!("'{call}'")).join(" "),
+        p(&yard_binary()),
+        p(&socket),
+    );
+    fs::write(setup.bin("claude.pre"), pre).unwrap();
+    // The owner: allows the echo and denies the rm, with a note, each once
+    // both requests have been made.
+    let asked = setup.root.join("asked");
+    fs::create_dir_all(&asked).unwrap();
+    let ask = setup.root.join("ask.sh");
+    fs::write(
+        &ask,
+        format!(
+            "cat > {0}/$$.json\n\
+             while [ \"$(ls {0} | wc -l)\" -lt 2 ]; do sleep 0.05; done\n\
+             if grep -q rm {0}/$$.json; then echo '{{\"state\":\"denied\",\"note\":\"not the build\"}}'; \
+             else echo '{{\"state\":\"allowed\"}}'; fi\n",
+            p(&asked)
+        ),
+    )
+    .unwrap();
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            permission_wait_secs: Some(600),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let mut order = runner.prepare(&spec).unwrap();
+    let permission = order.permission.as_mut().expect("an activation's order");
+    assert_eq!(permission.wait_secs, 600);
+    permission.ask = Some(vec!["sh".to_string(), p(&ask).to_string()]);
+    let job = runner.launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(
+        argv.contains("--permission-prompt-tool\nmcp__yard__permission\n"),
+        "{argv}"
+    );
+    assert!(argv.contains("--mcp-config\n"), "{argv}");
+    let timeout = fs::read_to_string(setup.bin("run-1.mcp")).unwrap();
+    assert!(timeout.parse::<u64>().unwrap() > 600_000, "{timeout}");
+
+    let mut requests: Vec<Value> = fs::read_dir(&asked)
+        .unwrap()
+        .map(|entry| {
+            serde_json::from_str(&fs::read_to_string(entry.unwrap().path()).unwrap()).unwrap()
+        })
+        .collect();
+    requests.sort_by_key(|request| request["input"].as_str().unwrap().to_string());
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0]["tool"], "Bash");
+    let shown = requests[0]["input"].as_str().unwrap();
+    assert!(!shown.contains("role-token-for-9"), "{shown}");
+    assert_eq!(requests[0]["removed"], 1);
+    assert_eq!(requests[1]["input"], r#"{"command":"rm -rf build"}"#);
+    assert_eq!(requests[1]["removed"], 0);
+
+    let out = fs::read_to_string(setup.bin("mcp-1.out")).unwrap();
+    let replies: Vec<Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{out}");
+    let answer = |id: i64| -> Value {
+        let reply = replies.iter().find(|reply| reply["id"] == id).unwrap();
+        let content = &reply["result"]["content"];
+        assert_eq!(content.as_array().unwrap().len(), 1, "{reply}");
+        assert_eq!(content[0]["type"], "text");
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        answer(2),
+        serde_json::json!({"behavior": "allow", "updatedInput": {"command": "echo role-token-for-9"}})
+    );
+    assert_eq!(
+        answer(3),
+        serde_json::json!({"behavior": "deny", "message": "Denied by the owner: not the build. Do not \
+            retry this action in another form or in parts. Say what you could not do."})
+    );
+    assert!(!setup.job_dir(key).join("ask").exists());
+}
+
+/// An expired request and one over the limit are told the ruled message,
+/// never the owner's deny.
+#[test]
+fn an_unanswered_prompt_gets_the_expiry_message() {
+    let setup = Setup::new("pmx");
+    let runner = setup.runner();
+    setup.record("DONE", "Asked.");
+    let key = "t-0-activation-1-9";
+    let socket = setup.job_dir(key).join(super::super::permission::ASK);
+    let call = |id: i64, command: &str| {
+        format!(
+            r#"'{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"permission","arguments":{{"tool_name":"Bash","input":{{"command":"{command}"}}}}}}}}'"#
+        )
+    };
+    let pre = format!(
+        "printf '%s\\n' {} {} | {} supervise --permission-mcp {} > \"$dir/mcp-$n.out\"\n",
+        call(1, "expire"),
+        call(2, "limit"),
+        p(&yard_binary()),
+        p(&socket),
+    );
+    fs::write(setup.bin("claude.pre"), pre).unwrap();
+    let ask = setup.root.join("ask.sh");
+    fs::write(
+        &ask,
+        "if grep -q limit; then echo '{\"state\":\"over_limit\"}'; \
+         else echo '{\"state\":\"expired\",\"why\":\"timeout\"}'; fi\n",
+    )
+    .unwrap();
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            permission_wait_secs: Some(600),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let mut order = runner.prepare(&spec).unwrap();
+    order.permission.as_mut().unwrap().ask = Some(vec!["sh".to_string(), p(&ask).to_string()]);
+    let job = runner.launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let out = fs::read_to_string(setup.bin("mcp-1.out")).unwrap();
+    let message = |id: i64| -> String {
+        let reply: Value = out
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|reply| reply["id"] == id)
+            .unwrap();
+        let answer: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(answer["behavior"], "deny");
+        answer["message"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        message(1),
+        "The owner has not answered in 10 minutes. This is not a refusal. Do not retry it in \
+         this session, in this form or another; say what you could not do. It may be asked \
+         again in a later session."
+    );
+    assert_eq!(
+        message(2),
+        "Too many requests are waiting for the owner; try again later. This is not a refusal. \
+         Do not retry it in this session, in this form or another; say what you could not do. \
+         It may be asked again in a later session."
+    );
+}
+
+/// A job dir whose path is too long for the prompt socket does not start
+/// the session with no prompt tool: the activation fails, and the harness
+/// never runs.
+#[test]
+fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
+    let setup = Setup::new(&"x".repeat(100));
+    let runner = setup.runner();
+    setup.record("DONE", "Asked.");
+    let key = "t-0-activation-1-9";
+    assert!(setup.job_dir(key).join("ask").as_os_str().len() > 120);
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            permission_wait_secs: Some(600),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let order = runner.prepare(&spec).unwrap();
+    let job = runner.launch(key, &order).unwrap();
+    assert_ne!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(
+        !setup.bin("claude-1.argv").exists(),
+        "the session started with no way to ask the owner"
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(stderr.contains("no permission prompt socket"), "{stderr}");
+}
+
+/// A lane job is started with no prompt tool: its order carries no
+/// permission, so no request can be made for it (harness.md, H12).
+#[test]
+fn a_lane_job_gets_no_prompt_tool() {
+    let setup = Setup::new("pml");
+    let runner = setup.runner();
+    setup.record("DONE", "Built.");
+    let spec = setup.spec(JobKind::Build);
+    assert_eq!(runner.prepare(&spec).unwrap().permission, None);
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(!argv.contains("--permission-prompt-tool"), "{argv}");
+    assert!(!argv.contains("--mcp-config"), "{argv}");
+    assert!(!setup.job_dir("t-3-build-1-1").join("ask").exists());
+}
+
 #[test]
 fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
     let setup = Setup::new("merge-check-order");
@@ -5433,6 +6078,68 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
         );
         assert!(!end.contains("--form <file>"), "{name}");
     }
+}
+
+/// A timed-out check's group is gone when `kill_group` returns, not only its
+/// leader. A member that cannot go yet is forced here: a zombie in the group,
+/// whose parent (this test) has not reaped it, stays a member however often it
+/// is killed, so `kill_group` must still be waiting after the leader is
+/// reaped, and return once the member is reaped.
+#[test]
+fn kill_group_waits_for_a_member_that_outlives_the_leader() {
+    use std::os::unix::process::CommandExt;
+    let mut leader = Command::new("sleep")
+        .arg("100")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = leader.id();
+    let mut member = Command::new("true")
+        .process_group(pid as i32)
+        .spawn()
+        .unwrap();
+    // Wait without reaping, so `member` stays a zombie in the group.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !member_is_zombie(member.id()) {
+        assert!(Instant::now() < until, "the member never exited");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(group_alive(pid as i32), "no group to kill");
+    let (done, returned) = std::sync::mpsc::channel();
+    let killer = thread::spawn(move || {
+        kill_group(pid, Some(&mut leader));
+        done.send(()).unwrap();
+    });
+    assert!(
+        returned.recv_timeout(Duration::from_millis(1500)).is_err(),
+        "kill_group returned while a member of the group remained"
+    );
+    member.wait().unwrap();
+    returned
+        .recv_timeout(Duration::from_secs(30))
+        .expect("kill_group did not return once the group was empty");
+    killer.join().unwrap();
+    assert!(!group_alive(pid as i32), "group still alive");
+}
+
+fn member_is_zombie(pid: u32) -> bool {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
+}
+
+/// The wait for a group to empty does not give up at `STOP_WAIT`: a member
+/// that stays past it must still be waited for.
+#[test]
+fn wait_until_gone_outlasts_the_stop_wait() {
+    let gone_at = Instant::now() + STOP_WAIT + Duration::from_millis(300);
+    wait_until_gone(|| Instant::now() < gone_at);
+    assert!(
+        Instant::now() >= gone_at,
+        "returned while a member remained"
+    );
 }
 
 /// t-292: the fix brief asks a fixer that answers "already fixed" to quote

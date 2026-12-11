@@ -452,14 +452,14 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Cancels the role's running activation through the job runner; the next tag, note or commitment starts a fresh one. 404 for an unknown role, 409 `<role> has nothing running` otherwise. Until roles.md R5's runner no activation runs through yardd, so it answers 409. Confirm sheet: "Stops <role>'s current session. It starts again the next time something is addressed to it." |
 | `POST /api/actions/restart-workers` | `{}` | Sends `restart` (worker.md, section 2) to the worker of every connected host, the box's own included; each re-execs itself and its jobs keep running. A host that is not connected is named in the 200 `text` and does not fail the press. A worker that drops between the press's read and the send is named there as `not reached`. The press's one `action` post is written after the sends and names the hosts that took the restart and, apart, those not reached; it is not written when none took it, and if writing it fails the 200 `text` says the press was not recorded. The confirm sheet says jobs keep running |
-| `POST /api/actions/stop-lane` | `{"ticket": "t-<n>", "why": "..."}` | The whole-lane stop, which is a stop like `yard job stop`: `why` is required (400 when blank), and the worktree's head and the paths of its uncommitted files are read first. It records `job.stopped` for each job of the ticket that has not ended, with `why`, the head and the paths, and sends flywheel a `report` with the reason from `owner`. Then it parks with reason `stopped` (for flywheel) a ticket that holds a live claim and is not parked, then cancels its running job, when one runs, through the job runner; a ticket waiting on CI can be stopped. 409 for a parked, closed or unclaimed ticket, 404 for an unknown id. Any live claim counts, a role's or a remote worker's included: a job on a worker's host runs through this yardd's runner for that host, and is cancelled there. The park is the fence: a pass that began before it ends as one that lost its claim and starts no job after it. Every job start reads the record under a per-ticket fence that the park takes too, so a start already past that read when Stop is pressed has its job running before the park commits, and the cancel, which comes after, stops it. The fence stays held through the scan, so a pass that an unpark lets in starts its job after the scan and is not stopped by it. A cancel that fails, for the whole ticket or for one job, is retried on every tick, and the 200 `text` says so |
+| `POST /api/actions/stop-lane` | `{"ticket": "t-<n>", "why": "..."}` | The whole-lane stop, which is a stop like `yard job stop`: `why` is required (400 when blank), and the worktree's head and the paths of its uncommitted files are read first. It records `job.stopped` for each job of the ticket that has not ended, with `why`, the head and the paths, and sends the role that takes the `stopped` park (flywheel unless a `parks` list holds `stopped`) a `report` with the reason from `owner`. Then it parks with reason `stopped` (for that role) a ticket that holds a live claim and is not parked, then cancels its running job, when one runs, through the job runner; a ticket waiting on CI can be stopped. 409 for a parked, closed or unclaimed ticket, 404 for an unknown id. Any live claim counts, a role's or a remote worker's included: a job on a worker's host runs through this yardd's runner for that host, and is cancelled there. The park is the fence: a pass that began before it ends as one that lost its claim and starts no job after it. Every job start reads the record under a per-ticket fence that the park takes too, so a start already past that read when Stop is pressed has its job running before the park commits, and the cancel, which comes after, stops it. The fence stays held through the scan, so a pass that an unpark lets in starts its job after the scan and is not stopped by it. A cancel that fails, for the whole ticket or for one job, is retried on every tick, and the 200 `text` says so |
 | `POST /api/tickets/{id}/unpark` | `{}`, `{"note": "..."}`, either with `"confirm": true`, and `"topic": <post id>` when sent from a sheet | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). The note is recorded as an `owner` decision in the owner's words, the ruling the unpark runs with (identities.md section 4a). Refused with 409 when the ticket is not parked, or when `topic` is given and is not the ticket's open park topic: the sheet showed a park that has since moved or ended. Parked is what the position fold says, not the last record: a `tier.set` or `park.moved` after the park leaves it parked (contracts.md, `unparked`). While a ticket it is blocked on is open, answers 409 `confirm` with one reason per open blocker in `detail`, unless the body carries `"confirm": true`; the 409 consumes the challenge, so the retry takes a new one. Writes no post of its own: the `unparked` event, yardd's `closed` post on the park topic and the note's decision record it |
 | `POST /api/tickets/{id}/park-move` | `{"to": "<role>", "why": "..."}`, with `"topic": <post id>` when sent from a sheet | Signed. `yard park move` by `owner`. 409 when `topic` is given and is not the ticket's open park topic, as for unpark. Writes no post of its own beyond the park topics `yard park move` closes and opens |
 | `POST /api/tickets/{id}/park-move` on a ticket that is not parked | | 409. Nothing is written |
 | `POST /api/tickets/{id}/park-move` with `why` blank or missing | | 400. Nothing is written |
 | `POST /api/tickets/{id}/park-move` with `to` naming no configured role | | 404. Nothing is written |
 
-The restart-role, restart-workers and stop-lane presses have CLI forms, which admin and any role may run (identities.md section 1): `yard restart role <role>`, `yard restart workers` and `yard lane stop <ticket>`. Each does what its press does, with its actor's name in the `action` post; only the presses need the passkey. Stop lane is the whole-lane stop and a stop like `yard job stop`: `yard lane stop <ticket> --why <text>` and the button's reason are required, and each records `job.stopped` with the reason, the worktree's head and its uncommitted paths and sends flywheel a `report` with the reason (none when flywheel is the stopper); the park's `seen` and the `action` post name who stopped it, and the conductor's wip push saves the worktree after the job ends (parks.md). A worktree that cannot be read stops nothing.
+The restart-role, restart-workers and stop-lane presses have CLI forms, which admin and any role may run (identities.md section 1): `yard restart role <role>`, `yard restart workers` and `yard lane stop <ticket>`. Each does what its press does, with its actor's name in the `action` post; only the presses need the passkey. Stop lane is the whole-lane stop and a stop like `yard job stop`: `yard lane stop <ticket> --why <text>` and the button's reason are required, and each records `job.stopped` with the reason, the worktree's head and its uncommitted paths and sends the role that takes the `stopped` park a `report` with the reason (none when that role is the stopper); the park's `seen` and the `action` post name who stopped it, and the conductor's wip push saves the worktree after the job ends (parks.md). A worktree that cannot be read stops nothing.
 
 Status codes for the topic writes:
 
@@ -697,7 +697,7 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | Questions inside a thread | `yard post --kind question --reply-to <id>` puts a question in an existing topic. An `answer` whose `reply_to` is that question closes the question and not the topic. A question that is a root is unchanged: its answer closes the topic. A question in a thread names a role or `owner`; `--to all` is refused. Its addressee becomes a member if it is not one, under the rules of a tag. The addressee or the owner answers it; a second answer is refused |
 | The owner writes anywhere | The owner may reply in any open topic and becomes a member by doing so. Every other name needs membership first |
 | Closing | The root's author closes a topic; in a topic of two names its recipient may too. The owner may close any topic. A topic the owner started is closed only by the owner or by `idle_close_days`: a role says it is done and the owner closes. An answer to a root question closes the topic, so only one who may close it may give it. `idle_close_days` (`[console]`, default 14) closes an owner-started topic, or an alert from `yardd` to the owner, that has had no post for that many days and holds no unanswered question; an `event` does not count as a post. `yard commitment add --when topic:<id>:closed` is refused for a topic the owner started, and no park waits on one, so nothing a role does waits on a close the owner may never press |
-| Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd`. Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run and for a merge past a red check stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" (`<n>` counts the tickets that waited: held merges and heads waiting with `main_red`) into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Since ticket 15 an alert root is listed as a topic and left out of `alerts[]` |
+| Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run) are roots from `yardd`; a failing check on a ticket is no alert of `yardd`'s (the cards table, "A role asks to merge past a failing check"). Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run, and the merge-past-a-red-check alerts written before that card was dropped, stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" (`<n>` counts the tickets that waited: held merges and heads waiting with `main_red`) into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Since ticket 15 an alert root is listed as a topic and left out of `alerts[]` |
 | Events | New kind `event`, written only by `yardd` inside a topic: a placement, a member added, a live session attached or detached, an owner answer a role recorded with a topic (`yard answer --owner-said` or `yard decision record --owner-said`: `<role> recorded your answer: "<text>"`), and the owner's retraction of one (`You retracted the answer <role> recorded`). Body is one plain sentence. It makes no one owe and starts nothing |
 | Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card of Amendment (14), kept apart from the body. A park topic's `reason`, `step`, `seen`, `logs` and count are its detail. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before; no migration rewrites them |
 | Editing | No post is edited or deleted, by anyone |
@@ -712,7 +712,7 @@ The console shows the headline and keeps the body behind "Show the detail". A po
 
 Rejected: `yardd` writing each headline with a model. It costs a job per post and puts a second voice between the role and the reader.
 
-A headline a role or a lane passes that is blank, over 140 bytes or holds a newline is refused. A lane's post is held to the role's rule until identities.md ticket 13 refuses a lane's `post`. `--headline` on a question is refused with an error saying a question's headline is its title, and on the owner's post with one saying the owner's posts carry none. The rule is in the activation preamble, `briefs/activation.md`, with one good and one bad example.
+A headline a role or a lane passes that is blank, over 140 bytes or holds a newline is refused. A lane's post is held to the role's rule until identities.md ticket 13 refuses a lane's `post`. `--headline` on a question is refused with an error saying a question's headline is its title, and on the owner's post with one saying the owner's posts carry none. The rule is in the activation preamble, `briefs/activation.md`, with one good and one bad example. The preamble's lines on posting also say, in one sentence, that a body is Markdown and that a diagram, a table aligned by spaces or a command goes inside a ``` fence; `yard post --help` says the same, and `yard post` warns on a body laid out as plain text (contracts.md, Board).
 
 `yardd`'s templates (D-116-1). A post `yardd` addresses to `owner`, and a park topic, takes the first line of its card under Amendment (14): a ticket by its title with its id after, the filled-in parts cut longest first to fit, the template's words and the id never cut. The other templates: plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over 140 bytes is cut at a character boundary to at most 137 bytes with "…" appended.
 
@@ -746,7 +746,7 @@ The `park` rows give the reason's headline; a park topic's headline is "<Title> 
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | `report` to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
-| `report` to flywheel: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role thread, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a headline over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries none, as the owner's posts do |
+| `report` to the `stopped` park's taker: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role thread, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a headline over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries none, as the owner's posts do |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 | `closed` | The closing text when it is one line of at most 140 bytes; else "{role} closed this", "You closed this" for the owner, and "This thread is closed" for `yardd`
 
@@ -885,6 +885,7 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `summary.pending` | bool | A summary job is running | jobs |
 | `continues` | object or null | `id` and `title` of the thread its root points at | the root's reply_to |
 | `continued_in[]` | object | `id` and `title` of each thread whose root points at this one | posts.reply_to |
+| `ci_failed` | object or null | While the thread's ticket's last record is a `ci_failed` park: `pr` and `pr_url` (each null when no pull request is known), so the console adds its line on merging past a failing check under a question to the owner (the cards table, "A role asks to merge past a failing check"); else null | events |
 | `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
 
@@ -1458,7 +1459,7 @@ Done when:
 Depends on 33 and H12.
 
 Done when:
-- [ ] The write answers a waiting request once and refuses a second answer; only a console session may call it (tests).
+- [ ] ~~The write answers a waiting request once and refuses a second answer; only a console session may call it (tests).~~ Struck by D-283-1 answer 3: H12 builds and tests the write.
 - [ ] The card shows the role, its reason, tool, input, wait and the asked-before line; a long input is cut with "Show all" (test).
 - [ ] An input holding `**rm**`, a Markdown link and `<button>` shows each literally (test). A request with removed values shows the hidden line (test).
 - [ ] Allow once, and Deny with and without a note, send the write; the answered and expired cards read as ruled, and an expired one keeps its thread in Needs you until opened (tests).
@@ -2001,7 +2002,7 @@ The cards, by that rule:
 | GitHub does not answer for a repo; a check has been queued too long | "GitHub has not answered for <repo> for <duration>", "CI has been queued for <duration> on <title> (<id>)" | How many tickets wait. "Nothing is needed from you: Yard carries on when it answers." |
 | A taker has left a park unanswered (parks.md, the stale alert) | "<Role> has not answered <title> (<id>) for <duration>" | "The ticket is stopped until someone takes it." Why it stopped, by the reason's headline. Control: "Hand to a role", with its effect |
 | Main is red (the root a later alert ticket writes; its closing line exists today) | "Main is red on <repo>: <check> failed" | "Merges are held until it is green." The check, linked, and the commit that turned it red. "Nothing is needed from you: <role> has it." It closes itself with "Main is green again; <n> merges were held" |
-| A pull request can merge only past a failing check | "<Title> (<id>) can merge only past a failing check" | The checks by name, linked. "Yard will not merge it. <Role> has the failure. Merging past it is yours alone, on GitHub", with the pull request's link |
+| A role asks to merge past a failing check | None of `yardd`'s: the role's question is the card. A `ci_failed` park goes to the role that takes it and to nobody else: the owner gets no card, no Needs you entry and no notification for it, and the park shows on the ticket and in System as any park does. Only a role that judges a merge past the check warranted asks the owner, with an ordinary question (`yard post --from <role> --to owner --kind question --ticket <id>`), drawn as every question to the owner is drawn | The role's reasons and the checks, linked: why the failure is not the change's fault, why waiting for a fix is worse, and the pull request. Under any question to the owner whose ticket's last record is a `ci_failed` park, the console adds "Yard will not merge it. Merging past it is yours alone, on GitHub", with the pull request's link (`GET /api/topics/{id}` gives `ci_failed`: `{pr, pr_url}` while that is so, else null; the words are the console's). The owner answers by replying in the thread; there is no merge control, since yard never merges past red CI |
 | A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The evidence names the cap as the link `[max_tokens_per_day](#settings)`, a route of the page (console-cards.md, Markdown in the page); this ticket draws no Settings screen, so until the Settings ticket (Amendment (13)) lands the link goes where the router sends a route it does not know. "Ask <role>" is carried for the capped role |
 | An activation ended badly twice | "<Role> failed twice on <what it was doing> and was not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, which looks at why, with "Ask <role>" |
 | Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." and "Ask <role>" for the role that recorded it |
@@ -3043,3 +3044,98 @@ Done when:
 - [ ] `yard milestone list` prints the order with open and done counts (test).
 - [ ] The dispatcher's order follows a new rank at its next tick, and a running ticket is not stopped (test).
 - [ ] `milestone.ranked` is appended with its fields, and contracts.md names the table, the two commands and the event.
+
+## Amendment 2026-12-10 (26): sessions
+
+The session log (harness.md, section 3) keeps what each run of a session was told, what it wrote and the commands it ran. The owner read it by command only. This amendment puts it on the console: a ticket's runs on its page, one run on a page of its own, and a search over every run, as Amendment (11) said session logs would be added, as a kind. D-225-1 settled the three choices below.
+
+| Decision | Chosen | Rejected |
+|---|---|---|
+| Search | Sessions is a third kind in the search panel of Amendment (11). The kind chip gains "Sessions". The place and sender chips do not apply to a session hit: with Sessions the only kind chosen they are not drawn, and with all kinds they narrow threads and tickets only. So `GET /api/sessions/search` keeps `q` and `limit` and takes no other parameter | A search of its own with chips for a ticket, a role and a time. It is a second search box for the owner to learn, and the three chips are already the command's flags |
+| Where a run is reached | From its ticket's page, and any run through search; a run found by search opens the same run page | A list of runs on a role's page. A role's activations are already listed there, and search finds a role's run by its words |
+| A run that has not ended | The page reads the events after the last it holds on each refresh, as the ticket page reads its current stage, and appends them. A reader at the end stays at the end; a reader scrolled up is not moved | A Refresh control: one more thing to press, for a page the poll already keeps current |
+
+These three reads want a reader, unlike the console's others: the owner's console session, or a job's bearer token, which the readers of harness.md section 3 then apply. Without one the answer is 401 `sign_in`, and the page offers Sign in in that place, never "Could not reach yardd". On a run page already drawn, a read that fails later (the session ended while the run was open) puts that notice above the events, which stay, and a good read clears it.
+
+### GET /api/tickets/{id}/sessions
+
+A ticket's runs, newest first. Fixture: `fixtures/tickets/*/sessions.json`. 401 with no reader; 403 for a reader the store refuses, such as a job of another ticket.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `ticket` | string | `t-<n>` | |
+| `runs[].id` | integer | The run's number; its page is `#<view>/s/<id>` | session_runs.id |
+| `runs[].job` | string | The job's key | session_runs.job |
+| `runs[].session_id` | string or null | The harness's session id | session_runs.session_id |
+| `runs[].ticket` | string or null | `t-<n>` | session_runs.ticket |
+| `runs[].role` | string or null | The role, for an activation | session_runs.role |
+| `runs[].kind` | string | The job's kind: `build`, `fix`, `review`, `activation`, `helper` and the rest | session_runs.kind |
+| `runs[].side` | string or null | `author` or `review`, for a ticket's job | session_runs.side |
+| `runs[].outside` | bool | Whether the ticket holds outside text | session_runs.outside |
+| `runs[].harness`, `runs[].model` | string or null | Which harness ran it, on which model | session_runs |
+| `runs[].started_at` | ms | When its first event was written | session_runs.started_at |
+| `runs[].ended_at` | ms or null | When its `end` event was written; `null` while it runs | session_runs.ended_at |
+| `runs[].removed` | integer | Secrets removed from its events | session_runs.removed |
+| `runs[].events` | integer | Events stored | session_runs.events |
+| `runs[].pruned_at` | ms or null | When its events were deleted by age (`[session_log] keep_days`); the row stays | session_runs.pruned_at |
+
+On the ticket page, a "Sessions" card under Decisions lists them, one row each: the kind, "review" for a review-side run, the model, when it started and "running" or when it ended, and the count of events. A row opens the run's page. With no run the card says "No sessions yet."
+
+### GET /api/sessions/{run}/events
+
+One run and its events, oldest first. Fixture: `fixtures/sessions/*/events.json`. `after=<n>` gives the events numbered above `n` only; the run is always given whole. 404 for no such run; 403 for a run the reader may not read.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `run` | object | The run, with the fields of `runs[]` above | session_runs |
+| `run.id`, `run.kind`, `run.started_at`, `run.events` | integer, string, ms, integer | As above | session_runs |
+| `run.ended_at` | ms or null | `null` while it runs: the page reads again with `after` on each refresh | session_runs.ended_at |
+| `events[].run` | integer | The run's number | session_events.run |
+| `events[].n` | integer | Its number in the run, from 0 | session_events.n |
+| `events[].at` | ms | When it was written | session_events.at |
+| `events[].kind` | `told`, `said`, `tool`, `compacted`, `usage`, `end` | harness.md section 3 | session_events.kind |
+| `events[].text` | string | What the session was told, what it said, a tool's input, or the harness's own error or limit message at the end | session_events.text |
+| `events[].meta` | object | The rest of the event: for a tool its `name`, `result` (its first lines), `failed` and `left_out` (bytes cut); for `compacted`, `before` and `after`; for `usage`, the four token counts; for `end`, `status`, `ended`, `limit` and `retries`; and `removed`, the secrets removed from it, when any were. A job reading its own ticket's run gets a tool's `name` alone | session_events.meta |
+
+The run's page has a header "Session <id>", then one line: its ticket's id as a link to the ticket, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; and the count of secrets removed, when any were. Then its events in order, each with its time:
+
+- Told: "Told", and the text whole, as plain text.
+- Said: "Said", and the text whole, as plain text.
+- Tool: the tool's name, "failed" when it failed, its input in the fixed-width face, its result's first lines under it, and "<n> bytes left out" when the cut left any.
+- Compacted: "Context compacted", with the sizes before and after when the harness gave them.
+- Usage: one quiet line of the four token counts.
+- End: "Ended", the status, the limit when one stopped it, the retries when there were any, and the harness's message.
+
+Nothing in an event is drawn as Markdown or as a link: its text is what a session was given or wrote, and can be outside text. A run whose events were deleted by age says so in place of its events.
+
+While `ended_at` is `null` the page asks `after=<the last n it holds>` on each refresh and appends what comes. When the end of the events was in view before the append it is in view after it; otherwise the reader's place does not move. Once `ended_at` is set the page stops asking.
+
+### GET /api/sessions/search
+
+Events whose text holds every word, newest first, in the runs the reader may read. Fixture: `fixtures/sessions/search.json`. `q`, the words, is required: 400 without it. `limit` caps the hits, 50 by default. No other parameter: the place and sender chips do not narrow session hits.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `hits[].run` | integer | The run; the hit opens its page | session_events.run |
+| `hits[].n` | integer | The event's number; the page opens at it | session_events.n |
+| `hits[].kind` | string | The event's kind | session_events.kind |
+| `hits[].ticket` | string or null | The run's ticket | session_runs.ticket |
+| `hits[].title` | string or null | That ticket's title; `null` for a run with no ticket | tickets.title |
+| `hits[].role` | string or null | The run's role, for an activation | session_runs.role |
+| `hits[].at` | ms | When the event was written | session_events.at |
+| `hits[].snippet` | string | The matching text, each word found between `[` and `]` | session_events_fts |
+
+A session hit's row in the search panel: the ticket's id and title, or the role's name for a run with no ticket; the event's kind; when; and the snippet, with the found words bold. It opens the run's page at event `n`, scrolled to it and marked. The keys of Amendment (11) work on these rows as on the others: Down from the box to the rows, Up and Down through them, Return opens, Escape closes. The query rules of Amendment (11) hold: asked 200 ms after the last key, under 2 bytes asks nothing, and an answer to an older query is dropped.
+
+Until ticket 42 builds the panel's other kinds, the panel holds Sessions alone: "Search" in the left column, or Command-K (Control-K off the Mac), opens it in the list column, with the kind chip reading Sessions and no place or sender chip. Ticket 42 adds Conversations and Tickets beside it.
+
+### 78. Sessions on the console
+
+Harness H11; after H8.
+
+Done when:
+- [ ] This section, and the fixtures for its three reads.
+- [ ] The ticket page lists its runs; a row opens the run's page (tests).
+- [ ] The run's page draws each kind of event as ruled; a run that has not ended reads `after` the last event it holds and appends, keeping a reader at the end at the end and leaving one scrolled up in place (tests).
+- [ ] Search finds sessions as a kind; a hit opens the run at its event; an answer to an older query is dropped (tests).
+- [ ] A 401 on any of the three offers Sign in, and is not "Could not reach yardd" (test).
