@@ -5109,7 +5109,7 @@ fn a_stop_whose_report_cannot_be_posted_warns_and_still_succeeds() {
             output.notes
         );
         assert!(
-            output.notes[0].contains("report to flywheel was not posted"),
+            output.notes[0].contains("report to the role that takes the park was not posted"),
             "{:?}",
             output.notes
         );
