@@ -367,10 +367,10 @@ impl Fetch for Fake {
             return Ok(self.challenge(body));
         }
         // An action button's write is one-use: with no challenge the console refuses it.
-        if path.starts_with("/api/actions/") {
-            if let Err(refusal) = self.one_use(&path, body, headers) {
-                return Ok(refusal);
-            }
+        if path.starts_with("/api/actions/")
+            && let Err(refusal) = self.one_use(&path, body, headers)
+        {
+            return Ok(refusal);
         }
         self.store(method, url, body, headers)
     }
