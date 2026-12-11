@@ -1594,10 +1594,11 @@ pub struct Repo {
     /// Absent: no quiet close.
     #[serde(default)]
     pub quiet_close: Option<QuietClose>,
-    /// The repo's milestones in release order (order.md section 3). Within
-    /// a priority level a ready ticket in an earlier one starts first; one
-    /// with no milestone, or one not listed, starts after every listed one.
-    /// A name listed twice fails the load.
+    /// The repo's milestones in release order, read once, by the store's
+    /// first open after the `milestones` migration, to rank them first
+    /// (order.md section 3). After that the `milestones` table orders work
+    /// and this key is not read: it is accepted so an older file still
+    /// loads, and `yard doctor` says so.
     #[serde(default)]
     pub milestones: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
@@ -3082,7 +3083,8 @@ impl Config {
         Ok(config)
     }
 
-    /// Each repo's `milestones`, for the ready list's order.
+    /// Each repo's `milestones`, for the one read that seeds the store's
+    /// `milestones` table (`Store::seed_milestones`).
     pub fn milestones(&self) -> crate::store::Milestones {
         self.repos
             .iter()
@@ -3127,12 +3129,6 @@ impl Config {
         }
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
-            let mut listed = BTreeSet::new();
-            if let Some(twice) = repo.milestones.iter().find(|m| !listed.insert(*m)) {
-                return Err(serde::de::Error::custom(format!(
-                    "[repos.{name:?}] milestones lists {twice:?} twice"
-                )));
-            }
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
@@ -3960,7 +3956,7 @@ mod tests {
     }
 
     #[test]
-    fn milestones_are_read_and_a_name_listed_twice_fails_the_load() {
+    fn milestones_still_load_and_a_name_listed_twice_no_longer_fails() {
         let text = testing::text("yard.db");
         let config = Config::parse(&text, Path::new("")).unwrap();
         assert!(config.repos["example/widgets"].milestones.is_empty());
@@ -3968,23 +3964,11 @@ mod tests {
         let line = "ci_start_minutes = 15\n";
         let listed = text.replacen(
             line,
-            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
-            1,
-        );
-        let config = Config::parse(&listed, Path::new("")).unwrap();
-        assert_eq!(config.repos["example/widgets"].milestones, ["v1", "v2"]);
-        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2"]);
-
-        let twice = text.replacen(
-            line,
             "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\", \"v1\"]\n",
             1,
         );
-        let error = Config::parse(&twice, Path::new("")).unwrap_err();
-        assert!(
-            error.to_string().contains("milestones lists \"v1\" twice"),
-            "{error}"
-        );
+        let config = Config::parse(&listed, Path::new("")).unwrap();
+        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2", "v1"]);
     }
 
     /// Order O7: `release_hold` loads with its defaults, and each bad form

@@ -265,6 +265,12 @@ pub enum Command {
         #[command(subcommand)]
         command: DecisionCommand,
     },
+    /// The order of a repo's milestones: the dispatcher starts work in an
+    /// earlier milestone first (`docs/design/order.md` section 3).
+    Milestone {
+        #[command(subcommand)]
+        command: MilestoneCommand,
+    },
     /// Settle open findings, held for surveyor or not: close them and
     /// record the ruling as a decision the briefs carry. Settling the last
     /// open finding lifts a `round_limit` or `surveyor` park, and settling
@@ -672,6 +678,35 @@ pub enum ImportCommand {
         /// caller's token. Default: the caller.
         #[arg(long)]
         by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MilestoneCommand {
+    /// Move a milestone to place `n` of its repo's order; those between
+    /// shift by one. A place past the end moves it to the end. The next
+    /// dispatcher tick reads the new order; no running ticket stops.
+    Rank {
+        name: String,
+        n: i64,
+        /// Why the order changes.
+        #[arg(long)]
+        why: Option<String>,
+        /// The repo, as `<owner>/<name>`: needed only when more than one
+        /// repo has a milestone of that name.
+        #[arg(long)]
+        repo: Option<String>,
+        /// The role ranking. Checked against the caller's token: it must be
+        /// the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Print each repo's milestones in order, with open and done counts.
+    List {
+        /// Only this repo, as `<owner>/<name>`.
+        #[arg(long)]
+        repo: Option<String>,
     },
 }
 
@@ -1637,7 +1672,7 @@ pub struct SearchArgs {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work"])))]
+#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels"])))]
 pub struct EditArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
@@ -1661,6 +1696,11 @@ pub struct EditArgs {
     #[arg(long)]
     #[serde(default)]
     pub work: Option<String>,
+    /// A label to add, free text such as `area:console`. Repeat for
+    /// each. Alone, it changes no text and needs no --at.
+    #[arg(long = "label")]
+    #[serde(default)]
+    pub labels: Vec<String>,
     /// The role editing it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
@@ -1786,6 +1826,11 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub work: Option<String>,
+    /// A label to give it, free text such as `area:console`. Repeat for
+    /// each.
+    #[arg(long = "label")]
+    #[serde(default)]
+    pub labels: Vec<String>,
     /// Who files it, recorded as the ticket's filer. Checked against the
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
@@ -4204,6 +4249,36 @@ pub fn execute_store_on(
             let text = format!("{} used by {by}: {}", done.decision, done.state.word());
             Output::new(done, text)
         }
+        Command::Milestone {
+            command:
+                MilestoneCommand::Rank {
+                    name,
+                    n,
+                    why,
+                    repo,
+                    by,
+                },
+        } => {
+            let by = named(by)?;
+            let ranked = store.rank_milestone(
+                repo.as_deref(),
+                name,
+                *n,
+                by,
+                why.as_deref().unwrap_or(""),
+            )?;
+            let text = format!(
+                "{} in {} moved from {} to {}",
+                ranked.name, ranked.repo, ranked.from, ranked.to
+            );
+            Output::new(ranked, text)
+        }
+        Command::Milestone {
+            command: MilestoneCommand::List { repo },
+        } => {
+            let rows = store.milestone_list(repo.as_deref())?;
+            Output::new(&rows, milestone_lines(&rows))
+        }
         Command::Decision {
             command: DecisionCommand::End { id, why, by },
         } => {
@@ -5190,6 +5265,9 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
         Command::Miss { by, .. }
+        | Command::Milestone {
+            command: MilestoneCommand::Rank { by, .. },
+        }
         | Command::Session {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
@@ -5279,6 +5357,35 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         } => Some(&mut new.by),
         _ => None,
     }
+}
+
+/// A blank `--label` is refused before anything is written.
+fn no_blank_label(labels: &[String]) -> Result<(), CliError> {
+    match labels.iter().any(|label| label.trim().is_empty()) {
+        true => Err(CliError::Usage("the label is blank".to_string())),
+        false => Ok(()),
+    }
+}
+
+/// `yard milestone list`: each repo under its name, its milestones in
+/// order with their open and done counts.
+fn milestone_lines(rows: &[crate::store::MilestoneRow]) -> String {
+    let mut lines = Vec::new();
+    let mut repo = None;
+    for row in rows {
+        if repo != Some(&row.repo) {
+            lines.push(row.repo.clone());
+            repo = Some(&row.repo);
+        }
+        lines.push(format!(
+            "  {}. {}  {} open, {} done",
+            row.rank, row.name, row.open, row.done
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("no milestones".to_string());
+    }
+    lines.join("\n")
 }
 
 /// `yard role mark`: print the set with `list`, print `role`'s mark with
@@ -6177,6 +6284,7 @@ fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            no_blank_label(&new.labels)?;
             title_fits(&new.title, config)?;
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
             let fields = NewTicket {
@@ -6204,6 +6312,9 @@ fn ticket_command(
                 }
                 if let Some(slug) = &new.work {
                     store.set_ticket_work(ticket.id, slug)?;
+                }
+                for label in &new.labels {
+                    store.label(ticket.id, label, false)?;
                 }
                 store.ticket(ticket.id)
             })?;
@@ -6297,10 +6408,7 @@ fn ticket_command(
             );
             Output::new(capture, text)
         }
-        TicketCommand::Ready => ready(
-            store.ready_ordered(&config.milestones())?,
-            &store.started()?,
-        ),
+        TicketCommand::Ready => ready(store.ready_ordered()?, &store.started()?),
         TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
@@ -6325,18 +6433,35 @@ fn ticket_command(
             body_file,
             running,
             work,
+            labels,
             by,
         }) => {
+            no_blank_label(labels)?;
             if let Some(title) = title {
                 title_fits(title, config)?;
             }
             let body = read_body(body_file.as_deref(), stdin)?;
             if title.is_none() && body.is_none() {
-                // Only the piece of work: no text changes, so no revision.
-                let slug = work.as_deref().unwrap_or_default();
-                let placed = store.set_ticket_work(*ticket, slug)?;
-                let text = format!("{ticket} is in {} now", placed.slug);
-                return Output::new(placed, text);
+                // Only the piece of work or labels: no text changes, so no
+                // revision.
+                return store
+                    .atomically(|| {
+                        let placed = work
+                            .as_deref()
+                            .map(|slug| store.set_ticket_work(*ticket, slug))
+                            .transpose()?;
+                        for label in labels {
+                            store.label(*ticket, label, false)?;
+                        }
+                        Ok::<_, CliError>(placed)
+                    })
+                    .and_then(|placed| match placed {
+                        Some(placed) if labels.is_empty() => {
+                            let text = format!("{ticket} is in {} now", placed.slug);
+                            Output::new(placed, text)
+                        }
+                        _ => show(store, *ticket),
+                    });
             }
             // An unknown slug is refused before the text is changed.
             if let Some(slug) = work {
@@ -6354,6 +6479,9 @@ fn ticket_command(
             )?;
             if let Some(slug) = work {
                 store.set_ticket_work(*ticket, slug)?;
+            }
+            for label in labels {
+                store.label(*ticket, label, false)?;
             }
             let text = format!(
                 "{ticket} edited by {}: now at revision {}",
@@ -10834,6 +10962,60 @@ mod tests {
             "{}",
             shown.text
         );
+    }
+
+    #[test]
+    fn labels_go_on_with_new_and_edit() {
+        let world = World::new("move");
+        let first = world.new_ticket("First", &["--label", "area:tui", "--label", "bug"]);
+        assert_eq!(first["labels"], json!(["area:tui", "bug"]));
+        // A label alone changes no text, so needs no --at.
+        world.value(&["ticket", "edit", "t-1", "--label", "p1"]);
+        let shown = world.value(&["ticket", "show", "t-1", "--json"]);
+        assert_eq!(shown["labels"], json!(["area:tui", "bug", "p1"]));
+        assert_eq!(shown["revision"], first["revision"]);
+        let blank = world.yard(&[
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "Blank",
+            "--label",
+            " ",
+        ]);
+        assert!(blank.is_err());
+        assert_eq!(
+            world.value(&["ticket", "list"]).as_array().unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn milestones_are_ranked_and_listed() {
+        let world = World::new("move");
+        for (title, milestone) in [("A", "v2"), ("B", "v1"), ("C", "v1")] {
+            let ticket = world.new_ticket(title, &[]);
+            let id = ticket["id"].as_str().unwrap().to_string();
+            world.value(&["ticket", "milestone", &id, milestone]);
+        }
+        let rank = |args: &[&str]| world.yard(&[&["milestone", "rank"], args].concat());
+        assert!(rank(&["v1", "1", "--by", "surveyor"]).is_err());
+        assert!(rank(&["v7", "1", "--why", "W", "--by", "surveyor"]).is_err());
+        let ranked = rank(&["v1", "1", "--why", "first", "--by", "surveyor"]).unwrap();
+        assert_eq!(
+            ranked.value,
+            json!({"repo": "example/widgets", "name": "v1", "from": 2, "to": 1,
+                   "by": "surveyor", "why": "first"})
+        );
+        let listed = world.yard(&["milestone", "list"]).unwrap();
+        assert_eq!(listed.value[0]["name"], "v1");
+        assert_eq!(
+            listed.text,
+            "example/widgets\n  1. v1  2 open, 0 done\n  2. v2  1 open, 0 done"
+        );
+        let other = world.yard(&["milestone", "list", "--repo", "example/gadgets"]);
+        assert_eq!(other.unwrap().text, "no milestones");
     }
 
     #[test]

@@ -2481,6 +2481,135 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
     assert_eq!(last_at("surveyor"), newest, "{direct}");
 }
 
+/// Amendment 22, "Channels are not tied to tickets": a ticket read lists
+/// each thread with a post naming `t-<n>`, once, with its title and place.
+#[test]
+fn a_ticket_read_lists_the_threads_that_name_it() {
+    let world = world("ticket-threads", Duration::from_secs(5));
+    let ticket = super::tickets::ticket_n(&world, 45, "example/yard", "A ticket", "", None);
+    open_work(&world, "eval", None);
+    let channel = placed(
+        &world,
+        "surveyor",
+        "all",
+        "eval",
+        None,
+        "About t-45: the fix",
+    );
+    let direct = world
+        .store
+        .new_post(&post(
+            "flywheel",
+            "owner",
+            PostKind::Note,
+            None,
+            "A look at (t-45).",
+        ))
+        .unwrap()
+        .id;
+    reply(&world, "owner", direct, "Still t-45.");
+    // A longer number, or the name inside a word, is not the ticket.
+    placed(
+        &world,
+        "surveyor",
+        "all",
+        "eval",
+        None,
+        "About t-451 and xt-45",
+    );
+    let general = world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "all",
+            PostKind::Note,
+            None,
+            "t-45, then t-46",
+        ))
+        .unwrap()
+        .id;
+    let read = json_of(&world, &format!("/api/tickets/{ticket}"));
+    assert_eq!(
+        read["threads"],
+        json!([
+            {"topic": channel, "title": "About t-45: the fix", "place": "#eval"},
+            {"topic": direct, "title": "A look at (t-45).", "place": "flywheel"},
+            {"topic": general, "title": "t-45, then t-46", "place": "General"},
+        ])
+    );
+}
+
+/// An action ("Stopped t-45") and a standalone report naming the ticket are
+/// in no thread: a ticket read skips them and still answers.
+#[test]
+fn a_ticket_read_skips_an_action_and_a_standalone_report_that_name_it() {
+    let world = world("ticket-threads-loose", Duration::from_secs(5));
+    let ticket = super::tickets::ticket_n(&world, 45, "example/yard", "A ticket", "", None);
+    world
+        .store
+        .action_post("owner", Some(ticket), "Stopped t-45")
+        .unwrap();
+    world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "owner",
+            PostKind::Report,
+            None,
+            "Done with t-45",
+        ))
+        .unwrap();
+    let general = world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "all",
+            PostKind::Note,
+            None,
+            "Thread on t-45",
+        ))
+        .unwrap()
+        .id;
+    let read = json_of(&world, &format!("/api/tickets/{ticket}"));
+    assert_eq!(
+        read["threads"],
+        json!([{"topic": general, "title": "Thread on t-45", "place": "General"}])
+    );
+}
+
+/// A General thread the owner tagged to the triage role has two members but
+/// is not Direct, so a ticket read places it in General as the topic
+/// endpoints do.
+#[test]
+fn a_ticket_read_places_a_triage_tagged_general_thread_in_general() {
+    let (world, phone) = enrolled_with("ticket-threads-tag", false);
+    let ticket = super::tickets::ticket_n(&world, 45, "example/yard", "A ticket", "", None);
+    let tagged = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Surveyor, about t-45?", "work": null, "to": null, "tags": ["surveyor"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let direct = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Hi, t-45", "to": "surveyor", "tags": ["surveyor"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let read = json_of(&world, &format!("/api/tickets/{ticket}"));
+    assert_eq!(
+        read["threads"],
+        json!([
+            {"topic": tagged, "title": "Surveyor, about t-45?", "place": "General"},
+            {"topic": direct, "title": "Hi, t-45", "place": "surveyor"},
+        ])
+    );
+}
+
 /// t-439: a General thread whose one tag is the triage role adds no member,
 /// since the triage role is already its addressee; the root's tag still keeps
 /// it in General and out of Direct.
