@@ -163,10 +163,8 @@ fn a_wait_with_no_time_that_never_reaches_yardd_ends_with_its_own_exit() {
     assert!(out.stdout.is_empty(), "{out:?}");
     let lines = stderr_lines(&out);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(
-        lines[0].contains("yardd was unreachable for 0s"),
-        "{lines:?}"
-    );
+    // How long it was unreachable is the pace's, covered on a fake clock.
+    assert!(lines[0].contains("yardd was unreachable for "), "{lines:?}");
 }
 
 #[test]
@@ -297,4 +295,39 @@ fn an_ask_that_gets_no_answer_in_the_time_it_is_given_is_unreachable() {
     done.send(()).unwrap();
     peer.join().unwrap();
     assert!(matches!(error, CliError::Unreachable(_)), "{error}");
+}
+
+#[test]
+fn an_ask_whose_answer_trickles_in_is_cut_off_at_the_time_it_is_given() {
+    use yard::cli::CliError;
+    let request = Request {
+        command: YardCommand::Wait {
+            for_name: "surveyor".to_string(),
+            after: 7,
+            timeout: None,
+        },
+        stdin: String::new(),
+        token: Some("token".to_string()),
+    };
+    let (dir, socket) = setup("trickle");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (done, wait_done) = std::sync::mpsc::channel::<()>();
+    // A byte of the answer every 20 ms, with no end: no single read waits
+    // as long as the limit, so only a limit on the whole ask ends it.
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = accept(&listener);
+        while wait_done.try_recv().is_err() {
+            if stream.write_all(b" ").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let error =
+        yard::service::server::ask_within(&socket, &request, Some(Duration::from_millis(200)))
+            .unwrap_err();
+    done.send(()).unwrap();
+    peer.join().unwrap();
+    assert!(matches!(error, CliError::Unreachable(_)), "{error}");
+    drop(dir);
 }

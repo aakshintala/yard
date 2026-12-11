@@ -5122,18 +5122,21 @@ const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// How long past its `--timeout` one ask may take before it counts as
-/// unanswered: `yardd` ends a wait at its timeout, on a read twice a second,
-/// and the answer needs time to arrive.
-const ASK_GRACE: Duration = Duration::from_secs(2);
+/// unanswered. `yardd` ends a wait that was given a timeout of the time left,
+/// rounded down, on a read twice a second, so its answer, which may carry a
+/// post that must not be dropped, is in by [`POLL`] after that; this leaves
+/// the rest for the answer to arrive.
+const ASK_GRACE: Duration = Duration::from_secs(1);
 
 /// `yard wait` through `yardd`, asked again while `yardd` gives no answer
 /// ([`CliError::Unreachable`]), as across a restart: after 1 s, doubling to
 /// 30 s, with one line to `warn` per retry. Each ask keeps `--after`, so no
 /// post is skipped or given twice. `--timeout` bounds the whole wait: the
-/// first ask carries it as given, each retry what is left of it (rounded up
-/// to a whole second), no ask starts once it has run out, and `ask` is given
-/// how long it may take, the time left and [`ASK_GRACE`], so a `yardd` that
-/// accepts and says nothing does not hold the wait past it. When it runs out
+/// first ask carries it as given, each retry what is left of it (rounded down
+/// to a whole second, so `yardd` ends it by the deadline), no ask starts once
+/// it has run out, and `ask` is given how long it may take in all, the time
+/// left and [`ASK_GRACE`], so a `yardd` that accepts and says nothing, or
+/// answers a byte at a time, does not hold the wait past it. When it runs out
 /// and the last ask did not reach `yardd`, the wait fails with
 /// [`CliError::WaitUnreachable`]. Any other error is returned at once.
 fn wait_retrying(
@@ -5168,7 +5171,7 @@ fn wait_retrying(
         if let (Some(left), Some(_), Command::Wait { timeout, .. }) =
             (left, &down, &mut request.command)
         {
-            *timeout = Some(u64::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u64::MAX));
+            *timeout = Some(left.as_secs());
         }
         let error = match ask(&request, left.map(|left| left.saturating_add(ASK_GRACE))) {
             Err(CliError::Unreachable(error)) => error,
@@ -12913,7 +12916,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
     }
 
     #[test]
-    fn the_first_ask_carries_the_timeout_as_given_and_a_retry_what_is_left_rounded_up() {
+    fn the_first_ask_carries_the_timeout_as_given_and_a_retry_what_is_left_rounded_down() {
         let secs = Duration::from_secs;
         // The first ask takes 0.4 s before it fails.
         let got = retried(Some(10), Duration::from_millis(400), &[down, up]);
@@ -12925,7 +12928,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         );
         assert_eq!(got.asked[0].1, Some(secs(10) + ASK_GRACE));
         // 0.4 s for the first ask and 1 s of pause have gone.
-        assert_eq!(got.asked[1].0, Some(9), "8.6 s left rounds up to 9");
+        assert_eq!(got.asked[1].0, Some(8), "8.6 s left rounds down to 8");
         assert_eq!(
             got.asked[1].1,
             Some(Duration::from_millis(8_600) + ASK_GRACE)
@@ -12965,7 +12968,8 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
     #[test]
     fn a_wait_whose_ask_runs_past_its_timeout_ends_unreachable_and_asks_no_more() {
         // An ask that hangs until its limit (timeout 5 s + grace) and gives no answer.
-        let got = retried(Some(5), Duration::from_secs(7), &[down, up]);
+        let secs = Duration::from_secs;
+        let got = retried(Some(5), secs(5) + ASK_GRACE, &[down, up]);
         assert_eq!(got.asked.len(), 1, "{:?}", got.asked);
         assert_eq!(got.result.unwrap_err().code(), EXIT_UNREACHABLE);
     }

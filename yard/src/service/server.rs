@@ -2221,15 +2221,38 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
     ask_within(socket, request, None)
 }
 
-/// [`ask`], giving up on an answer that takes longer than `within`. A
-/// refused connection, a broken one, one closed with no answer, or one that
-/// times out is [`CliError::Unreachable`]: `yardd` gave no answer, as when
-/// it restarts. An answer that is not text, or not JSON, is not.
+/// [`ask`], giving up on an answer that takes longer than `within`, in all:
+/// connecting, sending and every read of the answer, so a peer that trickles
+/// bytes does not keep it past `within`. A refused connection, a broken one,
+/// one closed with no answer, or one that takes too long is
+/// [`CliError::Unreachable`]: `yardd` gave no answer, as when it restarts. An
+/// answer that is not text, or not JSON, is not.
 pub fn ask_within(
     socket: &Path,
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
+    let Some(within) = within else {
+        return ask_socket(socket, request);
+    };
+    // The ask runs on a thread of its own so that the time it takes is the
+    // caller's to cut off; one that outlives it ends with the process.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (path, request) = (socket.to_path_buf(), request.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(ask_socket(&path, &request));
+    });
+    rx.recv_timeout(within).unwrap_or_else(|_| {
+        Err(CliError::Unreachable(format!(
+            "yardd on {} gave no answer in {:?}. Start yardd, or pass --direct \
+             to open the database directly (tests and recovery only)",
+            socket.display(),
+            within
+        )))
+    })
+}
+
+fn ask_socket(socket: &Path, request: &Request) -> Result<Output, CliError> {
     let unreachable = |error: std::io::Error| {
         CliError::Unreachable(format!(
             "yardd is not answering on {}: {error}. Start yardd, or pass --direct \
@@ -2238,10 +2261,6 @@ pub fn ask_within(
         ))
     };
     let mut stream = UnixStream::connect(socket).map_err(unreachable)?;
-    // A zero timeout is an error to set, and means no time at all.
-    let within = within.map(|within| within.max(Duration::from_millis(1)));
-    stream.set_read_timeout(within).map_err(unreachable)?;
-    stream.set_write_timeout(within).map_err(unreachable)?;
     let mut body = serde_json::to_vec(request)?;
     body.push(b'\n');
     stream.write_all(&body).map_err(unreachable)?;
