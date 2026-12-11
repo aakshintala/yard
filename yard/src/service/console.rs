@@ -629,6 +629,18 @@ impl Console {
                 }
             },
             "/api/status" => self.status(request),
+            "/api/settings" => self.read("/api/settings", |store| {
+                // `operating[]` waits for settings.md's ticket 1, the store
+                // behind `yard set`; `files` is live now (D-326-2, D-326-6).
+                Ok(Some(json!({
+                    "operating": [],
+                    "kept": [{
+                        "key": "console.files_max_total_bytes",
+                        "value": self.config.file_limits().max_total,
+                    }],
+                    "files": { "used_bytes": store.files_used_bytes()? },
+                })))
+            }),
             "/api/activity" => {
                 let query = target.split('#').next().unwrap_or("");
                 let query = query.split_once('?').map_or("", |(_, query)| query);
@@ -1168,8 +1180,9 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 9] = [
+    const READS: [&str; 10] = [
         "/api/system",
+        "/api/settings",
         "/api/status",
         "/api/activity",
         "/api/tickets",

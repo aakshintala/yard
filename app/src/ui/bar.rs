@@ -12,6 +12,10 @@ use super::{Screen, State, home, settings};
 /// A tab is at least this tall.
 const TAB: f32 = 44.0;
 
+/// The room the bar takes at the foot of the screen: a tab, the panel's padding and the gap
+/// above and below it. The screen's content keeps this much clear.
+pub const CLEAR: f32 = TAB + 8.0 + 4.0 + 10.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Home,

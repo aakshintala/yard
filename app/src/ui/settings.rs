@@ -1098,6 +1098,33 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_floats_over_settings_and_a_thread_set_in_from_the_sides() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = settings(&fake);
+        let check = |rt: &Runtime<State>, screen: &str| {
+            let bar = crate::ui_tests::rect(rt, "home-bar");
+            let page = crate::ui_tests::rect(rt, screen);
+            // The screen's area is the whole window and the bar is over it, not beside it.
+            let area = crate::ui_tests::rect(rt, "screen-area");
+            assert_eq!((area[1], area[3]), (0.0, PHONE.1), "{screen} {area:?}");
+            // Pinned to the window's foot, and the page keeps clear of it.
+            assert!((bar[1] + bar[3] - PHONE.1).abs() < 0.5, "{screen} {bar:?}");
+            assert!(page[1] + page[3] <= bar[1] + 0.5, "{screen} runs under the bar: {page:?} {bar:?}");
+            // The panel is its own rounded box 12 points in from each side.
+            let panel = crate::ui_tests::rect(rt, "bar-home");
+            assert!(panel[0] >= 12.0 && panel[0] + panel[2] <= PHONE.0 - 12.0, "{screen} {panel:?}");
+        };
+        check(&rt, "settings");
+        rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+        check(&rt, "thread");
+        // What the thread holds at its foot, its reply box, ends above the bar.
+        let bar = crate::ui_tests::rect(&rt, "home-bar");
+        let reply = crate::ui_tests::rect(&rt, "reply");
+        assert!(reply[1] + reply[3] <= bar[1] + 0.5, "{reply:?} {bar:?}");
+    }
+
+    #[test]
     fn sizes_read_in_the_largest_whole_unit() {
         assert_eq!(size(251_658_240), "240 MB");
         assert_eq!(size(1 << 30), "1 GB");

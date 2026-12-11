@@ -575,11 +575,21 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
     // The bottom bar is on every screen under 900 points but the address field (Amendment
     // 2026-12-08 (21)); it stays while the screens slide.
     match bar::view(st, k) {
+        // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the
+        // bar's height clear below it, so a thread's reply box and a list's last line are not
+        // under the panel.
         Some(bar) => col()
             .w_full()
             .h_full()
-            .child(el().w_full().grow(1.0).min_h(0.0).child(stack))
-            .child(bar),
+            .child(
+                col()
+                    .key("screen-area")
+                    .w_full()
+                    .h_full()
+                    .pb(bar::CLEAR)
+                    .child(stack),
+            )
+            .child(bar.pin(Some(0.0), None, Some(0.0), Some(0.0))),
         None => stack,
     }
 }
