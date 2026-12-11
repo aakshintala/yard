@@ -416,6 +416,31 @@ pub(crate) fn when(at: i64) -> String {
     crate::time::format_local(local(at))
 }
 
+/// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
+/// next one on a condition instead of sleeping.
+#[cfg(test)]
+pub(crate) mod posted {
+    use std::sync::{Condvar, Mutex};
+
+    static COUNT: Mutex<u64> = Mutex::new(0);
+    static BUMPED: Condvar = Condvar::new();
+
+    pub(crate) fn count() -> u64 {
+        *COUNT.lock().unwrap()
+    }
+
+    /// Called after an answer is queued for the UI thread.
+    pub(crate) fn bump() {
+        *COUNT.lock().unwrap() += 1;
+        BUMPED.notify_all();
+    }
+
+    /// Blocks until the count is not `seen`.
+    pub(crate) fn wait_past(seen: u64) {
+        drop(BUMPED.wait_while(COUNT.lock().unwrap(), |n| *n == seen));
+    }
+}
+
 /// Runs `work` off the UI thread and lands what it gives with `done`. Returns false when it
 /// could not start (a `--snap` run, or no thread to run on), and then nothing lands.
 fn run<T: Send + 'static>(
@@ -430,6 +455,8 @@ fn run<T: Send + 'static>(
     rune::task::spawn("read", move || {
         let answer = work(&*fetch);
         handle.update(move |st, tx| done(st, answer, tx));
+        #[cfg(test)]
+        posted::bump();
     })
     .is_ok()
 }
@@ -466,6 +493,8 @@ fn read<T: Send + 'static>(
                 done(st, work_origin, answer);
             }
         });
+        #[cfg(test)]
+        posted::bump();
     });
     if spawned.is_err() {
         done(st, origin, Err(ReadError::NoAnswer));

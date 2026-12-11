@@ -842,7 +842,6 @@ pub(crate) fn settled(st: &State) -> bool {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Condvar, Mutex};
-    use std::time::Duration;
 
     use rune::{Key, KeyEvent, Mods, Runtime};
     use serde_json::{Value, json};
@@ -851,8 +850,22 @@ mod tests {
     use crate::client::{Answer, Fetch, NoAnswer};
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, runtime, texts, until,
+        KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, runtime, texts,
     };
+
+    /// Draws frames until `done` holds. A read lands on the frame after it posts its answer, so
+    /// between frames the test waits on the post itself, with no sleep and no deadline.
+    fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+        loop {
+            let seen = crate::ui::posted::count();
+            rt.frame(1.0 / 60.0);
+            if read(rt, &done) {
+                rt.frame(1.0 / 60.0);
+                return;
+            }
+            crate::ui::posted::wait_past(seen);
+        }
+    }
 
     fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
         let mut rt = runtime(fake, kept(KEPT), size);
@@ -977,10 +990,7 @@ mod tests {
         fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
             if url.ends_with("q=bo") {
                 let open = self.open.lock().unwrap();
-                drop(
-                    self.opened
-                        .wait_timeout_while(open, Duration::from_secs(10), |o| !*o),
-                );
+                drop(self.opened.wait_while(open, |o| !*o));
                 return Ok(Answer {
                     status: 200,
                     body: r#"{"results":[],"next_before":null}"#.into(),
