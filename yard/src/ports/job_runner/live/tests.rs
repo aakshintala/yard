@@ -5273,35 +5273,53 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
 }
 
 /// A timed-out check's group is gone when `kill_group` returns, not only its
-/// leader: two hundred members still dying would otherwise overlap the next
-/// build in the slot.
+/// leader. A member that cannot go yet is forced here: a zombie in the group,
+/// whose parent (this test) has not reaped it, stays a member however often it
+/// is killed, so `kill_group` must still be waiting after the leader is
+/// reaped, and return once the member is reaped.
 #[test]
-fn kill_group_returns_once_the_whole_group_is_gone() {
+fn kill_group_waits_for_a_member_that_outlives_the_leader() {
     use std::os::unix::process::CommandExt;
-    let ready = std::env::temp_dir().join(format!("yard-kill-group-{}.ready", std::process::id()));
-    let _ = fs::remove_file(&ready);
-    let script = format!(
-        "for i in $(seq 200); do (sleep 100 &); done; : > {}; sleep 100",
-        ready.display()
-    );
-    let mut child = Command::new("sh")
-        .args(["-c", &script])
+    let mut leader = Command::new("sleep")
+        .arg("100")
         .process_group(0)
         .spawn()
         .unwrap();
-    let pid = child.id();
+    let pid = leader.id();
+    let mut member = Command::new("true")
+        .process_group(pid as i32)
+        .spawn()
+        .unwrap();
+    // Wait without reaping, so `member` stays a zombie in the group.
     let until = Instant::now() + Duration::from_secs(60);
-    while !ready.exists() {
-        assert!(Instant::now() < until, "the group never started");
+    while !member_is_zombie(member.id()) {
+        assert!(Instant::now() < until, "the member never exited");
         thread::sleep(Duration::from_millis(20));
     }
     assert!(group_alive(pid as i32), "no group to kill");
-    kill_group(pid, Some(&mut child));
-    let _ = fs::remove_file(&ready);
+    let (done, returned) = std::sync::mpsc::channel();
+    let killer = thread::spawn(move || {
+        kill_group(pid, Some(&mut leader));
+        done.send(()).unwrap();
+    });
     assert!(
-        !group_alive(pid as i32),
-        "group still alive after leader reaped"
+        returned.recv_timeout(Duration::from_millis(1500)).is_err(),
+        "kill_group returned while a member of the group remained"
     );
+    member.wait().unwrap();
+    returned
+        .recv_timeout(Duration::from_secs(30))
+        .expect("kill_group did not return once the group was empty");
+    killer.join().unwrap();
+    assert!(!group_alive(pid as i32), "group still alive");
+}
+
+fn member_is_zombie(pid: u32) -> bool {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
 }
 
 /// The wait for a group to empty does not give up at `STOP_WAIT`: a member
