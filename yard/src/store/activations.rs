@@ -1290,9 +1290,13 @@ impl Store {
                     if let Some(writes) = &writes {
                         card.evidence
                             .push(super::cards::writes_evidence(id, writes));
-                        if let (Some(detail), Some(list)) =
-                            (&mut card.detail, super::cards::writes_detail(id, writes))
-                        {
+                        let held = card.detail.as_ref().map_or(0, |detail| detail.len() + 2);
+                        let room =
+                            super::cards::POST_MAX_BYTES.saturating_sub(card.body().len() + held);
+                        if let (Some(detail), Some(list)) = (
+                            &mut card.detail,
+                            super::cards::writes_detail(id, writes, room),
+                        ) {
                             detail.push_str(&format!("\n\n{list}"));
                         }
                     }
