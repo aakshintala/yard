@@ -4723,6 +4723,26 @@ mod thread_tests {
     }
 
     #[test]
+    fn a_tagged_non_member_gets_the_post_independently_of_membership_and_cc() {
+        let (store, clock) = store();
+        let (root, _) = three(&store, &clock);
+        clock.advance(Duration::from_millis(1));
+        let tagged = store
+            .new_post_tagged(&reply("owner", root), &names(&["switchyard"]), &[])
+            .unwrap();
+        assert_eq!(tagged.addressee, "all");
+        store
+            .conn
+            .execute(
+                "DELETE FROM topic_members WHERE topic = ?1 AND name = 'switchyard'",
+                [root],
+            )
+            .unwrap();
+        assert_eq!(read_for(&store, "switchyard"), vec![tagged.id]);
+        assert_eq!(picked_up(&store, "switchyard"), vec![tagged.id]);
+    }
+
+    #[test]
     fn a_root_to_all_reaches_every_role() {
         let (store, _) = store();
         let root = store.new_post(&note("surveyor", "all")).unwrap();
