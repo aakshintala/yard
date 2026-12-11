@@ -298,46 +298,45 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let (host, proof, jobs, pinned, tools, version) =
-            match self.read_register(&mut reader) {
-                Ok(Some(message)) => match self.check(&message) {
-                    Ok((host, proof)) => match message {
-                        Message::Register {
-                            jobs,
-                            pinned,
-                            tools,
-                            version,
-                            ..
-                        } => (host, proof, jobs, pinned, tools, version),
-                        _ => (host, proof, Vec::new(), false, None, String::new()),
-                    },
-                    Err(refusal) => {
-                        eprintln!("yardd: refused a worker: {}", refusal.detail);
-                        let reason = match refusal.proven {
-                            true => refusal.detail,
-                            false => REFUSED.to_string(),
-                        };
-                        let connection = Connection::new("", writer);
-                        let _ = connection.send(&Message::Refused { reason });
-                        connection.close();
-                        return;
-                    }
+        let (host, proof, jobs, pinned, tools, version) = match self.read_register(&mut reader) {
+            Ok(Some(message)) => match self.check(&message) {
+                Ok((host, proof)) => match message {
+                    Message::Register {
+                        jobs,
+                        pinned,
+                        tools,
+                        version,
+                        ..
+                    } => (host, proof, jobs, pinned, tools, version),
+                    _ => (host, proof, Vec::new(), false, None, String::new()),
                 },
-                Ok(None) => return,
-                Err(Unread::Quiet(detail)) => {
-                    eprintln!("yardd: a worker's register was not read: {detail}");
-                    return;
-                }
-                Err(Unread::Refused(detail)) => {
-                    eprintln!("yardd: refused a worker: {detail}");
+                Err(refusal) => {
+                    eprintln!("yardd: refused a worker: {}", refusal.detail);
+                    let reason = match refusal.proven {
+                        true => refusal.detail,
+                        false => REFUSED.to_string(),
+                    };
                     let connection = Connection::new("", writer);
-                    let _ = connection.send(&Message::Refused {
-                        reason: REFUSED.to_string(),
-                    });
+                    let _ = connection.send(&Message::Refused { reason });
                     connection.close();
                     return;
                 }
-            };
+            },
+            Ok(None) => return,
+            Err(Unread::Quiet(detail)) => {
+                eprintln!("yardd: a worker's register was not read: {detail}");
+                return;
+            }
+            Err(Unread::Refused(detail)) => {
+                eprintln!("yardd: refused a worker: {detail}");
+                let connection = Connection::new("", writer);
+                let _ = connection.send(&Message::Refused {
+                    reason: REFUSED.to_string(),
+                });
+                connection.close();
+                return;
+            }
+        };
         place.registered();
         reader.get_mut().until = None;
         if stream.set_read_timeout(Some(self.silence)).is_err() {
@@ -746,10 +745,14 @@ impl Listener {
     /// the stream. A line over [`MAX_REGISTER`] is read whole only once the
     /// part before its `jobs` proves the token, and [`check`](Self::check)
     /// then checks the whole line as it does a short one.
-    fn read_register(&self, reader: &mut impl BufRead) -> Result<Option<Message>, Unread> {
+    fn read_register(
+        &self,
+        reader: &mut BufReader<Deadline<'_, TcpStream>>,
+    ) -> Result<Option<Message>, Unread> {
         let quiet = |error: std::io::Error| Unread::Quiet(error.to_string());
         let mut line = Vec::new();
-        reader.by_ref()
+        reader
+            .by_ref()
             .take(MAX_REGISTER)
             .read_until(b'\n', &mut line)
             .map_err(quiet)?;
@@ -776,8 +779,12 @@ impl Listener {
                     &format!("its head is refused: {}", refusal.detail),
                 ));
             }
+            // The head proved the token: the rest has its own deadline, so
+            // the time the check took is not the peer's.
+            reader.get_mut().until = Some(Instant::now() + REGISTER_TIMEOUT);
             let mut rest = Vec::new();
-            reader.by_ref()
+            reader
+                .by_ref()
                 .take(MAX_LINE - MAX_REGISTER)
                 .read_until(b'\n', &mut rest)
                 .map_err(quiet)?;
@@ -1288,7 +1295,7 @@ mod tests {
     fn a_register_head_is_what_comes_before_its_jobs() {
         let line = long_register(TOKEN, 3);
         let cut = line.find("job-directory-key-00000001").unwrap();
-        let Some(Message::Register { token, jobs, .. }) = register_head(line[..cut].as_bytes())
+        let Some(Message::Register { token, jobs, .. }) = register_head(&line.as_bytes()[..cut])
         else {
             panic!("no head in {line}");
         };
