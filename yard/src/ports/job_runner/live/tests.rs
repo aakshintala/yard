@@ -72,7 +72,10 @@ impl Setup {
     fn new(name: &str) -> Setup {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::SeqCst);
-        let root = crate::testing::temp_path(&format!("live-{n}-{name}"));
+        Setup::at(crate::testing::temp_path(&format!("live-{n}-{name}")))
+    }
+
+    fn at(root: PathBuf) -> Setup {
         let _ = fs::remove_dir_all(&root);
         crate::testing::remove_at_exit(&root);
         fs::create_dir_all(root.join("bin")).unwrap();
@@ -5579,7 +5582,9 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
 /// never runs.
 #[test]
 fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
-    let setup = Setup::new(&"x".repeat(100));
+    // The test's own root is long, whatever the temp root is: `temp_path`
+    // cuts a long name, so the length comes from a dir below it.
+    let setup = Setup::at(crate::testing::temp_path("live-long").join("x".repeat(100)));
     let runner = setup.runner();
     setup.record("DONE", "Asked.");
     let key = "t-0-activation-1-9";
