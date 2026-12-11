@@ -716,6 +716,20 @@ test("fonts are served locally and the page names no other origin", () => {
   assert.doesNotMatch(src.replace(/https:\\\/\\\/\[\^\\s<\]\+/g, ""), /fetch\(["'`]https?:|src=["'`]https?:/);
 });
 
+test("every weight the CSS names has a face of its own", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const faces = [...css.matchAll(/@font-face \{[^}]*font-weight: (\d+);[^}]*font-display: swap;[^}]*url\("(fonts\/[\w-]+\.woff2)"\)/g)];
+  assert.deepEqual(faces.map(m => m[1]).sort(), ["400", "500", "600", "700"]);
+  for (const m of faces) assert.ok(fs.existsSync(path.join(__dirname, m[2])), m[2]);
+  // Each weight points at the file of that weight, and no two weights share a file's bytes.
+  const named = { 400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold" };
+  for (const m of faces) assert.equal(m[2], `fonts/AtkinsonHyperlegibleNext-${named[m[1]]}.woff2`, `weight ${m[1]}`);
+  const bytes = faces.map(m => fs.readFileSync(path.join(__dirname, m[2])).toString("base64"));
+  assert.equal(new Set(bytes).size, 4, "two weights draw from the same file");
+  const used = new Set([...css.matchAll(/font-weight:\s*([^;}\s]+)/g)].map(m => m[1]));
+  assert.deepEqual([...used].filter(w => !["400", "500", "600", "700"].includes(w)), [], "a weight with no face is drawn from another one");
+});
+
 test("every request the page makes goes to its own origin", async () => {
   const urls = [];
   const page = boot({ fixtures: false, fetch: async (url, opt) => { urls.push(String(url)); return live([])(url, opt); }, hash: "#needs/topic/10", wide: true });
@@ -2002,14 +2016,14 @@ test("a ticket page leads with its problem and outcome and ends with its steps, 
   const before = (html, ...marks) => marks.slice(1).forEach((m, i) => assert.ok(html.indexOf(marks[i]) >= 0 && html.indexOf(marks[i]) < html.indexOf(m), `${marks[i]} before ${m}`));
   const t44 = fixture("tickets/t-44.json");
   const html = view(t44, { topics: [] }, { topics: closedTopics(1, { ticket: "t-44" }), next_before: null });
-  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "topics", "steps"]);
+  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "sessions", "topics", "steps"]);
   assert.match(html, /<details class="card" data-part="steps"><summary>/);   // in flight: closed
   const spent = view({ ...t44, spend: fixture("tickets/t-33.json").spend }, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "steps"]);   // Spend, when a job gave any, after Review
+  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "sessions", "steps"]);   // Spend, when a job gave any, after Review
   before(html, `class="qtitle">${page.run(`esc(${JSON.stringify(t44.title)})`)}<`, `class="pos`, 'data-part="problem"');   // title, then position, then Problem
   const t49 = fixture("tickets/t-49.json");
   const parked = view(t49, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "steps"]);
+  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "sessions", "steps"]);
   assert.match(parked, /data-part="steps" open>/);
   before(parked, `class="qtitle">${page.run(`esc(${JSON.stringify(t49.title)})`)}<`, `class="pos`, "Parked</h3>", 'data-part="intro"');   // the park before what it is for
 });
@@ -2037,11 +2051,11 @@ test("the ticket page drawn into the thread column has its sections in order, an
     return { order: parts.map(n => n.attrs["data-part"]), steps: parts.find(n => n.attrs["data-part"] === "steps") };
   };
   const flight = await sections("t-44");
-  assert.deepEqual(flight.order, ["problem", "after", "done-when", "review", "decisions", "steps"]);
+  assert.deepEqual(flight.order, ["problem", "after", "done-when", "review", "decisions", "sessions", "steps"]);
   assert.equal(flight.steps.tag, "details");
   assert.equal("open" in flight.steps.attrs, false);
   const parked = await sections("t-49");
-  assert.deepEqual(parked.order, ["intro", "review", "decisions", "topics", "steps"]);
+  assert.deepEqual(parked.order, ["intro", "review", "decisions", "sessions", "topics", "steps"]);
   assert.equal(parked.steps.tag, "details");
   assert.equal("open" in parked.steps.attrs, true);
 });
@@ -5140,4 +5154,159 @@ test("no Archive or Unarchive wording is left in the page, and no Archived list"
     for (const sel of ["#list", "#thread", ".ctop"]) assert.doesNotMatch(text(page.el(sel).innerHTML || ""), /archiv/i, `${hash} ${sel}`);
     if (/topic\/80$/.test(hash)) { await page.click({ dataset: { more: "80" } }); assert.doesNotMatch(text(page.el("#sheet-body").innerHTML), /archiv/i); }
   }
+});
+
+/* Sessions (Amendment 26). */
+test("a run's address carries its event, and the ticket page lists its runs", async () => {
+  const page = await at("#needs/t/t-49");
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(parseRoute("search/s/12/event/2"))`)), { view: "search", open: { kind: "s", id: "12", event: 2 } });
+  assert.equal(page.run(`routeOf("search", { kind: "s", id: "12", event: 2 })`), "search/s/12/event/2");
+  const card = page.el("#thread").innerHTML;
+  assert.match(card, /data-part="sessions"/);
+  assert.match(card, /data-open="s" data-id="14"[^>]*><span class="title">Review · codex\/gpt-6-luna/);
+  assert.match(card, /running · 3 events/);
+  assert.match(page.run(`runsCard({ status: 401, error: "sign_in" })`), /Sessions are read signed in\.<\/p><button type="button" class="btn" data-sess-signin>Sign in/);
+  assert.match(page.run(`runsCard({ status: 200, data: { runs: [] } })`), /No sessions yet\./);
+});
+
+test("each event is drawn as plain text, escaped", async () => {
+  const page = await at("#needs/s/12");
+  const html = page.el("#thread").innerHTML;
+  for (const k of ["told", "said", "tool", "compacted", "usage", "end"]) assert.match(html, new RegExp(`class="ev ${k}"`), k);
+  const ev = e => page.run(`eventHtml(${JSON.stringify(e)})`);
+  const said = ev({ run: 1, n: 5, at: "2026-12-10T10:00:00Z", kind: "said", text: "<b>hi</b> **x**", meta: null });
+  assert.match(said, /id="ev-5"/);
+  assert.match(said, /&lt;b&gt;hi&lt;\/b&gt; \*\*x\*\*/);
+  assert.doesNotMatch(said, /<b>hi/);
+  const tool = ev({ run: 1, n: 6, at: "2026-12-10T10:00:00Z", kind: "tool", text: "ls <x>", meta: { name: "Bash", result: "a\nb", failed: true, left_out: 2048 } });
+  assert.match(tool, /<b>Bash<\/b> <span class="tag">failed/);
+  assert.match(tool, /2048 bytes left out/);
+  assert.match(tool, /class="evt code">ls &lt;x&gt;/);
+});
+
+test("a running run asks only for events after the last one, appends them, and stops asking once it ended", async () => {
+  const asked = [];
+  let run = { id: 14, ended_at: null }, events = [{ run: 14, n: 0, at: "2026-12-10T10:00:00Z", kind: "told", text: "go", meta: null }];
+  const fetch = async url => {
+    if (/^api\/sessions\/14\/events/.test(url)) { asked.push(url); return { ok: true, status: 200, text: async () => JSON.stringify({ run, events }) }; }
+    return fixtureFetch({})(url);
+  };
+  const page = boot({ fixtures: false, fetch, hash: "#needs", wide: true });
+  await settle();
+  assert.equal(await page.run(`syncRun("14")`), true);
+  assert.equal(asked.at(-1), "api/sessions/14/events");
+  events = [{ run: 14, n: 1, at: "2026-12-10T10:01:00Z", kind: "said", text: "done", meta: null }];
+  assert.equal(await page.run(`syncRun("14")`), true);
+  assert.equal(asked.at(-1), "api/sessions/14/events?after=0");
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(runs["14"].events.map(e => e.n))`)), [0, 1]);
+  events = []; run = { id: 14, ended_at: "2026-12-10T10:02:00Z" };
+  assert.equal(await page.run(`syncRun("14")`), true);
+  const n = asked.length;
+  assert.equal(await page.run(`syncRun("14")`), false);
+  assert.equal(asked.length, n, "an ended run is not asked again");
+});
+
+/* A run opened on a stub page: its events request answered by `answer()`, as [status, body]. */
+function liveRun(answer) {
+  return boot({ fixtures: false, wide: true, hash: "#needs/s/14", fetch: async url => {
+    if (!/^api\/sessions\/14\/events/.test(url)) return fixtureFetch({})(url);
+    const [status, body] = answer();
+    return { ok: status === 200, status, text: async () => JSON.stringify(body) };
+  } });
+}
+const runEvent = n => ({ run: 14, n, at: "2026-12-10T10:00:00Z", kind: "said", text: `event ${n}`, meta: null });
+
+test("a 401 after a running run has loaded offers Sign in above its events, which stay; a good read clears it", async () => {
+  let reply = [200, { run: { id: 14, ended_at: null, started_at: 1, kind: "review" }, events: [runEvent(0)] }];
+  const page = liveRun(() => reply);
+  await settle();
+  assert.doesNotMatch(page.el("#thread").innerHTML, /data-sess-signin/);
+  assert.match(page.el("#thread").innerHTML, /<div id="run-notice"><\/div>/);
+  // From here a poll draws in place: the run's elements stand, as in a browser.
+  const list = page.el("#run-events");
+  list.dataset.run = "14"; list.insertAdjacentHTML = (where, html) => { list.innerHTML += html; };
+  page.el("#thread").innerHTML = "SENTINEL";
+  reply = [401, { error: "sign_in" }];
+  await page.run(`refresh()`); await settle();
+  assert.equal(page.el("#thread").innerHTML, "SENTINEL", "the events are not drawn again");
+  assert.match(page.el("#run-notice").innerHTML, /Sessions are read signed in\.<\/p><button type="button" class="btn" data-sess-signin>Sign in/);
+  assert.equal(page.run(`runs["14"].events.length`), 1, "the events read before stay");
+  reply = [200, { run: { id: 14, ended_at: null, started_at: 1, kind: "review" }, events: [runEvent(0), runEvent(1)] }];
+  await page.run(`refresh()`); await settle();
+  assert.equal(page.el("#run-notice").innerHTML, "");
+  // A full draw, such as one on opening the page again, shows the notice too.
+  reply = [401, { error: "sign_in" }];
+  await page.run(`refresh()`); await settle();
+  page.run(`renderRun(true)`);
+  assert.match(page.el("#thread").innerHTML, /<div id="run-notice">[^]*data-sess-signin[^]*<\/div><div class="events" id="run-events"[^]*event 1/);
+});
+
+test("the first event of a run that had none is appended in place, not by drawing the page again", async () => {
+  let events = [];
+  const page = liveRun(() => [200, { run: { id: 14, ended_at: null, started_at: 1, kind: "review" }, events }]);
+  await settle();
+  assert.match(page.el("#run-events").innerHTML || page.el("#thread").innerHTML, /No events yet\./);
+  const list = page.el("#run-events");
+  list.dataset.run = "14"; list.innerHTML = '<p class="empty">No events yet.</p>';
+  list.insertAdjacentHTML = (where, html) => { list.innerHTML += html; };
+  page.el("#thread").innerHTML = "SENTINEL";
+  events = [runEvent(0)];
+  await page.run(`refresh()`); await settle();
+  assert.equal(page.el("#thread").innerHTML, "SENTINEL", "no full draw");
+  assert.doesNotMatch(list.innerHTML, /No events yet/);
+  assert.match(list.innerHTML, /id="ev-0"/);
+});
+
+test("search: a hit names its ticket and title, bolds the found word, opens the run at its event, and an older answer is dropped", async () => {
+  const page = await at("#search");
+  assert.match(page.el("#list").innerHTML, /id="sq"/);
+  assert.match(page.el("#list").innerHTML, /aria-pressed="true" disabled>Sessions</);
+  assert.doesNotMatch(page.el("#list").innerHTML, /Place|Sender/);
+  const row = page.run(`hitRow({ run: 12, n: 2, kind: "tool", ticket: "t-49", title: "Fix <it>", role: "fiber", at: "2026-12-10T10:00:00Z", snippet: "ran [cargo] test [x]" }, "cargo")`);
+  assert.match(row, /data-open="s" data-id="12" data-event="2"/);
+  assert.match(row, /t-49 Fix &lt;it&gt;/);
+  assert.match(row, /ran <b>cargo<\/b> test \[x\]/);
+  assert.match(page.run(`hitRow({ run: 9, n: 40, kind: "said", ticket: null, title: null, role: "surveyor", at: "2026-12-10T10:00:00Z", snippet: "s" }, "s")`), /Surveyor|surveyor/);
+  assert.equal(page.run(`keyAction({ key: "k", metaKey: true }, { typing: false, composer: false, sheet: false, g: false, touch: false })`), "search");
+  assert.equal(page.run(`keyAction({ key: "k", ctrlKey: true }, { typing: true, composer: true, sheet: false, g: false, touch: false })`), "search");
+});
+
+/* Answers the test holds: the request for a query is answered when the test calls its release. */
+function heldSearch() {
+  const release = {};
+  const fetch = url => {
+    const m = /^api\/sessions\/search\?q=(.+)$/.exec(String(url));
+    if (!m) return fixtureFetch({})(url);
+    const q = decodeURIComponent(m[1]);
+    return new Promise(res => { release[q] = () => res({ ok: true, status: 200, text: async () => JSON.stringify({ hits: [{ run: 12, n: 2, kind: "said", ticket: "t-49", title: "T", role: null, at: 1765380030000, snippet: `a [${q}] word` }] }) }); });
+  };
+  return { fetch, release };
+}
+
+test("search: the answer to the newer query stays when the older one answers last", async () => {
+  const { fetch, release } = heldSearch();
+  const page = boot({ fixtures: false, fetch, hash: "#search", wide: true });
+  await settle();
+  page.run(`search.q = "old"; globalThis.p1 = runSearch(); search.q = "new"; globalThis.p2 = runSearch();`);
+  release.new(); await page.run(`p2`);
+  assert.equal(page.run(`search.answer.q`), "new");
+  release.old(); await page.run(`p1`);
+  assert.equal(page.run(`search.answer.q`), "new", "the older answer, arriving last, is not drawn");
+  assert.match(page.el("#list #sres").innerHTML, /<b>new<\/b>/);
+});
+
+test("search: a key invalidates the answer in flight, before the 200 ms wait ends, and under two bytes too", async () => {
+  const { fetch, release } = heldSearch();
+  const page = boot({ fixtures: false, fetch, hash: "#search", wide: true });
+  await settle();
+  page.run(`search.q = "old"; globalThis.p1 = runSearch();`);
+  page.run(`searchInput("")`);   // the box is cleared; its request has not started
+  release.old(); await page.run(`p1`);
+  assert.equal(page.run(`search.answer`), null, "the old hits are not drawn for an empty box");
+  assert.equal(page.el("#list #sres").innerHTML, "");
+  page.run(`clearTimeout(search.timer); search.q = "older"; globalThis.p2 = runSearch();`);
+  page.run(`searchInput("newer")`);   // typed; its request starts in 200 ms
+  release.older(); await page.run(`p2`);
+  assert.equal(page.run(`search.answer`), null, "the old hits are not drawn, or opened, for the new query");
+  page.run(`clearTimeout(search.timer)`);
 });
