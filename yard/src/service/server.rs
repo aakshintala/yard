@@ -455,6 +455,7 @@ impl Server {
         Ok(())
     }
 
+    #[allow(clippy::large_stack_frames)] // the stored-settings read grew the frame past the lint; it runs once on a big thread stack
     fn execute(
         &self,
         request: &Request,
