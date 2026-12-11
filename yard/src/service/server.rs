@@ -186,8 +186,10 @@ impl Server {
         if let Some(released) = self.release(request, Some(bearer)) {
             return (true, released);
         }
-        let caller = Store::open_configured(&self.config, self.clock.clone())
-            .and_then(|store| actor::resolve_bearer(&store, bearer, from));
+        let caller = self.authenticating(bearer, || {
+            Store::open_configured(&self.config, self.clock.clone())
+                .and_then(|store| actor::resolve_bearer(&store, bearer, from))
+        });
         let caller = match caller {
             Ok(Some(caller)) => caller,
             Ok(None) => return (false, Response::Error("unauthorized".to_string())),
@@ -218,15 +220,6 @@ impl Server {
             }) => token.activation_id,
             _ => None,
         };
-        // A token command can revoke a worker's token, and the first use of
-        // a worker's rotated token revokes the one it replaces: either way
-        // the link that holds a dead token closes once the command is done,
-        // with no line from the worker (identities.md, amendment 2026-12-06).
-        let recheck = matches!(request.command, Command::Token { .. })
-            || matches!(&caller, Ok(Caller {
-                token: Presented::Valid(token),
-                ..
-            }) if token.replaces.is_some() && token.identity.starts_with("worker:"));
         let result = caller.and_then(|caller| {
             refuse_reserved(&request.command)?;
             if let Err(refusal) = self.admit(&request.command, &caller) {
@@ -255,11 +248,18 @@ impl Server {
             {
                 *holder = authz::claim_holder(&caller.actor);
             }
-            self.execute(&request, &caller, from, gone)
+            // A token command can revoke a worker's token: it commits with
+            // every worker's gate held, and the link that holds a dead token
+            // is closed before the command returns, with no line from the
+            // worker (identities.md, amendment 2026-12-06).
+            match request.command {
+                Command::Token { .. } => self
+                    .shared
+                    .workers
+                    .revoking(|| self.execute(&request, &caller, from, gone)),
+                _ => self.execute(&request, &caller, from, gone),
+            }
         });
-        if recheck {
-            self.shared.workers.recheck();
-        }
         match result {
             Ok(output) => Response::Ok(output),
             Err(error) => {
@@ -310,22 +310,40 @@ impl Server {
         )
     }
 
+    /// Run `resolve`, which marks `token` used. The first use of a worker's
+    /// rotated token revokes the one it replaces: that commits with every
+    /// worker's gate held, and the link on the old token closes with it
+    /// ([`Workers::revoking`]).
+    fn authenticating<T>(&self, token: &str, resolve: impl FnOnce() -> T) -> T {
+        let rotated = Store::open_configured(&self.config, self.clock.clone())
+            .and_then(|store| store.token_by_hash(&actor::hash(token)))
+            .ok()
+            .flatten()
+            .is_some_and(|row| row.replaces.is_some() && row.identity.starts_with("worker:"));
+        match rotated {
+            true => self.shared.workers.revoking(resolve),
+            false => resolve(),
+        }
+    }
+
     /// Resolve who sent `request`, and log it.
     fn caller(&self, request: &Request, peer: u32) -> Result<Caller, CliError> {
         let caller = match &request.token {
             None => actor::resolve_without_token(peer, actor::own_uid()),
             Some(token) => {
-                let looked_up = Store::open_configured(&self.config, self.clock.clone())
-                    .map_err(CliError::from)
-                    .and_then(|store| {
-                        Ok(actor::resolve(
-                            &store,
-                            &self.config,
-                            Some(token),
-                            peer,
-                            actor::own_uid(),
-                        )?)
-                    });
+                let looked_up = self.authenticating(token, || {
+                    Store::open_configured(&self.config, self.clock.clone())
+                        .map_err(CliError::from)
+                        .and_then(|store| {
+                            Ok(actor::resolve(
+                                &store,
+                                &self.config,
+                                Some(token),
+                                peer,
+                                actor::own_uid(),
+                            )?)
+                        })
+                });
                 match looked_up {
                     Ok(caller) => caller,
                     // Opening the store takes the write lock. Under `off` and

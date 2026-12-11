@@ -322,6 +322,18 @@ impl Store {
         Ok(true)
     }
 
+    /// Tests: end token `id`'s life now, as its expiry passing does, with no
+    /// wait for the clock.
+    #[cfg(test)]
+    pub fn expire_now(&self, id: i64) -> Result<(), StoreError> {
+        let past = self.now().0 - 1;
+        self.conn.execute(
+            "UPDATE tokens SET expires_at = ?2 WHERE id = ?1",
+            params![id, past],
+        )?;
+        Ok(())
+    }
+
     /// Every row of `identity`, live or not, oldest first.
     pub fn tokens_of(&self, identity: &str) -> Result<Vec<Token>, StoreError> {
         let mut statement = self.conn.prepare(&format!(

@@ -1757,10 +1757,10 @@ pub fn main() -> Result<(), ServiceError> {
     unsafe { std::env::set_var("PATH", &config.jobs.path) };
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
-    workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
+    workers::check_tokens(&config, &store).map_err(ServiceError::WorkerToken)?;
     if store.review_trusted()?
         && let Some(why) = config.review_trust_refusal()
     {

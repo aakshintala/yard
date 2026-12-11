@@ -57,7 +57,7 @@ pub fn cannot_rotate(token_file: &Path) -> Option<String> {
         ));
     };
     // SAFETY: `path` is a valid C string for the call's duration.
-    let writable = unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0;
+    let writable = unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) } == 0;
     (!writable).then(|| {
         format!(
             "cannot rotate: {} is not the worker's to write",
@@ -74,19 +74,41 @@ pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// Write `token` to `<token_file>.next` with `token_file`'s mode (0600 when
 /// it has none), and sync the file and its directory.
 pub fn write_next(token_file: &Path, token: &str) -> std::io::Result<()> {
+    write_next_with(token_file, token, |_| Ok(()))
+}
+
+/// [`write_next`], calling `step` with `created` once the file holds the
+/// token and `sealed` once it has its final mode, before the step after:
+/// where a test makes the write fail.
+///
+/// A `.next` an earlier try left, which may be read-only whatever step it
+/// failed at, is removed and never opened for writing, so a retry works in
+/// the installed layout where `token_file` is mode 0400. The new file is
+/// owner-writable until it holds the whole token, and takes the token file's
+/// mode last.
+pub fn write_next_with(
+    token_file: &Path,
+    token: &str,
+    step: impl Fn(&str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let next = next_path(token_file);
     let mode = fs::metadata(token_file)
         .map(|meta| meta.permissions().mode() & 0o777)
         .unwrap_or(0o600);
+    match fs::remove_file(&next) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
     let mut file = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(mode)
+        .create_new(true)
+        .mode(0o600)
         .open(&next)?;
-    file.set_permissions(fs::Permissions::from_mode(mode))?;
     file.write_all(format!("{token}\n").as_bytes())?;
+    step("created")?;
     file.sync_all()?;
+    file.set_permissions(fs::Permissions::from_mode(mode))?;
+    step("sealed")?;
     sync_dir(dir_of(token_file))
 }
 
@@ -96,8 +118,9 @@ pub fn write_next(token_file: &Path, token: &str) -> std::io::Result<()> {
 /// takes the new token, and a rotate waits for the pushes in flight.
 #[derive(Default)]
 pub struct TokenGate {
-    /// Pushes holding the gate, and whether a rotate holds it.
-    state: Mutex<(u32, bool)>,
+    /// Pushes holding the gate, whether a rotate holds it, and how many
+    /// callers wait for it.
+    state: Mutex<(u32, bool, u32)>,
     changed: Condvar,
 }
 
@@ -113,7 +136,7 @@ impl Drop for Holding<'_> {
 }
 
 impl TokenGate {
-    fn lock(&self) -> std::sync::MutexGuard<'_, (u32, bool)> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (u32, bool, u32)> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -121,10 +144,12 @@ impl TokenGate {
     pub fn hold(&self) -> Holding<'_> {
         let mut state = self.lock();
         while state.1 {
+            state.2 += 1;
             state = self
                 .changed
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
+            state.2 -= 1;
         }
         state.0 += 1;
         Holding(self)
@@ -135,10 +160,12 @@ impl TokenGate {
     pub fn begin(&self) {
         let mut state = self.lock();
         while state.0 > 0 {
+            state.2 += 1;
             state = self
                 .changed
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
+            state.2 -= 1;
         }
         state.1 = true;
     }
@@ -154,13 +181,19 @@ impl TokenGate {
     pub fn rotating(&self) -> bool {
         self.lock().1
     }
+
+    /// How many callers wait for the gate now.
+    #[cfg(test)]
+    pub fn waiting(&self) -> u32 {
+        self.lock().2
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::wait::wait_until;
     use std::sync::Arc;
-    use std::time::Duration;
 
     #[test]
     fn next_sits_beside_the_token_file() {
@@ -205,29 +238,64 @@ mod tests {
             let _holding = pushing.hold();
             held.lock().unwrap().clone()
         });
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!push.is_finished(), "the push did not wait for the rotate");
+        // Seen waiting for the gate: it cannot have read the token yet.
+        wait_until("the push to wait for the gate", || gate.waiting() == 1);
         *token.lock().unwrap() = "new".to_string();
         gate.end();
         assert_eq!(push.join().unwrap(), "new");
     }
 
-    /// A rotate waits for the pushes in flight.
+    /// A rotate waits for the pushes in flight: it holds the gate only once
+    /// the push has dropped its hold.
     #[test]
     fn a_rotate_waits_for_the_pushes_in_flight() {
         let gate = Arc::new(TokenGate::default());
         let holding = gate.hold();
         let rotating = gate.clone();
         let rotate = std::thread::spawn(move || rotating.begin());
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(
-            !rotate.is_finished(),
-            "the rotate did not wait for the push"
-        );
+        // Seen waiting for the push, not yet holding the gate.
+        wait_until("the rotate to wait for the push", || gate.waiting() == 1);
+        assert!(!gate.rotating());
         drop(holding);
         rotate.join().unwrap();
         assert!(gate.rotating());
         gate.end();
+    }
+
+    /// A `.next` a failed try left read-only is replaced, not reopened for
+    /// writing: the failure after the file was made, in the installed layout
+    /// whose token file is mode 0400, does not stop the next try.
+    #[test]
+    fn a_read_only_next_left_by_a_failed_write_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("yard-rotate-retry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("worker.token");
+        fs::write(&file, "old\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
+        let next = next_path(&file);
+        // Failing the directory sync leaves `.next` whole and read-only.
+        let failed = write_next_with(&file, "first", |step| match step {
+            "sealed" => Err(std::io::Error::other("sealed failed")),
+            _ => Ok(()),
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            fs::metadata(&next).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+        write_next(&file, "second").unwrap();
+        assert_eq!(read_token(&next).as_deref(), Some("second"));
+        // Failing after the file was made leaves it owner-writable: also
+        // replaced.
+        let failed = write_next_with(&file, "third", |step| match step {
+            "created" => Err(std::io::Error::other("created failed")),
+            _ => Ok(()),
+        });
+        assert!(failed.is_err());
+        write_next(&file, "fourth").unwrap();
+        assert_eq!(read_token(&next).as_deref(), Some("fourth"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

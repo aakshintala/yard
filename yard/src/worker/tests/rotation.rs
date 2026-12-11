@@ -1,9 +1,11 @@
 //! Identities 22: the worker rotates its issued token with fewer than seven
 //! days left, and recovers from a rotate cut short at any step.
 
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::AtomicUsize;
 
 use super::*;
+use crate::ports::job_runner::remote::Connection;
 use crate::service::actor::hash;
 use crate::store::{NewToken, Revoke};
 
@@ -175,8 +177,13 @@ fn a_worker_rotates_once_and_not_again_within_a_day() {
     }));
     rig.serve();
     rig.settled_on(&format!("{NEXT}-0"));
-    // Heartbeats every 50ms each carry the expiry: none rotates again.
-    std::thread::sleep(Duration::from_millis(500));
+    // Each heartbeat ack carries the expiry, which is under seven days: three
+    // more are taken in, and none begins another rotate.
+    let taken = rig.worker.acks_taken.load(Ordering::SeqCst);
+    wait_until("three more heartbeat acks", || {
+        rig.worker.acks_taken.load(Ordering::SeqCst) >= taken + 3
+    });
+    assert_eq!(rig.worker.rotates_begun.load(Ordering::SeqCst), 1);
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
 }
 
@@ -247,27 +254,71 @@ fn a_worker_that_died_before_the_rename_recovers() {
     rig.settled_on(NEXT);
 }
 
-/// The rename fails: `.next` stays, and the next register renames it.
+/// The rename fails: no process or push has `.next`'s token, the worker
+/// serves nothing on that connection, and each register after it, with
+/// `.next` still there, tries the rename again until it works.
 #[test]
-fn a_rename_that_fails_is_done_at_the_next_register() {
+fn a_rename_that_fails_is_done_at_a_later_register() {
     let rig = left_half_done("rename-fails", false);
     rig.worker.faults.lock().unwrap().push("rename");
     rig.serve();
-    wait_until("the register with .next", || rig.worker.token() == NEXT);
+    wait_until("two registers with .next, each failing its rename", || {
+        rig.worker.fault_hits.load(Ordering::SeqCst) >= 2
+    });
+    assert_eq!(rig.worker.token(), OLD, "a process was given .next's token");
     assert!(rig.next_file().exists());
     assert_eq!(rig.file().as_deref(), Some(OLD));
+    assert_eq!(rig.worker.live.load(Ordering::SeqCst), 0, "served on .next");
     rig.worker.faults.lock().unwrap().clear();
-    rig.worker.hang_up(rig.worker.live.load(Ordering::SeqCst));
     rig.settled_on(NEXT);
 }
 
-/// The directory sync after the rename fails: the rename stands.
+/// The directory sync after the rename fails: the rename is not taken as
+/// done, nothing is served until a register syncs it, and then the renamed
+/// token is the worker's.
 #[test]
-fn a_sync_that_fails_leaves_the_renamed_token() {
+fn a_sync_that_fails_is_done_at_a_later_register() {
     let rig = left_half_done("sync-fails", false);
     rig.worker.faults.lock().unwrap().push("sync");
     rig.serve();
+    wait_until("two registers, each failing its sync", || {
+        rig.worker.fault_hits.load(Ordering::SeqCst) >= 2
+    });
+    assert_eq!(rig.worker.token(), OLD, "the rename was taken as durable");
+    assert_eq!(rig.file().as_deref(), Some(NEXT));
+    assert!(!rig.next_file().exists());
+    assert_eq!(rig.worker.live.load(Ordering::SeqCst), 0, "served unsynced");
+    rig.worker.faults.lock().unwrap().clear();
     rig.settled_on(NEXT);
+}
+
+/// A rotate that fails after `.next` was made, with the token file read-only
+/// as the install has it, is tried again: the leftover `.next` is replaced.
+#[test]
+fn a_rotate_that_fails_after_next_was_made_is_tried_again_on_the_installed_layout() {
+    let rig = Rig::new("rotate-installed", 3);
+    fs::set_permissions(rig.token_file(), fs::Permissions::from_mode(0o400)).unwrap();
+    let (counted, yard) = (rig.calls.clone(), rig.config.clone());
+    let worker = Arc::downgrade(&rig.worker);
+    *rig.worker.rotate_with.lock().unwrap() = Some(Box::new(move |old| {
+        let n = counted.fetch_add(1, Ordering::SeqCst);
+        let new = format!("{NEXT}-{n}");
+        rotate_in_store(&yard, old, &new, 30)?;
+        if let Some(worker) = worker.upgrade() {
+            let mut faults = worker.faults.lock().unwrap();
+            faults.clear();
+            // The first try fails once `.next` is sealed: whole, read-only.
+            if n == 0 {
+                faults.push("sealed");
+            }
+        }
+        Ok(new)
+    }));
+    rig.worker.faults.lock().unwrap().push("sealed");
+    rig.serve();
+    rig.settled_on(&format!("{NEXT}-1"));
+    assert!(rig.worker.fault_hits.load(Ordering::SeqCst) >= 1);
+    assert!(rig.calls.load(Ordering::SeqCst) >= 2);
 }
 
 /// The register with `.next` is refused while the host is still
@@ -348,4 +399,208 @@ fn with_both_tokens_dead_the_worker_waits_for_a_new_token_file() {
     fs::write(rig.token_file(), format!("{fresh}\n")).unwrap();
     rig.serve();
     rig.settled_on(fresh);
+}
+
+/// A rotate asked for while the connection is still being registered, with
+/// `registered.stop` taking its time, hangs up on that connection all the
+/// same: the worker then registers with the replacement.
+#[test]
+fn a_rotate_that_starts_before_the_connection_is_live_still_hangs_it_up() {
+    let dir = temp_dir("rotate-registering");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut worker = Worker::new(worker_config(&dir, &addr, OLD)).unwrap();
+    let (hold, held) = std::sync::mpsc::channel();
+    *worker.stop_hold.lock().unwrap() = Some(held);
+    *worker.rotate_with.lock().unwrap() = Some(Box::new(|_| Ok(NEXT.to_string())));
+    worker.rotate_rest = Duration::from_secs(3600);
+    let worker = Arc::new(worker);
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let (worker, stop) = (worker.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let _ = worker.connect_once();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+    }
+    let (mut first, register) = {
+        let stream = accept_bounded(&listener);
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let register = read(&mut reader).unwrap().unwrap();
+        (FakeYardd { stream, reader }, register)
+    };
+    assert!(
+        matches!(&register, Message::Register { token, .. } if token == OLD),
+        "{register:?}"
+    );
+    let soon = i64::try_from(epoch_ms(SystemTime::now())).unwrap() + 3 * DAY;
+    first.send(&Message::Registered {
+        lease_secs: 7200,
+        stop: Vec::new(),
+        token_expires_at: Some(soon),
+    });
+    // The worker is held in `registered.stop`, not yet the live connection:
+    // the rotate writes `.next` and hangs up on it all the same.
+    let end = read(&mut first.reader);
+    assert!(
+        matches!(end, Ok(None)),
+        "yardd's connection was not hung up: {end:?}"
+    );
+    assert_eq!(worker.live.load(Ordering::SeqCst), 0);
+    hold.send(()).unwrap();
+    let (_second, register) = accept_with(&listener, 7200, Vec::new());
+    assert!(
+        matches!(&register, Message::Register { token, .. } if token == NEXT),
+        "{register:?}"
+    );
+    stop.store(true, Ordering::SeqCst);
+    worker.hang_up(worker.registered.load(Ordering::SeqCst));
+}
+
+/// A job running across a rotate ends as it would have, a push asked for
+/// during it waits and lands with the new token, and no push or process has
+/// `.next`'s token before the worker registers with it.
+#[test]
+fn a_rotate_leaves_a_running_job_and_a_waiting_push_whole() {
+    use crate::ports::git::Worktree;
+    let rig = Rig::new("rotate-job-push", 30);
+    seed_repo(&rig.dir);
+    // t-1 is open and placed on the host, so the new registration's stop
+    // list keeps its job.
+    let ticket = store(&rig.config)
+        .new_ticket(&crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Rotating".to_string(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: crate::types::Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    assert_eq!(ticket, TicketId(1));
+    store(&rig.config)
+        .append_event(
+            ticket,
+            crate::dispatcher::PLACED,
+            &serde_json::json!({"host": "lane-host"}),
+        )
+        .unwrap();
+    let lane = rig.dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    rig.serve();
+    wait_until("the worker to register", || {
+        rig.shared.workers.get("lane-host").is_some()
+    });
+    let connection = rig.shared.workers.get("lane-host").unwrap();
+    let git = |connection: &Connection, call: GitCall| {
+        connection
+            .call(|id| Message::Git {
+                id,
+                ticket: TicketId(1),
+                base_branch: "main".to_string(),
+                call,
+                token: None,
+            })
+            .unwrap()
+    };
+    let worktree: Worktree = match git(
+        &connection,
+        GitCall::Worktree {
+            repo: "example/widgets".to_string(),
+        },
+    ) {
+        Message::Reply { ok, .. } => serde_json::from_value(ok).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    fs::write(worktree.path.join("widget.txt"), "built\n").unwrap();
+    let committed = git(
+        &connection,
+        GitCall::Commit {
+            worktree: worktree.clone(),
+            message: "Add the widget".to_string(),
+        },
+    );
+    assert!(matches!(committed, Message::Reply { .. }), "{committed:?}");
+
+    // A job that runs until `go` exists.
+    let mut order = check_order(&lane);
+    order.check.as_mut().unwrap().check = "while [ ! -f go ]; do sleep 0.05; done".to_string();
+    let key = "t-1-check-1000-1";
+    let started = connection
+        .call(|id| Message::Launch {
+            id,
+            key: key.to_string(),
+            order: Box::new(order),
+            token: None,
+        })
+        .unwrap();
+    assert!(matches!(started, Message::Started { .. }), "{started:?}");
+
+    // The rotate is held at its ask, with the gate taken and the token not
+    // yet replaced.
+    let (asking, asked) = std::sync::mpsc::channel();
+    let (proceed, proceeds) = std::sync::mpsc::channel::<()>();
+    let proceeds = Mutex::new(proceeds);
+    let (counted, yard) = (rig.calls.clone(), rig.config.clone());
+    *rig.worker.rotate_with.lock().unwrap() = Some(Box::new(move |old| {
+        asking.send(()).unwrap();
+        proceeds.lock().unwrap().recv().unwrap();
+        let new = format!("{NEXT}-{}", counted.fetch_add(1, Ordering::SeqCst));
+        rotate_in_store(&yard, old, &new, 30)?;
+        Ok(new)
+    }));
+    let soon = i64::try_from(epoch_ms(SystemTime::now())).unwrap() + 3 * DAY;
+    rig.worker
+        .consider_rotate(rig.worker.live.load(Ordering::SeqCst), soon);
+    asked.recv().unwrap();
+
+    let pushing = {
+        let (connection, worktree) = (connection.clone(), worktree.clone());
+        std::thread::spawn(move || {
+            connection.call(|id| Message::Git {
+                id,
+                ticket: TicketId(1),
+                base_branch: "main".to_string(),
+                call: GitCall::Push { worktree },
+                token: None,
+            })
+        })
+    };
+    wait_until("the push to wait for the rotate", || {
+        rig.worker.gate.waiting() == 1
+    });
+    assert!(!on_remote(&rig.dir, "refs/heads/yard/t-1"), "landed early");
+    assert_eq!(rig.worker.token(), OLD, "a process was given a new token");
+    proceed.send(()).unwrap();
+    rig.settled_on(&format!("{NEXT}-0"));
+
+    wait_until("the push to land", || {
+        on_remote(&rig.dir, "refs/heads/yard/t-1")
+    });
+    assert_eq!(
+        *rig.worker.pushed_with.lock().unwrap(),
+        vec![format!("{NEXT}-0")],
+        "the push ran with the token it found, not the new one"
+    );
+    // Its caller was on the connection the rotate hung up.
+    let _ = pushing.join().unwrap();
+
+    // The job ran across the rotate, which touched nothing it ran under, and
+    // ends as it would have: its supervisor writes `exit` 0.
+    fs::write(lane.join("go"), "").unwrap();
+    let exit = rig.dir.join("worker-jobs").join(key).join("exit");
+    wait_until("the job to end", || exit.exists());
+    assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "0");
+    // And yardd hears of it on the connection the rotate made.
+    wait_until("the job's finished on the new connection", || {
+        rig.shared
+            .workers
+            .get("lane-host")
+            .is_some_and(|connection| connection.has_finished(key))
+    });
 }

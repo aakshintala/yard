@@ -73,11 +73,17 @@ pub fn expected_token(path: &Path) -> Result<String, String> {
     Ok(token.to_string())
 }
 
-/// Check every host's worker token file, as yardd starts. A missing file is
+/// Check the worker token file of each host that has no `worker:<host>` row
+/// in `store`, as yardd starts: once a row exists the file is not read for
+/// that host again (identities.md, amendment 2026-12-06). A missing file is
 /// no error: its host registers with a token `yard token issue` gave it.
-pub fn check_tokens(config: &Config) -> Result<(), String> {
+pub fn check_tokens(config: &Config, store: &Store) -> Result<(), String> {
     for (name, host) in &config.hosts {
+        let issued = store
+            .tokens_of(&format!("worker:{name}"))
+            .map_err(|e| format!("host {name}: reading the store: {e}"))?;
         if let Some(path) = &host.worker_token
+            && issued.is_empty()
             && path.exists()
         {
             expected_token(path).map_err(|e| format!("host {name}: {e}"))?;
@@ -100,7 +106,8 @@ pub enum TokenState {
     /// No `worker:<host>` row: the worker registers with the file, if
     /// yardd's host holds one.
     NotIssued,
-    /// The live token expiring last has `days` whole days left.
+    /// The live token expiring last has `days` whole days left. A
+    /// replacement not yet used does not count.
     ExpiresSoon { days: i64 },
     /// Rows, none of them live.
     Expired,
@@ -113,7 +120,15 @@ pub fn token_state(store: &Store, host: &str) -> Result<Option<TokenState>, Stor
         return Ok(Some(TokenState::NotIssued));
     }
     let now = store.now();
-    let live: Vec<_> = rows.iter().filter(|row| row.live(now)).collect();
+    // A replacement no one has used yet is not what the worker holds: its
+    // reply may be lost or its `.next` unwritten, and the token the worker
+    // does hold says when it stops working. When that one is dead the host
+    // is expired, however many days the unused replacement has.
+    let live: Vec<_> = rows
+        .iter()
+        .filter(|row| row.live(now))
+        .filter(|row| row.replaces.is_none() || row.last_used_at.is_some())
+        .collect();
     if live.is_empty() {
         return Ok(Some(TokenState::Expired));
     }
@@ -321,6 +336,9 @@ impl Listener {
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
         };
+        // A revoke reaches the connection from here, not only once it is in
+        // the table.
+        let _pending = self.shared.workers.register_pending(&connection);
         // From the check that no worker is connected to the connection's
         // insertion, `yard host forget` waits: the stop list and the
         // forgotten-worktree scan are read after any forget that ran first,
@@ -337,8 +355,12 @@ impl Listener {
         } = &proof
         {
             let peer = connection.peer_ip().unwrap_or_default();
-            let used = Store::open_configured(&self.config, Arc::new(SystemClock))
-                .and_then(|store| store.token_used(*id, &format!("net:{peer}")));
+            // The use revokes the token this one replaces, with every gate
+            // held.
+            let used = self.shared.workers.revoking(|| {
+                Store::open_configured(&self.config, Arc::new(SystemClock))
+                    .and_then(|store| store.token_used(*id, &format!("net:{peer}")))
+            });
             match used {
                 Ok(true) => {}
                 Ok(false) => return refuse("the worker's token is no longer live".to_string()),
@@ -384,7 +406,7 @@ impl Listener {
         // Before the connection is anyone's to call through.
         let early = match review {
             true => Ok(Vec::new()),
-            false => self.clean_forgotten(&host, &connection, &mut reader, expires_at),
+            false => self.clean_forgotten(&host, &connection, &mut reader, expires_at, &proof),
         };
         let early = match early {
             Ok(early) => early,
@@ -404,8 +426,13 @@ impl Listener {
             return refuse(format!("a worker for {host} is already connected"));
         }
         drop(registering);
+        // Lines read during the cleanup are taken now, each while the token
+        // is live.
         for message in early {
-            connection.receive(message);
+            if connection.gated(|| connection.receive(message)).is_none() {
+                self.lost(&host, &connection);
+                return;
+            }
         }
         if !review {
             self.apply_ceiling(&host);
@@ -416,10 +443,7 @@ impl Listener {
         while let Ok(Some(message)) = read_message(&mut reader, MAX_LINE) {
             // A worker registered with the file is closed at its first
             // heartbeat once a `worker:<host>` token is issued.
-            if proof == Proof::File
-                && matches!(message, Message::Heartbeat { .. })
-                && self.issued_since(&host)
-            {
+            if self.superseded(&proof, &host, &message) {
                 eprintln!("yardd: closing {host}'s connection: a worker token was issued");
                 refuse("a worker token was issued for this host: register with it".to_string());
                 break;
@@ -601,13 +625,20 @@ impl Listener {
     /// once it is in place. A failed removal ends the registration, so the
     /// worker connects again and the removal is retried: the connection is
     /// not anyone's to call through while a forgotten worktree remains.
+    ///
+    /// Each order and each line is under the connection's gate, as once it
+    /// is in the table: a token revoked or expired meanwhile ends the
+    /// registration, and a worker that registered with the file is closed at
+    /// its heartbeat once a token is issued.
     fn clean_forgotten(
         &self,
         host: &str,
         connection: &Connection,
         reader: &mut impl BufRead,
         expires_at: Option<i64>,
+        proof: &Proof,
     ) -> Result<Vec<Message>, String> {
+        let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))
             .map_err(|e| e.to_string())?;
         let mut tickets = super::hosts::forgotten_on(&store, host).map_err(|e| e.to_string())?;
@@ -627,33 +658,51 @@ impl Listener {
                 call: GitCall::RemoveWorktree { repo },
                 token: None,
             };
-            connection.send(&call).map_err(|e| e.to_string())?;
+            connection
+                .gated(|| connection.send(&call))
+                .ok_or_else(dead)?
+                .map_err(|e| e.to_string())?;
             loop {
-                match read_message(reader, MAX_LINE).map_err(|e| e.to_string())? {
+                let message = match read_message(reader, MAX_LINE).map_err(|e| e.to_string())? {
                     None => return Err("the worker closed the connection".to_string()),
-                    Some(Message::Heartbeat { seq, gauges, .. }) => {
-                        connection
-                            .send(&Message::HeartbeatAck {
-                                seq,
-                                token_expires_at: expires_at,
-                            })
-                            .map_err(|e| e.to_string())?;
-                        self.shared.workers.ack(host);
-                        // As the main loop does: the worker's first reading
-                        // often comes now, and the host takes no work
-                        // until it is read.
-                        if gauges.is_some() {
-                            self.shared.slots(host).set_gauges(gauges);
+                    Some(message) => message,
+                };
+                if self.superseded(proof, host, &message) {
+                    return Err("a worker token was issued for this host: register with it".into());
+                }
+                let step = connection
+                    .gated(|| -> Result<bool, String> {
+                        match message {
+                            Message::Heartbeat { seq, gauges, .. } => {
+                                connection
+                                    .send(&Message::HeartbeatAck {
+                                        seq,
+                                        token_expires_at: expires_at,
+                                    })
+                                    .map_err(|e| e.to_string())?;
+                                self.shared.workers.ack(host);
+                                // As the main loop does: the worker's first
+                                // reading often comes now, and the host takes
+                                // no work until it is read.
+                                if gauges.is_some() {
+                                    self.shared.slots(host).set_gauges(gauges);
+                                }
+                                Ok(false)
+                            }
+                            Message::Reply { id: got, .. } if got == id => Ok(true),
+                            Message::Error { id: got, error } if got == id => Err(format!(
+                                "removing forgotten {ticket}'s worktree on {host}: {}",
+                                error.message
+                            )),
+                            other => {
+                                early.push(other);
+                                Ok(false)
+                            }
                         }
-                    }
-                    Some(Message::Reply { id: got, .. }) if got == id => break,
-                    Some(Message::Error { id: got, error }) if got == id => {
-                        return Err(format!(
-                            "removing forgotten {ticket}'s worktree on {host}: {}",
-                            error.message
-                        ));
-                    }
-                    Some(other) => early.push(other),
+                    })
+                    .ok_or_else(dead)??;
+                if step {
+                    break;
                 }
             }
         }
@@ -791,6 +840,14 @@ impl Listener {
                 .and_then(|store| token_live(&store, &hash, &identity))
                 .is_ok_and(|row| row.is_some())
         }))
+    }
+
+    /// Whether `message` is a heartbeat of a worker that registered with the
+    /// file once the store holds a `worker:<host>` row: it is closed there.
+    fn superseded(&self, proof: &Proof, host: &str, message: &Message) -> bool {
+        *proof == Proof::File
+            && matches!(message, Message::Heartbeat { .. })
+            && self.issued_since(host)
     }
 
     /// Whether the store now holds a `worker:<host>` row, so a worker that
@@ -1284,7 +1341,7 @@ mod tests {
     #[test]
     fn with_no_file_yardd_starts_and_registers_once_a_token_is_issued() {
         let (_dir, addr, _shared, config) = issued_listener("no-file", false);
-        check_tokens(&config).unwrap();
+        check_tokens(&config, &store_of(&config)).unwrap();
         assert!(register(&addr, "lane-host", TOKEN).contains("refused"));
         assert_eq!(
             token_state(&store_of(&config), "lane-host").unwrap(),
@@ -1334,8 +1391,7 @@ mod tests {
     }
 
     /// `yard token revoke --identity worker:<host>` closes the link before
-    /// it returns, with no line from the worker; a `finished` racing it is
-    /// taken whole before the revoke returns or not at all.
+    /// it returns, with no line from the worker.
     #[test]
     fn a_revoke_closes_the_link_at_once() {
         let (_dir, addr, shared, config) = issued_listener("revoke-now", true);
@@ -1343,8 +1399,6 @@ mod tests {
         let (mut stream, mut reader, line) = link(&addr, ISSUED);
         assert!(line.contains("registered"), "{line}");
         let connection = held(&shared);
-        let finished = finished("t-1-check-1-1");
-        stream.write_all(finished.as_bytes()).unwrap();
         let revoke = request(&["yard", "token", "revoke", "--identity", "worker:lane-host"]);
         let answer =
             server(&config, &shared).answer_from(&revoke, crate::service::actor::own_uid());
@@ -1353,25 +1407,140 @@ mod tests {
             "{answer:?}"
         );
         assert!(!connection.alive(), "closed before the revoke returned");
-        let taken = connection.has_finished("t-1-check-1-1");
         refused_and_closed(&mut reader, "refusal at the revoke");
-        stream.write_all(finished.as_bytes()).ok();
-        assert_eq!(connection.has_finished("t-1-check-1-1"), taken);
+        stream.write_all(finished("t-1-check-1-1").as_bytes()).ok();
+        assert!(!connection.has_finished("t-1-check-1-1"));
         gone(&shared);
     }
 
+    /// A connection to a socket pair: yardd's end, for [`Connection`], and the
+    /// worker's end, read to the end once yardd closes it.
+    fn pair() -> (
+        Arc<Connection>,
+        TcpStream,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let worker = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+        let (yardd, _) = tcp.accept().unwrap();
+        let connection = Arc::new(Connection::new("lane-host", yardd));
+        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let seen = live.clone();
+        connection.set_token_check(Arc::new(move || seen.load(Ordering::SeqCst)));
+        (connection, worker, live)
+    }
+
+    /// A revoke that commits while a `finished` is being handled leaves the
+    /// whole effect recorded before it commits: its commit runs with the
+    /// connection's gate held, so the line in flight ends first, and the
+    /// line after it is not taken.
+    #[test]
+    fn a_revoke_waits_for_a_finished_in_flight_and_commits_after_it() {
+        let (connection, _worker, live) = pair();
+        let workers = Arc::new(crate::ports::job_runner::remote::Workers::default());
+        assert!(workers.insert(connection.clone()));
+        let key = "t-1-check-1-1";
+        let message: Message = serde_json::from_str(finished(key).trim()).unwrap();
+        let (started, in_flight) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let taking = {
+            let connection = connection.clone();
+            std::thread::spawn(move || {
+                connection.gated(|| {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    connection.receive(message);
+                })
+            })
+        };
+        in_flight.recv().unwrap();
+        let revoking = {
+            let (workers, connection, live) = (workers.clone(), connection.clone(), live.clone());
+            std::thread::spawn(move || {
+                workers.revoking(|| {
+                    // The commit runs under the gate, after the line.
+                    assert!(connection.gate_held(), "committed without the gate");
+                    let recorded = connection.has_finished(key);
+                    live.store(false, Ordering::SeqCst);
+                    recorded
+                })
+            })
+        };
+        release.send(()).unwrap();
+        assert_eq!(taking.join().unwrap(), Some(()));
+        assert!(
+            revoking.join().unwrap(),
+            "the revoke committed before the line was recorded"
+        );
+        assert!(!connection.alive(), "closed before the revoke returned");
+        // A line after the revoke is not taken.
+        let after: Message = serde_json::from_str(finished("t-1-check-1-2").trim()).unwrap();
+        assert_eq!(connection.gated(|| connection.receive(after)), None);
+        assert!(!connection.has_finished("t-1-check-1-2"));
+    }
+
+    /// A revoke racing an order leaves the order written before the revoke
+    /// returned, or no order: whichever won, the worker reads at most one
+    /// order and then `refused`, and a later order is never written.
+    #[test]
+    fn a_revoke_racing_an_order_leaves_the_order_or_nothing() {
+        use std::io::Read;
+        for round in 0..20 {
+            let (connection, mut worker, live) = pair();
+            let workers = Arc::new(crate::ports::job_runner::remote::Workers::default());
+            assert!(workers.insert(connection.clone()));
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let ordering = {
+                let (connection, start) = (connection.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    connection.call(|id| Message::Cancel {
+                        id,
+                        key: "t-1-check-1-1".to_string(),
+                        kind: JobKind::Check,
+                    })
+                })
+            };
+            start.wait();
+            workers.revoking(|| live.store(false, Ordering::SeqCst));
+            // The revoke returned: the link is closed, and an order now is
+            // refused before a byte is written.
+            assert!(!connection.alive(), "round {round}: still open");
+            let late = connection.call(|id| Message::Cancel {
+                id,
+                key: "t-1-check-1-2".to_string(),
+                kind: JobKind::Check,
+            });
+            assert!(late.is_err(), "round {round}: {late:?}");
+            let first = ordering.join().unwrap();
+            let mut seen = String::new();
+            worker.read_to_string(&mut seen).unwrap();
+            let orders = seen.matches("\"type\":\"cancel\"").count();
+            assert!(orders <= 1, "round {round}: {seen}");
+            assert!(!seen.contains("t-1-check-1-2"), "round {round}: {seen}");
+            // An order that was not written failed its call.
+            if orders == 0 {
+                assert!(first.is_err(), "round {round}: {first:?}");
+            }
+            assert_eq!(seen.matches("refused").count(), 1, "round {round}: {seen}");
+        }
+    }
+
     /// An order for a host whose token expired is not sent: the call fails
-    /// and the link closes.
+    /// and the link closes. The token's life ends by the store's own expiry,
+    /// set past, not by waiting on the clock.
     #[test]
     fn an_order_to_a_host_whose_token_expired_is_not_sent() {
         let (_dir, addr, shared, config) = issued_listener("expired", true);
-        issue(&config, "worker:lane-host", ISSUED, Some(1500));
+        let id = issue(&config, "worker:lane-host", ISSUED, Some(30 * DAY));
         let (_stream, mut reader, line) = link(&addr, ISSUED);
         assert!(line.contains("registered"), "{line}");
         let connection = held(&shared);
-        wait_until("the token to expire", || {
-            token_state(&store_of(&config), "lane-host").unwrap() == Some(TokenState::Expired)
-        });
+        store_of(&config).expire_now(id).unwrap();
+        assert_eq!(
+            token_state(&store_of(&config), "lane-host").unwrap(),
+            Some(TokenState::Expired)
+        );
         let answer = connection.call(|id| Message::Cancel {
             id,
             key: "t-1-check-1-1".to_string(),
@@ -1479,6 +1648,45 @@ mod tests {
         let (value, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
         assert!(!text.contains("worker token"), "{text}");
         assert_eq!(host(&value), serde_json::Value::Null);
+    }
+
+    /// A replacement the worker never used (its reply was lost, or `.next`
+    /// was not written) does not hide the warning of the token it holds, nor
+    /// the expiry of that token.
+    #[test]
+    fn an_unused_replacement_does_not_hide_the_held_tokens_state() {
+        let (_dir, _addr, _shared, config) = issued_listener("unused-replacement", true);
+        let old = issue(
+            &config,
+            "worker:lane-host",
+            ISSUED,
+            Some(3 * DAY + 60 * 60 * 1000),
+        );
+        let next = crate::store::NewToken {
+            identity: "worker:lane-host".to_string(),
+            hash: super::super::actor::hash("yard_worker_lane-host-unused-replacement"),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: Some(crate::types::Timestamp(
+                store_of(&config).now().0 + 30 * DAY,
+            )),
+        };
+        let store = store_of(&config);
+        store
+            .rotate_token(old, &next, "worker:lane-host")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            token_state(&store, "lane-host").unwrap(),
+            Some(TokenState::ExpiresSoon { days: 3 })
+        );
+        store.expire_now(old).unwrap();
+        assert_eq!(
+            token_state(&store, "lane-host").unwrap(),
+            Some(TokenState::Expired)
+        );
     }
 
     /// Identities 6: the review worker registers with `scope.review` and a
@@ -1720,10 +1928,15 @@ mod tests {
         let answer = register(&addr, "lane-host", "");
         assert_eq!(answer, "{\"type\":\"refused\",\"reason\":\"refused\"}\n");
         let short = config(&dir, "127.0.0.1:1", "short\n");
-        let error = check_tokens(&short).unwrap_err();
+        let store = store_of(&short);
+        let error = check_tokens(&short, &store).unwrap_err();
         assert!(error.contains("at least 32"), "{error}");
         let long = config(&dir, "127.0.0.1:1", &format!("{TOKEN}\n"));
-        assert_eq!(check_tokens(&long), Ok(()));
+        assert_eq!(check_tokens(&long, &store_of(&long)), Ok(()));
+        // Once the host has an issued row the file is not read for it.
+        std::fs::write(dir.join("yardd.token"), "short\n").unwrap();
+        issue(&short, "worker:lane-host", ISSUED, None);
+        assert_eq!(check_tokens(&short, &store), Ok(()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

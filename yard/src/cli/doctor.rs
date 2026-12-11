@@ -346,9 +346,6 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
     }
 }
 
-/// Whether an App key file is a regular file this process can open and no
-/// other user can read or write. Opened, never read: yardd reads it only to
-/// sign.
 /// Each worker host's token, as the store holds it, and with `worker`, the
 /// worker config of this host: whether its jobs can read the worker's
 /// token, and whether the worker can rotate it (identities.md, amendment
@@ -400,8 +397,12 @@ pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig
         _ => Ok(()),
     };
     checks.push(Check::new("worker and runner users", shared));
-    let rotates = match (owner(token), owner(dir)) {
-        (Ok(file), Ok(of_dir)) if file != of_dir => Err(format!(
+    // The worker is the token file's owner (INSTALL.md): it can rotate when
+    // that user can create and rename files in the directory, whether it
+    // owns the directory or has the mode through the directory's group or
+    // everyone.
+    let rotates = match owner(token) {
+        Ok(worker_uid) if !can_write_dir(dir, worker_uid) => Err(format!(
             "cannot rotate: {} is not the worker's to write",
             dir.display()
         )),
@@ -412,6 +413,79 @@ pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig
         rotates,
     ));
     checks
+}
+
+/// Whether an App key file is a regular file this process can open and no
+/// other user can read or write. Opened, never read: yardd reads it only to
+/// sign.
+/// Where INSTALL.md puts a lane host's worker config.
+const INSTALLED_WORKER_CONFIG: &str = "/etc/yard/worker.toml";
+
+/// The worker config the doctor reads: the one named, else the installed one
+/// when there is one.
+fn worker_config_path<'a>(named: Option<&'a Path>, installed: &'a Path) -> Option<&'a Path> {
+    named.or_else(|| installed.exists().then_some(installed))
+}
+
+/// Whether the user `uid` can create, rename and remove files in `dir`: write
+/// and search permission through the directory's owner, group or others.
+pub fn can_write_dir(dir: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::metadata(dir) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    let mode = meta.mode();
+    match uid {
+        0 => true,
+        _ if meta.uid() == uid => mode & 0o300 == 0o300,
+        _ if groups_of(uid).contains(&meta.gid()) => mode & 0o030 == 0o030,
+        _ => mode & 0o003 == 0o003,
+    }
+}
+
+/// The groups `uid` is in: its primary group and the others the system
+/// lists for it. Empty when the user is unknown.
+fn groups_of(uid: u32) -> Vec<u32> {
+    // SAFETY: getpwuid returns null or a pointer to a passwd entry that
+    // stays valid until the next getpw call; it is read at once, and no
+    // other thread of this process calls getpw meanwhile in doctor.
+    let (name, primary) = unsafe {
+        let entry = libc::getpwuid(uid);
+        if entry.is_null() {
+            return Vec::new();
+        }
+        ((*entry).pw_name, (*entry).pw_gid)
+    };
+    let mut count: libc::c_int = 64;
+    let mut groups: Vec<libc::gid_t> = vec![0; count as usize];
+    // SAFETY: `groups` holds `count` entries, which getgrouplist fills and
+    // sets `count` to the number it needs; `name` is a valid C string.
+    let found = unsafe {
+        libc::getgrouplist(
+            name,
+            primary as _,
+            groups.as_mut_ptr() as *mut _,
+            &mut count,
+        )
+    };
+    if found < 0 {
+        groups = vec![0; count.max(0) as usize];
+        // SAFETY: as above, with the size it asked for.
+        unsafe {
+            libc::getgrouplist(
+                name,
+                primary as _,
+                groups.as_mut_ptr() as *mut _,
+                &mut count,
+            )
+        };
+    }
+    groups.truncate(count.max(0) as usize);
+    groups.push(primary);
+    groups
 }
 
 /// The check of one App's key. A `key_path` is checked here. A
@@ -550,8 +624,9 @@ struct Args {
     /// The config file.
     #[arg(long, env = "YARD_CONFIG")]
     config: PathBuf,
-    /// This host's worker config, for the worker token's lines. Absent,
-    /// they are left out.
+    /// This host's worker config, for the worker token's lines. Absent, the
+    /// installed `/etc/yard/worker.toml` when there is one; else they are
+    /// left out.
     #[arg(long, env = "YARD_WORKER_CONFIG")]
     worker_config: Option<PathBuf>,
 }
@@ -568,11 +643,13 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
             return 1;
         }
     };
-    let worker = match args
-        .worker_config
-        .as_deref()
-        .map(crate::worker::WorkerConfig::load)
-    {
+    // A lane host's unit sets `YARD_WORKER_CONFIG`; a plain `yard doctor`
+    // there reads the config the install puts at the same place.
+    let worker_path = worker_config_path(
+        args.worker_config.as_deref(),
+        Path::new(INSTALLED_WORKER_CONFIG),
+    );
+    let worker = match worker_path.map(crate::worker::WorkerConfig::load) {
         None => None,
         Some(Ok(worker)) => Some(worker),
         Some(Err(error)) => {

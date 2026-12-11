@@ -711,5 +711,73 @@ fn doctor_says_how_each_worker_token_stands_and_who_can_read_it() {
         .find(|check| check.name.starts_with("worker token directory"))
         .unwrap();
     assert_eq!(rotates.problem, None);
+
+    // The same owner is not enough: a directory the owner cannot write is
+    // not the worker's to rotate in.
+    fs::set_permissions(dir.join("worker"), fs::Permissions::from_mode(0o500)).unwrap();
+    let checks = token_checks(&config, Some(&worker));
+    fs::set_permissions(dir.join("worker"), fs::Permissions::from_mode(0o700)).unwrap();
+    let rotates = checks
+        .iter()
+        .find(|check| check.name.starts_with("worker token directory"))
+        .unwrap();
+    // Root writes anywhere.
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(
+            rotates
+                .problem
+                .as_deref()
+                .unwrap()
+                .starts_with("cannot rotate:"),
+            "{:?}",
+            rotates.problem
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A directory is the worker's to write by its mode for the worker's own
+/// user, group and others, not by who owns it.
+#[test]
+fn a_directory_is_writable_by_the_mode_the_user_has_on_it() {
+    let dir = temp_dir("dir-mode");
+    let me = unsafe { libc::geteuid() };
+    if me == 0 {
+        return;
+    }
+    let at = |mode: u32| {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        (can_write_dir(&dir, me), can_write_dir(&dir, me + 4_000_000))
+    };
+    // Owner: needs write and search, whatever the others have.
+    assert_eq!(at(0o700), (true, false));
+    assert_eq!(at(0o500), (false, false));
+    assert_eq!(at(0o600), (false, false));
+    assert_eq!(at(0o077), (false, true));
+    // Another user, in neither owner nor group: the others' bits.
+    assert_eq!(at(0o707), (true, true));
+    assert_eq!(at(0o770), (true, false));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!can_write_dir(&dir.join("missing"), me));
+    // The user's own groups include its primary group.
+    assert!(!groups_of(me).is_empty());
+}
+
+/// A plain `yard doctor` on a lane host reads the installed worker config,
+/// so the worker and runner check is not left out for want of a flag.
+#[test]
+fn a_plain_doctor_reads_the_installed_worker_config() {
+    let dir = temp_dir("worker-config-path");
+    let installed = dir.join("worker.toml");
+    let named = dir.join("other.toml");
+    assert_eq!(worker_config_path(None, &installed), None);
+    fs::write(&installed, "").unwrap();
+    assert_eq!(
+        worker_config_path(None, &installed),
+        Some(installed.as_path())
+    );
+    assert_eq!(
+        worker_config_path(Some(&named), &installed),
+        Some(named.as_path())
+    );
 }
