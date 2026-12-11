@@ -47,7 +47,7 @@ impl Accounts for Fake {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("yard-perms-{}-{name}", std::process::id()));
+    let dir = crate::testing::temp_path(&format!("perms-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     // On macOS a new file takes its directory's group, not the process's; the

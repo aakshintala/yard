@@ -727,6 +727,12 @@ pub fn authorize(
                 "only admin manages the owner's passkeys".to_string(),
             )),
         },
+        // A new key pair for notifications (console-api.md, Amendment
+        // 2026-12-05 (9)).
+        Command::Push { .. } => match who {
+            Admin => Ok(()),
+            _ => Err(Refusal("only admin rotates the push key".to_string())),
+        },
     }
 }
 
@@ -842,6 +848,7 @@ pub fn always_applied(command: &Command) -> bool {
         command,
         Command::Token { .. }
             | Command::Owner { .. }
+            | Command::Push { .. }
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Host { .. }

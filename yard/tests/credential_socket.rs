@@ -3,10 +3,13 @@
 //! socket, with no token, whatever `YARD_CONFIG`, `YARD_URL` or `[client]
 //! url` hold, and git's answer is the App's token.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use yard::ports::git::live::LiveGit;
 use yard::service::server::{Request, Response};
@@ -49,18 +52,14 @@ fn yardds_git_gets_the_apps_token_by_socket_with_client_url_set_and_yard_url_or_
         git.credential_config = Some(dir.join("yard.toml"));
         git.credential_socket = true;
         git.yard = Some(PathBuf::from(env!("CARGO_BIN_EXE_yard")));
-        let mut fill = Command::new("git");
+        let mut fill = hermetic::command("git");
         fill.args(["credential", "fill"])
             .current_dir(&dir)
-            .env_remove("YARD_CONFIG")
-            .env_remove("YARD_TOKEN")
-            .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        match url {
-            Some(url) => fill.env("YARD_URL", url),
-            None => fill.env_remove("YARD_URL"),
-        };
+        if let Some(url) = url {
+            fill.env("YARD_URL", url);
+        }
         for (name, value) in git.env().unwrap() {
             match value {
                 Some(value) => fill.env(name, value),
