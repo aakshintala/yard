@@ -1475,6 +1475,13 @@ pub struct Repo {
     /// (contracts.md). Unset, the merge step runs none.
     #[serde(default)]
     pub merge_check: Option<String>,
+    /// Optional: the repo's migrations, `{ dir = "<path>", version =
+    /// "YYYYMMDDHHMM" | "YYYYMMDDHHMMSS" | "number" }`. Set, a merge of main
+    /// renumbers a migration the branch adds that takes a version main's
+    /// newest has or sorts after (contracts.md, the merge step). Unset, none
+    /// is renumbered.
+    #[serde(default)]
+    pub migrations: Option<crate::ports::git::Migrations>,
     /// A regex with one group, the test's name, matched against each line
     /// of a check's log once it is killed at its timeout: the tests still
     /// running then. Unset: libtest's
@@ -4181,6 +4188,22 @@ mod tests {
             Some("sh yard/scripts/merge-check.sh")
         );
 
+        // `migrations` is unset unless a repo names its directory and format.
+        assert_eq!(config.repos["example/widgets"].migrations, None);
+        let set = with(
+            "migrations = { dir = \"yard/src/store/migrations\", version = \"YYYYMMDDHHMM\" }",
+        );
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].migrations,
+            Some(crate::ports::git::Migrations {
+                dir: "yard/src/store/migrations".to_string(),
+                version: crate::ports::git::VersionFormat::Minute,
+            })
+        );
+        let bad = with("migrations = { dir = \"m\", version = \"YYYY\" }");
+        assert!(Config::parse(&bad, Path::new("")).is_err());
+
         for bad in [
             "failed_test_pattern = '('",
             "failed_test_pattern = 'FAIL .*'",
@@ -4210,6 +4233,7 @@ mod tests {
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             merge_check: None,
+            migrations: None,
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,

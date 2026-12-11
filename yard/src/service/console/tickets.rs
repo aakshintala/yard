@@ -905,6 +905,9 @@ fn step_text(event: &Event) -> Option<String> {
         Event::Merged { .. } => "Merged".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
+        Event::MigrationRenumbered { from, to, .. } => {
+            format!("Migration {from} renumbered to {to}")
+        }
         Event::CloseRequested { reason, by } => format!("Close asked by {by}: {reason}"),
         Event::AfterMerge { .. } => "Closed".to_string(),
         Event::CloseSaved { reference, .. } => format!("Work saved to {reference}"),
