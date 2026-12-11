@@ -752,8 +752,8 @@ impl Grant {
 
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
 /// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
-/// commands (harness.md H9).
-pub const PREAMBLE_MAX_BYTES: usize = 6500;
+/// commands (harness.md H9), and to 6,600 for the `--seen` rule (t-364).
+pub const PREAMBLE_MAX_BYTES: usize = 6600;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
@@ -4906,10 +4906,10 @@ mod tests {
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
         assert!(error.contains("journal_max_bytes 4000"), "{error}");
         assert!(
-            error.contains("sum to 98400, more than brief_max_bytes 98304"),
+            error.contains("sum to 98500, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98400\n");
+        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98500\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).
