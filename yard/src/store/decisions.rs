@@ -1329,7 +1329,8 @@ mod tests {
     /// refusal names `yard unpark --ruling` (t-263).
     #[test]
     fn not_a_gap_is_refused_where_a_ruling_closes_undecided_findings() {
-        for reason in ["surveyor"] {
+        {
+            let reason = "surveyor";
             let (store, id, _) = held_park(["which unit?", "UNDECIDED: warn?"], reason);
             let before = store.events(id).unwrap().len();
             let refused = store.unpark_with_ruling(
