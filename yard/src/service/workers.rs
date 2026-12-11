@@ -774,10 +774,8 @@ impl Listener {
                 return Err(too_long(reader, "its first part is not a register's head"));
             };
             if let Err(refusal) = self.check(&head) {
-                let mut unread = too_long(
-                    reader,
-                    &format!("its head is refused: {}", refusal.detail),
-                );
+                let mut unread =
+                    too_long(reader, &format!("its head is refused: {}", refusal.detail));
                 // A refusal after the token is proven names its reason, as
                 // it does for a short register.
                 if let (true, Unread::Refused { reason, .. }) = (refusal.proven, &mut unread) {
@@ -1303,7 +1301,10 @@ mod tests {
         assert!(line.len() as u64 > MAX_REGISTER, "{}", line.len());
         let mut stream = connect(&addr);
         stream.write_all(line.as_bytes()).unwrap();
-        let answer = reply(&mut BufReader::new(stream), "refusal of the skewed register");
+        let answer = reply(
+            &mut BufReader::new(stream),
+            "refusal of the skewed register",
+        );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(answer.contains("\"type\":\"refused\""), "{answer}");
         assert!(answer.contains("worker version 0.0.0-skew"), "{answer}");
