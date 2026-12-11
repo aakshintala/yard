@@ -288,7 +288,10 @@ def check_clone(repo_dir, pins):
     commit scan has nothing to compare against and a text could pass that it should not."""
     if not os.path.isdir(repo_dir) or git_run(repo_dir, "rev-parse", "--git-dir").returncode:
         raise SetupFault("--repo-dir %s is not a git clone" % repo_dir)
-    if git_run(repo_dir, "rev-parse", "--is-shallow-repository").stdout.strip() == "true":
+    shallow = git_run(repo_dir, "rev-parse", "--is-shallow-repository")
+    if shallow.returncode:
+        raise SetupFault("git rev-parse --is-shallow-repository failed in %s: %s" % (repo_dir, shallow.stderr.strip()))
+    if shallow.stdout.strip() == "true":
         raise SetupFault("--repo-dir %s is a shallow clone: the check needs the base branch's history" % repo_dir)
     for pin in sorted(set(pins)):
         if git_run(repo_dir, "cat-file", "-e", pin + "^{commit}").returncode:

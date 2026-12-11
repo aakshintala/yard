@@ -463,6 +463,20 @@ class FrozenText(Base):
             with self.assertRaises(m.SetupFault):
                 m.after_pin(self.repo, "1234567", self.pin)
 
+    def test_a_failing_shallow_probe_fails_the_check_instead_of_passing_it(self):
+        self.drawn_with_real_pins()
+        self.assertEqual(self.check()[0], 0)
+        real = m.git_run
+
+        def git(repo_dir, *a):
+            if a[:2] == ("rev-parse", "--is-shallow-repository"):
+                return subprocess.CompletedProcess([], 129, "", "fatal: probe broke")
+            return real(repo_dir, *a)
+
+        with mock.patch.object(m, "git_run", side_effect=git):
+            code, _, err = self.check()
+        self.assertEqual((code, "probe broke" in err), (m.SETUP_FAULT, True), err)
+
     def test_a_cat_file_failure_after_a_successful_disambiguation_is_a_fault_not_a_pass(self):
         self.drawn_with_real_pins()
 
