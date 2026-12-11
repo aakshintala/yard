@@ -252,6 +252,16 @@ impl Store {
         }
     }
 
+    /// Lower what a queued summary job covers to the newest post its brief
+    /// holds in full.
+    pub fn set_summary_upto(&self, id: i64, upto: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE summary_jobs SET upto = ?2 WHERE id = ?1",
+            params![id, upto],
+        )?;
+        Ok(())
+    }
+
     pub fn set_summary_handle(&self, id: i64, handle: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE summary_jobs SET handle = ?2 WHERE id = ?1",

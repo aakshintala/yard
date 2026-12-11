@@ -314,7 +314,7 @@ fn the_brief_gives_a_question_its_context_options_arguments_and_recommendation()
         body: question.to_string(),
     };
     let asked = h.store.new_post(&new).unwrap().id;
-    let text = brief(&h.store, topic, asked).unwrap();
+    let text = brief(&h.store, topic, asked).unwrap().text;
     for part in [
         "Which approach should we take?",
         "- Two weeks left",
@@ -338,9 +338,45 @@ fn the_brief_keeps_the_root_and_the_newest_posts_that_fit() {
         h.reply_as("owner", topic, &filler);
     }
     let last = h.reply(topic, "The newest");
-    let text = brief(&h.store, topic, last).unwrap();
+    let text = brief(&h.store, topic, last).unwrap().text;
     assert!(text.starts_with("### owner (note)\n\nThe root"));
     assert!(text.contains("earlier posts are left out"));
     assert!(text.trim_end().ends_with("The newest"));
     assert!(text.len() <= BRIEF_MAX_BYTES);
+}
+
+#[test]
+fn a_long_post_is_sent_whole_and_the_summary_covers_it() {
+    let h = Harness::new();
+    let topic = h.note("The root");
+    let long = format!("{} Decision: ship it.", "x".repeat(9000));
+    let last = h.reply_as("owner", topic, &long);
+    let brief = brief(&h.store, topic, last).unwrap();
+    assert!(brief.text.contains("Decision: ship it."));
+    assert_eq!(brief.covered, last);
+}
+
+#[test]
+fn a_newest_post_too_long_to_send_leaves_the_summary_stale() {
+    let h = Harness::new();
+    let topic = h.note("The root");
+    let last = h.reply_as("owner", topic, &"x".repeat(BRIEF_MAX_BYTES));
+    assert_eq!(brief(&h.store, topic, last).unwrap().covered, topic);
+    let job = h.press(topic);
+    h.jobs.script_text(
+        JobKind::Summarise,
+        JobState::Succeeded,
+        JobOutput::None,
+        "A summary\nSTATUS: DONE\n",
+    );
+    h.jobs.use_tokens(Some(300));
+    h.tick();
+    h.tick();
+    let view = h.store.topic_summary(topic).unwrap();
+    assert_eq!((view.upto, view.pending), (Some(topic), None));
+    assert!(matches!(
+        h.store.press_summary(topic, LIMITS).unwrap(),
+        Pressed::Started(_)
+    ));
+    assert!(job > 0);
 }

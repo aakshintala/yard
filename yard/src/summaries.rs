@@ -33,8 +33,16 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), 
 }
 
 /// The job's prompt: the thread's posts, oldest first, the root always and
-/// as many of the newest replies as fit in [`BRIEF_MAX_BYTES`].
-pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<String, StoreError> {
+/// as many of the newest replies as fit in [`BRIEF_MAX_BYTES`], and the
+/// newest post the summary can say it read in full.
+pub struct Brief {
+    pub text: String,
+    /// `upto` when the newest post is in the brief whole; otherwise the
+    /// root's id, so the summary is not taken for current.
+    pub covered: i64,
+}
+
+pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<Brief, StoreError> {
     let topic = store.topic(topic)?;
     let entry = |post: &crate::store::Post| {
         let text = match post.kind {
@@ -43,22 +51,26 @@ pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<String, StoreError>
                 .unwrap_or_else(|_| post.body.clone()),
             _ => post.body.clone(),
         };
-        let text = crate::store::cut(&text, 8 * 1024);
         let kind = serde_json::to_value(post.kind)
             .ok()
             .and_then(|kind| kind.as_str().map(str::to_string))
             .unwrap_or_default();
         format!("### {} ({kind})\n\n{text}\n\n", post.sender)
     };
-    let root = entry(&topic.root);
+    let mut root = entry(&topic.root);
+    let root_whole = root.len() <= BRIEF_MAX_BYTES;
+    if !root_whole {
+        root = crate::store::cut(&root, BRIEF_MAX_BYTES);
+    }
     let mut budget = BRIEF_MAX_BYTES.saturating_sub(root.len());
     let mut newest = Vec::new();
-    for post in topic
-        .replies
-        .iter()
-        .rev()
-        .filter(|post| post.kind != PostKind::Event && post.id <= upto)
-    {
+    let posts = || {
+        topic
+            .replies
+            .iter()
+            .filter(|post| post.kind != PostKind::Event && post.id <= upto)
+    };
+    for post in posts().collect::<Vec<_>>().into_iter().rev() {
         let entry = entry(post);
         if entry.len() > budget {
             break;
@@ -66,18 +78,20 @@ pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<String, StoreError>
         budget -= entry.len();
         newest.push(entry);
     }
-    let left_out = topic
-        .replies
-        .iter()
-        .filter(|post| post.kind != PostKind::Event && post.id <= upto)
-        .count()
-        - newest.len();
+    let left_out = posts().count() - newest.len();
+    // A post left out whole at the newest end, or a root cut short, leaves
+    // the summary short of `upto`: it is not current and a press runs again.
+    let covered = if root_whole && (newest.len() > 0 || posts().next().is_none()) {
+        upto
+    } else {
+        topic.root.id
+    };
     let mut text = root;
     if left_out > 0 {
         text.push_str(&format!("({left_out} earlier posts are left out.)\n\n"));
     }
     text.extend(newest.into_iter().rev());
-    Ok(text)
+    Ok(Brief { text, covered })
 }
 
 /// A question as the model reads it: its title, context, each option with
@@ -127,10 +141,15 @@ fn start(
             .end_summary_job(job.id, &SummaryEnd::Failed(why), None)
             .map_err(|error| error.to_string())
     };
-    let text = match brief(store, job.topic, job.upto) {
-        Ok(text) => text,
+    let Brief { text, covered } = match brief(store, job.topic, job.upto) {
+        Ok(brief) => brief,
         Err(error) => return failed(format!("its brief could not be built: {error}")),
     };
+    if covered != job.upto {
+        store
+            .set_summary_upto(job.id, covered)
+            .map_err(|error| error.to_string())?;
+    }
     let key = job.job_key();
     store
         .mark_summary_running(job.id, &key)
