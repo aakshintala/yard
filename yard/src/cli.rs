@@ -2244,6 +2244,7 @@ fn cost_line(day: &crate::store::CostDay) -> String {
     };
     format!(
         "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
+         helpers {} tokens in {} jobs ({} with no usage)\t\
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
          journal {} lines, {per} per activation, {} activations wrote none\t\
          lookups {} searches, {} queries, {} found nothing, {} session shows\t\
@@ -2257,6 +2258,9 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         n(day.cache_write),
         n(day.tokens_out),
         n(day.wall_ms),
+        n(day.delegated_tokens),
+        day.delegated_jobs,
+        day.delegated_missing,
         usd(day.cost_usd),
         day.cost_missing,
         day.unprompted_notes,
@@ -3416,6 +3420,7 @@ pub fn live_ports(
         milestones: Vec::new(),
         import: crate::config::Import::default(),
         export: crate::config::Export::default(),
+        release_hold: None,
         lanes: None,
         builds: None,
         build_mem_gb: 0,
@@ -14613,6 +14618,69 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             budget[0].starts_with("GitHub API budget of App agents: 4320 requests left as of ")
         );
         assert!(budget[1].starts_with("GitHub API budget of App switchyard: 77 requests left"));
+    }
+
+    /// roles.md section 3, "An activation delegates": `yard activation
+    /// cost` reports a day's helper tokens beside the activation's own,
+    /// and `-` when a helper gave no usage.
+    #[test]
+    fn activation_cost_reports_the_days_helper_tokens() {
+        let mut world = World::new("cost-helpers");
+        world.activate_flywheel();
+        // An activation whose helper reported its usage ends, then one
+        // whose helper gave none.
+        let end_with_helper = |world: &World, usage: Option<u64>| {
+            let id = world.activation();
+            let store = Store::open(&world.config.database, world.clock.clone())
+                .unwrap()
+                .with_activation(id, "flywheel");
+            world.jobs.use_tokens(usage);
+            let helper = crate::activations::run_helper(
+                &store,
+                &world.config,
+                &world.jobs,
+                "model-a",
+                "Read the diff.",
+                None,
+            )
+            .unwrap();
+            let helper = crate::activations::wait_helper(
+                &store,
+                &world.jobs,
+                helper.id,
+                "flywheel",
+                &mut || false,
+            )
+            .unwrap();
+            assert_eq!(helper.tokens, usage.map(|tokens| tokens as i64));
+            store
+                .end_activation(
+                    id,
+                    crate::store::Exit::Job { succeeded: true },
+                    &crate::store::Ended {
+                        tokens_in: Some(8),
+                        tokens_out: Some(12),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        end_with_helper(&world, Some(100));
+        let out = world.yard(&["activation", "cost", "--days", "1"]).unwrap();
+        assert!(
+            out.text
+                .contains("helpers 100 tokens in 1 jobs (0 with no usage)"),
+            "{}",
+            out.text
+        );
+        end_with_helper(&world, None);
+        let out = world.yard(&["activation", "cost", "--days", "1"]).unwrap();
+        assert!(
+            out.text
+                .contains("helpers - tokens in 2 jobs (1 with no usage)"),
+            "{}",
+            out.text
+        );
     }
 
     #[test]

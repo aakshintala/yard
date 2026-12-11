@@ -236,6 +236,13 @@ pub struct TicketEdit<'a> {
 /// The filer of a ticket filed before `filed_by`, or with no caller named.
 pub const UNKNOWN_FILER: &str = "unknown";
 
+/// The cause of a `main.hold_passed` for a merge through a red main.
+pub const HOLD_MAIN: &str = "main";
+
+/// The cause of a `main.hold_passed` for a merge through a red release run
+/// (order.md, Amendment 2026-12-09).
+pub const HOLD_RELEASE: &str = "release";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTicket {
     pub github_issue: Option<IssueNumber>,
@@ -1077,6 +1084,19 @@ impl Store {
         id: TicketId,
         step: &str,
     ) -> Result<Option<EventRow>, StoreError> {
+        self.record_hold_passed_for(id, step, HOLD_MAIN)
+    }
+
+    /// [`Store::record_hold_passed`] for the hold `cause` names: [`HOLD_MAIN`]
+    /// for a red main, [`HOLD_RELEASE`] for a red release run (order.md,
+    /// Amendment 2026-12-09). The record carries the cause, and the report
+    /// says which hold the merge went through.
+    pub fn record_hold_passed_for(
+        &self,
+        id: TicketId,
+        step: &str,
+        cause: &str,
+    ) -> Result<Option<EventRow>, StoreError> {
         let tx = self.join()?;
         let ticket = self.ticket(id)?;
         if !ticket.fixes_main || ticket.fixes_main_at.is_none() {
@@ -1107,7 +1127,7 @@ impl Store {
         let row = self.append_event(
             id,
             "main.hold_passed",
-            &serde_json::json!({ "ticket": id, "step": step }),
+            &serde_json::json!({ "ticket": id, "step": step, "cause": cause }),
         )?;
         if !reported {
             let event = match step {
@@ -1122,7 +1142,13 @@ impl Store {
                 kind: super::PostKind::Report,
                 ticket: Some(id),
                 reply_to: None,
-                body: format!("{id} {event} while main is red, as its fix (marked by {by}: {why})"),
+                body: format!(
+                    "{id} {event} while {}, as its fix (marked by {by}: {why})",
+                    match cause {
+                        HOLD_RELEASE => "the release run is red",
+                        _ => "main is red",
+                    }
+                ),
             })?;
         }
         if let Some(tx) = tx {
@@ -1134,7 +1160,10 @@ impl Store {
     /// The [`Effective`] priority of every open ticket.
     pub fn effective_priorities(&self) -> Result<BTreeMap<TicketId, Effective>, StoreError> {
         let open = text(&TicketState::Open)?;
-        let red = self.red_mains()?;
+        // A red release run holds as a red main does: a marked ticket is
+        // urgent while either is on (order.md, Amendment 2026-12-09).
+        let mut red = self.red_mains()?;
+        red.extend(self.release_held()?);
         let mut own: BTreeMap<TicketId, (Priority, Option<Timestamp>)> = BTreeMap::new();
         // The tickets whose `fixes_main` mark is in effect, with its time.
         let mut fixing: BTreeMap<TicketId, Timestamp> = BTreeMap::new();

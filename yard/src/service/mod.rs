@@ -142,6 +142,11 @@ pub struct State {
     pub paused_since: Option<crate::types::Timestamp>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
+    /// What the release run of each repo with a `release_hold` reads
+    /// (order.md, Amendment 2026-12-09): rebuilt from GitHub, memory only. A
+    /// repo `yardd` has not read yet since it started is `Unread`.
+    #[serde(skip)]
+    pub release: BTreeMap<String, hold::Release>,
     /// The PRs whose merge waited on each red main, counted when it turns
     /// green. Memory only, and not in the status payload.
     #[serde(skip)]
@@ -215,6 +220,23 @@ impl State {
         self.paused = true;
         self.pause_reason = reason;
         self.paused_by = Some(by);
+    }
+
+    /// Whether `repo`'s merges are held by its release run: it is red, or
+    /// not read yet since `yardd` started.
+    pub fn release_held(&self, repo: &str) -> bool {
+        matches!(
+            self.release.get(repo),
+            Some(hold::Release::Unread | hold::Release::Red(_))
+        )
+    }
+
+    /// The run that holds `repo`'s merges, while its release run is red.
+    pub fn release_red(&self, repo: &str) -> Option<&hold::RedRun> {
+        match self.release.get(repo) {
+            Some(hold::Release::Red(run)) => Some(run),
+            _ => None,
+        }
     }
 
     /// Resume launching, forgetting who paused, why and when.
@@ -377,6 +399,33 @@ pub trait Lanes: Send + Sync {
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
         Ok(Vec::new())
+    }
+
+    /// The newest runs of `workflow` on `branch`, for the release hold
+    /// (order.md, Amendment 2026-12-09). Lanes with no GitHub cannot read
+    /// them.
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        _workflow: &str,
+        _branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_runs",
+        }))
+    }
+
+    /// The jobs of one attempt of a run, for the release hold.
+    fn run_jobs(
+        &self,
+        _repo: &str,
+        _run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "run_jobs",
+        }))
     }
 
     /// Sync the repo's issues and tickets (`docs/design/move.md`, section
@@ -1088,6 +1137,25 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
+    }
+
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.workflow_runs(repo, workflow, branch)?)
+    }
+
+    fn run_jobs(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.run_jobs(repo, run)?)
     }
 
     fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
