@@ -1,12 +1,14 @@
 //! `build.rs`'s `YARD_VERSION`: the version `yardd` and a worker compare
 //! (D24). The script's own code is included here so that a test runs it.
 
-#[allow(dead_code)]
+// `build.rs` and `hermetic.rs` both include `build_env_allow.rs`.
+#[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../build.rs"]
 mod build_script;
 
 use std::path::{Path, PathBuf};
 
+#[allow(clippy::duplicate_mod)]
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
 
