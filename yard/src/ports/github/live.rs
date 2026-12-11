@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -206,6 +207,9 @@ pub struct LiveGitHub {
     sleep: Box<dyn Fn(Duration)>,
     /// The ticket calls are made for now, set by `ForTicket`.
     ticket: Cell<Option<TicketId>>,
+    /// The flag of the merge lock's keeper while a merge call holds it
+    /// (`merge_unless_lost`): `send` does not send, or send again, once set.
+    lost: RefCell<Option<Arc<AtomicBool>>>,
     /// Who the calls are made for, set by [`LiveGitHub::with_actor`].
     actor: Option<String>,
     cache: TokenCache,
@@ -299,6 +303,7 @@ impl LiveGitHub {
             warn: Box::new(|message| eprintln!("{message}")),
             sleep: Box::new(std::thread::sleep),
             ticket: Cell::new(None),
+            lost: RefCell::new(None),
             actor: None,
             cache: TokenCache::default(),
             patterns: HashMap::new(),
@@ -1025,6 +1030,14 @@ impl LiveGitHub {
         // call cannot outlast the conductor's claim.
         let mut slept = Duration::ZERO;
         loop {
+            if self
+                .lost
+                .borrow()
+                .as_ref()
+                .is_some_and(|lost| lost.load(Ordering::SeqCst))
+            {
+                return Err(PortError::LockLost { port: "github" });
+            }
             let sent = self.send_once(bearer, method, &url, body);
             self.log_call(GithubCall {
                 app: app.name().to_string(),
@@ -1623,6 +1636,19 @@ impl GitHub for LiveGitHub {
                 Ok(CommitSha(merged.sha))
             }
         }
+    }
+
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: &Arc<AtomicBool>,
+    ) -> Result<CommitSha, PortError> {
+        *self.lost.borrow_mut() = Some(lost.clone());
+        let merged = self.merge(repo, pr, head);
+        *self.lost.borrow_mut() = None;
+        merged
     }
 
     /// Reads the issue's comments, a page of 100 at a time, and posts only

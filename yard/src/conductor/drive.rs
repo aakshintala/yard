@@ -3,6 +3,8 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use super::describe;
@@ -210,6 +212,17 @@ impl MergeLock<'_> {
         }
         self.store
             .renew_merge_lock(self.repo, self.ticket, self.holder, self.lease)
+    }
+}
+
+impl MergeLock<'_> {
+    /// The keeper's flag, set once it cannot keep the lock; never set for a
+    /// lock with no keeper.
+    fn lost_flag(&self) -> Arc<AtomicBool> {
+        self.keeper
+            .as_ref()
+            .map(|keeper| keeper.lost_flag())
+            .unwrap_or_default()
     }
 }
 
@@ -2783,7 +2796,20 @@ impl Conductor<'_> {
                         lease,
                     ));
                 }
-                let commit = match github.merge(&ticket.repo, pr, head) {
+                // The keeper sets the flag when it cannot keep the lock, and
+                // the call, which can sleep and retry, does not go on then:
+                // the lock is dropped while it is still this ticket's, and
+                // the pass takes its turn again (D-473-3).
+                let commit = match match &lock {
+                    Some(lock) => {
+                        github.merge_unless_lost(&ticket.repo, pr, head, &lock.lost_flag())
+                    }
+                    None => github.merge(&ticket.repo, pr, head),
+                } {
+                    Err(PortError::LockLost { .. }) => {
+                        let lease = self.config.merge_lock_lease;
+                        return Err(merge_lock_wait(&ticket.repo, ticket.id, lease));
+                    }
                     Err(PortError::NotMergeable { message, .. }) => {
                         let event = Event::MergeRefused {
                             commit: head.clone(),

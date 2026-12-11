@@ -14850,6 +14850,43 @@ fn two_tickets_merging_into_one_repo_check_and_merge_one_after_the_other() {
     let _ = std::fs::remove_dir_all(second_world.passes.clone());
 }
 
+/// t-473 (D-473-3): the keeper finds the lock gone while the merge call is
+/// in flight and tells the merge thread, which aborts the call: nothing
+/// merges, the pass waits on the lock, and its next pass merges.
+#[test]
+fn a_merge_call_is_aborted_when_the_keeper_loses_the_lock() {
+    const LEASE: Duration = Duration::from_millis(150);
+    let (world, _) = file_world("keeper-lost");
+    let db = world.passes.join("yard.db");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    {
+        let (db, repo) = (db.clone(), repo.clone());
+        world.github.before_next_merge(move || {
+            // The lock row goes, as a lost write or a rival's take would
+            // leave it; the keeper's next tick finds it so.
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute("DELETE FROM merge_locks WHERE repo = ?1", [&repo])
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(600));
+        });
+    }
+
+    let outcome = drive_with(&world, &merge_checked_for(&world, LEASE), ticket);
+
+    assert!(waits_on_merge_lock(&outcome, &repo, ticket), "{outcome:?}");
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    assert!(!world.record(ticket).contains(&"merge.refused".to_string()));
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+
+    assert_eq!(
+        drive_with(&world, &merge_checked_for(&world, LEASE), ticket),
+        Outcome::Done
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
 /// t-473: a holder that dies leaves its lock to its lease, which frees it.
 #[test]
 fn a_merge_lock_whose_holder_died_is_free_when_its_lease_ends() {

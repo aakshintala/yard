@@ -60,6 +60,10 @@ pub enum PortError {
     /// close request drops it, or another holder took it.
     #[error("{port}: {message}")]
     ClaimLost { port: &'static str, message: String },
+    /// A call was not sent: the merge lock its caller holds was lost
+    /// (`GitHub::merge_unless_lost`). The caller takes its turn again.
+    #[error("{port}: the merge lock was lost; the call was not sent")]
+    LockLost { port: &'static str },
     /// A push was refused because the remote branch it must update is gone
     /// from the remote: it is never made again.
     #[error("{port}: {message}")]

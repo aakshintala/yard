@@ -1447,6 +1447,38 @@ fn the_retries_of_one_call_never_sleep_longer_than_a_minute_in_total() {
     assert_eq!(*h.slept.borrow(), [Duration::from_secs(40)]);
 }
 
+/// t-473 (D-473-3): a merge call asleep for a rate limit does not send again
+/// once the merge lock's keeper reports the lock lost; the call is not made
+/// after the lease could have run out.
+#[test]
+fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
+    let put = "PUT /repos/example/widgets/pulls/72/merge";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(put, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        reply(
+            put,
+            200,
+            r#"{"sha": "m1", "merged": true, "message": "ok"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "lock-lost");
+    let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = lost.clone();
+    let github = h.github.with_sleep(Box::new(move |_| {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst)
+    }));
+
+    let error = github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &lost)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
+    let sent: Vec<_> = stub.lines().into_iter().filter(|l| l == put).collect();
+    assert_eq!(sent.len(), 1, "{:?}", stub.lines());
+}
+
 /// Page `page` of the Actions runs on c1: (id, attempt, status, conclusion).
 fn runs_on_c1(page: u32, runs: &[(i64, u32, &str, &str)]) -> Reply {
     let runs: Vec<String> = runs

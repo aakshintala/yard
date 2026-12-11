@@ -5,6 +5,9 @@ pub mod fake;
 pub mod live;
 pub mod redact;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
@@ -394,6 +397,24 @@ pub trait GitHub {
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
 
+    /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
+    /// `lost` is that keeper's flag. The call is not sent once it is set, nor
+    /// is a retry after a wait, and the answer is [`PortError::LockLost`]. A
+    /// request already sent is not taken back. The default checks once, before
+    /// the call.
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: &Arc<AtomicBool>,
+    ) -> Result<CommitSha, PortError> {
+        if lost.load(Ordering::SeqCst) {
+            return Err(PortError::LockLost { port: "github" });
+        }
+        self.merge(repo, pr, head)
+    }
+
     /// Comment `body` on the issue, after `marker` on the first line, unless
     /// the agents App has already commented with `marker` as its first line.
     /// Only the App's own comment counts: anyone can write a marker, so a
@@ -660,6 +681,16 @@ impl GitHub for ForTicket<'_> {
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.scoped(|github| github.merge(repo, pr, head))
+    }
+
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: &Arc<AtomicBool>,
+    ) -> Result<CommitSha, PortError> {
+        self.scoped(|github| github.merge_unless_lost(repo, pr, head, lost))
     }
 
     fn post_resolution(

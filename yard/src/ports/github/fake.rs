@@ -579,6 +579,24 @@ impl GitHub for FakeGitHub {
         Ok(())
     }
 
+    /// The hook of [`FakeGitHub::before_next_merge`] runs first, as time
+    /// passes inside a real call, and the flag is read after it.
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<CommitSha, PortError> {
+        if let Some(act) = self.before_merge.take() {
+            act();
+        }
+        if lost.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PortError::LockLost { port: "github" });
+        }
+        self.merge(repo, pr, head)
+    }
+
     fn merge(&self, _repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         if let Some(act) = self.before_merge.take() {
             act();

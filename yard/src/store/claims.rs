@@ -436,9 +436,10 @@ impl Store {
     /// merge step; t-473). The keeper writes through a connection of its
     /// own, so it needs a database file: `None` for a store in memory,
     /// whose holder renews by [`Store::renew_merge_lock`] alone. A keeper
-    /// that finds the lock gone, or cannot write a renewal for a whole
-    /// lease, stops and reports it by [`MergeLockKeeper::lost`]: the holder
-    /// asks before it merges.
+    /// that finds the lock gone, cannot open its connection, or fails to
+    /// write a renewal, stops at once and reports it by
+    /// [`MergeLockKeeper::lost`], while most of the lease is still left: the
+    /// holder aborts its merge call on it (D-473-3).
     pub fn keep_merge_lock(
         &self,
         repo: &str,
@@ -456,7 +457,6 @@ impl Store {
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
-        let mut good_until = self.now().plus(lease);
         let thread = std::thread::spawn(move || {
             let mut conn: Option<Connection> = None;
             while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
@@ -464,8 +464,9 @@ impl Store {
             {
                 let now = clock.now();
                 // A connection that will not open, or a write that fails or
-                // is blocked, is tried again at the next tick; only a lease
-                // gone with no write landed in it is a lost lock.
+                // is blocked, ends the keeping now, not at the end of the
+                // lease: the merge call in flight can be told to stop while
+                // the lock is still the holder's.
                 if conn.is_none() {
                     conn = Connection::open(&path)
                         .inspect(|conn| {
@@ -479,21 +480,12 @@ impl Store {
                 let renewed = conn
                     .as_ref()
                     .map(|conn| renew_merge_lock_on(conn, &repo, ticket, &holder, now, lease));
-                match renewed {
-                    Some(Ok(true)) => good_until = now.plus(lease),
-                    Some(Ok(false)) => {
-                        flag.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                    other => {
-                        if let Some(Err(error)) = other {
-                            eprintln!("yardd: renewing {ticket}'s merge lock on {repo}: {error}");
-                        }
-                        if now >= good_until {
-                            flag.store(true, Ordering::SeqCst);
-                            break;
-                        }
-                    }
+                if let Some(Err(error)) = &renewed {
+                    eprintln!("yardd: renewing {ticket}'s merge lock on {repo}: {error}");
+                }
+                if !matches!(renewed, Some(Ok(true))) {
+                    flag.store(true, Ordering::SeqCst);
+                    break;
                 }
             }
         });
@@ -558,10 +550,16 @@ pub struct MergeLockKeeper {
 }
 
 impl MergeLockKeeper {
-    /// True once the keeper has stopped for want of a renewal: the lease may
-    /// be running out under the holder.
+    /// True once the keeper has stopped for want of a renewal: the lock is
+    /// gone, or the lease may run out under the holder.
     pub fn lost(&self) -> bool {
         self.lost.load(Ordering::SeqCst)
+    }
+
+    /// The flag [`MergeLockKeeper::lost`] reads, for a call that checks it
+    /// as it goes (`GitHub::merge_unless_lost`).
+    pub fn lost_flag(&self) -> Arc<AtomicBool> {
+        self.lost.clone()
     }
 }
 
@@ -641,11 +639,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// t-473: a keeper that cannot write a renewal for a whole lease says so,
-    /// so the holder does not start a merge call the lock will not outlast;
-    /// a connection that failed to open is tried again, not given up on.
+    /// t-473 (D-473-3): a keeper that cannot open its connection says so on
+    /// its first tick, with the lease still whole, so a merge call in flight
+    /// is told to stop before the lock can run out.
     #[test]
-    fn a_merge_lock_keeper_that_cannot_renew_for_a_lease_reports_the_lock_lost() {
+    fn a_merge_lock_keeper_that_cannot_renew_reports_the_lock_lost_at_once() {
         let dir = std::env::temp_dir().join(format!("yard-keeper-lost-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -660,18 +658,15 @@ mod tests {
             None
         );
         // The directory goes: the store's open connection still works, a new
-        // one cannot open.
+        // one cannot open. The fake clock never moves: the lease is whole.
         std::fs::remove_dir_all(&dir).unwrap();
         let keeper = store.keep_merge_lock(repo, first, "run@a", lease).unwrap();
-        // Ticks inside the lease do not lose it.
-        std::thread::sleep(Duration::from_millis(250));
-        assert!(!keeper.lost());
-        clock.advance(lease + Duration::from_millis(1));
         let start = std::time::Instant::now();
         while !keeper.lost() {
             assert!(start.elapsed() < Duration::from_secs(10), "never lost");
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(keeper.lost_flag().load(Ordering::SeqCst));
     }
 
     /// t-473: a ticket's second take under another holder (its claim lapsed

@@ -1,5 +1,7 @@
 //! Holding merges while a repo's main is red.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use super::Shared;
@@ -24,6 +26,65 @@ pub struct HoldMerges<'a> {
     pub wait: Duration,
     /// The store and the ticket of the pass this port serves.
     pub pass: Option<(&'a Store, TicketId)>,
+}
+
+impl HoldMerges<'_> {
+    fn send_merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: Option<&Arc<AtomicBool>>,
+    ) -> Result<CommitSha, PortError> {
+        match lost {
+            Some(lost) => self.github.merge_unless_lost(repo, pr, head, lost),
+            None => self.github.merge(repo, pr, head),
+        }
+    }
+
+    fn merge_held(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: Option<&Arc<AtomicBool>>,
+    ) -> Result<CommitSha, PortError> {
+        // The pass's ticket merges through a red main when it is marked as
+        // its fix and no earlier-marked ticket of the repo is still open.
+        // The mark is checked and the record written before the merge, in
+        // one store transaction, so a record that cannot be written holds
+        // the merge, which a later pass tries again, and a mark cleared a
+        // moment ago passes nothing.
+        if let Some((store, ticket)) = self.pass
+            && self.shared.lock().red.contains(repo)
+        {
+            match store.record_hold_passed(ticket, "merge") {
+                Ok(Some(_)) => return self.send_merge(repo, pr, head, lost),
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("yardd: recording {ticket}'s merge on a red main: {error}");
+                }
+            }
+        }
+        let mut state = self.shared.lock();
+        if state.red.contains(repo) {
+            state.held.entry(repo.to_string()).or_default().insert(pr);
+            // The pass waits on the red main: it holds `main:<repo>`.
+            if let Some((store, ticket)) = self.pass
+                && let Err(error) = store.condition_hold(&format!("main:{repo}"), ticket)
+            {
+                eprintln!("yardd: {ticket} waits on main of {repo}: {error}");
+            }
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.wait,
+                message: format!("merges into {repo} are held: CI on its main is red"),
+                held_by: crate::ports::HeldBy::MainRed,
+            });
+        }
+        drop(state);
+        self.send_merge(repo, pr, head, lost)
+    }
 }
 
 impl GitHub for HoldMerges<'_> {
@@ -57,41 +118,17 @@ impl GitHub for HoldMerges<'_> {
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
-        // The pass's ticket merges through a red main when it is marked as
-        // its fix and no earlier-marked ticket of the repo is still open.
-        // The mark is checked and the record written before the merge, in
-        // one store transaction, so a record that cannot be written holds
-        // the merge, which a later pass tries again, and a mark cleared a
-        // moment ago passes nothing.
-        if let Some((store, ticket)) = self.pass
-            && self.shared.lock().red.contains(repo)
-        {
-            match store.record_hold_passed(ticket, "merge") {
-                Ok(Some(_)) => return self.github.merge(repo, pr, head),
-                Ok(None) => {}
-                Err(error) => {
-                    eprintln!("yardd: recording {ticket}'s merge on a red main: {error}");
-                }
-            }
-        }
-        let mut state = self.shared.lock();
-        if state.red.contains(repo) {
-            state.held.entry(repo.to_string()).or_default().insert(pr);
-            // The pass waits on the red main: it holds `main:<repo>`.
-            if let Some((store, ticket)) = self.pass
-                && let Err(error) = store.condition_hold(&format!("main:{repo}"), ticket)
-            {
-                eprintln!("yardd: {ticket} waits on main of {repo}: {error}");
-            }
-            return Err(PortError::RateLimited {
-                port: "yardd",
-                wait: self.wait,
-                message: format!("merges into {repo} are held: CI on its main is red"),
-                held_by: crate::ports::HeldBy::MainRed,
-            });
-        }
-        drop(state);
-        self.github.merge(repo, pr, head)
+        self.merge_held(repo, pr, head, None)
+    }
+
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        lost: &Arc<AtomicBool>,
+    ) -> Result<CommitSha, PortError> {
+        self.merge_held(repo, pr, head, Some(lost))
     }
 
     fn post_resolution(
