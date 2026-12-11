@@ -412,12 +412,18 @@ impl Pipeline {
         }
     }
 
-    /// The `review` node the next review is the job of: the first not yet
-    /// read on this head. None when every one is read.
-    pub fn review_due(&self, facts: &Facts) -> Option<&Node> {
-        self.nodes.iter().find(|node| {
+    /// The `review` node the next review is the job of: the one the walk
+    /// stops at when it is not yet read on this head, else the first in
+    /// declaration order not yet read (the merge guard sends a ticket to a
+    /// review without a walk). None when every one is read.
+    pub fn review_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
+        let unread = |node: &Node| {
             matches!(node.kind, NodeType::Review(_)) && !facts.reviewed_nodes.contains(&node.name)
-        })
+        };
+        match self.walk_to(shape, facts) {
+            (Step::Review, Some(node)) if unread(node) => Some(node),
+            _ => self.nodes.iter().find(|node| unread(node)),
+        }
     }
 
     /// The `job` node the walk stops at when it runs `step`.

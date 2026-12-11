@@ -15617,6 +15617,66 @@ fn two_reviews_of_one_kind_are_each_read_against_their_own_node() {
     assert_eq!(nodes, ["code_review", "behaviour_review"]);
 }
 
+/// The review nodes run in the order the graph reaches them, not the order
+/// the pipeline declares them: a behaviour review that comes first by its
+/// edges runs first, though the code review is declared first.
+#[test]
+fn reviews_run_in_the_order_of_the_graph_not_of_the_declaration() {
+    let (outcome, nodes, _) = review_nodes_run(&|text| {
+        text.replace(
+            "approved = \"merge\"\nfindings = \"fix\"",
+            "approved = \"code_review\"\nfindings = \"fix\"",
+        )
+        .replace(
+            "approved = \"behaviour_review\"\nfindings = \"behaviour_review\"",
+            "approved = \"merge\"\nfindings = \"fix\"",
+        )
+        .replace("pass = \"code_review\"", "pass = \"behaviour_review\"")
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(nodes, ["behaviour_review", "code_review"]);
+}
+
+/// The check repair's node names a configured form: its job ends against
+/// that form, not the shipped repair form.
+#[test]
+fn a_check_repair_ends_with_its_node_s_configured_form() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, check_ended("exit 1"));
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace(
+            "brief = \"repair\"\n",
+            "brief = \"repair\"\nform = \"fixit\"\n",
+        )
+        + "\n[forms.fixit.note]\nrequired = true\nreaders = [\"pr\"]\n";
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+
+    assert_eq!(drive_on(&world, ticket, pipelines, &|_| {}), Outcome::Done);
+
+    let builds: Vec<_> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Build)
+        .collect();
+    assert_eq!(builds.len(), 2);
+    assert_eq!(world.store.job_node(builds[0].id).unwrap(), None);
+    assert_eq!(
+        world.store.job_node(builds[1].id).unwrap().as_deref(),
+        Some("form:fixit")
+    );
+}
+
 /// A `limit` on a `command` node bounds the cycle it is in: once its command
 /// has failed as often as the limit allows, the ticket parks with the
 /// limit's reason instead of running it again.

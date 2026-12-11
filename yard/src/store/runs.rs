@@ -457,6 +457,15 @@ impl Store {
         Ok(())
     }
 
+    /// The pipeline node recorded for a job by [`Store::set_job_node`].
+    pub fn job_node(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT node FROM jobs WHERE id = ?1",
+            params![job.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The ticket's newest job of `kind` that has not ended, from any run.
     pub fn unfinished_job(
         &self,

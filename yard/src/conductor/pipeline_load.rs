@@ -482,7 +482,14 @@ fn node(
     }
     if let Some(value) = table.remove("limit") {
         match limit(value) {
-            Ok(limit) => node.limit = Some(limit),
+            Ok(limit) => {
+                // A limit is taken only where the engine enforces it, so a
+                // cycle it bounds is bounded in fact.
+                match enforced(kind, limit) {
+                    Ok(()) => node.limit = Some(limit),
+                    Err(why) => faults.push(format!("{at} limit: {why}")),
+                }
+            }
             Err(why) => faults.push(format!("{at} limit: {why}")),
         }
     }
@@ -555,6 +562,35 @@ fn review_word(kind: ReviewKind) -> &'static str {
     match kind {
         ReviewKind::Behaviour => "behaviour",
         _ => "code",
+    }
+}
+
+/// Whether the engine enforces `limit` on a node of `kind`: a `fix` job's
+/// is its rounds' (alert and park), a `command` or another job's parks when
+/// its runs reach it, and a `repair`'s is the one repair per head. Any other
+/// node's would be accepted and never applied.
+fn enforced(kind: NodeType, limit: Limit) -> Result<(), String> {
+    match kind {
+        NodeType::Job(Brief::Fix) => Ok(()),
+        NodeType::Job(Brief::Repair) => match limit {
+            Limit {
+                alert: None,
+                park: 2,
+                reason: ParkReason::JobFailed,
+            } => Ok(()),
+            _ => Err("a repair job's limit is one repair per head: \
+                      { park = 2, reason = \"job_failed\" }"
+                .to_string()),
+        },
+        NodeType::Job(_) | NodeType::Command if limit.alert.is_some() => Err(
+            "an alert is raised by the fix job's rounds only; this node's limit has park"
+                .to_string(),
+        ),
+        NodeType::Job(_) | NodeType::Command => Ok(()),
+        other => Err(format!(
+            "a {} node's limit is never applied: only a job or command node takes one",
+            other.name()
+        )),
     }
 }
 
@@ -668,10 +704,12 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
         faults.push(format!("{at}: no merge node"));
     }
     if let Some(rounds) = &pipeline.rounds_node
-        && pipeline.node(rounds).and_then(|node| node.limit).is_none()
+        && !pipeline
+            .node(rounds)
+            .is_some_and(|node| node.kind == NodeType::Job(Brief::Fix) && node.limit.is_some())
     {
         faults.push(format!(
-            "{at} rounds_node {rounds:?}: names no node with a limit"
+            "{at} rounds_node {rounds:?}: names no fix job node with a limit"
         ));
     }
     if !faults.is_empty() {
@@ -1132,6 +1170,24 @@ fail = "repair"
             )),
             "form \"mine\" is neither shipped nor a [forms.mine]",
         );
+    }
+
+    /// A `limit` is taken only on a node whose limit the engine applies.
+    #[test]
+    fn a_limit_is_refused_on_a_node_that_does_not_apply_it() {
+        let limit = "limit = { alert = 4, park = 6, reason = \"round_limit\" }";
+        let faults = refused(&DEFAULT.replace(
+            "[pipeline.p.merge]\ntype = \"merge\"",
+            &format!("[pipeline.p.merge]\ntype = \"merge\"\n{limit}"),
+        ));
+        has(&faults, "a merge node's limit is never applied");
+        let faults = refused(&DEFAULT.replace(
+            "limit = { park = 2, reason = \"job_failed\" }",
+            "limit = { park = 3, reason = \"job_failed\" }",
+        ));
+        has(&faults, "a repair job's limit is one repair per head");
+        let faults = refused(&DEFAULT.replace("rounds_node = \"fix\"", "rounds_node = \"repair\""));
+        has(&faults, "names no fix job node with a limit");
     }
 
     #[test]
