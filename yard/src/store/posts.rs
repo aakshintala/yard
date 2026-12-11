@@ -1170,7 +1170,7 @@ impl Store {
             }
             (PostKind::Reply, Some(id)) if let Some(standup) = standup => {
                 let root = self.topic_root(id)?;
-                self.refuse_closed(root.id)?;
+                self.refuse_closed_seen(root.id, seen)?;
                 self.may_write(&root, &new.sender)?;
                 if let Some(said) = &standup_word {
                     let said = said.clone().map_err(StoreError::Board)?;
@@ -2161,7 +2161,27 @@ impl Store {
             params![activation, root],
             |row| row.get(0),
         )?;
-        Ok(Some(shown.unwrap_or(0).max(delivered.unwrap_or(0))))
+        // An activation without a ticket has no event: its delivery is the
+        // `sent` or `held` row of `sends` (answer_send), for any activation
+        // of the session.
+        let sent: Option<i64> = self.conn.query_row(
+            "SELECT MAX(p.id) FROM sends AS s
+             JOIN posts AS p ON s.item = 'P-' || p.id
+             WHERE s.kind = 'post' AND s.state IN ('sent', 'held')
+               AND (p.id = ?2 OR p.topic = ?2)
+               AND s.activation IN (
+                   SELECT b.id FROM activations AS a
+                   JOIN activations AS b ON b.session_id = a.session_id
+                   WHERE a.id = ?1)",
+            params![activation, root],
+            |row| row.get(0),
+        )?;
+        Ok(Some(
+            shown
+                .unwrap_or(0)
+                .max(delivered.unwrap_or(0))
+                .max(sent.unwrap_or(0)),
+        ))
     }
 
     /// Record that `post` quotes `quoted` (console-cards.md, A quoted post):

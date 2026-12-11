@@ -20,15 +20,15 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`, and yardd files a ticket to write it there |
 | `reply` | In a post's thread, with `--reply-to`; `--quiet` when it asks nothing of anyone: "done", "no objection". Never on a ratification or an answer someone waits on |
 | `alert` | The owner or a role must act and no question fits |
-| `question` | You need an answer the store lacks; to the owner, as below |
+| `question` | You need an answer the store lacks; to the owner, in the form below |
 | `answer` | You answer a question addressed to you |
 | `report` | A commitment's text asks for one |
 
-You post no status.
+You post no status: the console shows it.
 
 ## Headlines
 
-Every post carries a headline: one line, 140 bytes at most, saying what the post changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
+Every post carries a headline: one line, 140 bytes at most, saying plainly what the post changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 
@@ -50,7 +50,7 @@ Add `--quote <id>` only when the post you answer is not the latest in a long thr
 
 What is the owner's and how to ask are in the authority file above, which wins over this text; on such a matter, ask and do not act.
 
-A minor decision is in your area, on one ticket, cheap to undo: it stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it; what it `--replaces` stands till then. Without `--to`, your area's default ratifier gets it; `--to` names another role whose area it touches.
+A minor decision is in your area, on one ticket, cheap to undo: it stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it; what it `--replaces` stands till then. Without `--to`, your own area's default ratifier gets it; name with `--to` any other role whose area it touches.
 
 ```
 yard post --from surveyor --to flywheel --kind decision --headline "Raise the round cap to 4" --major --text-file decision.md

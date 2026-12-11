@@ -204,7 +204,10 @@ fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
     assert_eq!(status, "200", "{value}");
 
     world.store.close_topic(note, "owner", None).unwrap();
-    let (status, value) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
+    // A `seen` reply on the closed thread is 409 `closed`, not a reopen:
+    // without one the owner's reply reopens it first.
+    let shut = format!(r#"{{"text": "hi", "seen": {}}}"#, theirs.id);
+    let (status, value) = post_json(world.addr, &phone, &path, &shut);
     assert_eq!(status, "409", "{value}");
     assert_eq!(value["error"], "closed");
     // A bad `seen` on the closed thread is still a 400.
