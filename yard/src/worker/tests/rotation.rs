@@ -187,6 +187,23 @@ fn a_worker_rotates_once_and_not_again_within_a_day() {
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
 }
 
+/// Between a rotate's hang-up and the register with its token, an ack that
+/// is still being read (a heartbeat ack buffered on the old connection) must
+/// not begin a second rotate.
+#[test]
+fn an_ack_between_a_rotate_and_its_register_does_not_begin_another() {
+    let rig = Rig::new("rotate-window", 3);
+    let soon = i64::try_from(epoch_ms(SystemTime::now())).unwrap() + DAY;
+    rig.worker.consider_rotate(0, soon);
+    wait_until("the rotate to end", || {
+        rig.worker.rotates_begun.load(Ordering::SeqCst) == 1
+            && !rig.worker.rotation.lock().unwrap().busy
+    });
+    // The register with the new token has not happened yet.
+    rig.worker.consider_rotate(0, soon);
+    assert_eq!(rig.worker.rotates_begun.load(Ordering::SeqCst), 1);
+}
+
 /// A rotate that fails is tried again within the day: here yardd's answer
 /// is lost once, and then `.next` cannot be written once.
 #[test]
