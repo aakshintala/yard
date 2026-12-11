@@ -2289,7 +2289,10 @@ mod tests {
         // The first compaction's boundary is the last line: its id is the mark.
         let first = format!("{{\"type\":\"assistant\"}}\n{}", boundary("b1"));
         std::fs::write(&path, &first).unwrap();
-        assert_eq!(compaction_of(&hook), (Some(9), Some(3), Some("turns:1".into())));
+        assert_eq!(
+            compaction_of(&hook),
+            (Some(9), Some(3), Some("turns:1".into()))
+        );
         assert!(restore_now());
         // The session went on, and compacted again: a turn follows the old
         // boundary and the new one is not written yet.
