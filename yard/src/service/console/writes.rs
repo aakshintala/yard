@@ -144,9 +144,11 @@ impl Refusal {
     }
 
     /// Whether the write's transaction commits though it refused: a 409
-    /// `confirm`, which consumes the challenge so the retry takes a new one.
+    /// `confirm`, which consumes the challenge so the retry takes a new one,
+    /// and a 409 `answered`, whose refusal of a late answer keeps the
+    /// request's expiry (an answer already given changed nothing to keep).
     pub fn commits(&self) -> bool {
-        self.error == "confirm"
+        matches!(self.error.as_str(), "confirm" | "answered")
     }
 
     pub fn answer(&self) -> super::Answer {

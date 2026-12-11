@@ -2037,6 +2037,34 @@ fn a_permission_request_is_answered_once_in_a_session() {
     );
 }
 
+/// An owner's answer past a still-waiting request's deadline, with nothing
+/// polling, is 409 `answered` and the expiry survives the write's own
+/// transaction: the request is `expired` with `timeout`, its topic closed,
+/// `permission.expired` written, and the call is not allowed (D-283-5).
+#[test]
+fn a_late_answer_over_http_keeps_the_expiry() {
+    let (world, phone) = enrolled("w-permission-late");
+    let id = permission_request(&world);
+    world
+        .clock
+        .advance(std::time::Duration::from_millis(600_000));
+    let path = format!("/api/permissions/{id}");
+    let (status, value) = post_json(world.addr, &phone, &path, r#"{"answer": "allow"}"#);
+    assert_eq!(
+        (status.as_str(), &value["error"]),
+        ("409", &json!("answered")),
+        "{value}"
+    );
+    let request = world.store.permission_request(id).unwrap();
+    assert_eq!(
+        (request.state.as_str(), request.why.as_deref()),
+        ("expired", Some("timeout"))
+    );
+    assert!(!topic(&world, request.post.unwrap()).open);
+    let events = world.store.permission_events().unwrap();
+    assert_eq!(events.last().unwrap().0, "permission.expired");
+}
+
 /// Only a console session answers: a role's token or the admin token as a
 /// bearer, and no session at all, are 401 `sign_in`, and the request
 /// still waits.

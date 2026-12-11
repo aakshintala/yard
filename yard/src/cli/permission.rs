@@ -113,7 +113,7 @@ pub(super) fn permission_command(
 
 /// On the client: ask, then read the state each [`POLL`] until it is not
 /// `waiting`. A `yardd` out of reach is tried again until the owner's wait,
-/// counted from before the first ask, and [`GRACE`] have passed; then the
+/// counted from the ask's reply, and [`GRACE`] have passed; then the
 /// request reads as expired. `yardd` expires the stored request on its own
 /// tick, so the owner is not left a card for a call that is already denied.
 pub(super) fn ask(
@@ -132,15 +132,17 @@ fn ask_with(
     let permission = |command| Command::Activation {
         command: ActivationCommand::Permission { command },
     };
-    // Before the first ask: the MCP client's timeout began earlier still.
-    let started = now();
     let asked = ask(permission(PermissionCommand::Ask), stdin)?;
     let Some(id) = asked.value["id"].as_i64() else {
         return Ok(asked);
     };
     let wait_ms = asked.value["expires_at"].as_i64().unwrap_or(0)
         - asked.value["asked_at"].as_i64().unwrap_or(0);
-    let give_up = started + Duration::from_millis(wait_ms.max(0) as u64) + GRACE;
+    // From the reply, not from before the ask: `yardd` stored the request
+    // and began its wait before the reply came back, so a slow ask must not
+    // end the wait here before the stored deadline, while the owner can
+    // still allow the request.
+    let give_up = now() + Duration::from_millis(wait_ms.max(0) as u64) + GRACE;
     loop {
         sleep(POLL);
         match ask(permission(PermissionCommand::State { id }), String::new()) {
@@ -206,6 +208,33 @@ mod tests {
         );
         // One poll a second, and no more once it gave up.
         assert!(calls > 600 && calls < 640, "{calls}");
+    }
+
+    /// An ask that takes longer than the grace to come back does not end the
+    /// wait early: the stored deadline began when `yardd` took the ask, so
+    /// the client holds on until the wait, counted from the reply, is over.
+    #[test]
+    fn a_slow_ask_does_not_give_up_before_the_stored_deadline() {
+        let base = Instant::now();
+        let elapsed = Cell::new(Duration::ZERO);
+        let now = || base + elapsed.get();
+        let sleep = |by: Duration| elapsed.set(elapsed.get() + by);
+        let mut yardd = |command: Command, _: String| match command {
+            Command::Activation {
+                command:
+                    ActivationCommand::Permission {
+                        command: PermissionCommand::Ask,
+                    },
+            } => {
+                elapsed.set(elapsed.get() + Duration::from_secs(30));
+                reply(json!({"id": 7, "asked_at": 1_000, "expires_at": 601_000}))
+            }
+            _ => Err(CliError::Usage("yardd is down".to_string())),
+        };
+        let output = ask_with("{}".to_string(), &mut yardd, &now, &sleep).unwrap();
+        assert_eq!(output.value["why"], "unreachable");
+        let waited = elapsed.get();
+        assert!(waited >= Duration::from_secs(630), "{waited:?}");
     }
 
     /// A reachable `yardd` that has expired the request says so, and the
