@@ -1360,15 +1360,17 @@ impl Store {
     /// order the dispatcher starts them (`docs/design/order.md`, section
     /// 3): effective priority, then among `urgent` tickets those whose
     /// `fixes_main` mark is in effect, by the time each was marked (section
-    /// 4), then the time `urgent` was set, earliest first, then the
-    /// effective milestone's position in its repo's list in `milestones`
-    /// (a ticket with none comes after every listed one), then id.
+    /// 4), then the time `urgent` was set, earliest first, then a
+    /// [started](Store::started) ticket before an unstarted one (the
+    /// amendment of 2026-12-10 (2)), then the effective milestone's position in its repo's list in
+    /// `milestones` (a ticket with none comes after every listed one), then id.
     pub fn ready_ordered(
         &self,
         milestones: &Milestones,
     ) -> Result<Vec<(Ticket, Effective)>, StoreError> {
         let effective = self.effective_priorities()?;
         let positions = self.effective_milestones(milestones)?;
+        let started = self.started()?;
         let mut ready: Vec<(Ticket, Effective)> = self
             .ready_by_id()?
             .into_iter()
@@ -1388,11 +1390,30 @@ impl Store {
                 effective.fixes_main_at.is_none(),
                 effective.fixes_main_at,
                 effective.urgent_at,
+                !started.contains(&ticket.id),
                 positions.get(&ticket.id).copied().unwrap_or(usize::MAX),
                 ticket.id,
             )
         });
         Ok(ready)
+    }
+
+    /// The open tickets that are started: their build has finished, so they
+    /// have a `build.done` event (`docs/design/order.md`, amendment
+    /// 2026-12-10 (2)).
+    pub fn started(&self) -> Result<BTreeSet<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM tickets
+             WHERE state = ?1
+               AND EXISTS (SELECT 1 FROM events
+                   WHERE ticket_id = tickets.id AND name = 'build.done')",
+        )?;
+        let ids = statement
+            .query_map(params![text(&TicketState::Open)?], |row| {
+                Ok(TicketId(row.get(0)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
     }
 
     /// The ready list, oldest first.
@@ -2206,6 +2227,67 @@ mod tests {
         in_milestone(&store, first, "v1");
         urgent(&store, fix);
         assert_eq!(ready_in(&store, &["v1", "v2"]), vec![fix, first]);
+    }
+
+    fn build_done(store: &Store, id: TicketId) {
+        store
+            .append_event(id, "build.done", &serde_json::json!({}))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_started_ticket_of_a_later_milestone_goes_before_an_unstarted_one_of_an_earlier() {
+        let (store, _) = store();
+        let fresh = ticket(&store, "fresh in v1", &[]).id;
+        let started = ticket(&store, "started in v2", &[]).id;
+        in_milestone(&store, fresh, "v1");
+        in_milestone(&store, started, "v2");
+        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![fresh, started]);
+        build_done(&store, started);
+        assert_eq!(store.started().unwrap(), BTreeSet::from([started]));
+        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![started, fresh]);
+    }
+
+    #[test]
+    fn urgency_and_a_red_main_fix_still_go_before_a_started_ticket() {
+        let (store, clock) = store();
+        let started = ticket(&store, "started", &[]).id;
+        let pressing = ticket(&store, "urgent", &[]).id;
+        let fix = ticket(&store, "fix", &[]).id;
+        build_done(&store, started);
+        urgent(&store, pressing);
+        assert_eq!(ready_in(&store, &[]), vec![pressing, started, fix]);
+
+        // A fix for red main goes first, though it was marked later and
+        // neither it nor the urgent one is started.
+        store
+            .record_main(&store.ticket(fix).unwrap().repo, true)
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        store
+            .set_fixes_main(fix, true, "surveyor", Some("main fails"))
+            .unwrap();
+        assert_eq!(ready_in(&store, &[]), vec![fix, pressing, started]);
+    }
+
+    #[test]
+    fn started_tickets_keep_milestone_order_then_id() {
+        let (store, _) = store();
+        let unstarted = ticket(&store, "unstarted in v1", &[]).id;
+        let late = ticket(&store, "started in v2", &[]).id;
+        let early = ticket(&store, "started in v1", &[]).id;
+        let early_too = ticket(&store, "also started in v1", &[]).id;
+        in_milestone(&store, unstarted, "v1");
+        in_milestone(&store, late, "v2");
+        in_milestone(&store, early, "v1");
+        in_milestone(&store, early_too, "v1");
+        for id in [early_too, late, early] {
+            build_done(&store, id);
+        }
+        assert_eq!(
+            ready_in(&store, &["v1", "v2"]),
+            vec![early, early_too, late, unstarted]
+        );
     }
 
     #[test]
