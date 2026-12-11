@@ -403,6 +403,10 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
                 .cause(*cause)
                 .detail(detail.clone())),
             HeldBy::MainRed => Waiting::new(Reason::MainRed),
+            HeldBy::MergeLock { repo, holder } => Waiting::new(Reason::MergeLock)
+                .cause(holder.to_string())
+                .detail(repo.clone()),
+            HeldBy::ReleaseRed => Waiting::new(Reason::Merge).cause("release_red"),
             HeldBy::JobCap {
                 ahead: Some((ticket, key)),
                 host,

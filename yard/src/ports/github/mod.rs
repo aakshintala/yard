@@ -5,10 +5,12 @@ pub mod fake;
 pub mod live;
 pub mod redact;
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
+use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timestamp};
 
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +32,10 @@ pub enum BaseCi {
     Red,
     Pending,
 }
+
+/// The most runs of a release workflow [`GitHub::workflow_runs`] lists, and
+/// so the most the release hold goes back through.
+pub const WORKFLOW_RUNS: usize = 20;
 
 /// The checks that decide whether main is red (`docs/design/repos.md`,
 /// section 4): the repo's `main_checks`, or its `required_checks` when that
@@ -67,6 +73,37 @@ impl CheckState {
 pub struct RunAttempt {
     pub run: i64,
     pub attempt: u32,
+}
+
+/// One run of a named workflow, at its newest attempt, as
+/// [`GitHub::workflow_runs`] lists it (order.md, Amendment 2026-12-09).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRun {
+    pub id: i64,
+    /// Its newest attempt: a rerun makes the next one.
+    pub attempt: u32,
+    /// What started it: `schedule`, `workflow_dispatch`, `push`...
+    pub event: String,
+    /// The branch it ran on.
+    pub branch: String,
+    /// `completed` once it has ended; `queued`, `in_progress`... before.
+    pub status: String,
+    /// How its newest attempt ended: `success`, `failure`, `cancelled`...
+    /// `None` while it runs.
+    pub conclusion: Option<String>,
+    /// When it was created: runs are ordered by this, never by when they
+    /// completed.
+    pub created_at: Timestamp,
+    /// Its page on GitHub, which an alert links.
+    pub url: String,
+}
+
+/// One job of one attempt of a run, as [`GitHub::run_jobs`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunJob {
+    pub name: String,
+    /// How it ended: `success`, `failure`, `skipped`... `None` while it runs.
+    pub conclusion: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,6 +431,27 @@ pub trait GitHub {
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
 
+    /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
+    /// `watch` is that keeper's. A request is not sent, nor is a retry after
+    /// a wait, once the keeper has given up on the lock or the lease has no
+    /// more than the request's timeout left: the answer is
+    /// [`PortError::LockLost`]. A request already in flight when the flag is
+    /// set is waited for and its answer returned: it cannot be taken back,
+    /// and the lease outlasts it, as it had more than the timeout left when
+    /// the request went. The default checks the flag once, before the call.
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        watch: &Arc<LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        if watch.lost() {
+            return Err(PortError::LockLost { port: "github" });
+        }
+        self.merge(repo, pr, head)
+    }
+
     /// Comment `body` on the issue, after `marker` on the first line, unless
     /// the agents App has already commented with `marker` as its first line.
     /// Only the App's own comment counts: anyone can write a marker, so a
@@ -591,6 +649,31 @@ pub trait GitHub {
         Ok(Vec::new())
     }
 
+    /// The newest runs of `workflow` (its file name) on `branch`, at most
+    /// [`WORKFLOW_RUNS`], newest created first, each at its newest attempt
+    /// (order.md, Amendment 2026-12-09). An adapter that cannot read them
+    /// fails.
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        _workflow: &str,
+        _branch: &str,
+    ) -> Result<Vec<WorkflowRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_runs",
+        })
+    }
+
+    /// The jobs of one attempt of a run, with their conclusions. An adapter
+    /// that cannot read them fails.
+    fn run_jobs(&self, _repo: &str, _run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "run_jobs",
+        })
+    }
+
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
     /// adapter with no call log keeps the default.
@@ -660,6 +743,16 @@ impl GitHub for ForTicket<'_> {
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.scoped(|github| github.merge(repo, pr, head))
+    }
+
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        watch: &Arc<LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        self.scoped(|github| github.merge_unless_lost(repo, pr, head, watch))
     }
 
     fn post_resolution(
@@ -797,6 +890,19 @@ impl GitHub for ForTicket<'_> {
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         self.scoped(|github| github.pending_runs(repo, reference))
+    }
+
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<WorkflowRun>, PortError> {
+        self.scoped(|github| github.workflow_runs(repo, workflow, branch))
+    }
+
+    fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
+        self.scoped(|github| github.run_jobs(repo, run))
     }
 }
 

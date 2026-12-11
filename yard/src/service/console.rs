@@ -1004,6 +1004,10 @@ impl Console {
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
                 "past": guards["past"],
+                "worker_token": match self.config.remote(name) {
+                    true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
+                    false => Value::Null,
+                },
             }));
         }
         let mains: Vec<Value> = self
@@ -1011,10 +1015,17 @@ impl Console {
             .repos
             .keys()
             .map(|repo| {
-                // A red main holds merges only: work goes on.
-                let (state, note) = match state.red.contains(repo) {
-                    true => ("red", Some("main is red, so merges are held")),
-                    false => ("green", None),
+                // A red main holds merges only: work goes on. A red release
+                // run holds them too (order.md, Amendment 2026-12-09).
+                let release = state.release_red(repo).is_some();
+                let (state, note) = match (state.red.contains(repo), release) {
+                    (true, false) => ("red", Some("main is red, so merges are held")),
+                    (true, true) => (
+                        "red",
+                        Some("main is red and the release run is red, so merges are held"),
+                    ),
+                    (false, true) => ("green", Some("the release run is red, so merges are held")),
+                    (false, false) => ("green", None),
                 };
                 let name = repo.rsplit('/').next().unwrap_or(repo);
                 json!({ "repo": name, "state": state, "note": note })
