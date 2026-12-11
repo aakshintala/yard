@@ -437,9 +437,25 @@ pub struct Workers {
     /// The address each host's worker last connected from, kept after it
     /// drops: a `yard wait` from there is on that host.
     addrs: Mutex<HashMap<String, String>>,
+    /// When each host's live connection was inserted, in ms since the epoch.
+    up: Mutex<HashMap<String, i64>>,
+    /// What each host's worker last sent of itself in this run, kept after
+    /// it drops: `worker` on `GET /api/system`.
+    sent: Mutex<HashMap<String, WorkerSent>>,
+    /// Where connect and disconnect times come from; the wall clock unless a
+    /// test sets one.
+    stamp: Mutex<Option<Arc<dyn Fn() -> i64 + Send + Sync>>>,
     /// Connections in their registration, not yet in `by_host`: a revoke
     /// reaches them too.
     registering_conns: Mutex<Vec<Arc<Connection>>>,
+}
+
+/// A worker's version, from its `register`, and its `test_threads`, from
+/// its latest `capacity` (`None` until one gives it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerSent {
+    pub version: String,
+    pub threads: Option<u32>,
 }
 
 impl Default for Workers {
@@ -452,6 +468,9 @@ impl Default for Workers {
             started: now_ms(),
             registration: Mutex::new(()),
             addrs: Mutex::default(),
+            up: Mutex::default(),
+            sent: Mutex::default(),
+            stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
             registering_conns: Mutex::default(),
@@ -482,6 +501,18 @@ pub fn now_ms() -> i64 {
 }
 
 impl Workers {
+    /// Take connect and disconnect times from `clock` (ms since the epoch).
+    pub fn set_clock(&self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) {
+        *self.stamp.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+    }
+
+    fn stamp_now(&self) -> i64 {
+        match &*self.stamp.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(clock) => clock(),
+            None => now_ms(),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Connection>>> {
         self.by_host.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -497,6 +528,47 @@ impl Workers {
             Some(_) => None,
             None => self.lock_down().get(host).copied(),
         }
+    }
+
+    /// When `host`'s live connection was inserted, in ms since the epoch;
+    /// `None` while it is not connected.
+    pub fn connected_since(&self, host: &str) -> Option<i64> {
+        self.get(host)?;
+        self.up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+            .copied()
+    }
+
+    fn lock_sent(&self) -> MutexGuard<'_, HashMap<String, WorkerSent>> {
+        self.sent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note the version `host`'s worker gave in its `register`. A new
+    /// registration is a new worker: the threads of the last one are dropped
+    /// until this one sends its `capacity`.
+    pub fn note_version(&self, host: &str, version: &str) {
+        self.lock_sent().insert(
+            host.to_string(),
+            WorkerSent {
+                version: version.to_string(),
+                threads: None,
+            },
+        );
+    }
+
+    /// Note the `test_threads` of `host`'s worker's latest `capacity`.
+    pub fn note_threads(&self, host: &str, threads: Option<u32>) {
+        if let Some(entry) = self.lock_sent().get_mut(host) {
+            entry.threads = threads;
+        }
+    }
+
+    /// What `host`'s worker last sent of itself in this run, connected or
+    /// not; `None` if it never registered.
+    pub fn sent(&self, host: &str) -> Option<WorkerSent> {
+        self.lock_sent().get(host).cloned()
     }
 
     /// The lock that orders a worker's registration (its stop list, its
@@ -629,6 +701,10 @@ impl Workers {
             return false;
         }
         self.lock_down().remove(&connection.host);
+        self.up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(connection.host.clone(), self.stamp_now());
         if let Some(addr) = connection.peer_ip() {
             self.addrs
                 .lock()
@@ -662,7 +738,8 @@ impl Workers {
     }
 
     /// Drop `connection`, if it is still its host's.
-    pub fn remove(&self, connection: &Arc<Connection>) {
+    /// Whether it was the host's live connection (and so went away now).
+    pub fn remove(&self, connection: &Arc<Connection>) -> bool {
         connection.close();
         let mut by_host = self.lock();
         if by_host
@@ -670,8 +747,11 @@ impl Workers {
             .is_some_and(|held| Arc::ptr_eq(held, connection))
         {
             by_host.remove(&connection.host);
-            self.lock_down().insert(connection.host.clone(), now_ms());
+            self.lock_down()
+                .insert(connection.host.clone(), self.stamp_now());
+            return true;
         }
+        false
     }
 }
 

@@ -132,6 +132,7 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                migrations: None,
                 quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
@@ -148,6 +149,7 @@ impl World {
                 receipt_days: 0,
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
+                pr_template: Default::default(),
                 title_max: 80,
             },
         };
@@ -1731,6 +1733,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         models,
         check: "true".to_string(),
         check_tests: None,
+        format: None,
         base_branch: "main".to_string(),
         clones: root.join("clones"),
         worktrees: root.join("worktrees"),

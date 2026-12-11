@@ -1,6 +1,7 @@
 {
   "after": "A selection runs across wrapped lines as one line.",
   "decisions": [],
+  "threads": [],
   "done_when": [],
   "group": "ready",
   "host": null,
@@ -54,5 +55,6 @@
   "findings": [],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
   "waiting": null
 }

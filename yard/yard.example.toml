@@ -33,6 +33,11 @@ check = "cargo test"
 # libtest names to cargo and console names back to that script:
 #   check_tests = "bash yard/scripts/check-tests.sh"
 check_tests = "cargo test -- --exact"
+# Optional: a shell command that writes the repo's formatting. A build or fix
+# job runs it in its worktree as it ends, before its change is committed, so
+# the check's own format check passes on it. A run that fails leaves one line
+# in the job's log and fails nothing. Unset, nothing runs. Yard's own repo:
+#   format = "cargo fmt --manifest-path yard/Cargo.toml && cargo fmt --manifest-path app/Cargo.toml"
 # Optional: this repo's own check settings, each falling back to the global value in the jobs table below.
 # check_timeout_secs = 5400
 # The base run's timeout; unset, this repo's check_timeout_secs.
@@ -178,6 +183,11 @@ key_path = "keys/reviewer.pem"
 state = "jobs"
 # The brief templates, one <kind>.md per model job kind (yard/briefs).
 briefs = "briefs"
+# The directory of ticket.md and pr.md, the parts a ticket opens with and the
+# PR body's shape (yard/templates; docs/design/descriptions.md, section 7).
+# Unset: templates/ beside this file, and the shipped file for one not there.
+# A repo may name its own with ticket_template and pr_template in its table.
+# templates = "templates"
 # The root of the per-lane temp dirs the check runs with.
 check_tmp = "tmp"
 # How long a check may run before it is killed and fails, in seconds.
@@ -280,6 +290,15 @@ model = "model-b"
 effort = "high"
 family = "family-b"
 
+# Optional: model entries a `yard set` model list may name
+# (docs/design/settings.md, "The pool"). A set list names models only, and
+# each takes its whole entry from its row here, else from the one entry the
+# lists above give it; a name with differing entries needs a row here.
+# [[models.pool]]
+# model = "model-b"
+# effort = "high"
+# family = "family-b"
+
 # The role sent the note about a ticket that does not say what goes wrong
 # today or what changes after it, when the ticket's filer is not a configured
 # role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
@@ -377,6 +396,12 @@ worker_token_days = 30
 # Under this percent left, System names the subscription that runs out
 # first. 1 to 100.
 # quota_warn_pct = 20
+# Minutes a post a role owes on may wait before System calls the role
+# silent. 10 to 1440.
+# silent_minutes = 120
+# The command that starts yardd, which System shows while yardd is not
+# answering. With none, System names no command.
+# start_command = "systemctl --user start yardd"
 # Files on a post: the largest file and the most files/ holds, in bytes,
 # and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
 # json, text; default all).

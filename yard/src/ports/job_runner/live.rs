@@ -274,6 +274,10 @@ pub struct LiveConfig {
     /// failed check's failing tests run again with it on the base branch,
     /// and with none set a failed check gets no base run.
     pub check_tests: Option<String>,
+    /// The repo's `format` command: a build or fix job's order carries it,
+    /// and the job's supervisor runs it in the worktree as the job ends
+    /// ([`Order::format`]). `None`: nothing runs.
+    pub format: Option<String>,
     /// The repo's base branch. A failed check's failing tests run again on
     /// the tip of `origin/<base_branch>` as last fetched.
     pub base_branch: String,
@@ -522,6 +526,16 @@ pub struct Order {
     /// every other job: a lane is never given a prompt tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<Box<super::permission::PermissionOrder>>,
+    /// A build or fix job's repo `format` command: its supervisor runs it
+    /// with `/bin/sh -c` in the worktree once the model's session ends, and
+    /// before yard commits the job's change, so the change is committed
+    /// formatted (pipeline.md section 1). When the job made a commit of its
+    /// own and left nothing uncommitted, what the formatter changes is
+    /// amended into that commit. A run that fails writes one line to the
+    /// job's log ([`FORMAT_NOTE`]) and fails nothing. `None` for every other
+    /// job, for a merge repair, and for a repo with no `format`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -1861,6 +1875,7 @@ impl LiveJobRunner {
             slot: None,
             head: None,
             permission: None,
+            format: None,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -1922,6 +1937,11 @@ impl LiveJobRunner {
             return Ok(order);
         }
         order.model = Some(self.model(spec, refused)?);
+        // The author's jobs end by formatting their change; a merge repair
+        // does not, so the resolution its review measures is its own.
+        if matches!(spec.kind, JobKind::Build | JobKind::Fix) && spec.conflict.is_none() {
+            order.format = self.config.format.clone();
+        }
         order.job_timeout_ms = self
             .config
             .job_timeout
@@ -3413,6 +3433,11 @@ impl JobRunner for LiveJobRunner {
         let kept = match &timed_out {
             Some(note) => format!("{kept}\n{note}"),
             None => kept.to_string(),
+        };
+        // A format run that failed at the job's end says so in its last line.
+        let kept = match super::format::read_note(&dir) {
+            Some(note) => format!("{kept}\n{note}"),
+            None => kept,
         };
         // Through a temp file renamed into place: a concurrent `result` or a
         // worker's `fetch` never sees `text` cut short.

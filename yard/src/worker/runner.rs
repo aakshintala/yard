@@ -1224,6 +1224,12 @@ impl Runner {
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
                 }
+                GitCall::RenumberMigrations {
+                    worktree,
+                    migrations,
+                } => json(serde_json::to_value(
+                    git.renumber_migrations(&worktree, &migrations)?,
+                )),
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
                 }

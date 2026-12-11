@@ -78,12 +78,17 @@ pub struct Config {
     /// The repo's `merge_check`: a command the merge step runs on the
     /// pushed head merged with main before it merges. `None`: none runs.
     pub merge_check: Option<String>,
+    /// The repo's `migrations`: set, a merge of main renumbers the
+    /// branch's migrations that collide with main's. `None`: none is.
+    pub migrations: Option<crate::ports::git::Migrations>,
     /// How long the repo's merge lock lasts without renewal; renewed at a
     /// third of it. Taken only when `merge_check` is set (t-473).
     pub merge_lock_lease: Duration,
     /// The repo's `check_timeout_secs`, named in a park on a check killed
     /// at it.
     pub check_timeout: Duration,
+    /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
+    pub pr_template: crate::templates::PrTemplate,
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
@@ -1438,7 +1443,58 @@ impl Conductor<'_> {
         commit: &CommitSha,
     ) -> Result<(), ConductorError> {
         let resolved = self.merge_resolved(worktree, commit)?;
-        self.append_merge_resolved(ticket, event, resolved, None)
+        self.append_merge_resolved(ticket, event, resolved, Vec::new(), None)
+    }
+
+    /// Record `merged`, a merge of main this pass just made at the
+    /// worktree's head, as `event` of the head from here on: `merged`, or
+    /// `merged` amended with the branch's migrations renumbered after
+    /// main's, each renumber recorded as `migration.renumbered` in the same
+    /// transaction (t-542). Its `merge.resolved` is measured on `merged`:
+    /// the renumber changes only versions, so the reviews it keeps or
+    /// clears are the merge's.
+    fn append_new_merge(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+        merged: &CommitSha,
+        event: impl FnOnce(CommitSha) -> Event,
+    ) -> Result<CommitSha, ConductorError> {
+        let (head, renumbered) = self.renumber(worktree, merged)?;
+        let resolved = self
+            .merge_resolved(worktree, merged)?
+            .map(|resolved| resolved_at(resolved, &head));
+        self.append_merge_resolved(ticket, event(head.clone()), resolved, renumbered, None)?;
+        Ok(head)
+    }
+
+    /// Renumber the branch's migrations in `merged`, the merge of main at
+    /// the worktree's head, when the repo names its `migrations`: the head
+    /// from here on and a `migration.renumbered` per migration renamed. With
+    /// no renumber needed, or none that can be done mechanically, the head
+    /// stays `merged` and a clash fails the check as before.
+    fn renumber(
+        &self,
+        worktree: &Worktree,
+        merged: &CommitSha,
+    ) -> Result<(CommitSha, Vec<Event>), ConductorError> {
+        let Some(migrations) = &self.config.migrations else {
+            return Ok((merged.clone(), Vec::new()));
+        };
+        let Some(done) = self.git.renumber_migrations(worktree, migrations)? else {
+            return Ok((merged.clone(), Vec::new()));
+        };
+        let events = done
+            .renumbers
+            .into_iter()
+            .map(|renumber| Event::MigrationRenumbered {
+                commit: done.commit.clone(),
+                from: renumber.from,
+                to: renumber.to,
+                files: renumber.files,
+            })
+            .collect();
+        Ok((done.commit, events))
     }
 
     /// Merge main into the worktree before a check runs again: a clean
@@ -1452,10 +1508,9 @@ impl Conductor<'_> {
     ) -> Result<bool, ConductorError> {
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                let event = Event::MainMergedBeforeRerun {
-                    commit: commit.clone(),
-                };
-                self.append_merge(ticket, worktree, event, &commit)?;
+                self.append_new_merge(ticket, worktree, &commit, |commit| {
+                    Event::MainMergedBeforeRerun { commit }
+                })?;
                 Ok(true)
             }
             MergeMain::Conflict { main, paths } => {
@@ -1500,6 +1555,18 @@ impl Conductor<'_> {
         let (commit, base) = match self.git.merge_main(worktree)? {
             MergeMain::UpToDate => (pushed.clone(), None),
             MergeMain::Merged(commit) => {
+                // A merge that renumbers the branch's migrations is a head
+                // GitHub's merge of the pushed one would not give: it is
+                // recorded, and checked, pushed and merged in its turn.
+                let (head, renumbered) = self.renumber(worktree, &commit)?;
+                if !renumbered.is_empty() {
+                    let resolved = self
+                        .merge_resolved(worktree, &commit)?
+                        .map(|resolved| resolved_at(resolved, &head));
+                    let event = Event::MainMerged { commit: head };
+                    self.append_merge_resolved(ticket.id, event, resolved, renumbered, None)?;
+                    return Ok(false);
+                }
                 let parents = self.git.parents(worktree, &commit)?;
                 let base = parents.get(1).cloned().unwrap_or_else(|| commit.clone());
                 (commit, Some(base))
@@ -1639,11 +1706,15 @@ impl Conductor<'_> {
         ticket: TicketId,
         event: Event,
         resolved: Option<Event>,
+        renumbered: Vec<Event>,
         report: Option<NewPost>,
     ) -> Result<(), ConductorError> {
         let mut rows = vec![row(&event)?];
         if let Some(resolved) = resolved {
             rows.push(row(&resolved)?);
+        }
+        for renumber in &renumbered {
+            rows.push(row(renumber)?);
         }
         match report {
             Some(post) => self
@@ -2561,10 +2632,9 @@ impl Conductor<'_> {
         let behind = matches!(pr, Some(PrRead::Ready(read)) if read.behind && !read.conflicting);
         let seen = match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                let event = Event::MainMerged {
-                    commit: commit.clone(),
-                };
-                self.append_merge(ticket.id, worktree, event, &commit)?;
+                self.append_new_merge(ticket.id, worktree, &commit, |commit| Event::MainMerged {
+                    commit,
+                })?;
                 return Ok(());
             }
             MergeMain::Conflict { main, paths } => {
@@ -3155,17 +3225,20 @@ impl Conductor<'_> {
             },
         };
         let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
-        Ok(describe::render(&describe::Parts {
-            link,
-            ticket_body: &ticket.body,
-            changed,
-            check,
-            left_out,
-            weakened,
-            decisions,
-            evidence,
-            note,
-        }))
+        Ok(describe::render(
+            &self.config.pr_template,
+            &describe::Parts {
+                link,
+                ticket_body: &ticket.body,
+                changed,
+                check,
+                left_out,
+                weakened,
+                decisions,
+                evidence,
+                note,
+            },
+        ))
     }
 
     /// Write an open PR's body again, with the note on repaired merges of
@@ -4006,7 +4079,13 @@ impl Conductor<'_> {
                     markers.join(", ")
                 )),
                 Some(merged) => {
-                    let resolved = self.merge_resolved(worktree, &commit)?;
+                    // Measured on the job's merge, before yard's renumber of
+                    // the branch's migrations amends it (t-542).
+                    let (head, renumbered) = self.renumber(worktree, &commit)?;
+                    let resolved = self
+                        .merge_resolved(worktree, &commit)?
+                        .map(|resolved| resolved_at(resolved, &head));
+                    let commit = head;
                     let full = match &resolved {
                         Some(Event::MergeResolved { full, .. }) => *full,
                         _ => None,
@@ -4040,7 +4119,7 @@ impl Conductor<'_> {
                         true => Some(self.repairs_report(ticket, worktree, &repairs)?),
                         false => None,
                     };
-                    self.append_merge_resolved(ticket.id, event, resolved, report)?;
+                    self.append_merge_resolved(ticket.id, event, resolved, renumbered, report)?;
                     return Ok(());
                 }
             }
@@ -6372,6 +6451,30 @@ fn read_report(path: &str) -> String {
 }
 
 /// An event as the name and payload the store appends.
+/// `resolved`, a `merge.resolved` measured on a merge of main, as the
+/// resolution of `head`, that merge amended by a renumber of the branch's
+/// migrations.
+fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
+    match resolved {
+        Event::MergeResolved {
+            conflicted,
+            differs,
+            added,
+            dropped,
+            full,
+            ..
+        } => Event::MergeResolved {
+            commit: head.clone(),
+            conflicted,
+            differs,
+            added,
+            dropped,
+            full,
+        },
+        other => other,
+    }
+}
+
 fn row(event: &Event) -> Result<(String, serde_json::Value), StoreError> {
     Ok(event.to_record()?)
 }
