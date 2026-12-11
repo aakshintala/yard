@@ -2362,6 +2362,10 @@ pub enum CliError {
     /// with nothing said, as when it restarts.
     #[error("{0}")]
     Unreachable(String),
+    /// `yardd` was reached and gave no answer in the time the caller allowed,
+    /// as a wait does at its `--timeout`.
+    #[error("{0}")]
+    TimedOut(String),
     /// `yard wait` gave up at its `--timeout` with `yardd` unreachable.
     #[error("{0}")]
     WaitUnreachable(String),
@@ -5121,24 +5125,24 @@ type Ask<'a> = dyn FnMut(&Request, Option<Duration>) -> Result<Output, CliError>
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
-/// How long past its `--timeout` one ask may take before it counts as
-/// unanswered. `yardd` ends a wait that was given a timeout of the time left,
-/// rounded down, on a read twice a second, so its answer, which may carry a
-/// post that must not be dropped, is in by [`POLL`] after that; this leaves
-/// the rest for the answer to arrive.
-const ASK_GRACE: Duration = Duration::from_secs(1);
+/// How long the one ask of a `--timeout 0` wait may take: that wait has no
+/// time left to bound it, and is asked once so that it returns a post that is
+/// there already.
+const ASK_ZERO: Duration = Duration::from_secs(1);
 
 /// `yard wait` through `yardd`, asked again while `yardd` gives no answer
 /// ([`CliError::Unreachable`]), as across a restart: after 1 s, doubling to
 /// 30 s, with one line to `warn` per retry. Each ask keeps `--after`, so no
 /// post is skipped or given twice. `--timeout` bounds the whole wait: the
 /// first ask carries it as given, each retry what is left of it (rounded down
-/// to a whole second, so `yardd` ends it by the deadline), no ask starts once
-/// it has run out, and `ask` is given how long it may take in all, the time
-/// left and [`ASK_GRACE`], so a `yardd` that accepts and says nothing, or
-/// answers a byte at a time, does not hold the wait past it. When it runs out
-/// and the last ask did not reach `yardd`, the wait fails with
-/// [`CliError::WaitUnreachable`]. Any other error is returned at once.
+/// to a whole second), no ask starts once it has run out, and `ask` is given
+/// only the time left to take in all, so a `yardd` that accepts and says
+/// nothing, or answers a byte at a time, does not hold the wait past it. An
+/// ask that is cut off at the deadline ([`CliError::TimedOut`]) reached
+/// `yardd`: the wait ends empty, and an answer that comes after the cut is
+/// never read. When the time runs out and the last ask did not reach `yardd`,
+/// the wait fails with [`CliError::WaitUnreachable`]. Any other error is
+/// returned at once.
 fn wait_retrying(
     pace: &Pace<'_>,
     request: &Request,
@@ -5173,8 +5177,15 @@ fn wait_retrying(
         {
             *timeout = Some(left.as_secs());
         }
-        let error = match ask(&request, left.map(|left| left.saturating_add(ASK_GRACE))) {
+        let within = left.map(|left| match (left.is_zero(), &down) {
+            (true, None) => ASK_ZERO,
+            _ => left,
+        });
+        let error = match ask(&request, within) {
             Err(CliError::Unreachable(error)) => error,
+            // Cut off at the deadline while `yardd` held the wait: the wait
+            // ended with nothing for the waiter, as `yardd` would have ended it.
+            Err(CliError::TimedOut(_)) => return Output::new(Vec::<Post>::new(), String::new()),
             answer => return answer,
         };
         let now = pace.clock.monotonic();
@@ -12926,13 +12937,10 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             Some(10),
             "no second is lost on the first ask"
         );
-        assert_eq!(got.asked[0].1, Some(secs(10) + ASK_GRACE));
+        assert_eq!(got.asked[0].1, Some(secs(10)), "no time past the deadline");
         // 0.4 s for the first ask and 1 s of pause have gone.
         assert_eq!(got.asked[1].0, Some(8), "8.6 s left rounds down to 8");
-        assert_eq!(
-            got.asked[1].1,
-            Some(Duration::from_millis(8_600) + ASK_GRACE)
-        );
+        assert_eq!(got.asked[1].1, Some(Duration::from_millis(8_600)));
     }
 
     #[test]
@@ -12965,11 +12973,36 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(got.result.unwrap_err().code(), EXIT_UNREACHABLE);
     }
 
+    fn cut_off() -> Result<Output, CliError> {
+        Err(CliError::TimedOut("no answer in time".to_string()))
+    }
+
     #[test]
-    fn a_wait_whose_ask_runs_past_its_timeout_ends_unreachable_and_asks_no_more() {
-        // An ask that hangs until its limit (timeout 5 s + grace) and gives no answer.
+    fn an_ask_cut_off_at_the_deadline_ends_the_wait_empty_with_no_more_asks() {
         let secs = Duration::from_secs;
-        let got = retried(Some(5), secs(5) + ASK_GRACE, &[down, up]);
+        // The first ask fails to connect; the retry, at 1 s, is given the 4 s
+        // left and is cut off at the deadline by the transport.
+        let got = retried(Some(5), Duration::ZERO, &[down, cut_off, up]);
+        assert_eq!(got.asked.len(), 2, "{:?}", got.asked);
+        assert_eq!(got.asked[1].1, Some(secs(4)));
+        let output = got.result.unwrap();
+        assert_eq!(output.code, 0);
+        assert!(output.text.is_empty());
+        assert_eq!(output.value, serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_wait_with_no_time_is_given_a_second_for_its_one_ask() {
+        let got = retried(Some(0), Duration::ZERO, &[up]);
+        assert_eq!(got.asked[0].1, Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_connect_that_fails_at_the_deadline_ends_unreachable_and_never_asks_again() {
+        let secs = Duration::from_secs;
+        // The ask itself takes up the whole time and fails to connect; the
+        // listener that would answer a next ask is never asked.
+        let got = retried(Some(5), secs(5), &[down, up]);
         assert_eq!(got.asked.len(), 1, "{:?}", got.asked);
         assert_eq!(got.result.unwrap_err().code(), EXIT_UNREACHABLE);
     }

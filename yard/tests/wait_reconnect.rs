@@ -75,6 +75,15 @@ fn after(request: &Request) -> (i64, Option<u64>) {
     }
 }
 
+/// Run the binary once, so a timed run does not include the host's first
+/// start of it, which can take a second or more.
+fn warm() {
+    Command::new(env!("CARGO_BIN_EXE_yard"))
+        .arg("--help")
+        .output()
+        .unwrap();
+}
+
 fn stderr_lines(out: &Output) -> Vec<String> {
     String::from_utf8_lossy(&out.stderr)
         .lines()
@@ -280,7 +289,7 @@ fn an_ask_that_gets_no_answer_in_the_time_it_is_given_is_unreachable() {
     let error = yard::service::server::ask_within(&socket, &request, limit).unwrap_err();
     done.send(()).unwrap();
     peer.join().unwrap();
-    assert!(matches!(error, CliError::Unreachable(_)), "{error}");
+    assert!(matches!(error, CliError::TimedOut(_)), "{error}");
     drop(dir);
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -294,7 +303,7 @@ fn an_ask_that_gets_no_answer_in_the_time_it_is_given_is_unreachable() {
     let error = yard::service::server::ask_url_within(&url, &request, limit).unwrap_err();
     done.send(()).unwrap();
     peer.join().unwrap();
-    assert!(matches!(error, CliError::Unreachable(_)), "{error}");
+    assert!(matches!(error, CliError::TimedOut(_)), "{error}");
 }
 
 #[test]
@@ -328,6 +337,71 @@ fn an_ask_whose_answer_trickles_in_is_cut_off_at_the_time_it_is_given() {
             .unwrap_err();
     done.send(()).unwrap();
     peer.join().unwrap();
-    assert!(matches!(error, CliError::Unreachable(_)), "{error}");
+    assert!(matches!(error, CliError::TimedOut(_)), "{error}");
     drop(dir);
+}
+
+#[test]
+fn a_listener_that_comes_up_after_the_deadline_is_never_asked() {
+    // The first connect is refused; the listener comes up during the backoff.
+    // The pause is cut to the time left, so the wait ends at the deadline
+    // with no request sent to it.
+    let (dir, socket) = setup("late-listener");
+    drop(UnixListener::bind(&socket).unwrap());
+    warm();
+    let started = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .args([
+            "wait",
+            "--for",
+            "surveyor",
+            "--after",
+            "7",
+            "--timeout",
+            "1",
+        ])
+        .env_remove("YARD_URL")
+        .env_remove("YARD_TOKEN")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut retry = String::new();
+    stderr.read_line(&mut retry).unwrap();
+    assert!(retry.contains("asking again in"), "{retry}");
+    std::fs::remove_file(&socket).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let took = started.elapsed();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(took < Duration::from_millis(1_800), "{took:?}");
+    assert!(listener.accept().is_err(), "a request reached the listener");
+}
+
+#[test]
+fn a_reply_that_comes_after_the_deadline_is_not_returned() {
+    // yardd holds the wait and answers with a post 1.5 s in; --timeout 1
+    // ends the wait at 1 s, empty, with the connection cut.
+    let (dir, socket) = setup("late-reply");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = accept(&listener);
+        std::thread::sleep(Duration::from_millis(1_500));
+        let _ = serde_json::to_writer(&mut stream, &post());
+        let _ = stream.write_all(b"\n");
+    });
+    warm();
+    let started = Instant::now();
+    let out = wait(&dir, &["--timeout", "1"]);
+    let took = started.elapsed();
+    peer.join().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(took < Duration::from_millis(1_400), "{took:?}");
+    assert!(stderr_lines(&out).is_empty(), "{out:?}");
 }

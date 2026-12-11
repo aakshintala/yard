@@ -2224,9 +2224,10 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
 /// [`ask`], giving up on an answer that takes longer than `within`, in all:
 /// connecting, sending and every read of the answer, so a peer that trickles
 /// bytes does not keep it past `within`. A refused connection, a broken one,
-/// one closed with no answer, or one that takes too long is
-/// [`CliError::Unreachable`]: `yardd` gave no answer, as when it restarts. An
-/// answer that is not text, or not JSON, is not.
+/// or one closed with no answer is [`CliError::Unreachable`]: `yardd` gave no
+/// answer, as when it restarts. One that takes longer than `within` once
+/// connected is [`CliError::TimedOut`]. An answer that is not text, or not
+/// JSON, is neither.
 pub fn ask_within(
     socket: &Path,
     request: &Request,
@@ -2243,7 +2244,9 @@ pub fn ask_within(
         let _ = tx.send(ask_socket(&path, &request));
     });
     rx.recv_timeout(within).unwrap_or_else(|_| {
-        Err(CliError::Unreachable(format!(
+        // A connect to a socket file is refused or made at once, so a cut
+        // here is on a `yardd` that was reached.
+        Err(CliError::TimedOut(format!(
             "yardd on {} gave no answer in {:?}. Start yardd, or pass --direct \
              to open the database directly (tests and recovery only)",
             socket.display(),
@@ -2294,7 +2297,9 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
     ask_url_within(url, request, None)
 }
 
-/// [`ask_url`], giving up on an answer that takes longer than `within`.
+/// [`ask_url`], giving up on an answer that takes longer than `within`:
+/// [`CliError::Unreachable`] when it was still connecting, else
+/// [`CliError::TimedOut`].
 pub fn ask_url_within(
     url: &str,
     request: &Request,
@@ -2311,7 +2316,8 @@ pub fn ask_url_within(
         ..request.clone()
     };
     let endpoint = format!("{}{}", url.trim_end_matches('/'), super::console::COMMAND);
-    // A refused, broken or timed-out connection is [`CliError::Unreachable`];
+    // A refused, broken or timed-out connection is [`CliError::Unreachable`],
+    // an answer that does not come in time is [`CliError::TimedOut`];
     // any other failure, such as a TLS one, or an answer that is not UTF-8,
     // is not cured by asking again.
     let unreachable = |error: ureq::Error| {
@@ -2320,10 +2326,13 @@ pub fn ask_url_within(
             ureq::Error::Io(ref io) if io.kind() == std::io::ErrorKind::InvalidData => {
                 CliError::Service(message)
             }
-            ureq::Error::Io(_)
-            | ureq::Error::ConnectionFailed
-            | ureq::Error::Protocol(_)
-            | ureq::Error::Timeout(_) => CliError::Unreachable(message),
+            ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => {
+                CliError::Unreachable(message)
+            }
+            ureq::Error::Timeout(_) => CliError::TimedOut(message),
+            ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Protocol(_) => {
+                CliError::Unreachable(message)
+            }
             _ => CliError::Service(message),
         }
     };
@@ -2341,6 +2350,9 @@ pub fn ask_url_within(
         })
         .user_agent("yard")
         .timeout_global(within)
+        // Still connecting at the limit is not reaching `yardd`. Where both
+        // limits are met, ureq names the one of the phase it is in.
+        .timeout_connect(within)
         .build()
         .into();
     let mut answer = agent
