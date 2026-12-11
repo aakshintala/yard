@@ -14549,13 +14549,15 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(recorded.value["topic"], second, "{}", recorded.value);
         let said = world.store.session_answers("surveyor").unwrap();
         assert_eq!(said.len(), 2, "{said:?}");
+        // The owner closes: a role's own close waits on an unanswered question
+        // to the owner, and `--owner-said` writes no answer post, card or not.
         for id in [first, second] {
             world
                 .yard(&[
                     "close",
                     &id.to_string(),
                     "--by",
-                    "surveyor",
+                    "owner",
                     "--text",
                     "Settled in session.",
                 ])

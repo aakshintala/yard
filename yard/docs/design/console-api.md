@@ -1446,7 +1446,8 @@ Sketch: `console-cards-sketch.html`.
 | Where | Change |
 |---|---|
 | Writes | `POST /api/permissions/{id}`, `{"answer": "allow" or "deny", "note": "..."}`: a session write. 409 `answered` when it is answered or expired |
-| Reads | A `permission` post carries `permission`: `{id, tool, reason, input, input_more, hidden, asked_at, expires_at, state: waiting, allowed, denied or expired, note, asked_before}` |
+| Reads | A `permission` post carries `permission`: `{id, tool, reason, input, input_more, hidden, asked_at, expires_at, state: waiting, allowed, denied or expired, note, asked_before, answered_at}`: `input` is cut at 2,000 bytes with `input_more` true, `hidden` counts the values secret removal took out, `asked_before` counts the same tool and input asked in the 7 days before this request, and `answered_at` is null while it waits |
+| Reads | `GET /api/permissions/{id}`: `{id, input}`, the whole input with secret removal applied, for the card's "Show all" when `input_more` is true; 404 for no such request. The card draws the 2,000 bytes the thread carries until the owner presses "Show all" |
 | Reads | An answered question's post carries `answer` with the chosen option's id; every option stays in `options` |
 
 ### 34. Answered questions and the confirm card
