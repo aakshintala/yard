@@ -5,10 +5,12 @@ pub mod fake;
 pub mod live;
 pub mod redact;
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
+use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timestamp};
 
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,6 +431,27 @@ pub trait GitHub {
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
 
+    /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
+    /// `watch` is that keeper's. A request is not sent, nor is a retry after
+    /// a wait, once the keeper has given up on the lock or the lease has no
+    /// more than the request's timeout left: the answer is
+    /// [`PortError::LockLost`]. A request already in flight when the flag is
+    /// set is waited for and its answer returned: it cannot be taken back,
+    /// and the lease outlasts it, as it had more than the timeout left when
+    /// the request went. The default checks the flag once, before the call.
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        watch: &Arc<LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        if watch.lost() {
+            return Err(PortError::LockLost { port: "github" });
+        }
+        self.merge(repo, pr, head)
+    }
+
     /// Comment `body` on the issue, after `marker` on the first line, unless
     /// the agents App has already commented with `marker` as its first line.
     /// Only the App's own comment counts: anyone can write a marker, so a
@@ -720,6 +743,16 @@ impl GitHub for ForTicket<'_> {
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.scoped(|github| github.merge(repo, pr, head))
+    }
+
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        watch: &Arc<LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        self.scoped(|github| github.merge_unless_lost(repo, pr, head, watch))
     }
 
     fn post_resolution(

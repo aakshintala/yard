@@ -6485,6 +6485,7 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            merge_lock_lease: env.config.merge_lock_lease(),
             check_timeout: env.config.repos.get(&repo).map_or_else(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
@@ -6538,6 +6539,9 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::MergeHeld(held) => format!("a merge hold, {held}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
+        Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {
+            format!("{holder} holds {repo}'s merge lock: one merge at a time")
+        }
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
         Wait::NoTools(host) => {
@@ -12998,7 +13002,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(topic.replies.len(), 1);
         // A closed topic is refused too, and keeps its title.
         let id = root.parse().unwrap();
-        world.store.close_topic(id, "flywheel", None).unwrap();
+        world.store.close_topic(id, "owner", None).unwrap();
         let error = rename("flywheel", "Again").unwrap_err().to_string();
         assert!(error.contains("closed"), "{error}");
         assert_eq!(world.store.topic(id).unwrap().title(), "Greeting");
@@ -13699,7 +13703,11 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             .unwrap();
         assert_eq!(wait(root.id), vec![reply.clone()]);
         let closed = store.close_topic(root.id, "surveyor", None).unwrap();
-        assert_eq!(wait(reply.id), vec![closed]);
+        // The close is followed by the event that the role marked it done.
+        let waited = wait(reply.id);
+        assert_eq!(waited.len(), 2, "{waited:?}");
+        assert_eq!(waited[0], closed);
+        assert_eq!(waited[1].body, "Surveyor marked this thread done");
     }
 
     #[test]

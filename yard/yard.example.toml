@@ -7,6 +7,10 @@ database = "yard.db"
 # Optional: how long a conductor's claim lasts without renewal, in
 # seconds. It must outlast the longest job. Default 7200.
 lease_secs = 7200
+# Optional: how long a repo's merge lock lasts without renewal, in seconds,
+# for a repo that sets `merge_check`. Its holder renews it at a third of
+# this. From 60 to 600. Default 60.
+merge_lock_lease_secs = 60
 # Root of the clones: one per repo at <clones>/owner/name, each with an
 # `origin` remote. Make the clone before the first `yard run`.
 clones = "clones"
