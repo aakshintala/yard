@@ -16016,3 +16016,89 @@ fn a_command_without_a_receipt_runs_again_on_a_tree_it_has_passed() {
         );
     }
 }
+
+/// The t-166 case: a ticket parked `surveyor` on a held finding whose text
+/// starts `UNDECIDED:`. A bare unpark parks it again at once, the finding
+/// still open. An unpark with a ruling closes the finding as `yard settle`
+/// does, so the next pass runs no fix round, does not park on it again,
+/// and merges (t-263).
+#[test]
+fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![(
+            "UNDECIDED: does the widget warn on a fourth item?".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let held = JobOutput::Verify {
+        quotes: quoted(&[FindingId(1)]),
+        titles: Default::default(),
+        reading: None,
+        open: vec![FindingId(1)],
+        new: Vec::new(),
+        surveyor: vec![FindingId(1)],
+        preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, held);
+    let parked = |world: &World| -> Vec<String> {
+        world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.name == "parked")
+            .map(|row| row.payload["reason"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let Outcome::Park(report) = drive(&world, ticket) else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Surveyor);
+
+    // A bare unpark changes nothing: the next pass parks on it again.
+    world.store.unpark(ticket, "flywheel", || Ok(())).unwrap();
+    assert!(matches!(drive(&world, ticket), Outcome::Park(_)));
+    assert_eq!(parked(&world), ["surveyor", "surveyor"]);
+    assert_eq!(world.store.open_findings(ticket).unwrap().len(), 1);
+
+    let decision = world
+        .store
+        .unpark_with_ruling(
+            ticket,
+            yard::store::DecisionKind::Role,
+            "flywheel",
+            "The widget warns; the doc line stands.",
+            None,
+            None,
+            false,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+    assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
+    let rows = world.store.events(ticket).unwrap();
+    let tail = &rows[rows.len() - 2..];
+    assert_eq!(tail[0].name, "findings.settled");
+    assert_eq!(
+        tail[0].payload,
+        serde_json::json!({"findings": [1], "by": "flywheel", "cause": "disputed"})
+    );
+    assert_eq!(tail[1].name, "unparked");
+    assert_eq!(tail[1].payload["ruling"], decision.name());
+    assert_eq!(tail[1].payload.get("findings"), None);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert_eq!(parked(&world), ["surveyor", "surveyor"]);
+    let kinds = world.job_kinds();
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 1);
+}
