@@ -350,8 +350,12 @@ impl Field {
                 }
                 if let Some(step) = step {
                     let from = min.unwrap_or(0.0);
-                    let steps = ((number - from) / step).round();
-                    if (number - from - steps * step).abs() > 1e-9 * step {
+                    let quotient = (number - from) / step;
+                    // Past 2^53 steps (or an overflowing quotient) a double
+                    // cannot tell one grid point from the next: any value is on it.
+                    let resolved = quotient.is_finite() && quotient.abs() < 9_007_199_254_740_992.0;
+                    let steps = quotient.round();
+                    if resolved && (number - from - steps * step).abs() > 1e-9 * step {
                         return Err(format!(
                             "{at}: {number} is not on the step {step} counted from {from}"
                         ));
@@ -829,6 +833,11 @@ mod tests {
             json!(0.3),
         );
         bad(number.clone(), json!(1.2), "not on the step");
+        // A step too small for the quotient to be finite puts every value on the grid.
+        ok(
+            json!({"key": "f", "type": "number", "label": "N", "step": 1e-310}),
+            json!(1),
+        );
         bad(number.clone(), json!(11), "outside the bounds");
         bad(number.clone(), json!("3"), "must be a number");
         bad(

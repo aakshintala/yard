@@ -13708,8 +13708,21 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
     #[test]
     fn a_card_question_answered_in_session_has_no_card_answer_and_closes_as_any() {
         let world = parked_on_questions("card-owner-said");
-        let posted = post_card(&world, None, ("surveyor", "owner", "question"), CARD).unwrap();
-        let id = posted.value["id"].as_i64().unwrap().to_string();
+        let file = world.dir.join("card.json");
+        std::fs::write(&file, CARD).unwrap();
+        let file = file.to_str().unwrap();
+        // The card question is about t-1, whose park `yard answer` answers.
+        let post = |title: &str| {
+            let text = CARD_QUESTION.replace("Schedule the window?", title);
+            let posted = world
+                .yard(&[
+                    "post", "--from", "surveyor", "--to", "owner", "--kind", "question",
+                    "--ticket", "t-1", "--text", &text, "--card", file,
+                ])
+                .unwrap();
+            posted.value["id"].as_i64().unwrap()
+        };
+        let first = post("Schedule the window?");
         world
             .yard(&[
                 "answer",
@@ -13720,41 +13733,57 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
                 "Thursday.",
             ])
             .unwrap();
-        world
+        let said = world.store.session_answers("surveyor").unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(
+            said[0].record.asked.as_deref(),
+            Some("Schedule the window?"),
+            "yard answer answers the card question: {said:?}"
+        );
+        // `decision record --topic` answers a card question named by its topic.
+        let second = post("Which machines?");
+        let recorded = world
             .yard(&[
                 "decision",
                 "record",
                 "--owner-said",
                 "Thursday, both machines.",
                 "--asked",
-                "Which day?",
+                "Which machines?",
                 "--covers",
                 "the move",
                 "--life",
                 "once",
                 "--topic",
-                &id,
+                &second.to_string(),
                 "--by",
                 "surveyor",
             ])
             .unwrap();
-        world
-            .yard(&[
-                "close",
-                &id,
-                "--by",
-                "surveyor",
-                "--text",
-                "Settled in session.",
-            ])
-            .unwrap();
+        assert_eq!(recorded.value["topic"], second, "{}", recorded.value);
+        let said = world.store.session_answers("surveyor").unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        for id in [first, second] {
+            world
+                .yard(&[
+                    "close",
+                    &id.to_string(),
+                    "--by",
+                    "surveyor",
+                    "--text",
+                    "Settled in session.",
+                ])
+                .unwrap();
+            let card_question = world.store.post(id).unwrap();
+            assert!(card_question.card.is_some(), "{card_question:?}");
+            assert_eq!(card_question.card_answer, None, "{card_question:?}");
+            assert!(!world.store.topic(id).unwrap().open);
+        }
         let posts = world.store.posts_since(Timestamp(0)).unwrap();
-        assert!(posts.len() > 2, "{posts:?}");
         assert!(
             posts.iter().all(|post| post.card_answer.is_none()),
             "{posts:?}"
         );
-        assert!(!world.store.topic(id.parse().unwrap()).unwrap().open);
     }
 
     /// A ticket parked on questions, which `yard answer` answers.

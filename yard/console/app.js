@@ -1126,12 +1126,13 @@ function questionHtml(p, t, ctx) {
   const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = a && a.opt;
   const latest = !!open && open.id === p.id;
   const owed = toOwner && !answered && p.sender !== OWNER && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes(OWNER);
-  const answer = latest ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
+  // A card is the only way to answer its question by button: its options are text, and the owner replies in words (D-255-1).
+  const answer = latest && !p.card ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
     : picked ? `<p class="answered"><b>${ans.sender === OWNER ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
   return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}${hit}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
     <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
-    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${toOwner ? mergePast(t.ci_failed) : ""}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
+    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${p.card && p.card_text ? mdHtml(p.card_text, ctx.ids, "cardtext") : ""}${toOwner ? mergePast(t.ci_failed) : ""}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
 }
 /* Under a question to the owner while its ticket is stopped on a failing check (its last record a `ci_failed` park): the
    console's own line, since yard never merges past red CI and the owner answers in the thread (console-api.md, the cards

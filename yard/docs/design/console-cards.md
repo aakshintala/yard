@@ -37,7 +37,7 @@ Field types:
 |---|---|---|---|
 | `note` | A paragraph of plain text | `text` | None; it has no `key` |
 | `text` | A text box | `lines`: `one` (default) or `many` | A string of at most 8 KB |
-| `number` | A number box, or a slider when both bounds are given | `min`, `max`, `step`, each optional. `step` is greater than 0 and `min` is at most `max` | A number inside the bounds and, with `step`, on its grid counted from `min` (or 0 without one), within 1e-9 × `step` |
+| `number` | A number box, or a slider when both bounds are given | `min`, `max`, `step`, each optional. `step` is greater than 0 and `min` is at most `max` | A number inside the bounds and, with `step`, on its grid counted from `min` (or 0 without one), within 1e-9 × `step`; a step so small that a double cannot tell its grid points apart (the value is 2^53 steps or more from the start) puts every value on the grid |
 | `date` | A date picker | `time`: true adds a time; `min`, `max`, each optional, each in the field's format, `min` at most `max` | `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time`, inside the bounds |
 | `check` | One tick box | | true or false |
 | `pick` | A list to choose from | `options`: 2 to 50 of `{"label", "value"}`, each `value` unique (labels may repeat); `many`: true allows several | One option's `value` or `null` (nothing chosen), or an array of them with `many`, which may be empty and holds no value twice |

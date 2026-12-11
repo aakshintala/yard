@@ -926,6 +926,21 @@ test("on a question with a whole change, the answer buttons follow the change", 
   assert.match(html, /The whole change[\s\S]*<div class="picks"[\s\S]*<\/section>$/, "the change, then the buttons, closing the card");
 });
 
+/* ---------- t-255: a question with a card is answered by the card, never by an option button ---------- */
+test("an open card question draws no option buttons and shows the card's text form; the same question without a card keeps its buttons", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const text = "Day: 2026-12-10\n[Schedule it] [Not this week]";
+  const p = qpost({ options: [{ key: "A", label: "Thursday", recommended: false, body: ["Quiet."] }] },
+    { card: { v: 1 }, card_text: text, card_answer: null, card_rule: false, sender: "surveyor" });
+  const draw = post => { const t = { state: "open", owes: ["owner"], posts: [post] }; return page.run(`questionHtml(${JSON.stringify(post)}, ${JSON.stringify(t)}, { thread: ${JSON.stringify(t)}, posts: [], ids: new Set() })`); };
+  const withCard = draw(p);
+  assert.doesNotMatch(withCard, /data-pick|class="picks"/, "no option button beside a card");
+  assert.match(withCard, /class="opt"/, "the option stays as text");
+  assert.match(withCard, /class="cardtext md"[^]*Day: 2026-12-10[^]*\[Schedule it\] \[Not this week\]/, "the text form is shown");
+  assert.match(draw({ ...p, card: null, card_text: null }), /data-pick="A"/, "no card: the buttons stay");
+});
+
 /* ---------- t-484: a role's question to merge past a failing check ---------- */
 test("a question to the owner while its ticket is parked on a failing check carries the console's line with the pull request; no other does", async () => {
   const page = boot({ fixtures: true, fetch: down });

@@ -1901,6 +1901,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         Command::Post(PostArgs { files, .. }) if !files.is_empty() => Some("file"),
         // The client reads a card file and sends its text as `card_body`.
         Command::Post(PostArgs { card: Some(_), .. }) => Some("card"),
+        // `card check` is local: the client opens the file, never yardd.
+        Command::Card {
+            command: crate::cli::CardCommand::Check { .. },
+        } => Some("file"),
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
@@ -1984,7 +1988,6 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::GhToken { .. }
         | Command::Credential { .. }
         | Command::Pipeline { .. }
-        | Command::Card { .. }
         | Command::Waits { .. }
         | Command::Flake { .. }
         | Command::Check { .. } => None,
