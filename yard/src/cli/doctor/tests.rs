@@ -4,14 +4,14 @@ use super::*;
 use crate::config::testing;
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("yard-doctor-{}-{name}", std::process::id()));
+    let dir = crate::testing::temp_path(&format!("doctor-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = crate::testing::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -198,8 +198,7 @@ fn a_check_program_on_the_doctors_own_path_but_not_on_the_jobs_path_is_named() {
     let config = Config::load(&path).unwrap();
     assert_eq!(config.jobs.path, bin.to_str().unwrap());
     assert!(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .any(|dir| dir.join("sh").is_file()),
+        crate::testing::find_tool("sh").is_some(),
         "the test's own PATH holds sh"
     );
     let checks = all_checks(&config);
