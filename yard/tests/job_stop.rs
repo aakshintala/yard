@@ -385,6 +385,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         models,
         check: "true".to_string(),
         check_tests: None,
+        format: None,
         base_branch: "main".to_string(),
         clones: root.join("clones"),
         worktrees: root.join("worktrees"),

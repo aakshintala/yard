@@ -1,0 +1,1592 @@
+//! Operating settings (`docs/design/settings.md`): the keys `yard set`
+//! takes, the bound on each, the pool a set model list names its models
+//! from, and the config in force: the file with every set value applied.
+//!
+//! The file gives each default; a stored value replaces it at its next use.
+//! A pass takes the config in force when it starts, so a running job keeps
+//! what it started with and the next job takes the new value.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+use crate::config::{Config, Model, Step};
+use crate::store::{SettingEvent, SettingRow, Store, StoreError};
+use crate::types::Tier;
+
+/// The longest `--why`, in bytes.
+pub const WHY_MAX: usize = 200;
+
+/// The steps of `[models]` a set list may replace.
+const STEPS: [&str; 7] = [
+    "diagnose",
+    "build",
+    "review",
+    "behaviour",
+    "questions",
+    "fix",
+    "verify",
+];
+
+/// The keys that are numbers or role names, with their bounds.
+const FIXED: [(&str, Bound); 13] = [
+    ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
+    ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
+    ("waits.alert_after_minutes", Bound::AtLeastOne),
+    ("waits.ci_minutes", Bound::AtLeastOne),
+    ("parks.absent_minutes", Bound::AtLeastOne),
+    ("service.host_alert_secs", Bound::AtLeastOne),
+    ("alerts.host", Bound::Role),
+    ("alerts.github_repo", Bound::Role),
+    ("alerts.ci_queued", Bound::Role),
+    ("alerts.activation_failed", Bound::Role),
+    ("alerts.token_cap", Bound::Role),
+    ("alerts.owner_after_minutes", Bound::AtLeastOne),
+    ("store.wait_days", Bound::Range(1, 90)),
+];
+
+/// The list of keys a refusal names.
+pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (steps: diagnose, \
+     build, review, behaviour, questions, fix, verify), roles.<name>.model, \
+     jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
+     waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
+     repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
+     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days";
+
+/// What a set value may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    /// A list of model names from the pool.
+    Models,
+    /// A whole number from the first to the second.
+    Range(i64, i64),
+    /// A whole number, at least 1.
+    AtLeastOne,
+    /// A configured role's name.
+    Role,
+}
+
+/// An operating key, read against the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    /// As typed: `models.fix`.
+    pub name: String,
+    /// Its path in the file.
+    path: Vec<String>,
+    bound: Bound,
+    /// For `models.<step>.<tier>`: the tier, set inside the step's tiers.
+    tier: Option<Tier>,
+}
+
+impl Key {
+    /// `name` as an operating key of `file`; refused, naming the list, when
+    /// it is not one.
+    pub fn of(file: &Config, name: &str) -> Result<Key, String> {
+        let not_one =
+            || format!("{name} is not an operating setting: yard set takes {LIST} (settings.md)");
+        let key = |path: Vec<&str>, bound, tier| Key {
+            name: name.to_string(),
+            path: path.into_iter().map(str::to_string).collect(),
+            bound,
+            tier,
+        };
+        if let Some((_, bound)) = FIXED.iter().find(|(fixed, _)| *fixed == name) {
+            return Ok(key(name.split('.').collect(), *bound, None));
+        }
+        if let Some(rest) = name.strip_prefix("models.") {
+            let (step, tier) = match rest.split_once('.') {
+                Some((step, tier)) => (step, Some(tier)),
+                None => (rest, None),
+            };
+            if !STEPS.contains(&step) {
+                return Err(not_one());
+            }
+            let tier = match tier {
+                None => None,
+                Some(word) => Some(
+                    Tier::ALL
+                        .into_iter()
+                        .find(|tier| tier.to_string() == word)
+                        .ok_or_else(not_one)?,
+                ),
+            };
+            return Ok(key(vec!["models", step], Bound::Models, tier));
+        }
+        if let Some(role) = name
+            .strip_prefix("roles.")
+            .and_then(|rest| rest.strip_suffix(".model"))
+        {
+            if !file.roles.iter().flatten().any(|(named, _)| named == role) {
+                return Err(format!(
+                    "{name}: the file has no [roles.{role}] table, so {role} has no model to set"
+                ));
+            }
+            return Ok(key(vec!["roles", role, "model"], Bound::Models, None));
+        }
+        if let Some(repo) = name
+            .strip_prefix("repos.")
+            .and_then(|rest| rest.strip_suffix(".ci_start_minutes"))
+        {
+            if !file.repos.contains_key(repo) {
+                return Err(format!("{name}: repo {repo} is not in the file's [repos]"));
+            }
+            return Ok(key(
+                vec!["repos", repo, "ci_start_minutes"],
+                Bound::AtLeastOne,
+                None,
+            ));
+        }
+        Err(not_one())
+    }
+
+    /// Every operating key of `file`: the fixed ones, each step, each role
+    /// with a table and each repo.
+    pub fn all(file: &Config) -> Vec<Key> {
+        let steps = STEPS.iter().map(|step| format!("models.{step}"));
+        // A step whose tiers differ in the file is also set tier by tier,
+        // so each tier's value is listed.
+        let tiers: Vec<String> = STEPS
+            .iter()
+            .filter_map(|name| Some((name, step_of(file, name)?)))
+            .filter(|(_, step)| {
+                let names = |tier: Tier| -> Vec<String> {
+                    step.get(tier).iter().map(|m| m.model.clone()).collect()
+                };
+                Tier::ALL
+                    .iter()
+                    .any(|tier| names(*tier) != names(Tier::Small))
+            })
+            .flat_map(|(name, _)| Tier::ALL.map(|tier| format!("models.{name}.{tier}")))
+            .collect();
+        let roles = file
+            .roles
+            .iter()
+            .flatten()
+            .map(|(role, _)| format!("roles.{role}.model"));
+        let repos = file
+            .repos
+            .keys()
+            .map(|repo| format!("repos.{repo}.ci_start_minutes"));
+        let fixed = FIXED.iter().map(|(name, _)| name.to_string());
+        steps
+            .chain(tiers)
+            .chain(roles)
+            .chain(fixed)
+            .chain(repos)
+            .filter_map(|name| Key::of(file, &name).ok())
+            .collect()
+    }
+
+    /// `text`, a TOML value, held to the key's bound: the value as it is
+    /// put in the file, a model list with each name's whole entry.
+    fn value(&self, file: &Config, text: &str) -> Result<toml::Value, String> {
+        let name = &self.name;
+        let value = parse_value(text).map_err(|error| format!("{name}: {error}"))?;
+        match self.bound {
+            Bound::Models => {
+                let names = value
+                    .as_array()
+                    .filter(|list| !list.is_empty())
+                    .and_then(|list| {
+                        list.iter()
+                            .map(toml::Value::as_str)
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{name} is a list of model names, such as [\"model-a\", \"model-b\"]: \
+                             each name's entry is the file's"
+                        )
+                    })?;
+                let mut seen = BTreeSet::new();
+                let mut entries = Vec::new();
+                for model in names {
+                    if !seen.insert(model) {
+                        return Err(format!("{name} names model {model:?} twice"));
+                    }
+                    entries.push(entry_value(&entry_of(file, model)?));
+                }
+                Ok(toml::Value::Array(entries))
+            }
+            Bound::Range(low, high) => match value.as_integer() {
+                Some(n) if (low..=high).contains(&n) => Ok(value),
+                _ => Err(format!(
+                    "{name} is a whole number from {low} to {high}; {text} is not"
+                )),
+            },
+            Bound::AtLeastOne => match value.as_integer() {
+                Some(n) if n >= 1 => Ok(value),
+                _ => Err(format!(
+                    "{name} is a whole number, at least 1; {text} is not"
+                )),
+            },
+            Bound::Role => match value.as_str() {
+                Some(role) if file.role_names().contains(&role) => Ok(value),
+                _ => Err(format!(
+                    "{name} is a configured role's name ({}); {text} is not",
+                    file.role_names().join(", ")
+                )),
+            },
+        }
+    }
+}
+
+/// One TOML value, as `yard set` takes it: `3`, `"x"`, `["a", "b"]`.
+fn parse_value(text: &str) -> Result<toml::Value, String> {
+    let table: toml::Table = toml::from_str(&format!("value = {text}"))
+        .map_err(|_| format!("{text} is not one TOML value, such as 3, \"x\" or [\"a\", \"b\"]"))?;
+    match (table.len(), table.get("value")) {
+        (1, Some(value)) => Ok(value.clone()),
+        _ => Err(format!("{text} is not one TOML value")),
+    }
+}
+
+/// A number, a string or a list of them as TOML writes it; `None` for
+/// anything else.
+fn written(value: &toml::Value) -> Option<String> {
+    match value {
+        toml::Value::Integer(n) => Some(n.to_string()),
+        // A JSON string is a TOML basic string.
+        toml::Value::String(text) => serde_json::to_string(text).ok(),
+        toml::Value::Array(list) => {
+            let items: Option<Vec<String>> = list.iter().map(written).collect();
+            Some(format!("[{}]", items?.join(", ")))
+        }
+        _ => None,
+    }
+}
+
+/// The file's entry for `model`: its `[[models.pool]]` row, else the one
+/// entry every list of the file gives it. A name the file does not hold is
+/// refused, and so is one whose entries differ with no pool row.
+pub fn entry_of(file: &Config, model: &str) -> Result<Model, String> {
+    if let Some(entry) = file.models.pool.iter().find(|entry| entry.model == model) {
+        return Ok(entry.clone());
+    }
+    let steps = STEPS.iter().filter_map(|step| step_of(file, step));
+    let roles = file
+        .roles
+        .iter()
+        .flatten()
+        .filter_map(|(_, role)| role.model.as_ref());
+    let mut found: Vec<&Model> = Vec::new();
+    for step in steps.chain(roles) {
+        for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+            if entry.model == model && !found.contains(&entry) {
+                found.push(entry);
+            }
+        }
+    }
+    match found[..] {
+        [] => Err(format!(
+            "model {model:?} is not in the file: neither [[models.pool]] nor any model list \
+             names it; adding a model is an edit to the file"
+        )),
+        [entry] => Ok(entry.clone()),
+        _ => Err(format!(
+            "model {model:?} has differing entries in the file and no [[models.pool]] row: \
+             add one to say which entry a set list takes"
+        )),
+    }
+}
+
+fn step_of<'a>(config: &'a Config, step: &str) -> Option<&'a Step> {
+    let models = &config.models;
+    Some(match step {
+        "diagnose" => &models.diagnose,
+        "build" => &models.build,
+        "review" => &models.review,
+        "behaviour" => &models.behaviour,
+        "questions" => &models.questions,
+        "fix" => &models.fix,
+        "verify" => &models.verify,
+        _ => return None,
+    })
+}
+
+/// A model entry as the file writes it.
+fn entry_value(entry: &Model) -> toml::Value {
+    let mut table = toml::Table::new();
+    table.insert("model".into(), entry.model.clone().into());
+    table.insert("family".into(), entry.family.clone().into());
+    for (name, value) in [
+        ("effort", &entry.effort),
+        ("provider", &entry.provider),
+        ("quota_key", &entry.quota_key),
+        ("display", &entry.display),
+        ("harness", &entry.harness),
+    ] {
+        if let Some(value) = value {
+            table.insert(name.into(), value.clone().into());
+        }
+    }
+    toml::Value::Table(table)
+}
+
+/// A key's path in the file and the value put there.
+type Set = (Vec<String>, toml::Value);
+
+/// What `rows` put in the file: each key's path and value, in key order, a
+/// tier's list as its whole step. Refused with the key and why for a key or
+/// value the file does not allow.
+fn sets_of(file: &Config, rows: &[&SettingRow]) -> Result<Vec<Set>, (String, String)> {
+    let mut rows = rows.to_vec();
+    rows.sort_by(|a, b| a.key.cmp(&b.key));
+    // The file as the sets so far leave it, for a tier set inside a step.
+    let mut working: toml::Table = toml::from_str(&file.file.0).unwrap_or_default();
+    let mut sets = Vec::new();
+    for row in rows {
+        let refused = |why: String| (row.key.clone(), why);
+        let key = Key::of(file, &row.key).map_err(refused)?;
+        let mut value = key.value(file, &row.value).map_err(refused)?;
+        if let Some(tier) = key.tier {
+            let step = working
+                .get("models")
+                .and_then(|models| models.get(&key.path[1]))
+                .cloned();
+            let mut tiers = match step {
+                Some(toml::Value::Table(table)) if !table.contains_key("model") => table,
+                Some(list) => Tier::ALL
+                    .iter()
+                    .map(|tier| (tier.to_string(), list.clone()))
+                    .collect(),
+                None => toml::Table::new(),
+            };
+            tiers.insert(tier.to_string(), value);
+            value = toml::Value::Table(tiers);
+        }
+        if let Some(toml::Value::Table(models)) = working.get_mut(&key.path[0])
+            && key.path.len() == 2
+        {
+            models.insert(key.path[1].clone(), value.clone());
+        }
+        sets.push((key.path, value));
+    }
+    Ok(sets)
+}
+
+/// The file with `rows` applied, checked whole as a load checks it.
+fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>, String)> {
+    let sets = sets_of(file, rows).map_err(|(key, why)| (Some(key), why))?;
+    let mut config = Config::parse_with(&file.file.0, &file.file.1, &sets)
+        .map_err(|error| (None, error.to_string().trim().to_string()))?;
+    config.source = file.source.clone();
+    Ok(config)
+}
+
+/// The config in force: `file` with every stored value start did not
+/// ignore. A read of the stored values that fails keeps the config of the
+/// last read that succeeded and says so on stderr; with none yet, the error
+/// goes to the caller. A stored value that no longer applies (which a set's
+/// check and start keep from happening) is logged and the last good config,
+/// or the file's, is used.
+#[inline(never)]
+pub fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
+    let rows = match store.settings() {
+        Ok(rows) => rows,
+        Err(error) => {
+            return match store.last_settings.borrow().clone() {
+                Some(last) => {
+                    eprintln!(
+                        "yardd: reading the set values: {error}; the last read's are in force"
+                    );
+                    Ok(*last)
+                }
+                None => Err(error),
+            };
+        }
+    };
+    let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
+    let config = match used.is_empty() {
+        true => file.clone(),
+        false => match merged(file, &used) {
+            Ok(config) => config,
+            Err((_, why)) => {
+                eprintln!("yardd: the set values do not apply: {why}; the file's are in force");
+                file.clone()
+            }
+        },
+    };
+    remember(store, &config);
+    Ok(config)
+}
+
+#[inline(never)]
+fn remember(store: &Store, config: &Config) {
+    *store.last_settings.borrow_mut() = Some(Box::new(config.clone()));
+}
+
+/// What a launch is handed: a callback given the runner to use.
+pub type Launch<'l> = &'l mut dyn FnMut(&dyn crate::ports::job_runner::JobRunner);
+
+/// A launch's runner source for [`crate::ports::job_runner::FreshJobs`]:
+/// each call reads the values in force now ([`in_force`]) and runs `build`
+/// with them; `false`, `build` not run, when no read has ever succeeded.
+pub fn fresh<'a>(
+    file: &'a Config,
+    store: &'a Store,
+    build: impl Fn(&Config, Launch<'_>) -> bool + 'a,
+) -> impl Fn(Launch<'_>) -> bool + 'a {
+    move |launch| match in_force(file, store) {
+        Ok(now) => build(&now, launch),
+        Err(error) => {
+            eprintln!("yardd: reading the set values for a launch: {error}");
+            false
+        }
+    }
+}
+
+/// At start: check each stored value alone against the file, then those
+/// left table by table, in key order, with the tables taken so far. A value
+/// that fails is not used: it is marked ignored with the reason and
+/// `setting.ignored` is appended once. A value that passes is used again.
+/// Returns the config in force. The file alone was checked by its load.
+pub fn at_start(file: &Config, store: &Store) -> Result<Config, StoreError> {
+    let rows = store.settings()?;
+    let mut left: Vec<&SettingRow> = Vec::new();
+    for row in &rows {
+        // Only the bound and the pool here; the family and load checks
+        // need the other values and come once, whole, below.
+        match sets_of(file, &[row]) {
+            Ok(_) => left.push(row),
+            Err((_, why)) => ignore(store, &row.key, &why)?,
+        }
+    }
+    if merged(file, &left).is_ok() {
+        for row in &left {
+            if row.ignored.is_some() {
+                store.use_setting(&row.key)?;
+            }
+        }
+        return Ok(match left.is_empty() {
+            true => file.clone(),
+            false => merged(file, &left).unwrap_or_else(|_| file.clone()),
+        });
+    }
+    let mut used: Vec<&SettingRow> = Vec::new();
+    let mut tables: Vec<&str> = left.iter().map(|row| table_of(&row.key)).collect();
+    tables.dedup();
+    for table in tables {
+        let group: Vec<&SettingRow> = left
+            .iter()
+            .copied()
+            .filter(|row| table_of(&row.key) == table)
+            .collect();
+        let tried: Vec<&SettingRow> = used.iter().chain(&group).copied().collect();
+        match merged(file, &tried) {
+            Ok(_) => used = tried,
+            Err((_, why)) => {
+                for row in group {
+                    ignore(
+                        store,
+                        &row.key,
+                        &format!("with the other [{table}] values: {why}"),
+                    )?;
+                }
+            }
+        }
+    }
+    for row in &used {
+        if row.ignored.is_some() {
+            store.use_setting(&row.key)?;
+        }
+    }
+    Ok(match used.is_empty() {
+        true => file.clone(),
+        false => merged(file, &used).unwrap_or_else(|_| file.clone()),
+    })
+}
+
+fn ignore(store: &Store, key: &str, why: &str) -> Result<(), StoreError> {
+    if store.ignore_setting(key, why)? {
+        eprintln!("yardd: the set value of {key} is ignored, the file's is in force: {why}");
+    }
+    Ok(())
+}
+
+fn table_of(key: &str) -> &str {
+    key.split('.').next().unwrap_or(key)
+}
+
+/// `yard set <key> <value>`, or `--clear` with `None`, by `by`: the value
+/// held to its bound, then the file with every set value and this one
+/// checked as a load checks it. A refusal writes nothing.
+pub fn set(
+    file: &Config,
+    store: &Store,
+    name: &str,
+    text: Option<&str>,
+    by: &str,
+    why: &str,
+) -> Result<SettingEvent, StoreError> {
+    let refused = StoreError::SettingRefused;
+    let why = why.trim();
+    if why.is_empty() {
+        return Err(refused(
+            "--why is required: say why the value changes".into(),
+        ));
+    }
+    if why.len() > WHY_MAX {
+        return Err(refused(format!(
+            "--why is at most {WHY_MAX} bytes; this one is {}",
+            why.len()
+        )));
+    }
+    let key = Key::of(file, name).map_err(refused)?;
+    // Stored as TOML writes it, so `from` and `to` read alike.
+    let value = match text {
+        Some(text) => {
+            key.value(file, text).map_err(refused)?;
+            let value = parse_value(text).map_err(refused)?;
+            Some(written(&value).unwrap_or_else(|| text.trim().to_string()))
+        }
+        None => None,
+    };
+    store.set_setting(name, value.as_deref(), by, why, |rows| {
+        let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
+        merged(file, &used)
+            .map(|_| ())
+            .map_err(|(key, why)| match key {
+                Some(key) if key != name => format!("the set value of {key}: {why}"),
+                _ => format!("the config with this value does not load: {why}"),
+            })
+    })
+}
+
+/// `yard settings`: each operating key with the value in force, the file's,
+/// and who set it, when and why, or why it is ignored.
+pub fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
+    let rows = store.settings()?;
+    let config = in_force(file, store)?;
+    let mut keys = Key::all(file);
+    for row in &rows {
+        if !keys.iter().any(|key| key.name == row.key)
+            && let Ok(key) = Key::of(file, &row.key)
+        {
+            keys.push(key);
+        }
+    }
+    // A stored value whose key the file no longer has: listed with why it
+    // is not used.
+    let gone = rows.iter().filter(|row| {
+        !keys.iter().any(|key| key.name == row.key) && Key::of(file, &row.key).is_err()
+    });
+    let gone: Vec<Value> = gone
+        .map(|row| {
+            json!({
+                "key": row.key,
+                "value": "",
+                "file": "",
+                "set": {
+                    "value": row.value,
+                    "by": row.by,
+                    "at": row.at.0,
+                    "why": row.why,
+                    "ignored": row.ignored.clone().unwrap_or_else(|| {
+                        "the file no longer has this key".to_string()
+                    }),
+                },
+            })
+        })
+        .collect();
+    let mut listed: Vec<Value> = keys
+        .iter()
+        .map(|key| {
+            let row = rows.iter().find(|row| row.key == key.name);
+            json!({
+                "key": key.name,
+                "value": shown(&config, key),
+                "file": shown(file, key),
+                "set": row.map(|row| json!({
+                    "value": row.value,
+                    "by": row.by,
+                    "at": row.at.0,
+                    "why": row.why,
+                    "ignored": row.ignored,
+                })),
+            })
+        })
+        .collect();
+    listed.extend(gone);
+    Ok(listed)
+}
+
+/// `key`'s value in `config`, as TOML text: a model list by its names.
+fn shown(config: &Config, key: &Key) -> String {
+    let names = |list: &[Model]| {
+        let list = list
+            .iter()
+            .map(|entry| entry.model.clone().into())
+            .collect();
+        written(&toml::Value::Array(list)).unwrap_or_default()
+    };
+    let step = |step: &Step| match key.tier {
+        Some(tier) => names(step.get(tier)),
+        None if Tier::ALL
+            .iter()
+            .all(|tier| names(step.get(*tier)) == names(step.get(Tier::Small))) =>
+        {
+            names(step.get(Tier::Small))
+        }
+        None => Tier::ALL
+            .iter()
+            .map(|tier| format!("{tier} = {}", names(step.get(*tier))))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let path: Vec<&str> = key.path.iter().map(String::as_str).collect();
+    match path[..] {
+        ["models", name] => step_of(config, name).map(step).unwrap_or_default(),
+        ["roles", role, "model"] => config
+            .role(role)
+            .model
+            .as_ref()
+            .map_or_else(|| "none".to_string(), step),
+        ["repos", repo, _] => config
+            .repos
+            .get(repo)
+            .map(|repo| repo.ci_start_minutes.to_string())
+            .unwrap_or_default(),
+        ["jobs", "job_timeout_secs"] => config.jobs.job_timeout_secs.to_string(),
+        ["jobs", "check_timeout_secs"] => config.jobs.check_timeout_secs.to_string(),
+        ["waits", "alert_after_minutes"] => config.waits.alert_after_minutes.to_string(),
+        ["waits", "ci_minutes"] => config.waits.ci_minutes.to_string(),
+        ["parks", "absent_minutes"] => config.parks.absent_minutes.to_string(),
+        ["service", "host_alert_secs"] => config.service.host_alert_secs.to_string(),
+        ["alerts", "owner_after_minutes"] => config.alerts.owner_after_minutes.to_string(),
+        ["alerts", role] => config
+            .alerts
+            .roles()
+            .iter()
+            .find(|(name, _)| *name == role)
+            .map(|(_, role)| format!("{role:?}"))
+            .unwrap_or_default(),
+        ["store", "wait_days"] => config.store.wait_days.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `yard settings` as text: one line a key, `<key> = <value>`, then the
+/// file's when a set value is in force, who set it, when and why, or why
+/// it is ignored.
+pub fn text(rows: &[Value], now: crate::types::Timestamp) -> String {
+    let mut lines = Vec::new();
+    for row in rows {
+        let key = row["key"].as_str().unwrap_or_default();
+        let value = row["value"].as_str().unwrap_or_default();
+        let mut line = format!("{key} = {value}");
+        if let Some(set) = row["set"].as_object() {
+            let at = crate::types::Timestamp(set["at"].as_i64().unwrap_or_default());
+            let who = format!(
+                "set by {} at {}: {}",
+                set["by"].as_str().unwrap_or_default(),
+                crate::store::cards::when_words(at, now),
+                set["why"].as_str().unwrap_or_default()
+            );
+            match set["ignored"].as_str() {
+                Some(why) => line.push_str(&format!(
+                    "\tignored: {} ({who}); {why}",
+                    set["value"].as_str().unwrap_or_default()
+                )),
+                None => line.push_str(&format!(
+                    "\t(file: {}; {who})",
+                    row["file"].as_str().unwrap_or_default()
+                )),
+            }
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::job_runner::JobKind;
+    use crate::store::ADMIN;
+    use crate::store::testing::store;
+    use std::path::Path;
+
+    /// The example file, with `extra` appended.
+    fn file(extra: &str) -> Config {
+        let text = crate::config::testing::text("yard.db") + extra;
+        Config::parse(&text, Path::new("/srv/yard")).unwrap()
+    }
+
+    const POOL: &str = "\n[[models.pool]]\nmodel = \"model-b\"\neffort = \"high\"\n\
+                        family = \"family-b\"\n\n[[models.pool]]\nmodel = \"claude-x\"\n\
+                        family = \"family-c\"\nprovider = \"claude\"\n\n\
+                        [[models.pool]]\nmodel = \"model-a\"\nfamily = \"family-a\"\n";
+
+    fn refusal(result: Result<SettingEvent, StoreError>) -> String {
+        match result {
+            Err(StoreError::SettingRefused(why)) => why,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    fn names(config: &Config, kind: JobKind, tier: Tier) -> Vec<String> {
+        crate::cli::models(&config.models)[&(kind, tier)]
+            .iter()
+            .map(|entry| entry.model.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_key_not_on_the_list_is_refused_naming_the_list() {
+        let (store, _) = store();
+        let file = file("");
+        for key in [
+            "database",
+            "jobs.path",
+            "models.pool",
+            "models.fix.huge",
+            "roles.flywheel.may",
+            "hosts.lane-host.lanes",
+        ] {
+            let why = refusal(set(&file, &store, key, Some("1"), "flywheel", "w"));
+            assert!(why.contains("not an operating setting"), "{key}: {why}");
+            assert!(why.contains("models.<step>") && why.contains("store.wait_days"));
+        }
+        assert!(store.settings().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_pool_loads_and_a_name_twice_in_it_fails_the_load() {
+        let file = file(POOL);
+        assert_eq!(file.models.pool.len(), 3);
+        assert_eq!(file.models.pool[1].provider.as_deref(), Some("claude"));
+        let text = crate::config::testing::text("yard.db")
+            + "\n[[models.pool]]\nmodel = \"x\"\nfamily = \"a\"\n\n[[models.pool]]\nmodel = \"x\"\nfamily = \"b\"\n";
+        let error = Config::parse(&text, Path::new("/srv")).unwrap_err();
+        assert!(
+            error.to_string().contains("lists model \"x\" twice"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_set_model_list_takes_each_entry_from_the_file() {
+        let (store, _) = store();
+        let file = file(POOL);
+        let event = set(
+            &file,
+            &store,
+            "models.review",
+            Some("[ \"claude-x\", \"model-b\" ]"),
+            "flywheel",
+            "quota",
+        )
+        .unwrap();
+        assert_eq!(event.payload["to"], "[\"claude-x\", \"model-b\"]");
+        let config = in_force(&file, &store).unwrap();
+        for tier in Tier::ALL {
+            let list = config.models.review.get(tier);
+            // From the pool, whole: the family, provider and effort are the
+            // file's, never the caller's.
+            assert_eq!(list[0], file.models.pool[1]);
+            assert_eq!(list[1], file.models.pool[0]);
+        }
+        // Without a pool row, the one entry the lists give.
+        set(
+            &file,
+            &store,
+            "models.fix",
+            Some("[\"model-a-large\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let config = in_force(&file, &store).unwrap();
+        assert_eq!(
+            config.models.fix.get(Tier::Small)[0],
+            file.models.build.get(Tier::Deep)[0]
+        );
+    }
+
+    #[test]
+    fn a_model_the_file_does_not_hold_or_holds_two_ways_is_refused() {
+        let (store, _) = store();
+        let file = file("");
+        let why = refusal(set(
+            &file,
+            &store,
+            "models.fix",
+            Some("[\"gpt-9\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("\"gpt-9\" is not in the file"), "{why}");
+        // model-b is written with no effort and with effort high, and the
+        // pool does not list it.
+        let why = refusal(set(
+            &file,
+            &store,
+            "models.review",
+            Some("[\"model-b\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(
+            why.contains("differing entries") && why.contains("[[models.pool]]"),
+            "{why}"
+        );
+        for value in ["[]", "\"model-a\"", "[1]", "[\"model-a\", \"model-a\"]"] {
+            refusal(set(
+                &file,
+                &store,
+                "models.fix",
+                Some(value),
+                "flywheel",
+                "w",
+            ));
+        }
+        assert!(store.settings().unwrap().is_empty());
+        assert!(store.setting_events().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_list_that_leaves_review_on_the_authors_family_is_refused_with_the_load_message() {
+        let (store, _) = store();
+        let file = file(POOL);
+        // The review lists are family-b; a build on family-b leaves none.
+        for key in ["models.build", "models.build.deep"] {
+            let why = refusal(set(
+                &file,
+                &store,
+                key,
+                Some("[\"model-b\"]"),
+                "flywheel",
+                "w",
+            ));
+            assert!(
+                why.contains("does not load")
+                    && why.contains("has no entry of a family outside the build and fix lists"),
+                "{key}: {why}"
+            );
+        }
+        let why = refusal(set(
+            &file,
+            &store,
+            "models.verify.small",
+            Some("[\"model-a\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("[models] verify at tier small"), "{why}");
+        assert!(store.settings().unwrap().is_empty());
+        assert!(store.setting_events().unwrap().is_empty());
+        // One tier alone, the others kept.
+        set(
+            &file,
+            &store,
+            "models.review.deep",
+            Some("[\"claude-x\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let config = in_force(&file, &store).unwrap();
+        assert_eq!(names(&config, JobKind::Review, Tier::Deep), ["claude-x"]);
+        assert_eq!(names(&config, JobKind::Review, Tier::Small), ["model-b"]);
+    }
+
+    #[test]
+    fn a_roles_model_is_set_from_the_file_and_only_for_a_role_with_a_table() {
+        let (store, _) = store();
+        let file =
+            file("\n[roles.flywheel]\nmodel = { model = \"model-a\", family = \"family-a\" }\n");
+        set(
+            &file,
+            &store,
+            "roles.flywheel.model",
+            Some("[\"model-a-small\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let config = in_force(&file, &store).unwrap();
+        let model = config.role("flywheel").model.unwrap();
+        assert_eq!(model.get(Tier::Normal)[0].model, "model-a-small");
+        let why = refusal(set(
+            &file,
+            &store,
+            "roles.surveyor.model",
+            Some("[\"model-a\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("no [roles.surveyor] table"), "{why}");
+    }
+
+    /// Every bound: the value at each edge is taken, one past it refused.
+    #[test]
+    fn each_bound_holds() {
+        let file = file("\n[roles.coordinator]\n");
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            (
+                "jobs.job_timeout_secs",
+                &["60", "86400"],
+                &["59", "86401", "\"60\""],
+            ),
+            (
+                "jobs.check_timeout_secs",
+                &["60", "86400"],
+                &["59", "86401"],
+            ),
+            (
+                "waits.alert_after_minutes",
+                &["1", "500"],
+                &["0", "-1", "1.5"],
+            ),
+            ("waits.ci_minutes", &["1"], &["0"]),
+            ("parks.absent_minutes", &["1"], &["0"]),
+            ("service.host_alert_secs", &["1"], &["0"]),
+            ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
+            ("alerts.owner_after_minutes", &["1"], &["0"]),
+            ("store.wait_days", &["1", "90"], &["0", "91"]),
+            (
+                "alerts.host",
+                &["\"flywheel\"", "\"coordinator\""],
+                &["\"nobody\"", "3"],
+            ),
+            ("alerts.github_repo", &["\"surveyor\""], &["\"owner\""]),
+            ("alerts.ci_queued", &["\"switchyard\""], &["\"lane\""]),
+            ("alerts.activation_failed", &["\"flywheel\""], &["\"\""]),
+            ("alerts.token_cap", &["\"switchyard\""], &["\"x\""]),
+        ];
+        for (key, taken, refused) in cases {
+            for value in *taken {
+                let (store, _) = store();
+                set(&file, &store, key, Some(value), "flywheel", "w")
+                    .unwrap_or_else(|error| panic!("{key} = {value}: {error}"));
+            }
+            for value in *refused {
+                let (store, _) = store();
+                let why = refusal(set(&file, &store, key, Some(value), "flywheel", "w"));
+                assert!(why.contains(key), "{key} = {value}: {why}");
+                assert!(store.settings().unwrap().is_empty());
+            }
+        }
+        let (store, _) = store();
+        let why = refusal(set(
+            &file,
+            &store,
+            "repos.nobody/else.ci_start_minutes",
+            Some("5"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("not in the file's [repos]"), "{why}");
+    }
+
+    #[test]
+    fn a_set_value_is_in_force_and_a_clear_puts_the_files_back() {
+        let (store, _) = store();
+        let file = file("");
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("90"),
+            "switchyard",
+            "slow CI",
+        )
+        .unwrap();
+        set(
+            &file,
+            &store,
+            "store.wait_days",
+            Some("30"),
+            "flywheel",
+            "disk",
+        )
+        .unwrap();
+        set(
+            &file,
+            &store,
+            "alerts.host",
+            Some("\"flywheel\""),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        set(
+            &file,
+            &store,
+            "jobs.job_timeout_secs",
+            Some("7200"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let config = in_force(&file, &store).unwrap();
+        assert_eq!(config.waits.ci_minutes, 90);
+        assert_eq!(config.store.wait_days, 30);
+        assert_eq!(config.alerts.host, "flywheel");
+        assert_eq!(config.jobs.job_timeout_secs, 7200);
+        assert_eq!(config.database, file.database);
+        let rows = view(&file, &store).unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row["key"] == "waits.ci_minutes")
+            .unwrap();
+        assert_eq!(row["value"], "90");
+        assert_eq!(row["file"], file.waits.ci_minutes.to_string());
+        assert_eq!(row["set"]["by"], "switchyard");
+        assert_eq!(row["set"]["why"], "slow CI");
+        let shown = text(&rows, store.now());
+        assert!(
+            shown.contains("waits.ci_minutes = 90\t(file: 60; set by switchyard"),
+            "{shown}"
+        );
+        assert!(shown.contains("models.fix = "), "{shown}");
+        set(&file, &store, "waits.ci_minutes", None, "flywheel", "green").unwrap();
+        assert_eq!(
+            in_force(&file, &store).unwrap().waits.ci_minutes,
+            file.waits.ci_minutes
+        );
+        let why = refusal(set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("5"),
+            "flywheel",
+            " ",
+        ));
+        assert!(why.contains("--why"), "{why}");
+        let long = "x".repeat(WHY_MAX + 1);
+        refusal(set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("5"),
+            "flywheel",
+            &long,
+        ));
+    }
+
+    /// The pass that started a job keeps the config it started with; the
+    /// next pass reads the store again and its job takes the new list.
+    #[test]
+    fn the_next_job_takes_a_set_model_list_and_a_running_job_keeps_its_own() {
+        let (store, _) = store();
+        let file = file(POOL);
+        let running = in_force(&file, &store).unwrap();
+        assert_eq!(names(&running, JobKind::Fix, Tier::Normal), ["model-a"]);
+        let event = set(
+            &file,
+            &store,
+            "models.fix",
+            Some("[\"model-a-large\", \"model-a\"]"),
+            "flywheel",
+            "claude weekly at 9%",
+        )
+        .unwrap();
+        assert_eq!(
+            event.payload,
+            json!({"key": "models.fix", "from": null, "to": "[\"model-a-large\", \"model-a\"]",
+                   "by": "flywheel", "why": "claude weekly at 9%"})
+        );
+        let next = in_force(&file, &store).unwrap();
+        assert_eq!(
+            names(&next, JobKind::Fix, Tier::Normal),
+            ["model-a-large", "model-a"]
+        );
+        assert_eq!(names(&running, JobKind::Fix, Tier::Normal), ["model-a"]);
+        let cleared = set(&file, &store, "models.fix", None, "flywheel", "quota reset").unwrap();
+        assert_eq!(cleared.payload["from"], "[\"model-a-large\", \"model-a\"]");
+        assert_eq!(cleared.payload["to"], Value::Null);
+        assert_eq!(
+            names(
+                &in_force(&file, &store).unwrap(),
+                JobKind::Fix,
+                Tier::Normal
+            ),
+            ["model-a"]
+        );
+    }
+
+    /// A runner that picks from the models of the config it was built
+    /// from and records the model each launch took.
+    struct Picking {
+        config: Config,
+        launched: std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>>,
+    }
+
+    fn fix_spec() -> crate::ports::job_runner::JobSpec {
+        crate::ports::job_runner::JobSpec {
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            builds: None,
+            command: None,
+            token: None,
+            slot: None,
+            ticket: crate::types::TicketId(1),
+            ticket_kind: crate::store::TicketKind::Task,
+            kind: JobKind::Fix,
+            worktree: Path::new("w").to_path_buf(),
+            brief: String::new(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+        }
+    }
+
+    impl crate::ports::job_runner::JobRunner for Picking {
+        fn pick(
+            &self,
+            spec: &crate::ports::job_runner::JobSpec,
+        ) -> Option<crate::ports::job_runner::Pick> {
+            let models = crate::cli::models(&self.config.models);
+            let list = models.get(&(spec.kind, spec.tier))?;
+            Some(crate::ports::job_runner::live::pick_from(list, spec))
+        }
+        fn start(
+            &self,
+            key: &str,
+            spec: &crate::ports::job_runner::JobSpec,
+        ) -> Result<crate::ports::job_runner::JobHandle, crate::ports::PortError> {
+            let chosen = self.pick(spec).and_then(|pick| pick.chosen).unwrap();
+            self.launched
+                .borrow_mut()
+                .push((chosen.model, self.config.jobs.job_timeout_secs));
+            Ok(crate::ports::job_runner::JobHandle(key.to_string()))
+        }
+        fn find(
+            &self,
+            _: &str,
+        ) -> Result<Option<crate::ports::job_runner::JobHandle>, crate::ports::PortError> {
+            Ok(None)
+        }
+        fn stop(&self, _: &str) -> Result<(), crate::ports::PortError> {
+            Ok(())
+        }
+        fn wait(
+            &self,
+            _: &crate::ports::job_runner::JobHandle,
+        ) -> Result<crate::ports::job_runner::JobState, crate::ports::PortError> {
+            unreachable!()
+        }
+        fn result(
+            &self,
+            _: &crate::ports::job_runner::JobHandle,
+        ) -> Result<crate::ports::job_runner::JobResult, crate::ports::PortError> {
+            unreachable!()
+        }
+    }
+
+    /// The jobs of one pass: the one running keeps its model, and the next
+    /// launch in the same pass takes the list set meanwhile.
+    #[test]
+    fn a_launch_in_a_running_pass_takes_the_list_set_since_the_last() {
+        let (store, _) = store();
+        let file = file(POOL);
+        let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let held = Picking {
+            config: in_force(&file, &store).unwrap(),
+            launched: launched.clone(),
+        };
+        // The same source a live pass builds its launches from.
+        let fresh = fresh(&file, &store, |config, launch| {
+            launch(&Picking {
+                config: config.clone(),
+                launched: launched.clone(),
+            });
+            true
+        });
+        let jobs = crate::ports::job_runner::FreshJobs {
+            held: &held,
+            fresh: &fresh,
+        };
+        use crate::ports::job_runner::JobRunner;
+        jobs.start("fix-1", &fix_spec()).unwrap();
+        set(
+            &file,
+            &store,
+            "models.fix",
+            Some("[\"model-a-large\", \"model-a\"]"),
+            "flywheel",
+            "claude weekly at 9%",
+        )
+        .unwrap();
+        // The job started before the set ran on its own model.
+        assert_eq!(launched.borrow()[0].0, "model-a");
+        jobs.start("fix-2", &fix_spec()).unwrap();
+        assert_eq!(launched.borrow()[1].0, "model-a-large");
+        assert_eq!(
+            jobs.pick(&fix_spec()).unwrap().chosen.unwrap().model,
+            "model-a-large"
+        );
+    }
+
+    /// A read of the stored settings that fails after a good one leaves the
+    /// stored model and timeout in force for the next launch; with no good
+    /// read yet, the launch is not built and the error goes to the caller.
+    #[test]
+    fn a_failed_read_of_the_settings_keeps_the_last_read_for_the_next_launch() {
+        let (store, _) = store();
+        let file = file(POOL);
+        set(
+            &file,
+            &store,
+            "models.fix",
+            Some("[\"model-a-large\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        set(
+            &file,
+            &store,
+            "jobs.job_timeout_secs",
+            Some("7200"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let held = Picking {
+            config: file.clone(),
+            launched: launched.clone(),
+        };
+        let fresh = fresh(&file, &store, |config, launch| {
+            launch(&Picking {
+                config: config.clone(),
+                launched: launched.clone(),
+            });
+            true
+        });
+        let jobs = crate::ports::job_runner::FreshJobs {
+            held: &held,
+            fresh: &fresh,
+        };
+        use crate::ports::job_runner::JobRunner;
+        jobs.start("fix-1", &fix_spec()).unwrap();
+        crate::store::testing::break_settings(&store);
+        assert!(store.settings().is_err());
+        jobs.start("fix-2", &fix_spec()).unwrap();
+        let want = ("model-a-large".to_string(), 7200);
+        assert_eq!(*launched.borrow(), [want.clone(), want]);
+    }
+
+    #[test]
+    fn a_failed_read_with_no_read_before_it_reaches_the_caller() {
+        let (store, _) = store();
+        let file = file(POOL);
+        crate::store::testing::break_settings(&store);
+        assert!(in_force(&file, &store).is_err());
+    }
+
+    #[test]
+    fn a_stored_value_whose_key_the_file_lost_is_listed_with_its_reason() {
+        let (store, _) = store();
+        let with = file("");
+        let repo = with.repos.keys().next().unwrap().clone();
+        let key = format!("repos.{repo}.ci_start_minutes");
+        set(&with, &store, &key, Some("7"), "flywheel", "slow ci").unwrap();
+        let mut without = with.clone();
+        without.repos.clear();
+        at_start(&without, &store).unwrap();
+        let rows = view(&without, &store).unwrap();
+        let row = rows.iter().find(|row| row["key"] == key.as_str()).unwrap();
+        assert_eq!(row["set"]["value"], "7");
+        assert!(
+            row["set"]["ignored"]
+                .as_str()
+                .is_some_and(|why| !why.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_tier_specific_model_key_is_listed_when_the_file_gives_tiers_alone() {
+        // The example file gives `fix` a different list for each tier.
+        let file = file("");
+        let keys: Vec<String> = Key::all(&file).into_iter().map(|key| key.name).collect();
+        assert!(keys.contains(&"models.fix.small".to_string()), "{keys:?}");
+    }
+
+    /// The store each request and pass opens routes alerts by the value
+    /// in force.
+    #[test]
+    fn a_store_opened_routes_alerts_by_the_set_value() {
+        let dir = crate::testing::TempDir::new("settings", "alerts");
+        let dir = dir.to_path_buf();
+        std::fs::create_dir_all(dir.join("backups")).unwrap();
+        let text = crate::config::testing::text("yard.db");
+        let file = Config::parse(&text, &dir).unwrap();
+        let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
+            crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+        );
+        let store = Store::open_configured(&file, clock.clone()).unwrap();
+        assert_eq!(store.routing().alerts.host, "switchyard");
+        set(
+            &file,
+            &store,
+            "alerts.host",
+            Some("\"flywheel\""),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let again = Store::open_configured(&file, clock).unwrap();
+        assert_eq!(again.routing().alerts.host, "flywheel");
+        // A store kept open follows a later set once its routing is taken
+        // again, as the dispatcher does each tick.
+        let mut kept = again;
+        set(
+            &file,
+            &store,
+            "alerts.host",
+            Some("\"switchyard\""),
+            "flywheel",
+            "back",
+        )
+        .unwrap();
+        kept.set_routing(in_force(&file, &store).unwrap().park_routing())
+            .unwrap();
+        assert_eq!(kept.routing().alerts.host, "switchyard");
+    }
+
+    /// Values that are valid together stay so across a restart: a build on
+    /// family-b is checked against the review lists stored with it, not the
+    /// file's alone.
+    #[test]
+    fn at_start_values_valid_together_are_all_kept() {
+        let (store, _) = store();
+        let file = file(POOL);
+        for key in ["models.review", "models.behaviour", "models.verify"] {
+            set(&file, &store, key, Some("[\"claude-x\"]"), "flywheel", "w").unwrap();
+        }
+        set(
+            &file,
+            &store,
+            "models.build",
+            Some("[\"model-b\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let config = at_start(&file, &store).unwrap();
+        assert_eq!(config.models.build.get(Tier::Normal)[0].model, "model-b");
+        assert_eq!(config.models.review.get(Tier::Normal)[0].model, "claude-x");
+        assert!(
+            store
+                .setting_events()
+                .unwrap()
+                .iter()
+                .all(|event| event.name != "setting.ignored")
+        );
+    }
+
+    #[test]
+    fn a_value_admin_set_locks_its_tier_keys_and_its_parent_key() {
+        let (first, _) = store();
+        let file = file(POOL);
+        set(
+            &file,
+            &first,
+            "models.build",
+            Some("[\"model-a\"]"),
+            ADMIN,
+            "owner",
+        )
+        .unwrap();
+        let why = refusal(set(
+            &file,
+            &first,
+            "models.build.normal",
+            Some("[\"model-a\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("admin"), "{why}");
+        let (other, _) = store();
+        set(
+            &file,
+            &other,
+            "models.build.normal",
+            Some("[\"model-a\"]"),
+            ADMIN,
+            "owner",
+        )
+        .unwrap();
+        let why = refusal(set(
+            &file,
+            &other,
+            "models.build",
+            Some("[\"model-a\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("admin"), "{why}");
+        refusal(set(&file, &other, "models.build", None, "flywheel", "w"));
+    }
+
+    #[test]
+    fn a_value_admin_set_is_refused_to_a_role() {
+        let (store, _) = store();
+        let file = file("");
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("90"),
+            ADMIN,
+            "owner's call",
+        )
+        .unwrap();
+        let why = refusal(set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("set by admin"), "{why}");
+        refusal(set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            None,
+            "flywheel",
+            "w",
+        ));
+        set(&file, &store, "waits.ci_minutes", Some("30"), ADMIN, "w").unwrap();
+        assert_eq!(in_force(&file, &store).unwrap().waits.ci_minutes, 30);
+    }
+
+    #[test]
+    fn at_start_a_value_the_file_no_longer_allows_is_ignored_once() {
+        let (store, _) = store();
+        let before = file(POOL);
+        set(
+            &before,
+            &store,
+            "models.review",
+            Some("[\"claude-x\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        set(
+            &before,
+            &store,
+            "waits.ci_minutes",
+            Some("90"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        // The file drops the pool.
+        let after = file("");
+        let config = at_start(&after, &store).unwrap();
+        assert_eq!(config.models.review, after.models.review);
+        assert_eq!(config.waits.ci_minutes, 90);
+        let ignored: Vec<_> = store
+            .setting_events()
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "setting.ignored")
+            .collect();
+        assert_eq!(ignored.len(), 1);
+        assert_eq!(ignored[0].payload["key"], "models.review");
+        assert!(
+            ignored[0].payload["reason"]
+                .as_str()
+                .unwrap()
+                .contains("\"claude-x\" is not in the file")
+        );
+        // Not used, and shown so.
+        assert_eq!(
+            in_force(&after, &store).unwrap().models.review,
+            after.models.review
+        );
+        let rows = view(&after, &store).unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row["key"] == "models.review")
+            .unwrap();
+        assert!(row["set"]["ignored"].is_string());
+        assert!(
+            text(&rows, store.now())
+                .contains("models.review = [\"model-b\"]\tignored: [\"claude-x\"]")
+        );
+        // A second start appends nothing more; a file that allows it again
+        // uses it again.
+        at_start(&after, &store).unwrap();
+        assert_eq!(store.setting_events().unwrap().len(), 3);
+        let config = at_start(&before, &store).unwrap();
+        assert_eq!(config.models.review.get(Tier::Normal)[0].model, "claude-x");
+        assert_eq!(store.settings().unwrap()[0].ignored, None);
+    }
+
+    #[test]
+    fn at_start_values_of_a_table_that_fail_together_are_ignored_together() {
+        let (store, _) = store();
+        let file = file(POOL);
+        // Each loads alone; together the build is on review's family.
+        set(
+            &file,
+            &store,
+            "models.review",
+            Some("[\"claude-x\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let both = set(
+            &file,
+            &store,
+            "models.build",
+            Some("[\"model-b\"]"),
+            "flywheel",
+            "w",
+        );
+        assert!(both.is_err());
+        store
+            .set_setting(
+                "models.build",
+                Some("[\"model-b\"]"),
+                "flywheel",
+                "w",
+                |_| Ok(()),
+            )
+            .unwrap();
+        store
+            .set_setting("models.review", None, "flywheel", "w", |_| Ok(()))
+            .unwrap();
+        store
+            .set_setting(
+                "models.review",
+                Some("[\"model-a\"]"),
+                "flywheel",
+                "w",
+                |_| Ok(()),
+            )
+            .unwrap();
+        store
+            .set_setting("waits.ci_minutes", Some("90"), "flywheel", "w", |_| Ok(()))
+            .unwrap();
+        let config = at_start(&file, &store).unwrap();
+        assert_eq!(config.models, file.models);
+        assert_eq!(config.waits.ci_minutes, 90);
+        let ignored: Vec<String> = store
+            .settings()
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.ignored.is_some())
+            .map(|row| row.key)
+            .collect();
+        assert_eq!(ignored, ["models.build", "models.review"]);
+    }
+}

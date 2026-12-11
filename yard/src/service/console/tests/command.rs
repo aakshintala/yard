@@ -530,6 +530,17 @@ fn refusal(error: &str) -> bool {
 /// CLI yet, and its owner answer is the `decision record` row here.
 #[test]
 fn the_network_api_answers_each_command_as_the_socket_does() {
+    // The table is long and a debug build's frames are large: the body runs
+    // on a thread with room, as a test thread's 2 MiB is nearly all used.
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(the_network_api_answers_each_command_body)
+        .unwrap()
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+fn the_network_api_answers_each_command_body() {
     use crate::ports::github::live::stub::{Stub, reply};
     use crate::ports::github::live::tests::key_file;
     let stub = Stub::serve(|line| match line {
