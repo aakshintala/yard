@@ -14,8 +14,9 @@
 //! log ([`FORMAT_NOTE`]), and the check's formatter check then fails as it
 //! would have, for the repair to see.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -28,6 +29,9 @@ pub const FORMAT_NOTE: &str = "format";
 
 /// How long the format command may run before it is killed.
 pub const FORMAT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// How long one git command here may run before it is killed.
+const GIT_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 /// The worktree's head now, if git can tell. Read before the model's
 /// session starts, so [`run`] knows whether the job made a commit.
@@ -85,13 +89,16 @@ pub fn read_note(dir: &Path) -> Option<String> {
         .filter(|line| !line.is_empty())
 }
 
-fn note(command: &str, why: &str) -> String {
-    let why = why
-        .lines()
+fn one_line(text: &str) -> String {
+    text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
-        .join(" / ");
+        .join(" / ")
+}
+
+fn note(command: &str, why: &str) -> String {
+    let (command, why) = (one_line(command), one_line(why));
     format!(
         "yard: the repo's format command `{command}` failed, so the change is committed as the job left it: {why}"
     )
@@ -100,54 +107,9 @@ fn note(command: &str, why: &str) -> String {
 /// Run `command` to its end, or kill its group at `timeout`. An error says
 /// how it ended and the last line of its output.
 fn shell(command: &str, worktree: &Path, timeout: Duration) -> Result<(), String> {
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", command])
-        .current_dir(worktree)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let deadline = Instant::now() + timeout;
-    // The pipes are read on their own threads, so a chatty formatter never
-    // blocks on a full pipe while it is waited on.
-    let read = |pipe: Option<Box<dyn io::Read + Send>>| {
-        thread::spawn(move || {
-            let mut text = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut text);
-            }
-            text
-        })
-    };
-    let stdout = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let stderr = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = Command::new("kill")
-                    .args(["-KILL", "--", &format!("-{}", child.id())])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(format!(
-                    "it ran past {} s and was killed",
-                    timeout.as_secs()
-                ));
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(error) => break Err(error.to_string()),
-        }
-    };
-    let output = Output {
-        status: status?,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
-    };
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", command]).current_dir(worktree);
+    let output = bounded(sh, timeout).map_err(|error| error.to_string())?;
     if output.status.success() {
         return Ok(());
     }
@@ -165,6 +127,65 @@ fn shell(command: &str, worktree: &Path, timeout: Duration) -> Result<(), String
     })
 }
 
+/// Run `command` in its own process group with its output in unlinked temp
+/// files, not pipes, so a descendant that outlives it and keeps them open
+/// is never waited for. At `timeout` the group is killed.
+fn bounded(mut command: Command, timeout: Duration) -> io::Result<Output> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let capture = || -> io::Result<File> {
+        let path = std::env::temp_dir().join(format!(
+            "yard-format-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let _ = fs::remove_file(&path);
+        Ok(file)
+    };
+    let (stdout, stderr) = (capture()?, capture()?);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        .process_group(0)
+        .spawn()?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{}", child.id())])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("it ran past {} s and was killed", timeout.as_secs()),
+                ));
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let read = |mut file: File| {
+        let mut bytes = Vec::new();
+        let _ = file.seek(SeekFrom::Start(0));
+        let _ = file.read_to_end(&mut bytes);
+        bytes
+    };
+    Ok(Output {
+        status,
+        stdout: read(stdout),
+        stderr: read(stderr),
+    })
+}
+
 fn last_line(text: &[u8]) -> Option<String> {
     String::from_utf8_lossy(text)
         .lines()
@@ -174,11 +195,9 @@ fn last_line(text: &[u8]) -> Option<String> {
 }
 
 fn git(worktree: &Path, args: &[&str]) -> io::Result<Output> {
-    Command::new("git")
-        .args(args)
-        .current_dir(worktree)
-        .stdin(Stdio::null())
-        .output()
+    let mut git = Command::new("git");
+    git.args(args).current_dir(worktree);
+    bounded(git, GIT_TIMEOUT)
 }
 
 /// What `git status --porcelain` prints: empty for a clean worktree.
@@ -333,6 +352,22 @@ mod tests {
         )
         .unwrap();
         assert!(line.ends_with("it ran past 0 s and was killed"), "{line}");
+    }
+
+    #[test]
+    fn a_background_child_holding_the_output_does_not_outlast_the_timeout() {
+        let dir = repo("background");
+        let began = Instant::now();
+        let line = run(
+            "sleep 30 &\nexit 3",
+            &dir,
+            head(&dir).as_deref(),
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        assert!(began.elapsed() < Duration::from_secs(10), "{line}");
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(line.contains("sleep 30 & / exit 3"), "{line}");
     }
 
     #[test]
