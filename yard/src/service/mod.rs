@@ -142,6 +142,11 @@ pub struct State {
     pub paused_since: Option<crate::types::Timestamp>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
+    /// What the release run of each repo with a `release_hold` reads
+    /// (order.md, Amendment 2026-12-09): rebuilt from GitHub, memory only. A
+    /// repo `yardd` has not read yet since it started is `Unread`.
+    #[serde(skip)]
+    pub release: BTreeMap<String, hold::Release>,
     /// The PRs whose merge waited on each red main, counted when it turns
     /// green. Memory only, and not in the status payload.
     #[serde(skip)]
@@ -215,6 +220,23 @@ impl State {
         self.paused = true;
         self.pause_reason = reason;
         self.paused_by = Some(by);
+    }
+
+    /// Whether `repo`'s merges are held by its release run: it is red, or
+    /// not read yet since `yardd` started.
+    pub fn release_held(&self, repo: &str) -> bool {
+        matches!(
+            self.release.get(repo),
+            Some(hold::Release::Unread | hold::Release::Red(_))
+        )
+    }
+
+    /// The run that holds `repo`'s merges, while its release run is red.
+    pub fn release_red(&self, repo: &str) -> Option<&hold::RedRun> {
+        match self.release.get(repo) {
+            Some(hold::Release::Red(run)) => Some(run),
+            _ => None,
+        }
     }
 
     /// Resume launching, forgetting who paused, why and when.
@@ -377,6 +399,33 @@ pub trait Lanes: Send + Sync {
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
         Ok(Vec::new())
+    }
+
+    /// The newest runs of `workflow` on `branch`, for the release hold
+    /// (order.md, Amendment 2026-12-09). Lanes with no GitHub cannot read
+    /// them.
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        _workflow: &str,
+        _branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_runs",
+        }))
+    }
+
+    /// The jobs of one attempt of a run, for the release hold.
+    fn run_jobs(
+        &self,
+        _repo: &str,
+        _run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "run_jobs",
+        }))
     }
 
     /// Sync the repo's issues and tickets (`docs/design/move.md`, section
@@ -710,6 +759,7 @@ pub fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            merge_lock_lease: config.merge_lock_lease(),
             check_timeout: config.repos.get(&repo).map_or_else(
                 || config.check_timeout(),
                 |repo| config.repo_check_timeout(repo),
@@ -1087,6 +1137,25 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
+    }
+
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.workflow_runs(repo, workflow, branch)?)
+    }
+
+    fn run_jobs(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.run_jobs(repo, run)?)
     }
 
     fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
@@ -1761,10 +1830,10 @@ pub fn main() -> Result<(), ServiceError> {
     unsafe { std::env::set_var("PATH", &config.jobs.path) };
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
-    workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
+    workers::check_tokens(&config, &store).map_err(ServiceError::WorkerToken)?;
     if store.review_trusted()?
         && let Some(why) = config.review_trust_refusal()
     {
@@ -1780,23 +1849,7 @@ pub fn main() -> Result<(), ServiceError> {
     drop(store);
     let workers = shared.workers.clone();
     if config.tools.is_some() {
-        workers.set_pinning(true);
-        let (read_config, read_yard, read_tokens) =
-            (config.clone(), yard.clone(), shared.tokens.clone());
-        let deployer = tools::Deployer::new(config.clone(), workers.clone()).with_pr_text(
-            Box::new(move |repo, pr, sha| {
-                let live = live_ports(&read_config, &read_yard, Some(repo), &read_tokens).ok()?;
-                let text = crate::ports::github::GitHub::merged_pr(
-                    &live.github,
-                    repo,
-                    &crate::types::CommitSha(sha.to_string()),
-                    pr.map(crate::types::PrNumber),
-                )
-                .ok()??;
-                Some((text.title, text.body))
-            }),
-        );
-        std::thread::spawn(move || deployer.run());
+        start_deployer(&config, &yard, &shared);
     }
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
         config: config.clone(),
@@ -1809,12 +1862,87 @@ pub fn main() -> Result<(), ServiceError> {
         &config.service.socket,
         config.service.socket_group.as_deref(),
     )?;
+    start_listeners(&config, &yard, &clock, &shared, &lanes)?;
+    // Decisions, notes and subject posts reach running sessions
+    // (`docs/design/harness.md` section 2).
+    let deliverer = crate::sends::Deliverer {
+        config: config.clone(),
+        clock: clock.clone(),
+        lanes: lanes.clone(),
+        busy: Default::default(),
+    };
+    std::thread::spawn(move || deliverer.run());
+    start_pusher(&config, &clock, &shared)?;
+    let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
+    std::thread::spawn(move || dispatcher.run());
+    let server = server::Server {
+        config,
+        clock,
+        lanes,
+        shared,
+        request_timeout: server::REQUEST_TIMEOUT,
+        response_timeout: server::RESPONSE_TIMEOUT,
+    };
+    server.serve(listener);
+    Ok(())
+}
+
+/// Start the sender of notifications to the owner's devices, on a thread of
+/// its own so a push service that never answers delays nothing else: its own
+/// function so `main`'s frame stays small (t-470).
+fn start_pusher(
+    config: &Config,
+    clock: &Arc<dyn Clock>,
+    shared: &Arc<Shared>,
+) -> Result<(), ServiceError> {
+    let pusher = crate::push::Pusher::new(
+        config.clone(),
+        clock.clone(),
+        shared.push.clone(),
+        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT)),
+        &Store::open_configured(config, clock.clone())?,
+    )?;
+    std::thread::spawn(move || pusher.run());
+    Ok(())
+}
+
+/// Start the deployer, which pins worker builds and deploys tools: its own
+/// function so `main`'s frame stays small (t-470).
+fn start_deployer(config: &Config, yard: &Path, shared: &Arc<Shared>) {
+    shared.workers.set_pinning(true);
+    let (read_config, read_yard, read_tokens) =
+        (config.clone(), yard.to_path_buf(), shared.tokens.clone());
+    let deployer = tools::Deployer::new(config.clone(), shared.workers.clone()).with_pr_text(
+        Box::new(move |repo, pr, sha| {
+            let live = live_ports(&read_config, &read_yard, Some(repo), &read_tokens).ok()?;
+            let text = crate::ports::github::GitHub::merged_pr(
+                &live.github,
+                repo,
+                &crate::types::CommitSha(sha.to_string()),
+                pr.map(crate::types::PrNumber),
+            )
+            .ok()??;
+            Some((text.title, text.body))
+        }),
+    );
+    std::thread::spawn(move || deployer.run());
+}
+
+/// Start the worker listener and the console, when the config asks for
+/// them: their own function so `main`'s frame stays small (t-470).
+fn start_listeners(
+    config: &Config,
+    yard: &Path,
+    clock: &Arc<dyn Clock>,
+    shared: &Arc<Shared>,
+    lanes: &Arc<dyn Lanes>,
+) -> Result<(), ServiceError> {
     if let Some(addr) = config.service.worker_listen {
         let tcp = std::net::TcpListener::bind(addr)
             .map_err(|source| ServiceError::WorkerListen { addr, source })?;
         let workers = workers::Listener {
             config: config.clone(),
-            yard,
+            yard: yard.to_path_buf(),
             shared: shared.clone(),
 
             silence: workers::SILENCE,
@@ -1834,36 +1962,6 @@ pub fn main() -> Result<(), ServiceError> {
         };
         std::thread::spawn(move || console.serve(tcp));
     }
-    // Decisions, notes and subject posts reach running sessions
-    // (`docs/design/harness.md` section 2).
-    let deliverer = crate::sends::Deliverer {
-        config: config.clone(),
-        clock: clock.clone(),
-        lanes: lanes.clone(),
-        busy: Default::default(),
-    };
-    std::thread::spawn(move || deliverer.run());
-    // Notifications to the owner's devices, on a thread of their own so a
-    // push service that never answers delays nothing else.
-    let pusher = crate::push::Pusher::new(
-        config.clone(),
-        clock.clone(),
-        shared.push.clone(),
-        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT)),
-        &Store::open_configured(&config, clock.clone())?,
-    )?;
-    std::thread::spawn(move || pusher.run());
-    let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
-    std::thread::spawn(move || dispatcher.run());
-    let server = server::Server {
-        config,
-        clock,
-        lanes,
-        shared,
-        request_timeout: server::REQUEST_TIMEOUT,
-        response_timeout: server::RESPONSE_TIMEOUT,
-    };
-    server.serve(listener);
     Ok(())
 }
 

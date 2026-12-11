@@ -1391,6 +1391,16 @@ test("System shows the cards, today's merges from nav, and held workers at the t
   assert.doesNotMatch(none.el("#thread").innerHTML, /holding a worker/);
 });
 
+test("System's Workers card gives a host's worker token one line, the expired one in the warning colour", async () => {
+  const soon = await systemAt(() => {});
+  assert.match(soon.el("#thread").innerHTML, /<dt>Mac, worker token<\/dt><dd class="">Worker token expires in 3 days<\/dd>/);
+  assert.doesNotMatch(soon.el("#thread").innerHTML, /Box, worker token/, "a token with more than 7 days left says nothing");
+  const unissued = await systemAt(j => { j.hosts[1].worker_token = { state: "not_issued" }; });
+  assert.match(unissued.el("#thread").innerHTML, /<dd class="">Worker token not issued<\/dd>/);
+  const expired = await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; });
+  assert.match(expired.el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
+});
+
 test("System states each role with no daily budget whose posts started nothing, at the top", async () => {
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
@@ -3876,6 +3886,24 @@ test("day lines, the header line and the activity line are placed as ruled; an e
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
   assert.match(css, /\n\.event \{[^}]*text-align: center;/);
   assert.match(css, /\n\.day \{[^}]*text-align: center;/);
+});
+
+test("section headings in the left column, the lists and the channel follow Amendment 2026-12-07 (20)'s Spacing", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const rule = sel => (css.match(new RegExp(`\\n${sel.replace(/[.()]/g, "\\$&")} \\{[^}]*\\}`)) || [""])[0];
+  for (const sel of [".work h2", ".threads header.sub h2", "h3.sec"]) {
+    assert.match(rule(sel), /font-size: 13px;/, sel);
+    assert.match(rule(sel), /font-weight: 600;/, sel);
+    assert.match(rule(sel), /color: var\(--quiet\);/, sel);
+  }
+  assert.match(rule("h3.sec"), /margin: 14px 0 6px;/);
+  assert.match(rule(".threads header.sub"), /padding-top: 14px; padding-bottom: 6px;/);
+  assert.match(rule(".work h2"), /margin: 12px 10px 4px;/, "with the column's 2px gap, 14px above and 6px below");
+  assert.doesNotMatch(css, /padding-top: 26px/, "no heading keeps 26px above it");
+  assert.match(rule(".t .root"), /font-size: 15px;/, "the root text is 15px and cut at two lines");
+  assert.match(rule(".t > .mark"), /width: 34px; height: 34px;/, "a channel entry's mark is 34px");
+  assert.match(css, /\n  \.thread:has\(> header\.one\) \.posts > \.event:has\(\+ \.day\) \{ margin-bottom: 0; \}/, "an event line before a day line keeps no 20px under it");
+  assert.match(css, /\n\.posts > \.day \+ \.post\.cont \{ margin-top: 0; \}/, "a continued post right after a day line sits 4px below it");
 });
 
 test("the dark text overrides come after the light rules they override", () => {

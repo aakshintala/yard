@@ -10,6 +10,7 @@ pub mod nav;
 pub mod needs_you;
 pub mod picture;
 pub mod search;
+pub mod signed;
 pub mod system;
 pub mod thread;
 pub mod topics;

@@ -527,9 +527,7 @@ mod tests {
 
     #[test]
     fn when_the_caller_dies_no_process_of_the_group_is_left_when_the_slot_frees() {
-        let dir = std::env::temp_dir().join(format!("yard-slot-guard-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::testing::remove_at_exit(&dir);
+        let dir = crate::testing::TempDir::new("slot", "guard");
         let (pid_file, child_file) = (dir.join("pid"), dir.join("child"));
         // The command, its group's leader, says its pid: the group's id. It
         // leaves a child of its own in the group and says that pid after the
@@ -705,9 +703,7 @@ mod tests {
 
     #[test]
     fn the_command_reads_the_stdin_it_is_given() {
-        let dir = std::env::temp_dir().join(format!("yard-slot-stdin-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::testing::remove_at_exit(&dir);
+        let dir = crate::testing::TempDir::new("slot", "stdin");
         std::fs::write(dir.join("in"), "data\n").unwrap();
         let (_gone, caller_gone) = mpsc::channel::<()>();
         let mut command = Process::new("sh");
@@ -745,9 +741,7 @@ mod tests {
 
     #[test]
     fn a_command_whose_group_cannot_be_recorded_is_killed_and_the_run_fails() {
-        let dir = std::env::temp_dir().join(format!("yard-slot-unrecorded-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::testing::remove_at_exit(&dir);
+        let dir = crate::testing::TempDir::new("slot", "unrecorded");
         let pid_file = dir.join("pid");
         let (_gone, caller_gone) = mpsc::channel::<()>();
         let mut command = Process::new("sh");

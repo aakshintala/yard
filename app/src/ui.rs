@@ -51,10 +51,12 @@ screens! {
     Search: search,
     Settings: settings,
     Stub: stub,
+    System: system,
     Thread: thread,
 }
 
 pub mod attach;
+pub mod cards;
 pub mod compose;
 pub mod mark;
 pub mod signin;
@@ -367,6 +369,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             st.due = Some(now + home::EVERY);
             changed |= home::tick(st);
             changed |= channel::tick(st);
+            changed |= system::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
@@ -414,31 +417,6 @@ pub(crate) fn local(at: i64) -> LocalTime {
 /// A row's time, "2 Dec 12:10", in the device's zone.
 pub(crate) fn when(at: i64) -> String {
     crate::time::format_local(local(at))
-}
-
-/// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
-/// next one on a condition instead of sleeping.
-#[cfg(test)]
-pub(crate) mod posted {
-    use std::sync::{Condvar, Mutex};
-
-    static COUNT: Mutex<u64> = Mutex::new(0);
-    static BUMPED: Condvar = Condvar::new();
-
-    pub(crate) fn count() -> u64 {
-        *COUNT.lock().unwrap()
-    }
-
-    /// Called after an answer is queued for the UI thread.
-    pub(crate) fn bump() {
-        *COUNT.lock().unwrap() += 1;
-        BUMPED.notify_all();
-    }
-
-    /// Blocks until the count is not `seen`.
-    pub(crate) fn wait_past(seen: u64) {
-        drop(BUMPED.wait_while(COUNT.lock().unwrap(), |n| *n == seen));
-    }
 }
 
 /// Runs `work` off the UI thread and lands what it gives with `done`. Returns false when it
@@ -612,7 +590,7 @@ fn wide(
         (Some(s), Some(i)) => draw(s, k, i > 0, device),
         _ => needs::view_home(home, k),
     };
-    let system = matches!(place, Some(Screen::Stub(s)) if s.name == "System");
+    let system = matches!(place, Some(Screen::System(_)));
     let to = match (rail, place) {
         (Some(Screen::Thread(t)), _) if !system => Some(attach::Target::Reply(t.id)),
         (_, Some(Screen::Channel(_))) => Some(attach::Target::NewThread),
@@ -708,4 +686,29 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
             });
             keep_clock_fresh(clock.clone());
         })
+}
+
+/// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
+/// next one on a condition instead of sleeping.
+#[cfg(test)]
+pub(crate) mod posted {
+    use std::sync::{Condvar, Mutex};
+
+    static COUNT: Mutex<u64> = Mutex::new(0);
+    static BUMPED: Condvar = Condvar::new();
+
+    pub(crate) fn count() -> u64 {
+        *COUNT.lock().unwrap()
+    }
+
+    /// Called after an answer is queued for the UI thread.
+    pub(crate) fn bump() {
+        *COUNT.lock().unwrap() += 1;
+        BUMPED.notify_all();
+    }
+
+    /// Blocks until the count is not `seen`.
+    pub(crate) fn wait_past(seen: u64) {
+        drop(BUMPED.wait_while(COUNT.lock().unwrap(), |n| *n == seen));
+    }
 }

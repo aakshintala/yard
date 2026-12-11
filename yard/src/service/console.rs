@@ -576,9 +576,10 @@ impl Console {
         if push::routed(path) {
             return self.push(request, by.as_ref());
         }
-        // `GET /api/topics` reads; `POST` to the same path starts a thread.
+        // `GET /api/topics` reads; `POST` to the same path starts a thread. `GET
+        // /api/permissions/{id}` reads the request `POST` to it answers.
         if let Some(write) = writes::Target::of(path)
-            && !(read && write == writes::Target::Open)
+            && !(read && matches!(write, writes::Target::Open | writes::Target::Permission(_)))
         {
             // `by` is there only for a write past the tiers.
             return match (&by, method) {
@@ -712,6 +713,13 @@ impl Console {
                     self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix(VIEWER) {
                     self.viewer(request, id)
+                } else if let Some(id) = path.strip_prefix("/api/permissions/") {
+                    match id.parse::<i64>() {
+                        Ok(id) => self.read("/api/permissions/{id}", |store| {
+                            topics::permission_input(store, id)
+                        }),
+                        Err(_) => Answer::error(404, true),
+                    }
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let roles = self.config.role_names();
                     match id.parse::<i64>() {
@@ -1004,6 +1012,10 @@ impl Console {
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
                 "past": guards["past"],
+                "worker_token": match self.config.remote(name) {
+                    true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
+                    false => Value::Null,
+                },
             }));
         }
         let mains: Vec<Value> = self
@@ -1011,10 +1023,17 @@ impl Console {
             .repos
             .keys()
             .map(|repo| {
-                // A red main holds merges only: work goes on.
-                let (state, note) = match state.red.contains(repo) {
-                    true => ("red", Some("main is red, so merges are held")),
-                    false => ("green", None),
+                // A red main holds merges only: work goes on. A red release
+                // run holds them too (order.md, Amendment 2026-12-09).
+                let release = state.release_red(repo).is_some();
+                let (state, note) = match (state.red.contains(repo), release) {
+                    (true, false) => ("red", Some("main is red, so merges are held")),
+                    (true, true) => (
+                        "red",
+                        Some("main is red and the release run is red, so merges are held"),
+                    ),
+                    (false, true) => ("green", Some("the release run is red, so merges are held")),
+                    (false, false) => ("green", None),
                 };
                 let name = repo.rsplit('/').next().unwrap_or(repo);
                 json!({ "repo": name, "state": state, "note": note })

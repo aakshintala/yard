@@ -870,6 +870,14 @@ pub fn closed_headline(by: &str, text: Option<&str>) -> String {
     }
 }
 
+/// A role's name as a sentence starts it: "surveyor" is "Surveyor".
+fn role_name(role: &str) -> String {
+    let mut chars = role.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
@@ -1615,7 +1623,9 @@ impl Store {
     /// Whether `by` may close the topic of `root`, by a `closed` post or by
     /// answering its root question: the root's author, and in a topic of two
     /// names its recipient; the owner, any topic; `yardd`, by its own rules.
-    /// A topic the owner started is closed only by the owner or `yardd`.
+    /// Here a topic the owner started is closed only by the owner or
+    /// `yardd`; `close_topic` lets a member role finish one too
+    /// ([`Self::check_role_may_finish`]), but not by answering its root.
     fn check_may_close(&self, root: &Post, by: &str) -> Result<(), StoreError> {
         let two_names = root.addressee != "all" && self.members(root.id)?.len() <= 2;
         let may = by == OWNER
@@ -1627,6 +1637,32 @@ impl Store {
                 name: by.to_string(),
                 topic: root.id,
             }),
+        }
+    }
+
+    /// A member role closes a thread, the owner's or a role's, once it owes
+    /// nothing in it, no question to the owner in it is unanswered, and its ticket,
+    /// if any, is merged or closed. Refused naming the first that fails.
+    fn check_role_may_finish(&self, root: &Post, by: &str) -> Result<(), StoreError> {
+        let topic = self.read_topic(root.clone())?;
+        let reason = if topic.owed_by(by) || topic.owed_by("all") {
+            Some("you owe a reply in it".to_string())
+        } else if unanswered(&topic).any(|question| question.addressee == OWNER) {
+            Some("a question to the owner is open".to_string())
+        } else {
+            match root.ticket {
+                Some(ticket) if self.ticket(ticket)?.state != super::TicketState::Closed => {
+                    Some(format!("{ticket} is not merged or closed"))
+                }
+                _ => None,
+            }
+        };
+        match reason {
+            None => Ok(()),
+            Some(reason) => Err(StoreError::Board(format!(
+                "{by} may not mark thread {} done yet: {reason}",
+                root.id
+            ))),
         }
     }
 
@@ -1789,8 +1825,9 @@ impl Store {
     /// (empty when none) that replies to `id` and carries the root's ticket.
     /// The root's author closes a topic; in a topic of two names its
     /// recipient may too. The owner may close any topic, and `yardd` closes
-    /// by its own rules. A topic the owner started is closed only by the
-    /// owner or `yardd`. Fails, writing nothing, on a closed topic and on a
+    /// by its own rules. A member role closes a topic once its work there is
+    /// finished ([`Self::check_role_may_finish`]), which
+    /// appends the event "<Role> marked this thread done". Fails, writing nothing, on a closed topic and on a
     /// post in no topic.
     pub fn close_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
         check_sender(by)?;
@@ -1804,8 +1841,16 @@ impl Store {
         }
         // A stand-up is closed by its chair (roles.md section 4).
         let standup = self.standup_of_topic(root.id)?;
+        // A member role finishes a thread the owner started (console-api.md,
+        // Amendment 2026-12-08 (22), "Who closes").
+        // `yardd`'s own roots (alerts) keep their close rules.
+        let finishes = standup.is_none()
+            && root.sender != "yardd"
+            && self.routing.roles.iter().any(|role| role == by)
+            && self.is_member(root.id, by)?;
         match standup {
             Some(_) => self.check_standup_close(by)?,
+            None if finishes => self.check_role_may_finish(&root, by)?,
             None => self.check_may_close(&root, by)?,
         }
         self.check_alert_close(&root, by)?;
@@ -1829,6 +1874,10 @@ impl Store {
             quiet: false,
             detail: None,
         })?;
+        if finishes {
+            let body = format!("{} marked this thread done", role_name(by));
+            self.topic_event(&root, Some(post.id), body)?;
+        }
         self.detach_closed(root.id)?;
         // The close applies the unobjected changes and drops the rest, in
         // this transaction.
@@ -2683,6 +2732,28 @@ impl Store {
             }
         }
         Ok(unstarted)
+    }
+
+    /// The posts of a subject, newest first (`docs/design/roles.md`,
+    /// section 10, After a compaction): each post on `ticket` or in a topic
+    /// opened on it, and each post of the topic rooted at `topic`.
+    pub fn subject_posts(
+        &self,
+        ticket: Option<TicketId>,
+        topic: Option<i64>,
+    ) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
+                    p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
+                    p.quiet, p.detail
+             FROM posts p
+             WHERE (?1 IS NOT NULL AND (p.ticket = ?1
+                    OR p.topic IN (SELECT id FROM posts WHERE ticket = ?1)))
+                OR (?2 IS NOT NULL AND COALESCE(p.topic, p.id) = ?2)
+             ORDER BY p.id DESC",
+        )?;
+        let rows = statement.query_map(params![ticket.map(|t| t.0), topic], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Every post with an id above `id`, oldest first.
@@ -3605,7 +3676,7 @@ mod tests {
         };
         store.new_post(&reply("owner", question.id, "hm")).unwrap();
         assert_eq!(store.read_posts(&open).unwrap(), vec![question.clone()]);
-        store.close_topic(question.id, "surveyor", None).unwrap();
+        store.close_topic(question.id, "owner", None).unwrap();
         assert!(store.read_posts(&open).unwrap().is_empty());
     }
 
@@ -4091,28 +4162,141 @@ mod thread_tests {
     #[test]
     fn closing_follows_the_table() {
         let (store, _) = store();
-        // The owner started it: no role closes it, the recipient included.
+        // The owner started it: a role not in it may not close it, and its
+        // recipient not while it owes a reply.
         let owners = store.new_post(&note("owner", "surveyor")).unwrap().id;
         assert!(matches!(
-            store.close_topic(owners, "surveyor", None),
+            store.close_topic(owners, "flywheel", None),
             Err(StoreError::MayNotClose { .. })
         ));
+        board(
+            store.close_topic(owners, "surveyor", None),
+            "you owe a reply in it",
+        );
         store.close_topic(owners, "owner", None).unwrap();
         // Two names: the author or the recipient.
         let two = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
+        store.new_post(&reply("surveyor", two)).unwrap();
         store.close_topic(two, "surveyor", None).unwrap();
-        // Three or more: the author, or the owner.
+        // Three or more: the author, or the owner, or a member owing nothing.
         let many = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
         store
             .new_post_tagged(&reply("flywheel", many), &names(&["switchyard"]), &[])
             .unwrap();
-        assert!(matches!(
+        board(
             store.close_topic(many, "surveyor", None),
+            "you owe a reply in it",
+        );
+        assert!(matches!(
+            store.close_topic(many, "reviewer", None),
             Err(StoreError::MayNotClose { .. })
         ));
         store.close_topic(many, "flywheel", None).unwrap();
         let other = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
         store.close_topic(other, "owner", None).unwrap();
+    }
+
+    #[test]
+    fn a_member_role_finishes_a_thread_the_owner_started_once_nothing_is_owed() {
+        let (store, _) = store();
+        // It owes a reply: refused.
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        board(
+            store.close_topic(root, "surveyor", None),
+            "you owe a reply in it",
+        );
+        // It replied, but its question to the owner is open: refused.
+        store.new_post(&reply("surveyor", root)).unwrap();
+        let asked = store
+            .new_post(&question("surveyor", "owner", Some(root)))
+            .unwrap()
+            .id;
+        board(
+            store.close_topic(root, "surveyor", None),
+            "a question to the owner is open",
+        );
+        // Answered, it owes a word back; once it writes, it owes nothing
+        // and the close is taken, with the event.
+        store.new_post(&answer("owner", asked)).unwrap();
+        board(
+            store.close_topic(root, "surveyor", None),
+            "you owe a reply in it",
+        );
+        store.new_post(&reply("surveyor", root)).unwrap();
+        assert!(!store.topic(root).unwrap().owed_by("surveyor"));
+        let closed = store.close_topic(root, "surveyor", None).unwrap();
+        let topic = store.topic(root).unwrap();
+        assert!(!topic.open);
+        let last = topic.replies.last().unwrap();
+        assert_eq!(last.kind, PostKind::Event);
+        assert_eq!(last.reply_to, Some(closed.id));
+        assert_eq!(last.body, "Surveyor marked this thread done");
+        // The event is no reopen: the owner may still reopen it.
+        store.reopen_topic(root, "owner", None).unwrap();
+        assert!(store.topic(root).unwrap().open);
+    }
+
+    #[test]
+    fn a_member_role_may_not_finish_a_thread_whose_ticket_is_open() {
+        let (store, _) = store();
+        let ticket = crate::store::testing::ticket(&store, "Widget", &[]).id;
+        let root = store
+            .new_post(&NewPost {
+                ticket: Some(ticket),
+                ..note("owner", "surveyor")
+            })
+            .unwrap()
+            .id;
+        store.new_post(&reply("surveyor", root)).unwrap();
+        assert_eq!(store.topic(root).unwrap().owes, None);
+        board(
+            store.close_topic(root, "surveyor", None),
+            &format!("{ticket} is not merged or closed"),
+        );
+        assert!(store.topic(root).unwrap().open);
+        store.close_ticket(ticket).unwrap();
+        store.close_topic(root, "surveyor", None).unwrap();
+        assert_eq!(
+            events(&store, root).last().map(String::as_str),
+            Some("yardd: Surveyor marked this thread done")
+        );
+    }
+
+    #[test]
+    fn a_role_started_thread_closes_by_the_same_conditions() {
+        let (store, _) = store();
+        // Flywheel started it, to surveyor; surveyor owes a reply.
+        let root = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
+        board(
+            store.close_topic(root, "surveyor", None),
+            "you owe a reply in it",
+        );
+        store.new_post(&reply("surveyor", root)).unwrap();
+        // The author owes the reply now.
+        board(
+            store.close_topic(root, "flywheel", None),
+            "you owe a reply in it",
+        );
+        store.new_post(&reply("flywheel", root)).unwrap();
+        store.new_post(&reply("surveyor", root)).unwrap();
+        store.new_post(&reply("flywheel", root)).unwrap();
+        store.close_topic(root, "flywheel", None).unwrap();
+        assert_eq!(
+            events(&store, root).last().map(String::as_str),
+            Some("yardd: Flywheel marked this thread done")
+        );
+    }
+
+    #[test]
+    fn a_role_that_is_not_a_member_may_not_finish_the_owners_thread() {
+        let (store, _) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        store.new_post(&reply("surveyor", root)).unwrap();
+        assert!(matches!(
+            store.close_topic(root, "flywheel", None),
+            Err(StoreError::MayNotClose { name, topic }) if name == "flywheel" && topic == root
+        ));
+        assert!(store.topic(root).unwrap().open);
     }
 
     #[test]
@@ -5062,6 +5246,13 @@ mod headline_tests {
         let third = headed(&store, &note("flywheel", "surveyor", "y"), None)
             .unwrap()
             .id;
+        let noted = NewPost {
+            addressee: None,
+            kind: PostKind::Reply,
+            reply_to: Some(third),
+            ..note("surveyor", "all", "noted")
+        };
+        store.new_post(&noted).unwrap();
         let closed = store
             .close_topic(third, "surveyor", Some("Done here"))
             .unwrap();
