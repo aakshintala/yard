@@ -214,11 +214,12 @@ pub fn replace(text: &str, stems: &[(&str, &str)]) -> (String, Vec<usize>) {
 }
 
 /// Whether `text` holds one of `versions` standing alone (not next to a
-/// letter, digit or `_`), a reference by version that is not a stem. A
-/// version under six digits is too common a number to read as one.
+/// letter, digit, `_`, `.`, `-` or `/`), a reference by version that is not
+/// a stem. A short number is read as one too: a stale reference is worse than
+/// a renumber left to the conflict path.
 pub fn names_version(text: &str, versions: &[&str]) -> bool {
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-    versions.iter().filter(|v| v.len() >= 6).any(|version| {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'));
+    versions.iter().any(|version| {
         text.match_indices(version).any(|(at, _)| {
             !word(text[..at].chars().next_back())
                 && !word(text[at + version.len()..].chars().next())
@@ -373,9 +374,10 @@ mod tests {
     }
 
     #[test]
-    fn a_version_alone_is_found_but_a_stem_or_a_short_number_is_not() {
+    fn a_version_alone_is_found_but_a_stem_or_part_of_a_word_is_not() {
         assert!(names_version("applied == 202612110900;", &["202612110900"]));
         assert!(!names_version("202612110900_init", &["202612110900"]));
-        assert!(!names_version("a 12 b", &["12"]));
+        assert!(names_version("applied == 9;", &["9"]));
+        assert!(!names_version("v1.9 and 19", &["9"]));
     }
 }
