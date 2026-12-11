@@ -4,7 +4,6 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use super::describe;
@@ -38,7 +37,7 @@ use crate::store::{
     PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
     WIP_SAVED, command_hash,
 };
-use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::types::{CommitSha, FindingId, JobId, LockWatch, RunId, TicketId, Tier, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -220,19 +219,26 @@ impl MergeLock<'_> {
         if self.keeper.as_ref().is_some_and(|keeper| keeper.lost()) {
             return Ok(false);
         }
-        self.store
-            .renew_merge_lock(self.repo, self.ticket, self.holder, self.lease)
+        let now = self.store.now();
+        let renewed =
+            self.store
+                .renew_merge_lock(self.repo, self.ticket, self.holder, self.lease)?;
+        if renewed && let Some(keeper) = &self.keeper {
+            keeper.watch().extend(now.plus(self.lease));
+        }
+        Ok(renewed)
     }
 }
 
 impl MergeLock<'_> {
-    /// The keeper's flag, set once it cannot keep the lock; never set for a
-    /// lock with no keeper.
-    fn lost_flag(&self) -> Arc<AtomicBool> {
+    /// The keeper's watch: lost once it cannot keep the lock, with the end
+    /// of the lease last written. A lock with no keeper (a store in memory)
+    /// is never lost and its lease never ends.
+    fn watch(&self) -> Arc<LockWatch> {
         self.keeper
             .as_ref()
-            .map(|keeper| keeper.lost_flag())
-            .unwrap_or_default()
+            .map(|keeper| keeper.watch())
+            .unwrap_or_else(LockWatch::unbounded)
     }
 }
 
@@ -2850,14 +2856,13 @@ impl Conductor<'_> {
                 if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
                     return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
                 }
-                // The keeper sets the flag when it cannot keep the lock, and
-                // the call, which can sleep and retry, does not go on then:
+                // The keeper marks the lock lost when it cannot keep it, and
+                // the call, which can sleep and retry, does not send then,
+                // nor with no more than a request's timeout left on the lease:
                 // the lock is dropped while it is still this ticket's, and
                 // the pass takes its turn again (D-473-3).
                 let merged = match &lock {
-                    Some(lock) => {
-                        github.merge_unless_lost(&ticket.repo, pr, head, &lock.lost_flag())
-                    }
+                    Some(lock) => github.merge_unless_lost(&ticket.repo, pr, head, &lock.watch()),
                     None => github.merge(&ticket.repo, pr, head),
                 };
                 if let Err(error) = self.store.end_merge(ticket.id) {

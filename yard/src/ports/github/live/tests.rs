@@ -1457,36 +1457,47 @@ fn the_retries_of_one_call_never_sleep_longer_than_a_minute_in_total() {
     assert_eq!(*h.slept.borrow(), [Duration::from_secs(40)]);
 }
 
+/// A lease with `left` to run, as the keeper last wrote it.
+fn lease_left(h: &Harness, left: Duration) -> Arc<LockWatch> {
+    LockWatch::new(h.clock.now().plus(left))
+}
+
+const MERGE_PUT: &str = "PUT /repos/example/widgets/pulls/72/merge";
+
+fn merge_ok() -> Reply {
+    reply(
+        MERGE_PUT,
+        200,
+        r#"{"sha": "m1", "merged": true, "message": "ok"}"#,
+    )
+}
+
+fn merge_puts(stub: &Stub) -> usize {
+    stub.lines().into_iter().filter(|l| l == MERGE_PUT).count()
+}
+
 /// t-473 (D-473-3): a merge call asleep for a rate limit does not send again
 /// once the merge lock's keeper reports the lock lost; the call is not made
 /// after the lease could have run out.
 #[test]
 fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
-    let put = "PUT /repos/example/widgets/pulls/72/merge";
     let stub = Stub::start(vec![
         installation(),
         token(1),
-        reply(put, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
-        reply(
-            put,
-            200,
-            r#"{"sha": "m1", "merged": true, "message": "ok"}"#,
-        ),
+        reply(MERGE_PUT, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        merge_ok(),
     ]);
     let h = harness(&stub, "lock-lost");
-    let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = lost.clone();
-    let github = h.github.with_sleep(Box::new(move |_| {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst)
-    }));
+    let watch = lease_left(&h, Duration::from_secs(60));
+    let flag = watch.clone();
+    let github = h.github.with_sleep(Box::new(move |_| flag.lose()));
 
     let error = github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &lost)
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
-    let sent: Vec<_> = stub.lines().into_iter().filter(|l| l == put).collect();
-    assert_eq!(sent.len(), 1, "{:?}", stub.lines());
+    assert_eq!(merge_puts(&stub), 1, "{:?}", stub.lines());
 }
 
 /// t-473 (D-473-5): a merge request already sent and still pending when the
@@ -1495,38 +1506,82 @@ fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
 /// its answer is the call's answer and it is not sent a second time.
 #[test]
 fn a_merge_request_pending_when_the_lock_is_lost_is_waited_for() {
-    let put = "PUT /repos/example/widgets/pulls/72/merge";
-    let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = lost.clone();
+    let watch = LockWatch::new(Timestamp(i64::MAX));
+    let flag = watch.clone();
     let stub = Stub::start(vec![
         installation(),
         token(1),
-        reply(
-            put,
-            200,
-            r#"{"sha": "m1", "merged": true, "message": "ok"}"#,
-        )
-        .before_send(move || {
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(600));
-        }),
+        merge_ok().before_send(move || flag.lose()),
     ]);
     let h = harness(&stub, "lock-lost-pending");
 
-    let start = std::time::Instant::now();
     let merged = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &lost)
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
         .unwrap();
 
     assert_eq!(merged, CommitSha("m1".to_string()));
-    assert!(
-        start.elapsed() >= Duration::from_millis(600),
-        "{:?}",
-        start.elapsed()
-    );
-    let sent: Vec<_> = stub.lines().into_iter().filter(|l| l == put).collect();
-    assert_eq!(sent.len(), 1, "{:?}", stub.lines());
+    assert_eq!(merge_puts(&stub), 1, "{:?}", stub.lines());
+}
+
+/// t-473 (D-473-7): a merge request is not sent when the lease has no more
+/// than the request's 30 seconds left, though the keeper has not given up
+/// the lock (it was late, or the process was suspended): nothing goes out.
+#[test]
+fn a_merge_is_not_sent_when_the_lease_has_no_more_than_the_request_timeout_left() {
+    let stub = Stub::start(vec![installation(), token(1), merge_ok()]);
+    let h = harness(&stub, "lease-short");
+    let watch = lease_left(&h, Duration::from_secs(30));
+
+    let error = h
+        .github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
+    assert!(!watch.lost());
+    assert!(stub.lines().is_empty(), "{:?}", stub.lines());
+}
+
+/// t-473 (D-473-7): the lease is read again before a retry: one that had
+/// more than the timeout left at the first send and has no more after the
+/// rate limit's wait is not sent again.
+#[test]
+fn a_merge_is_not_sent_again_when_the_wait_leaves_the_lease_short() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(MERGE_PUT, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        merge_ok(),
+    ]);
+    let h = harness(&stub, "lease-short-after-wait");
+    let watch = lease_left(&h, Duration::from_secs(40));
+    let clock = h.clock.clone();
+    let github = h
+        .github
+        .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(20))));
+
+    let error = github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
+    assert_eq!(merge_puts(&stub), 1, "{:?}", stub.lines());
+}
+
+/// A lease with more than the timeout left lets the merge go.
+#[test]
+fn a_merge_is_sent_when_the_lease_has_more_than_the_request_timeout_left() {
+    let stub = Stub::start(vec![installation(), token(1), merge_ok()]);
+    let h = harness(&stub, "lease-enough");
+    let watch = lease_left(&h, Duration::from_secs(31));
+
+    let merged = h
+        .github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .unwrap();
+
+    assert_eq!(merged, CommitSha("m1".to_string()));
 }
 
 /// Page `page` of the Actions runs on c1: (id, attempt, status, conclusion).

@@ -15,7 +15,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -32,13 +31,17 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::store::{GithubCall, StoreError, stamp_before};
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
+use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timestamp};
 
 /// The commit status context the review status is posted under. The ruleset
 /// on `main` requires it, pinned to the reviewer App.
 pub const REVIEW_CONTEXT: &str = "yard/review";
 
 /// Retries after a rate-limit answer, on top of the first try.
+/// How long one request may take. A merge request is sent only with more than
+/// this left on the merge lock's lease (`GitHub::merge_unless_lost`).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 const RETRIES: u32 = 3;
 /// The longest the adapter sleeps for a rate limit. A longer wait is returned
 /// at once as [`PortError::RateLimited`]: the conductor holds a claim on the
@@ -207,9 +210,10 @@ pub struct LiveGitHub {
     sleep: Box<dyn Fn(Duration)>,
     /// The ticket calls are made for now, set by `ForTicket`.
     ticket: Cell<Option<TicketId>>,
-    /// The flag of the merge lock's keeper while a merge call holds it
-    /// (`merge_unless_lost`): `send` does not send, or send again, once set.
-    lost: RefCell<Option<Arc<AtomicBool>>>,
+    /// The watch on the merge lock while a merge call holds it
+    /// (`merge_unless_lost`): `send` does not send, or send again, once the
+    /// lock is lost or its lease has no more than a request's timeout left.
+    watch: RefCell<Option<Arc<LockWatch>>>,
     /// Who the calls are made for, set by [`LiveGitHub::with_actor`].
     actor: Option<String>,
     cache: TokenCache,
@@ -289,7 +293,7 @@ impl LiveGitHub {
     pub fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
         let http = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
+            .timeout_global(Some(REQUEST_TIMEOUT))
             .user_agent("yard")
             .build()
             .into();
@@ -303,7 +307,7 @@ impl LiveGitHub {
             warn: Box::new(|message| eprintln!("{message}")),
             sleep: Box::new(std::thread::sleep),
             ticket: Cell::new(None),
-            lost: RefCell::new(None),
+            watch: RefCell::new(None),
             actor: None,
             cache: TokenCache::default(),
             patterns: HashMap::new(),
@@ -1031,10 +1035,10 @@ impl LiveGitHub {
         let mut slept = Duration::ZERO;
         loop {
             if self
-                .lost
+                .watch
                 .borrow()
                 .as_ref()
-                .is_some_and(|lost| lost.load(Ordering::SeqCst))
+                .is_some_and(|watch| !watch.holds_for(self.clock.now(), REQUEST_TIMEOUT))
             {
                 return Err(PortError::LockLost { port: "github" });
             }
@@ -1098,8 +1102,8 @@ impl LiveGitHub {
     /// A merge call is never given up while its request is on the wire,
     /// even when the merge lock's keeper sets its flag meanwhile: the
     /// request cannot be taken back, and the lock is held until it ends so
-    /// no other merge lands before it. The request ends at the 30 second
-    /// timeout, which the lease outlasts (`config::MIN_MERGE_LOCK_LEASE_SECS`).
+    /// no other merge lands before it. The request ends at the timeout, and
+    /// `send` sent it only with more than the timeout left on the lease.
     fn send_once(&self, bearer: &str, method: &str, url: &str, body: Option<&Value>) -> Attempt {
         attempt(&self.http, &*self.clock, bearer, method, url, body)
     }
@@ -1660,11 +1664,11 @@ impl GitHub for LiveGitHub {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
-        lost: &Arc<AtomicBool>,
+        watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
-        *self.lost.borrow_mut() = Some(lost.clone());
+        *self.watch.borrow_mut() = Some(watch.clone());
         let merged = self.merge(repo, pr, head);
-        *self.lost.borrow_mut() = None;
+        *self.watch.borrow_mut() = None;
         merged
     }
 

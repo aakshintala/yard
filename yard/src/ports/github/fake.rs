@@ -33,6 +33,9 @@ pub struct FakeGitHub {
     fail_remove_label: Cell<bool>,
     before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
     before_merge: RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether the merge call that runs `before_merge` waits for the merge
+    /// lock's keeper to give up the lock.
+    await_loss: Cell<bool>,
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
     die_after_rerun: Cell<bool>,
@@ -100,6 +103,7 @@ impl FakeGitHub {
             fail_remove_label: Cell::new(false),
             before_open: RefCell::new(None),
             before_merge: RefCell::new(None),
+            await_loss: Cell::new(false),
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
             die_after_rerun: Cell::new(false),
@@ -474,6 +478,15 @@ impl FakeGitHub {
         self.before_merge.replace(Some(Box::new(act)));
     }
 
+    /// [`FakeGitHub::before_next_merge`] for a merge call that holds a lock:
+    /// after `act` the call waits until the lock's keeper has given up on the
+    /// lock, as a real request takes the time the keeper needs, then answers
+    /// that the lock was lost.
+    pub fn lose_lock_in_next_merge(&self, act: impl FnOnce() + Send + 'static) {
+        self.before_next_merge(act);
+        self.await_loss.set(true);
+    }
+
     pub fn fail_next_close_issue(&self) {
         self.fail_close.set(true);
     }
@@ -632,12 +645,23 @@ impl GitHub for FakeGitHub {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
-        lost: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+        lost: &std::sync::Arc<crate::types::LockWatch>,
     ) -> Result<CommitSha, PortError> {
         if let Some(act) = self.before_merge.take() {
             act();
+            if self.await_loss.take() {
+                // The keeper's thread is not ours to step: wait on its flag.
+                let start = std::time::Instant::now();
+                while !lost.lost() {
+                    assert!(
+                        start.elapsed() < std::time::Duration::from_secs(10),
+                        "the merge lock's keeper never gave up the lock"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
         }
-        if lost.load(std::sync::atomic::Ordering::SeqCst) {
+        if lost.lost() {
             return Err(PortError::LockLost { port: "github" });
         }
         self.merge(repo, pr, head)

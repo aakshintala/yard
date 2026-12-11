@@ -1,14 +1,13 @@
 //! Claims: who is working a ticket, and until when.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError, TicketState};
-use crate::types::{TicketId, Timestamp};
+use crate::types::{LockWatch, TicketId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claim {
@@ -461,8 +460,8 @@ impl Store {
         let clock = self.clock.clone();
         let (repo, holder) = (repo.to_string(), holder.to_string());
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
-        let lost = Arc::new(AtomicBool::new(false));
-        let flag = lost.clone();
+        let watch = LockWatch::new(clock.now().plus(lease));
+        let keeping = watch.clone();
         let thread = std::thread::spawn(move || {
             let mut conn: Option<Connection> = None;
             while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
@@ -490,13 +489,14 @@ impl Store {
                     eprintln!("yardd: renewing {ticket}'s merge lock on {repo}: {error}");
                 }
                 if !matches!(renewed, Some(Ok(true))) {
-                    flag.store(true, Ordering::SeqCst);
+                    keeping.lose();
                     break;
                 }
+                keeping.extend(now.plus(lease));
             }
         });
         Some(MergeLockKeeper {
-            lost,
+            watch,
             stop: Some(stop),
             thread: Some(thread),
         })
@@ -550,7 +550,7 @@ fn renew_merge_lock_on(
 /// A thread that renews one merge lock until it drops
 /// ([`Store::keep_merge_lock`]).
 pub struct MergeLockKeeper {
-    lost: Arc<AtomicBool>,
+    watch: Arc<LockWatch>,
     stop: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -559,13 +559,14 @@ impl MergeLockKeeper {
     /// True once the keeper has stopped for want of a renewal: the lock is
     /// gone, or the lease may run out under the holder.
     pub fn lost(&self) -> bool {
-        self.lost.load(Ordering::SeqCst)
+        self.watch.lost()
     }
 
-    /// The flag [`MergeLockKeeper::lost`] reads, for a call that checks it
-    /// as it goes (`GitHub::merge_unless_lost`).
-    pub fn lost_flag(&self) -> Arc<AtomicBool> {
-        self.lost.clone()
+    /// The watch [`MergeLockKeeper::lost`] reads, with the end of the lease
+    /// the keeper last wrote, for a call that checks them before it sends
+    /// (`GitHub::merge_unless_lost`).
+    pub fn watch(&self) -> Arc<LockWatch> {
+        self.watch.clone()
     }
 }
 
@@ -672,7 +673,7 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "never lost");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(keeper.lost_flag().load(Ordering::SeqCst));
+        assert!(keeper.watch().lost());
     }
 
     /// t-473: a ticket's second take under another holder (its claim lapsed

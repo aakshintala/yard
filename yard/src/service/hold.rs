@@ -2,7 +2,6 @@
 //! (`docs/design/order.md`, section 4 and Amendment 2026-12-09).
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use super::Shared;
@@ -11,7 +10,7 @@ use crate::ports::github::{
     BaseCi, Check, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
 };
 use crate::store::Store;
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
+use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timestamp};
 
 /// What a repo's release run reads (order.md, Amendment 2026-12-09).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +58,7 @@ impl HoldMerges<'_> {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
-        lost: Option<&Arc<AtomicBool>>,
+        lost: Option<&Arc<LockWatch>>,
     ) -> Result<CommitSha, PortError> {
         match lost {
             Some(lost) => self.github.merge_unless_lost(repo, pr, head, lost),
@@ -72,7 +71,7 @@ impl HoldMerges<'_> {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
-        lost: Option<&Arc<AtomicBool>>,
+        lost: Option<&Arc<LockWatch>>,
     ) -> Result<CommitSha, PortError> {
         // The pass's ticket merges through a red main, or a red release run,
         // when it is marked as the fix and no earlier-marked ticket of the
@@ -198,7 +197,7 @@ impl GitHub for HoldMerges<'_> {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
-        lost: &Arc<AtomicBool>,
+        lost: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
         self.merge_held(repo, pr, head, Some(lost))
     }

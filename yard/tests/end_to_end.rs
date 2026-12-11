@@ -15301,14 +15301,14 @@ fn a_merge_call_is_aborted_when_the_keeper_loses_the_lock() {
     let repo = repo_of(&world, ticket);
     {
         let (db, repo) = (db.clone(), repo.clone());
-        world.github.before_next_merge(move || {
+        world.github.lose_lock_in_next_merge(move || {
             // The lock row goes, as a lost write or a rival's take would
-            // leave it; the keeper's next tick finds it so.
+            // leave it; the keeper's next tick finds it so, and the call
+            // waits for that.
             rusqlite::Connection::open(&db)
                 .unwrap()
                 .execute("DELETE FROM merge_locks WHERE repo = ?1", [&repo])
                 .unwrap();
-            std::thread::sleep(Duration::from_millis(600));
         });
     }
 
@@ -15327,9 +15327,9 @@ fn a_merge_call_is_aborted_when_the_keeper_loses_the_lock() {
 }
 
 /// t-473 (D-473-5): a keeper whose renewals fail makes the merge step refuse
-/// to call GitHub's merge, though the lease is still live and the holder's own
-/// renewal would succeed: nothing merges, the pass waits on the lock, and its
-/// next pass merges.
+/// to call GitHub's merge, though the lease is still live: nothing merges,
+/// the pass waits on the lock, and its next pass merges. The writes fail
+/// from inside the merge call, which waits until the keeper has found it.
 #[test]
 fn a_merge_step_whose_keeper_failed_does_not_call_merge() {
     const LEASE: Duration = Duration::from_millis(150);
@@ -15337,22 +15337,15 @@ fn a_merge_step_whose_keeper_failed_does_not_call_merge() {
     let db = world.passes.join("yard.db");
     let ticket = world.ticket(TicketKind::Task, &[]);
     let repo = repo_of(&world, ticket);
-    // The local check, then the merge check: during the second, writes to the
-    // lock fail for as long as the keeper needs to find it, then work again.
-    world.jobs.on_start(JobKind::Check, |_| {});
-    {
-        let db = db.clone();
-        world.jobs.on_start(JobKind::Check, move |_| {
-            let conn = rusqlite::Connection::open(&db).unwrap();
-            conn.execute_batch(
+    world.github.lose_lock_in_next_merge(move || {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
                 "CREATE TRIGGER keeper_fails BEFORE UPDATE ON merge_locks
                  BEGIN SELECT RAISE(ABORT, 'no write'); END",
             )
             .unwrap();
-            std::thread::sleep(Duration::from_millis(500));
-            conn.execute_batch("DROP TRIGGER keeper_fails").unwrap();
-        });
-    }
+    });
 
     let outcome = drive_with(&world, &merge_checked_for(&world, LEASE), ticket);
 
@@ -15362,6 +15355,10 @@ fn a_merge_step_whose_keeper_failed_does_not_call_merge() {
     assert!(!record.contains(&"merge.refused".to_string()));
     assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
 
+    rusqlite::Connection::open(world.passes.join("yard.db"))
+        .unwrap()
+        .execute_batch("DROP TRIGGER keeper_fails")
+        .unwrap();
     assert_eq!(
         drive_with(&world, &merge_checked_for(&world, LEASE), ticket),
         Outcome::Done

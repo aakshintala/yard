@@ -442,9 +442,9 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
-        lost: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+        watch: &std::sync::Arc<crate::types::LockWatch>,
     ) -> Result<CommitSha, PortError> {
-        self.github.merge_unless_lost(repo, pr, head, lost)
+        self.github.merge_unless_lost(repo, pr, head, watch)
     }
 
     fn post_resolution(
