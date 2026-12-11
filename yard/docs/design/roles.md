@@ -650,7 +650,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 6,500, fixed | 1,600 | Yes | Fixed text; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 6,600, fixed | 1,600 | Yes | Fixed text; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
@@ -662,7 +662,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. The `improve` brief has none: its inputs (section 4) already list the period's writes |
 | 7b | The role's journal | 4,000 (`journal_max_bytes`) and 2,000 (`journal_session_max_bytes`) | 1,500 | No | Section 10, The journal. The `improve` brief has none: the period's lines are one of its inputs |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
-| | Total | 96,500, within `brief_max_bytes` 98,304 | 24,100 | | |
+| | Total | 96,600, within `brief_max_bytes` 98,304 | 24,100 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn, of every subject at once. A full brief is at most about 24k tokens. A subject takes a median of 1 wake or 3 turns, so most sessions stay near their brief; one that runs long grows to `compact_window_tokens` and is compacted with its state put back (section 10). The budgets are defaults sized to what a first prompt needs, not limits on what a session may read: every part ends with the command that prints the rest.
 

@@ -2889,6 +2889,14 @@ mod tests {
         let preamble = part(&brief, "How an activation works");
         let rule = "In a shared thread add `--seen <id>` (`seen:` of `yard read`).";
         assert!(preamble.contains(rule), "{preamble}");
+        // D-364-2: a question's options argue what each gains and costs, and
+        // the example's first option states its cost.
+        for kept in [
+            "what it gains and what it costs",
+            "No failed builds, for $4 a month.",
+        ] {
+            assert!(preamble.contains(kept), "{kept}");
+        }
     }
 
     /// Where a role's thread goes (console-api.md, Amendment 2026-12-08

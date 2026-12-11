@@ -5694,7 +5694,12 @@ fn wait_retrying(
             Err(CliError::Unreachable(error)) => error,
             // Cut off at the deadline while `yardd` held the wait: the wait
             // ended with nothing for the waiter, as `yardd` would have ended it.
-            Err(CliError::TimedOut(_)) => return Output::new(Vec::<Post>::new(), String::new()),
+            Err(CliError::TimedOut(_)) => {
+                return Output::new(
+                    json!({ "posts": Vec::<Post>::new(), "seen": json!({}) }),
+                    String::new(),
+                );
+            }
             answer => return answer,
         };
         let now = pace.clock.monotonic();
@@ -14830,7 +14835,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let output = got.result.unwrap();
         assert_eq!(output.code, 0);
         assert!(output.text.is_empty());
-        assert_eq!(output.value, serde_json::json!([]));
+        assert_eq!(output.value, serde_json::json!({"posts": [], "seen": {}}));
     }
 
     #[test]
