@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::topics::OWNER;
+use crate::store::OWNER;
 use crate::store::{
     DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError, check_title,
 };
@@ -57,6 +57,9 @@ pub enum Target {
     Files,
     /// `DELETE /api/files/{id}`: remove a file. `Console` answers it.
     File(String),
+    /// `POST /api/permissions/{id}`: the owner's answer to a tool call a
+    /// role's session asked for (harness.md, H12; D-283-1, 3).
+    Permission(String),
 }
 
 impl Target {
@@ -71,8 +74,10 @@ impl Target {
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
-        if let ["files", id] = parts[..] {
-            return Some(Target::File(id.to_string()));
+        match parts[..] {
+            ["files", id] => return Some(Target::File(id.to_string())),
+            ["permissions", id] => return Some(Target::Permission(id.to_string())),
+            _ => {}
         }
         let [base, id, action] = parts[..] else {
             return None;
@@ -139,9 +144,11 @@ impl Refusal {
     }
 
     /// Whether the write's transaction commits though it refused: a 409
-    /// `confirm`, which consumes the challenge so the retry takes a new one.
+    /// `confirm`, which consumes the challenge so the retry takes a new one,
+    /// and a 409 `answered`, whose refusal of a late answer keeps the
+    /// request's expiry (an answer already given changed nothing to keep).
     pub fn commits(&self) -> bool {
-        self.error == "confirm"
+        matches!(self.error.as_str(), "confirm" | "answered")
     }
 
     pub fn answer(&self) -> super::Answer {
@@ -312,6 +319,23 @@ struct Close {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Nothing {}
+
+/// The body of `POST /api/permissions/{id}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionAnswer {
+    answer: Allowing,
+    /// Told to the session with a deny; an allow keeps none.
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Allowing {
+    Allow,
+    Deny,
+}
 
 /// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
 #[derive(Deserialize)]
@@ -669,6 +693,10 @@ pub fn run(
                 files,
             } = parse(body)?;
             let id = post_id(id)?;
+            // `reply_to` is named only after the Reply control, so it is the
+            // post the owner chose to quote; without it the reply answers the
+            // root and quotes nothing (console-cards.md, A quoted post).
+            let quote = reply_to;
             // The owner's reply to a done thread reopens it first, in this
             // write's transaction: the event, then the reply
             // (console-api.md, Amendment 2026-12-06 (10)).
@@ -689,20 +717,27 @@ pub fn run(
                 }
             };
             // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
-            let post = store.new_post_files(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: None,
-                    kind: PostKind::Reply,
-                    ticket: None,
-                    reply_to: Some(reply_to),
-                    body: text,
-                },
-                &tags,
-                &cc,
-                &files,
-                OWNER,
-            )?;
+            // The quote is stored in the reply's transaction.
+            let post = store.joined(|| -> Result<_, StoreError> {
+                let post = store.new_post_files(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: None,
+                        kind: PostKind::Reply,
+                        ticket: None,
+                        reply_to: Some(reply_to),
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                    &files,
+                    OWNER,
+                )?;
+                if let Some(quoted) = quote {
+                    store.quote_post(&post, quoted)?;
+                }
+                Ok(post)
+            })?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),
@@ -865,6 +900,28 @@ pub fn run(
                 .map_err(not_parked)?;
             let text = format!("{ticket}'s park moved to {to}");
             Ok((json!({ "ok": true, "text": text }), None))
+        }
+        Target::Permission(id) => {
+            let PermissionAnswer { answer, note } = parse(body)?;
+            let id: i64 = id.parse().map_err(|_| {
+                Refusal::new(404, format!("permission request {id} does not exist"))
+            })?;
+            let allow = matches!(answer, Allowing::Allow);
+            let request = store
+                .answer_permission(id, allow, note.as_deref(), OWNER)
+                .map_err(|error| match error {
+                    StoreError::PermissionAnswered(_) => {
+                        Refusal::coded(409, "answered", &error.to_string())
+                    }
+                    StoreError::NoPermission(_) => Refusal::new(404, error.to_string()),
+                    error => error.into(),
+                })?;
+            let text = match allow {
+                true => "Allowed",
+                false => "Denied",
+            };
+            let reply = json!({ "ok": true, "text": text, "state": request.state });
+            Ok((reply, None))
         }
         Target::Retract(name) => {
             let Nothing {} = parse(body)?;

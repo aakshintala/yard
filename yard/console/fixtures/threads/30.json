@@ -29,6 +29,8 @@
     "coordinator",
     "design"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 38,
   "last_from": "owner",
@@ -46,6 +48,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -70,6 +73,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -89,6 +93,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -108,6 +113,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -127,6 +133,7 @@
       "tags": [],
       "cc": [],
       "reply_to": 30,
+      "quote": null,
       "question": {
         "context": [
           "The box has 2 workers to the Mac's 6."
@@ -175,6 +182,7 @@
       "tags": [],
       "cc": [],
       "reply_to": 34,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -194,6 +202,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -215,6 +224,11 @@
         "design"
       ],
       "reply_to": null,
+      "quote": {
+        "id": 32,
+        "sender": "flywheel",
+        "line": "The box can take the queue, but it has 2 workers to the Mac's 6, so merges would be about a third slower."
+      },
       "question": null,
       "answered": null,
       "to": null,
@@ -239,6 +253,11 @@
         "design"
       ],
       "reply_to": 32,
+      "quote": {
+        "id": 32,
+        "sender": "flywheel",
+        "line": "The box can take the queue, but it has 2 workers to the Mac's 6, so merges would be about a third slower."
+      },
       "question": null,
       "answered": null,
       "to": null,
@@ -259,6 +278,7 @@
     "pending": true
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [
     {

@@ -19,7 +19,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use webauthn_rs::prelude::{
-    Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
+    AuthenticationResult, Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
     RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
 };
 
@@ -80,6 +80,23 @@ pub fn relying_party(console: &config::Console) -> Result<Option<Webauthn>, Stri
         })
 }
 
+/// The relying party a sign-in for a token is checked against: the one
+/// [`relying_party`] builds, also allowing `https://<rp_id>` with no port,
+/// the origin Apple's platform writes for an app tied to the domain
+/// (`docs/design/app.md`, Sign-in). `None` while `[console] app_ids` is
+/// unset, so only the app's sign-in, and only once it is named, takes it.
+pub fn app_relying_party(console: &config::Console) -> Option<Webauthn> {
+    if console.app_ids.is_empty() {
+        return None;
+    }
+    let rp_id = console.rp_id.as_ref()?;
+    let origin = Url::parse(console.origin.as_ref()?).ok()?;
+    let app = Url::parse(&format!("https://{rp_id}")).ok()?;
+    WebauthnBuilder::new(rp_id, &origin)
+        .and_then(|builder| builder.rp_name("Yard").append_allowed_origin(&app).build())
+        .ok()
+}
+
 /// What kind of authenticator holds a stored passkey, from the transports
 /// it reported at enrolment: `built_in` when they include `internal`,
 /// `separate` for any others (a phone over `hybrid` included), `unknown`
@@ -138,22 +155,37 @@ struct Signature {
     action_hash: String,
     session_hash: Option<String>,
     credential: OwnerCredential,
-    /// The passkey as it is after this assertion.
-    passkey: String,
-    counter: u32,
+    /// What the assertion changes in the stored passkey.
+    result: AuthenticationResult,
 }
 
 impl Signature {
-    /// Consume the challenge, in the caller's transaction.
+    /// Consume the challenge, in the caller's transaction, and apply the
+    /// assertion to the passkey as it is stored in that transaction, not
+    /// as it was when the assertion was checked: two assertions checked
+    /// against one stored passkey each update the one the other left.
     fn consume(&self, store: &Store, refuse: fn(&str) -> Refusal) -> Result<(), Refusal> {
-        let consumed = store.consume_challenge(
-            &self.challenge,
-            &self.action_hash,
-            self.session_hash.as_deref(),
-            self.credential.id,
-            &self.passkey,
-            self.counter,
-        )?;
+        let consumed = store.joined(|| {
+            let stored = store
+                .owner_credentials()?
+                .into_iter()
+                .find(|credential| credential.id == self.credential.id);
+            let Some(stored) = stored else {
+                return Ok::<_, Refusal>(Consumed::Refused);
+            };
+            let mut passkey: Passkey = serde_json::from_str(&stored.passkey)?;
+            passkey.update_credential(&self.result);
+            // The library compared the counter with the one the challenge
+            // was issued with; the store compares it with the one it holds.
+            Ok(store.consume_challenge(
+                &self.challenge,
+                &self.action_hash,
+                self.session_hash.as_deref(),
+                self.credential.id,
+                &serde_json::to_string(&passkey)?,
+                self.result.counter(),
+            )?)
+        })?;
         match consumed {
             Consumed::Done => Ok(()),
             Consumed::Gone => Err(refuse(USED)),
@@ -259,6 +291,10 @@ impl Console {
             .and_then(|console| relying_party(console).ok().flatten())
     }
 
+    fn app_webauthn(&self) -> Option<Webauthn> {
+        self.config.console.as_ref().and_then(app_relying_party)
+    }
+
     fn store(&self) -> Result<Store, StoreError> {
         Store::open_configured(&self.config, self.clock.clone())
     }
@@ -301,7 +337,11 @@ impl Console {
                 | Target::Title(_)
                 | Target::Picture
                 | Target::Files
-                | Target::File(_),
+                | Target::File(_)
+                // Session-only: the owner answers a waiting permission
+                // request from Needs you, and a request waits on no
+                // challenge (D-283-1, 3).
+                | Target::Permission(_),
             ) => return Ok(false),
             // A body that does not parse is left to the write to refuse.
             Some(Target::Works) => {
@@ -438,11 +478,24 @@ impl Console {
         let client: Value = serde_json::from_slice(&assertion.response.client_data_json)
             .map_err(|_| unreadable())?;
         let challenge = client["challenge"].as_str().ok_or_else(unreadable)?;
-        let waiting = store.challenge(challenge)?.ok_or_else(|| refuse(USED))?;
+        // Every outcome past this point names the origin the assertion
+        // carried, so the owner can read what a device sends (t-522).
+        let refused = |why: &str| {
+            eprintln!(
+                "yardd: console passkey: assertion refused: {why} (its origin: {})",
+                client["origin"]
+            );
+        };
+        let waiting = store.challenge(challenge)?.ok_or_else(|| {
+            refused(USED);
+            refuse(USED)
+        })?;
         if waiting.action_hash != action {
+            refused("it is for another request");
             return Err(refuse("the passkey assertion is for another request"));
         }
         if waiting.session_hash.as_deref() != session_hash {
+            refused("its challenge was issued to another session");
             return Err(refuse(
                 "the passkey challenge was issued to another session",
             ));
@@ -451,26 +504,25 @@ impl Console {
         let result = webauthn
             .finish_passkey_authentication(assertion, &state)
             .map_err(|error| {
-                eprintln!("yardd: console passkey: assertion refused: {error}");
+                refused(&error.to_string());
                 refuse(UNVERIFIED)
             })?;
+        eprintln!(
+            "yardd: console passkey: assertion accepted (its origin: {})",
+            client["origin"]
+        );
         let id = base64url(result.cred_id().as_ref());
         let credential = store
             .owner_credentials()?
             .into_iter()
             .find(|credential| credential.credential_id == id)
             .ok_or_else(|| refuse("that passkey is revoked"))?;
-        let mut passkey: Passkey = serde_json::from_str(&credential.passkey)?;
-        passkey.update_credential(&result);
-        // The library compared the counter with the one the challenge was
-        // issued with; the store compares it with the one it holds now.
         Ok(Signature {
             challenge: challenge.to_string(),
             action_hash: action.to_string(),
             session_hash: session_hash.map(str::to_string),
             credential,
-            passkey: serde_json::to_string(&passkey)?,
-            counter: result.counter(),
+            result,
         })
     }
 
@@ -557,7 +609,7 @@ impl Console {
             registered.push(passkey.cred_id().clone());
         }
         let (options, state) = webauthn
-            .start_passkey_registration(OWNER, "owner", "Yard owner", Some(registered))
+            .start_passkey_registration(OWNER, crate::store::OWNER, "Yard owner", Some(registered))
             .map_err(internal)?;
         store
             .begin_enrolment(&hash, &serde_json::to_string(&state)?)?
@@ -666,6 +718,9 @@ impl Console {
                 .map_err(|_| bad("credential"))?;
             let refuse = |detail: &str| Refusal::new(401, detail);
             let store = self.store()?;
+            // Only a sign-in for a token may come from the app's origin.
+            let app = as_token.then(|| self.app_webauthn()).flatten();
+            let webauthn = app.as_ref().unwrap_or(webauthn);
             let signature = self.verify(&store, webauthn, &assertion, SIGN_IN, None, refuse)?;
             let value = new_session_value()?;
             let days = i64::from(self.session_days());

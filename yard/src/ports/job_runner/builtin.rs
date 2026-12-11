@@ -43,8 +43,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,7 @@ use harness::{Ended, Event, Finished, Handle};
 use serde_json::{Value, json};
 
 use super::live::{ORDER, Order};
+use super::permission;
 use super::supervise::{self, LEASE_CHECK, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -132,6 +133,7 @@ pub fn run(
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
+        prompt_tool: None,
     };
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
@@ -143,6 +145,24 @@ pub fn run(
     let mut log = writer(&order, picked)?;
 
     let handle = Handle::default();
+    // An activation on Claude Code puts its permission prompts to the owner
+    // (harness.md, H12); a lane job gets no prompt tool.
+    let reason = Arc::new(Mutex::new(String::new()));
+    if let Some(permission) = &order.permission
+        && driver == harness::Driver::Claude
+    {
+        let asker = permission::Asker {
+            dir: dir.to_path_buf(),
+            order: (**permission).clone(),
+            redactor: redactor(&order, picked)?,
+            handle: handle.clone(),
+            reason: Arc::clone(&reason),
+            cutoff: permission::CUTOFF,
+        };
+        let socket = permission::listen(asker)?;
+        let exe = std::env::current_exe()?;
+        spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
+    }
     let lost = Arc::new(AtomicBool::new(false));
     if let Some(lease) = lease {
         let (lease, handle, lost) = (lease.to_path_buf(), handle.clone(), Arc::clone(&lost));
@@ -184,6 +204,9 @@ pub fn run(
         }
     }
     let finished = harness::run(&spec, &handle, &mut |event| {
+        if let Event::Said(text) = event {
+            *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone();
+        }
         if let Event::Session(id) = event
             && let Err(error) = supervise::write_atomic(&session, id)
         {
@@ -196,8 +219,11 @@ pub fn run(
         }
     });
     let _ = fs::remove_file(dir.join(CTL));
-    // A token left on disk is noted in stderr; the runner removes it before
-    // it takes the job as ended, and holds the job until it can.
+    let _ = fs::remove_file(dir.join(permission::ASK));
+    // A token left on disk is noted in stderr. A job dir with an `exit` and
+    // a token file has not ended: the runner's wait, the worker's listing,
+    // its `fail` and its restart each retry the removal before taking the
+    // job as ended.
     let kept = remove_token(dir).err();
     if let Some(path) = send_socket {
         let _ = fs::remove_file(path);
@@ -319,10 +345,40 @@ fn ending(
 /// error.
 pub fn remove_token(dir: &Path) -> io::Result<()> {
     match fs::remove_file(dir.join(TOKEN_FILE)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            #[cfg(test)]
+            note_failed_removal(dir);
+            Err(error)
+        }
         _ => Ok(()),
     }
 }
+
+/// How many removals of the token file in `dir` have failed, for a test to
+/// wait on a retry it cannot see otherwise.
+#[cfg(test)]
+pub(crate) fn failed_removals(dir: &Path) -> u64 {
+    FAILED_REMOVALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(dir)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+fn note_failed_removal(dir: &Path) {
+    *FAILED_REMOVALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(dir.to_path_buf())
+        .or_default() += 1;
+}
+
+#[cfg(test)]
+static FAILED_REMOVALS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, u64>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// `text` quoted for a POSIX shell.
 fn quote(text: &str) -> String {
@@ -367,6 +423,18 @@ fn write_private_with(
 /// it, every secret value of the environment the harness runs with, and the
 /// home directory of the job's user.
 fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<session_log::Writer> {
+    Ok(session_log::Writer::new(
+        redactor(order, picked)?,
+        picked.session_log.clone(),
+    ))
+}
+
+/// What [`writer`] removes secrets with; a permission request's input is
+/// shown to the owner through it too.
+fn redactor(
+    order: &Order,
+    picked: &super::live::HarnessOrder,
+) -> io::Result<session_log::Redactor> {
     // `vars` would panic on a value that is not UTF-8: such a one is skipped.
     let own: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
@@ -380,12 +448,8 @@ fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<sessi
         secrets.push(token.0.clone());
     }
     let home = std::env::var("HOME").ok();
-    let redactor = session_log::Redactor::new(&picked.session_log, secrets, home)
-        .map_err(|e| invalid(format!("[session_log] remove: {e}")))?;
-    Ok(session_log::Writer::new(
-        redactor,
-        picked.session_log.clone(),
-    ))
+    session_log::Redactor::new(&picked.session_log, secrets, home)
+        .map_err(|e| invalid(format!("[session_log] remove: {e}")))
 }
 
 fn now_ms() -> i64 {
@@ -604,6 +668,29 @@ pub fn tokens_so_far(dir: &Path) -> Option<u64> {
         if event["kind"] == "usage" {
             let count = |field: &str| event[field].as_u64().unwrap_or(0);
             total = Some(total.unwrap_or(0) + count("input") + count("output"));
+        }
+    }
+    total
+}
+
+/// Every count over the turns the job has reported so far, from its
+/// `usage` events; `None` when it reported none. What a job whose
+/// supervisor died before writing `record.json` used.
+pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
+    let text = fs::read_to_string(dir.join(EVENTS)).ok()?;
+    let mut total: Option<harness::Usage> = None;
+    for line in text.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if event["kind"] == "usage" {
+            let count = |field: &str| event[field].as_u64().unwrap_or(0);
+            total.get_or_insert_default().add(&harness::Usage {
+                input: count("input"),
+                output: count("output"),
+                cache_read: count("cache_read"),
+                cache_write: count("cache_write"),
+            });
         }
     }
     total
