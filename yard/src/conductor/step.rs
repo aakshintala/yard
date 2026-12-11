@@ -93,6 +93,10 @@ pub enum Wait {
     /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket
     /// goes on once main is green (`docs/design/order.md`, section 4).
     MainRed(String),
+    /// The ticket carries a merge hold: every step before the merge ran,
+    /// and the merge waits until the hold is cleared. Holds who set it and
+    /// why (`docs/design/move.md`, section 3).
+    MergeHeld(String),
     /// A ruling's merge of main found main already in the branch and the
     /// check passed on it, yet GitHub still reports the PR as conflicting:
     /// its read is stale, so the PR is read again, not parked on.

@@ -752,7 +752,7 @@ mod tests {
 
         use crate::ports::clock::SystemClock;
 
-        let path = std::env::temp_dir().join(format!("yard-runs-stop-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("runs-stop.db");
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let id = ticket(&store, "work", &[]).id;
