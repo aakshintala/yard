@@ -1,6 +1,9 @@
 //! `yard job stop` (#181): a job stopped while its pass waits on it parks the
 //! ticket `stopped` for flywheel, with no retry and no check repair.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +16,7 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
-    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
 };
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
@@ -75,7 +78,7 @@ struct World {
 impl World {
     fn new(name: &str) -> World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        let passes = std::env::temp_dir().join(format!("yard-stop-{name}-{}", std::process::id()));
+        let passes = hermetic::temp_path(&format!("stop-{name}"));
         let _ = std::fs::remove_dir_all(&passes);
         World {
             clock: clock.clone(),
@@ -136,6 +139,8 @@ impl World {
             jobs,
             git: &self.git,
             config: Config {
+                merge_check: None,
+                quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
@@ -148,6 +153,9 @@ impl World {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 0,
+                check_timeout: std::time::Duration::from_secs(1800),
+                title_max: 80,
             },
         };
         conductor.run(ticket).unwrap().outcome
@@ -204,6 +212,9 @@ fn a_stopped_check_parks_and_starts_no_repair() {
         failed: vec!["widget::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        flaky: Vec::new(),
+        running: Vec::new(),
+        base_timed_out: false,
     };
 
     let outcome = world.run_stopping(ticket, JobKind::Check, JobState::Failed, output);
@@ -239,69 +250,95 @@ fn a_stopped_job_that_ended_well_still_parks() {
     assert!(!built);
 }
 
-/// A fake `delegate`: job 1, the question pass, is done with no questions;
-/// every later job never ends until cancelled, and its `run` backdates the
-/// job dir's lock, so the job is past its timeout as soon as it starts.
-/// `cancel` appends its caller's command line to `cancelled-by`.
-const FAKE_DELEGATE: &str = r#"#!/bin/sh
+/// A stand-in `claude` harness: run 1, the question pass, is done with no
+/// questions; every later run never ends and gives no output, until it is
+/// stopped or its directory is gone.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
 bin=$(dirname "$0")
-case "$1" in
-run)
-    n=$(cat "$bin/count" 2>/dev/null || echo 0)
-    n=$((n + 1))
-    echo "$n" > "$bin/count"
-    while [ $# -gt 0 ]; do
-        if [ "$1" = --prompt-file ]; then prompt=$2; fi
-        shift
-    done
-    if [ "$n" -gt 1 ]; then touch -t 200001010000 "$(dirname "$prompt")/lock"; fi
-    echo "job-$n"
-    ;;
-watch)
-    if [ "$2" = job-1 ]; then cat "$bin/questions.json"; exit 0; fi
-    if [ -f "$bin/$2.cancelled" ]; then echo '{"status":"CANCELLED"}'; exit 0; fi
-    echo '{"status":"RUNNING"}'
-    exit 1
-    ;;
-status)
-    if [ "$2" = job-1 ]; then echo "$2: DONE"
-    elif [ -f "$bin/$2.cancelled" ]; then echo "$2: CANCELLED"
-    else echo "$2: RUNNING"; fi
-    ;;
-cancel)
-    ps -o args= -p "$PPID" >> "$bin/cancelled-by"
-    : > "$bin/$2.cancelled"
-    ;;
-*) exit 2 ;;
-esac
+n=$(( $(cat "$bin/count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$bin/count"
+head -n 1 > /dev/null
+if [ "$n" -eq 1 ]; then cat "$bin/questions.jsonl"; exit 0; fi
+while [ -d "$bin" ]; do sleep 0.05; done
 "#;
 
-/// #181, the ticket's test: a build whose `delegate` job never ends parks
-/// with `job_failed` once past `job_timeout_secs`, through the live runner,
-/// and its supervisor is what cancels it: the runner's own fallback cancels
-/// too, so the test reads who called `delegate cancel`.
+/// A runner that starts every job in `worktree`, whatever its spec says.
+struct InWorktree<'a> {
+    runner: &'a dyn JobRunner,
+    worktree: std::path::PathBuf,
+}
+
+impl InWorktree<'_> {
+    fn spec(&self, spec: &JobSpec) -> JobSpec {
+        JobSpec {
+            worktree: self.worktree.clone(),
+            ..spec.clone()
+        }
+    }
+}
+
+impl JobRunner for InWorktree<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.runner.pick(spec)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.runner.start(key, &self.spec(spec))
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.runner.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.runner.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.runner.wait(job)
+    }
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.runner.wait_for(job, timeout)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.runner.result(job)
+    }
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.runner.can_resume(job)
+    }
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.runner.resume(key, from, &self.spec(spec), prompt)
+    }
+}
+
+/// #181, the ticket's test: a build whose harness never ends parks with
+/// `job_failed` once past `job_timeout_secs`, through the live runner, and
+/// its supervisor ends.
 #[test]
 fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     use std::collections::HashMap;
     use std::os::unix::fs::PermissionsExt;
-    use yard::ports::job_runner::live::{LiveConfig, LiveJobRunner, Model};
+    use yard::config::Harness;
+    use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner, Model};
 
     let world = World::new("timeout");
     let root = world.passes.with_extension("root");
     let _ = std::fs::remove_dir_all(&root);
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let delegate = bin.join("delegate");
-    std::fs::write(&delegate, FAKE_DELEGATE).unwrap();
-    std::fs::set_permissions(&delegate, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
-    let record = serde_json::json!({
-        "status": "DONE",
-        "result": {"status": "DONE", "text": text,
-                   "usage": {"inputTokens": 1, "outputTokens": 1}},
+    let claude = bin.join("claude");
+    std::fs::write(&claude, FAKE_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let text = "Read it.\n\nSTATUS: DONE";
+    let result = serde_json::json!({
+        "type": "result", "is_error": false, "session_id": "s-1", "result": text,
+        "usage": {"input_tokens": 1, "output_tokens": 1},
     });
-    std::fs::write(bin.join("questions.json"), record.to_string()).unwrap();
+    std::fs::write(bin.join("questions.jsonl"), format!("{result}\n")).unwrap();
     let model = Model {
+        harness: None,
         model: "example/builder".to_string(),
         effort: None,
         family: "example".to_string(),
@@ -313,11 +350,35 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
             models.insert((kind, tier), vec![model.clone()]);
         }
     }
+    let harness = Harnesses {
+        table: [(
+            "claude".to_string(),
+            Harness {
+                program: claude.display().to_string(),
+                models: vec!["example/".to_string()],
+                carries_env: true,
+            },
+        )]
+        .into(),
+        // Past the timeout: the job's limit is what stops it.
+        idle_secs: 3600,
+        tool_idle_secs: 3600,
+        refuse: Vec::new(),
+        session_log: Default::default(),
+    };
     let jobs = LiveJobRunner::new(LiveConfig {
+        builds: None,
         lease: None,
+        credential_config: None,
+        url: None,
+        token: None,
+        api_url: None,
+        own_uid_sends: false,
+        send_dir: None,
+        test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
-        delegate,
-        path: None,
+        // The test's own PATH, as a config's [jobs] path names its toolchain's.
+        path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
         briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
         models,
@@ -329,29 +390,40 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         check_tmp: root.join("tmp"),
         check_env: Vec::new(),
         check_timeout: Duration::from_secs(60),
-        job_timeout: Some(Duration::from_secs(60)),
+        base_timeout: Duration::from_secs(60),
+        failed_test_pattern: None,
+        running_test_pattern: None,
+        job_timeout: Some(Duration::from_secs(2)),
+        harness,
+        cache_max_gb: None,
     });
+    // The fake git's worktree is a relative path nothing made; the harness
+    // is started in it, so the jobs run in a real dir instead.
+    let worktree = root.join("worktree");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let jobs = InWorktree {
+        runner: &jobs,
+        worktree,
+    };
     let ticket = world.ticket();
-
+    // This runner's jobs cannot reach `yard job end`: the question pass,
+    // job-1, reads as no questions.
     let outcome = world.run(ticket, &jobs);
 
     let build = world.store.jobs(ticket).unwrap();
     let build = build.iter().find(|job| job.kind == JobKind::Build).unwrap();
-    let lock = std::fs::read_to_string(root.join("state").join(&build.key).join("lock")).unwrap();
+    let dir = root.join("state").join(&build.key);
+    let lock = std::fs::read_to_string(dir.join("lock")).unwrap();
     let supervisor = lock.split_whitespace().next().unwrap().parse().unwrap();
     let gone = yard::ports::job_runner::live::wait_gone(supervisor, Duration::from_secs(60));
     assert!(gone.unwrap(), "the supervisor did not end");
-    let callers = std::fs::read_to_string(bin.join("cancelled-by")).unwrap_or_default();
+    let marker = std::fs::read_to_string(dir.join("timeout")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&root);
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
     assert_eq!(park.reason, ParkReason::JobFailed);
     assert_eq!(park.seen, "the build job failed");
-    let by_supervisor = callers.lines().any(|caller| caller.contains(" supervise "));
-    assert!(
-        by_supervisor,
-        "the supervisor did not cancel; cancels came from:\n{callers}"
-    );
+    assert!(!marker.is_empty(), "the job was not marked timed out");
 }
 
 #[test]
@@ -563,7 +635,8 @@ fn stopped_jobs(world: &World, ticket: TicketId) -> Vec<yard::types::JobId> {
 }
 
 /// Identities ticket 17: a stop says why, records what the worktree held,
-/// and reports to flywheel, which the ticket parks `stopped` for.
+/// and reports to flywheel, which the ticket parks `stopped` for when no
+/// `parks` list holds `stopped`.
 #[test]
 fn a_stop_records_its_reason_and_the_worktree_and_reports_to_flywheel() {
     use yard::ports::git::WorktreeState;
@@ -659,16 +732,20 @@ fn flywheels_own_stop_sends_no_report_and_a_stop_needs_a_reason() {
     assert!(reports.is_empty(), "{reports:?}");
 }
 
-/// The report goes to flywheel, as parks.md's stop row says, whatever
-/// `[roles.<name>] parks` does to who takes the `stopped` park; a stop by
-/// flywheel sends none.
+/// D-458-1: the stop's report goes to the role that takes the `stopped`
+/// park, whichever role a `parks` list names, and none goes when that role
+/// is the stopper.
 #[test]
-fn the_stop_report_goes_to_flywheel_though_the_park_is_routed_to_another_role() {
+fn the_stop_report_goes_to_the_role_that_takes_the_stopped_park() {
     use std::collections::BTreeMap;
     use yard::store::{ParkRouting, PostFilter, PostKind};
 
     let routing = ParkRouting {
-        roles: vec!["flywheel".to_string(), "switchyard".to_string()],
+        roles: vec![
+            "flywheel".to_string(),
+            "switchyard".to_string(),
+            "surveyor".to_string(),
+        ],
         parks: BTreeMap::from([("stopped".to_string(), "switchyard".to_string())]),
         ..ParkRouting::default()
     };
@@ -688,57 +765,130 @@ fn the_stop_report_goes_to_flywheel_though_the_park_is_routed_to_another_role() 
                 open_questions: false,
             })
             .unwrap()
-            .len()
+    };
+    let ticket = world.ticket();
+    let stop = |by: &str| {
+        let run = world.store.start_run(ticket, "test-host").unwrap();
+        world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        stop_jobs(
+            &world.store,
+            ticket,
+            &Some(by.to_string()),
+            "wrong approach",
+            None,
+            &|_| Ok(()),
+        )
+        .unwrap();
     };
 
-    let ticket = world.ticket();
-    let run = world.store.start_run(ticket, "test-host").unwrap();
-    world.store.new_job(run, ticket, JobKind::Build).unwrap();
-    let by = Some("coordinator".to_string());
-    stop_jobs(&world.store, ticket, &by, "wrong approach", None, &|_| {
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
+    // The taker is the stopper: no report.
+    stop("switchyard");
+    assert!(reports("switchyard").is_empty());
+    assert!(reports("flywheel").is_empty());
 
-    // Flywheel's own stop sends nothing, though another role takes the park.
-    let run = world.store.start_run(ticket, "test-host").unwrap();
-    world.store.new_job(run, ticket, JobKind::Build).unwrap();
-    let by = Some("flywheel".to_string());
-    stop_jobs(&world.store, ticket, &by, "done", None, &|_| Ok(())).unwrap();
-    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
+    // Another role stops it: the taker gets the report.
+    stop("surveyor");
+    let to_taker = reports("switchyard");
+    assert_eq!(to_taker.len(), 1, "{to_taker:?}");
+    assert_eq!(to_taker[0].sender, "surveyor");
+    assert!(reports("flywheel").is_empty());
+
+    // Flywheel stops it: the role that takes the park gets the report.
+    stop("flywheel");
+    let to_taker = reports("switchyard");
+    assert_eq!(to_taker.len(), 2, "{to_taker:?}");
+    assert_eq!(to_taker[1].sender, "flywheel");
+    assert!(reports("flywheel").is_empty());
 }
 
-/// The `stopped` park is flywheel's whatever `[roles.<name>] parks` lists, so
-/// the park and its report go to one role (D-139-1).
+/// A `stopped` park goes to the role whose `parks` list holds `stopped`,
+/// and to flywheel when no list holds it.
 #[test]
-fn a_stopped_park_is_flywheels_whatever_a_role_config_routes() {
+fn a_stopped_park_goes_to_the_role_a_parks_list_names() {
     use std::collections::BTreeMap;
     use yard::conductor::ParkReason;
     use yard::store::ParkRouting;
 
-    let routing = ParkRouting {
-        roles: vec!["flywheel".to_string(), "switchyard".to_string()],
+    let roles = vec!["flywheel".to_string(), "switchyard".to_string()];
+    let routed = ParkRouting {
+        roles: roles.clone(),
         parks: BTreeMap::from([
             ("stopped".to_string(), "switchyard".to_string()),
             ("job_failed".to_string(), "switchyard".to_string()),
         ]),
         ..ParkRouting::default()
     };
-    assert_eq!(routing.taker("stopped", None), "flywheel");
-    // Another reason is still routed.
-    assert_eq!(routing.taker("job_failed", None), "switchyard");
+    assert_eq!(routed.taker("stopped", None), "switchyard");
+    let unrouted = ParkRouting {
+        roles,
+        parks: BTreeMap::from([("job_failed".to_string(), "switchyard".to_string())]),
+        ..ParkRouting::default()
+    };
+    assert_eq!(unrouted.taker("stopped", None), "flywheel");
 
     let mut world = World::new("taker");
     let plain = std::mem::replace(
         &mut world.store,
         Store::in_memory(world.clock.clone()).unwrap(),
     );
-    world.store = plain.with_routing(routing);
+    world.store = plain.with_routing(routed);
     let ticket = world.ticket();
     yard::dispatcher::park_here(&world.store, ticket, ParkReason::Stopped, "by hand".into())
         .unwrap();
     let parks = world.store.parks().unwrap();
     assert_eq!(parks.len(), 1, "{parks:?}");
-    assert_eq!(parks[0].taker, "flywheel");
+    assert_eq!(parks[0].taker, "switchyard");
+}
+
+/// An open `stopped` park keeps its taker when stopped again, so the report
+/// goes to that taker, not to the role routing now names.
+#[test]
+fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
+    use std::collections::BTreeMap;
+    use yard::store::{ParkRouting, PostFilter, PostKind};
+
+    let mut world = World::new("taker");
+    let ticket = world.ticket();
+    // Parked while no list holds `stopped`: flywheel takes it.
+    yard::dispatcher::park_here(&world.store, ticket, ParkReason::Stopped, "by hand".into())
+        .unwrap();
+    assert_eq!(world.store.parks().unwrap()[0].taker, "flywheel");
+
+    let plain = std::mem::replace(
+        &mut world.store,
+        Store::in_memory(world.clock.clone()).unwrap(),
+    );
+    world.store = plain.with_routing(ParkRouting {
+        roles: vec![
+            "flywheel".to_string(),
+            "switchyard".to_string(),
+            "surveyor".to_string(),
+        ],
+        parks: BTreeMap::from([("stopped".to_string(), "switchyard".to_string())]),
+        ..ParkRouting::default()
+    });
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    stop_jobs(
+        &world.store,
+        ticket,
+        &Some("surveyor".to_string()),
+        "wrong approach",
+        None,
+        &|_| Ok(()),
+    )
+    .unwrap();
+    let reports = |to: &str| {
+        world
+            .store
+            .read_posts(&PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(PostKind::Report),
+                open_questions: false,
+            })
+            .unwrap()
+            .len()
+    };
+    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
 }

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
@@ -42,6 +42,11 @@ pub struct Config {
     pub github: GitHub,
     pub jobs: Jobs,
     pub models: Models,
+    /// The programs model jobs run in, by harness name
+    /// (`docs/design/harness.md`, section 1). Every model of every list is
+    /// served by exactly one.
+    #[serde(default)]
+    pub harness: BTreeMap<String, Harness>,
     pub service: Service,
     #[serde(default)]
     pub identity: Identity,
@@ -50,12 +55,39 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// Optional: the tools' repo, whose versions each worker installs and
+    /// each job is pinned to (`docs/design/worker.md`, section 9). Absent,
+    /// jobs start unpinned.
+    #[serde(default)]
+    pub tools: Option<Tools>,
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
+    /// `[owner]`: how long an owner answer recorded in session holds
+    /// (`docs/design/identities.md`, section 4a), and how long, and how many,
+    /// permission requests wait on the owner (`docs/design/harness.md`,
+    /// Amendment 2026-12-05). Kept settings: read from this file only.
+    #[serde(default)]
+    pub owner: OwnerSettings,
+    /// How long the store keeps what it records.
+    #[serde(default)]
+    pub store: StoreSettings,
+    /// What a job's output shows of a provider's limit, and how long a
+    /// provider that refused a job stays out (`docs/design/models.md`,
+    /// section 2).
+    #[serde(default)]
+    pub quota: Quota,
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
     pub parks: Parks,
+    /// What the session log removes, cuts and keeps
+    /// (`docs/design/harness.md`, section 3).
+    #[serde(default)]
+    pub session_log: SessionLog,
+    /// Which role gets each alert a role acts on, and when the owner gets
+    /// it instead (console-api.md Amendment 15).
+    #[serde(default)]
+    pub alerts: Alerts,
     /// Required, but read as absent here so the error names the key: an
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
@@ -68,11 +100,32 @@ pub struct Config {
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]
     pub role_order: Vec<String>,
+    /// `[roles] standup_chair` and `standup_wait_minutes`: the two keys of
+    /// `[roles]` that are not a role's table (`docs/design/roles.md`,
+    /// section 4, "The stand-up").
+    #[serde(skip)]
+    pub standup: Standup,
     /// The absolute path this config was loaded from; none when parsed from
     /// text. A lane's credential helper is given it, so it finds this
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+}
+
+/// `[tools]` (`docs/design/worker.md`, section 9).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tools {
+    /// The tools' repo, `owner/name`: one of `[repos]`.
+    pub repo: String,
+    /// The roles a deploy's note and a `tools_failed` alert go to. Absent:
+    /// every role.
+    #[serde(default)]
+    pub notify: Option<Vec<String>>,
+    /// Strings no file under a version's `bin/` may hold: a worker refuses
+    /// such a version.
+    #[serde(default)]
+    pub forbid: Vec<String>,
 }
 
 /// `[waits]` (`docs/design/parks.md`, section 1): when a wait that lasts
@@ -96,6 +149,210 @@ impl Default for Waits {
             alert_after_minutes: default_alert_after_minutes(),
             ci_minutes: default_ci_minutes(),
         }
+    }
+}
+
+/// `[owner]`: what waits on the owner (`docs/design/harness.md`, Amendment
+/// 2026-12-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSettings {
+    /// Seconds a permission request waits for the owner's answer before it
+    /// expires. Not above any activation's timeout: the wait counts toward it.
+    #[serde(default = "default_permission_wait_secs")]
+    pub permission_wait_secs: u64,
+    /// The most permission requests waiting at once, across every session.
+    #[serde(default = "default_permission_open")]
+    pub permission_open: u32,
+    /// Days a topic's `once` record holds, and a pending record waits for
+    /// the owner's confirmation, from when it was written: at least 1.
+    #[serde(default = "default_once_days")]
+    pub once_days: u32,
+}
+
+fn default_permission_wait_secs() -> u64 {
+    600
+}
+
+fn default_permission_open() -> u32 {
+    5
+}
+
+impl Default for OwnerSettings {
+    fn default() -> OwnerSettings {
+        OwnerSettings {
+            permission_wait_secs: default_permission_wait_secs(),
+            permission_open: default_permission_open(),
+            once_days: default_once_days(),
+        }
+    }
+}
+
+/// `[session_log]` (`docs/design/harness.md`, section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLog {
+    /// Days a run's events are kept. Its row stays after, with its counts;
+    /// a run of a ticket is kept at least 30 days after the ticket closes.
+    #[serde(default = "default_keep_days")]
+    pub keep_days: u64,
+    /// Regular expressions whose matches are removed from every event,
+    /// beside the built-in shapes.
+    #[serde(default)]
+    pub remove: Vec<String>,
+    /// A tool's input is cut at this many bytes.
+    #[serde(default = "default_tool_input_max_bytes")]
+    pub tool_input_max_bytes: usize,
+    /// A tool's result is cut to this many lines (and 2,000 bytes).
+    #[serde(default = "default_tool_result_max_lines")]
+    pub tool_result_max_lines: usize,
+}
+
+fn default_keep_days() -> u64 {
+    crate::session_log::KEEP_DAYS
+}
+
+fn default_tool_input_max_bytes() -> usize {
+    crate::session_log::TOOL_INPUT_MAX_BYTES
+}
+
+fn default_tool_result_max_lines() -> usize {
+    crate::session_log::TOOL_RESULT_MAX_LINES
+}
+
+impl Default for SessionLog {
+    fn default() -> SessionLog {
+        SessionLog {
+            keep_days: default_keep_days(),
+            remove: Vec::new(),
+            tool_input_max_bytes: default_tool_input_max_bytes(),
+            tool_result_max_lines: default_tool_result_max_lines(),
+        }
+    }
+}
+
+/// `[store]` (`docs/design/settings.md`): how long the store keeps what it
+/// records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSettings {
+    /// Days a closed row of `ticket_waits`, `condition_spans` or
+    /// `ticket_blocks` is kept:
+    /// from 1 to 90, the longest window `GET /api/rounds` takes.
+    #[serde(default = "default_wait_days")]
+    pub wait_days: u32,
+}
+
+impl Default for StoreSettings {
+    fn default() -> StoreSettings {
+        StoreSettings {
+            wait_days: default_wait_days(),
+        }
+    }
+}
+
+fn default_once_days() -> u32 {
+    crate::store::ONCE_DAYS
+}
+
+impl SessionLog {
+    /// What a supervisor applies, as an order carries it.
+    pub fn rules(&self) -> crate::session_log::LogRules {
+        crate::session_log::LogRules {
+            remove: self.remove.clone(),
+            tool_input_max_bytes: self.tool_input_max_bytes,
+            tool_result_max_lines: self.tool_result_max_lines,
+        }
+    }
+}
+
+fn default_wait_days() -> u32 {
+    90
+}
+
+/// `[quota]` (`docs/design/models.md`, section 2): the limit messages a
+/// failed job's output is matched against, and how long a provider whose
+/// message gives no reset stays `depleted`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quota {
+    /// Regular expressions tried for every provider. A capture group named
+    /// `reset` holds the epoch time the limit resets, in seconds.
+    #[serde(default)]
+    pub limit_patterns: Vec<String>,
+    /// Minutes a provider stays `depleted` when its message gives no reset.
+    #[serde(default = "default_backoff_minutes")]
+    pub backoff_minutes: u32,
+    /// `[quota.providers.<name>]`, by provider name.
+    #[serde(default)]
+    pub providers: BTreeMap<String, QuotaProvider>,
+}
+
+/// `[quota.providers.<name>]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuotaProvider {
+    /// Regular expressions tried for this provider as well as `[quota]`'s.
+    #[serde(default)]
+    pub limit_patterns: Vec<String>,
+}
+
+impl Default for Quota {
+    fn default() -> Quota {
+        Quota {
+            limit_patterns: Vec::new(),
+            backoff_minutes: default_backoff_minutes(),
+            providers: BTreeMap::new(),
+        }
+    }
+}
+
+fn default_backoff_minutes() -> u32 {
+    30
+}
+
+impl Quota {
+    /// Every pattern, each compiled once: a pattern that does not compile
+    /// is named in the error, and fails config load.
+    fn check(&self) -> Result<(), String> {
+        let providers = self.providers.iter().flat_map(|(name, provider)| {
+            let at = format!("[quota.providers.{name}]");
+            provider.limit_patterns.iter().map(move |p| (at.clone(), p))
+        });
+        let all = self
+            .limit_patterns
+            .iter()
+            .map(|p| ("[quota]".to_string(), p))
+            .chain(providers);
+        for (at, pattern) in all {
+            regex::Regex::new(pattern)
+                .map_err(|error| format!("{at} limit_patterns {pattern:?}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// When the failed job's `output`, run on `provider`, shows that
+    /// provider's limit: `Some` of the reset time, in epoch milliseconds,
+    /// the first matching pattern captured as `reset` (epoch seconds), or
+    /// `Some(None)` when it captured none. `None` when no pattern matches.
+    pub fn limit(&self, provider: &str, output: &str) -> Option<Option<i64>> {
+        let own = self
+            .providers
+            .get(provider)
+            .map(|provider| provider.limit_patterns.as_slice())
+            .unwrap_or_default();
+        self.limit_patterns
+            .iter()
+            .chain(own)
+            .filter_map(|pattern| regex::Regex::new(pattern).ok())
+            .find_map(|pattern| {
+                let found = pattern.captures(output)?;
+                let reset = found
+                    .name("reset")
+                    .and_then(|reset| reset.as_str().trim().parse::<i64>().ok())
+                    .map(|secs| secs.saturating_mul(1000));
+                Some(reset)
+            })
     }
 }
 
@@ -131,8 +388,74 @@ fn default_absent_minutes() -> u32 {
     30
 }
 
-/// `[tickets]`: who hears of a ticket whose filer is not a role.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// `[alerts]` (console-api.md Amendment 15): the role each of five alerts
+/// from `yardd` goes to, and how long it may go unanswered by that role
+/// before the owner gets it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alerts {
+    /// A host is down, and its disk, memory and harness conditions.
+    #[serde(default = "default_machines_role")]
+    pub host: String,
+    /// GitHub does not answer for a repo.
+    #[serde(default = "default_machines_role")]
+    pub github_repo: String,
+    /// A required check has been queued too long.
+    #[serde(default = "default_machines_role")]
+    pub ci_queued: String,
+    /// A role reached its day's token cap.
+    #[serde(default = "default_pacing_role")]
+    pub token_cap: String,
+    /// An activation ended badly twice.
+    #[serde(default = "default_machines_role")]
+    pub activation_failed: String,
+    /// Minutes an alert may go unanswered by its role before the owner gets
+    /// it. At least 1.
+    #[serde(default = "default_owner_after_minutes")]
+    pub owner_after_minutes: u32,
+}
+
+impl Default for Alerts {
+    fn default() -> Alerts {
+        Alerts {
+            host: default_machines_role(),
+            github_repo: default_machines_role(),
+            ci_queued: default_machines_role(),
+            token_cap: default_pacing_role(),
+            activation_failed: default_machines_role(),
+            owner_after_minutes: default_owner_after_minutes(),
+        }
+    }
+}
+
+impl Alerts {
+    /// Each role key with its name, as the settings name them.
+    pub fn roles(&self) -> [(&'static str, &str); 5] {
+        [
+            ("host", &self.host),
+            ("github_repo", &self.github_repo),
+            ("ci_queued", &self.ci_queued),
+            ("token_cap", &self.token_cap),
+            ("activation_failed", &self.activation_failed),
+        ]
+    }
+}
+
+fn default_machines_role() -> String {
+    "switchyard".to_string()
+}
+
+fn default_pacing_role() -> String {
+    "flywheel".to_string()
+}
+
+fn default_owner_after_minutes() -> u32 {
+    60
+}
+
+/// `[tickets]`: who hears of a ticket whose filer is not a role, and how
+/// long a title may be.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tickets {
     /// The role sent the missing-part note of a ticket whose filer is not
@@ -140,6 +463,27 @@ pub struct Tickets {
     /// default: a role's name is config, and an empty one fails the load.
     #[serde(default)]
     pub unknown_filer: String,
+    /// The longest title, in Unicode characters, that `yard ticket create`
+    /// and `yard ticket edit --title` take and yardd files
+    /// (`docs/design/descriptions.md`, section 7).
+    #[serde(default = "default_title_max")]
+    pub title_max: usize,
+}
+
+impl Default for Tickets {
+    fn default() -> Tickets {
+        Tickets {
+            unknown_filer: String::new(),
+            title_max: default_title_max(),
+        }
+    }
+}
+
+/// The default `[tickets] title_max`.
+pub const DEFAULT_TITLE_MAX: usize = 80;
+
+fn default_title_max() -> usize {
+    DEFAULT_TITLE_MAX
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -153,8 +497,10 @@ pub struct Role {
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
     pub charter_max_bytes: usize,
-    #[serde(default)]
-    pub effort: Option<String>,
+    /// Whether the table sets `effort`, a key it no longer has: the effort
+    /// is the picked entry's, on the `model` step. Set, config load fails.
+    #[serde(default, rename = "effort", deserialize_with = "present")]
+    pub effort_set: bool,
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
     pub commitments_cap: u32,
@@ -174,6 +520,17 @@ pub struct Role {
     /// Budget for the decisions, brief part 7.
     #[serde(default = "default_decisions_max_bytes")]
     pub decisions_max_bytes: usize,
+    /// Budget for the headlines of what the role's other sessions wrote
+    /// (section 10, Headlines).
+    #[serde(default = "default_headlines_max_bytes")]
+    pub headlines_max_bytes: usize,
+    /// Budget for the role's newest journal lines in a brief (section 10).
+    #[serde(default = "default_journal_max_bytes")]
+    pub journal_max_bytes: usize,
+    /// Budget for the journal lines written on the brief's own session that
+    /// the newest lines leave out (section 10).
+    #[serde(default = "default_journal_session_max_bytes")]
+    pub journal_session_max_bytes: usize,
     /// Budget for the factory's state, brief part 8.
     #[serde(default = "default_factory_max_bytes")]
     pub factory_max_bytes: usize,
@@ -224,6 +581,19 @@ pub struct Role {
     /// is detached (section 8).
     #[serde(default = "default_attach_stale_secs")]
     pub attach_stale_secs: u64,
+    /// The self-improvement run's period, in hours (section 4): a run is
+    /// due at each hour since the epoch this divides. `0` turns it off.
+    #[serde(default = "default_improve_every_hours")]
+    pub improve_every_hours: u64,
+    /// Hard cap on a self-improvement run's brief: its input budgets must
+    /// sum within it.
+    #[serde(default = "default_improve_brief_max_bytes")]
+    pub improve_brief_max_bytes: usize,
+}
+
+/// Any value: the key is there.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
 }
 
 fn default_activations() -> bool {
@@ -242,18 +612,29 @@ fn default_attach_stale_secs() -> u64 {
     crate::store::ATTACH_STALE_SECS
 }
 
+fn default_improve_every_hours() -> u64 {
+    24
+}
+
+fn default_improve_brief_max_bytes() -> usize {
+    147_456
+}
+
 impl Default for Role {
     fn default() -> Role {
         Role {
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
-            effort: None,
+            effort_set: false,
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_part_max_bytes(),
             lessons_matched_max_bytes: default_part_max_bytes(),
             commitments_max_bytes: default_part_max_bytes(),
             subject_max_bytes: default_subject_max_bytes(),
             decisions_max_bytes: default_decisions_max_bytes(),
+            headlines_max_bytes: default_headlines_max_bytes(),
+            journal_max_bytes: default_journal_max_bytes(),
+            journal_session_max_bytes: default_journal_session_max_bytes(),
             factory_max_bytes: default_factory_max_bytes(),
             brief_max_bytes: default_brief_max_bytes(),
             parks: Vec::new(),
@@ -266,6 +647,8 @@ impl Default for Role {
             max_parallel: default_max_parallel(),
             activation_max_minutes: default_activation_max_minutes(),
             attach_stale_secs: default_attach_stale_secs(),
+            improve_every_hours: default_improve_every_hours(),
+            improve_brief_max_bytes: default_improve_brief_max_bytes(),
         }
     }
 }
@@ -323,8 +706,9 @@ impl Grant {
 }
 
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
-/// ask), section 6.
-pub const PREAMBLE_MAX_BYTES: usize = 6000;
+/// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
+/// commands (harness.md H9).
+pub const PREAMBLE_MAX_BYTES: usize = 6500;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
@@ -334,6 +718,11 @@ pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
 /// and its "left out" lines fit in it, so rendering can hold any budget
 /// config load accepts.
 pub const MIN_PART_BYTES: usize = 512;
+
+/// The least `subject_max_bytes` of the triage role: its subject holds
+/// `briefs/triage.md` whole, the owner's note and every role's charter line
+/// (console-api.md ticket 16).
+pub const MIN_TRIAGE_SUBJECT_BYTES: usize = 8192;
 /// The longest a role name or a repo's `owner/name` may be. A left-out line
 /// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
 /// heading and the other lines of its part, so a longer name is refused at
@@ -343,7 +732,7 @@ pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
     /// Each part budget of a brief, by name, in brief order.
-    pub fn part_budgets(&self) -> [(&'static str, usize); 9] {
+    pub fn part_budgets(&self) -> [(&'static str, usize); 12] {
         [
             ("briefs/activation.md", PREAMBLE_MAX_BYTES),
             ("charter_max_bytes", self.charter_max_bytes),
@@ -352,19 +741,41 @@ impl Role {
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("headlines_max_bytes", self.headlines_max_bytes),
+            ("journal_max_bytes", self.journal_max_bytes),
+            ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
             ("the ask", ASK_MAX_BYTES),
         ]
     }
 
+    /// Each input budget of a self-improvement run's brief, by name, in
+    /// brief order (section 4).
+    pub fn improve_budgets(&self) -> Vec<(&'static str, usize)> {
+        crate::improve::INPUTS
+            .iter()
+            .map(|input| (input.name, input.budget.unwrap_or(self.charter_max_bytes)))
+            .collect()
+    }
+
     /// Why the role's budgets or charter do not hold, if they do not.
     fn check(&self, name: &str) -> Result<(), String> {
+        if self.effort_set {
+            return Err(format!(
+                "[roles.{name}] effort is no longer a role key: put it on the entries of \
+                 the role's model step, [roles.{name}] model = {{ model = ..., effort = ..., \
+                 family = ... }} (docs/design/models.md, section 1)"
+            ));
+        }
         let variable = [
             ("lessons_always_max_bytes", self.lessons_always_max_bytes),
             ("commitments_max_bytes", self.commitments_max_bytes),
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("headlines_max_bytes", self.headlines_max_bytes),
+            ("journal_max_bytes", self.journal_max_bytes),
+            ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
         ];
         if let Some((key, bytes)) = variable.iter().find(|(_, bytes)| *bytes < MIN_PART_BYTES) {
@@ -386,6 +797,20 @@ impl Role {
                 "[roles.{name}]: the brief's part budgets ({listed}) sum to {sum}, \
                  more than brief_max_bytes {}",
                 self.brief_max_bytes
+            ));
+        }
+        let improve = self.improve_budgets();
+        let sum: u128 = improve.iter().map(|(_, bytes)| *bytes as u128).sum();
+        if sum > self.improve_brief_max_bytes as u128 {
+            let listed = improve
+                .iter()
+                .map(|(budget, bytes)| format!("{budget} {bytes}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "[roles.{name}]: the improve brief's input budgets ({listed}) sum to {sum}, \
+                 more than improve_brief_max_bytes {}",
+                self.improve_brief_max_bytes
             ));
         }
         for written in &self.wake_on {
@@ -435,8 +860,20 @@ fn default_factory_max_bytes() -> usize {
     4000
 }
 
+fn default_headlines_max_bytes() -> usize {
+    3000
+}
+
+fn default_journal_max_bytes() -> usize {
+    4000
+}
+
+fn default_journal_session_max_bytes() -> usize {
+    2000
+}
+
 fn default_brief_max_bytes() -> usize {
-    81920
+    98304
 }
 
 fn default_commitments_cap() -> u32 {
@@ -495,6 +932,51 @@ pub struct Client {
     /// A file holding this caller's token, read when `YARD_TOKEN` is unset.
     #[serde(default)]
     pub token_file: Option<PathBuf>,
+    /// Optional: the address of `yardd`'s network API, such as
+    /// `https://box.example.ts.net`. Set, the CLI asks it instead of the
+    /// socket; `YARD_URL` comes before it. `https`, or `http` to a loopback
+    /// address only (see [`check_url`]).
+    #[serde(default, deserialize_with = "client_url")]
+    pub url: Option<String>,
+}
+
+fn client_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let url = String::deserialize(deserializer)?;
+    check_url(&url).map_err(|message| D::Error::custom(format!("[client] url: {message}")))?;
+    Ok(Some(url))
+}
+
+/// Whether the CLI may send a token to `url`: `https://<host>`, or
+/// `http://` to a loopback address, where nothing on the network can read
+/// the request. Anything else is refused before a token is sent.
+pub fn check_url(url: &str) -> Result<(), String> {
+    let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => return Err(format!("{url} is not an https or http URL")),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("{url} names no host, or carries a user name"));
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match secure || loopback {
+        true => Ok(()),
+        false => Err(format!(
+            "{url} is plain http to a host that is not loopback; the token would cross the \
+             network unencrypted: use https"
+        )),
+    }
 }
 
 /// The console `yardd` serves over HTTP.
@@ -520,7 +1002,7 @@ pub struct Console {
     pub session_days: u32,
     /// Days with no post after which `yardd` closes a topic the owner
     /// started, or its own alert to the owner, that holds no unanswered
-    /// question.
+    /// question. 0, the default, is off.
     #[serde(default = "idle_close_days")]
     pub idle_close_days: u32,
     /// Whether a keep-list answer, `pause`, `resume` and each action button
@@ -539,6 +1021,57 @@ pub struct Console {
     /// The tokens summary jobs started in one UTC day may be charged.
     #[serde(default = "max_summary_tokens_per_day")]
     pub max_summary_tokens_per_day: u64,
+    /// The role that reads the owner's reply to a post from `yardd` when
+    /// the thread's ticket has no open park taken by a role (console-api.md
+    /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
+    #[serde(default)]
+    pub yardd_replies_to: Option<String>,
+    /// Lines of a workflow file's diff a permissions question draws first;
+    /// the rest opens in place. At least 20.
+    #[serde(default = "workflow_diff_max_lines")]
+    pub workflow_diff_max_lines: usize,
+    /// Under this percent left, System names the subscription that runs out
+    /// first (console-api.md Amendment 13). 1 to 100; default 20.
+    #[serde(default = "quota_warn_pct")]
+    pub quota_warn_pct: u32,
+    /// The largest file a post may carry, in bytes (console-api.md,
+    /// Amendment 2026-12-06 (12)). Default 10 MB.
+    #[serde(default = "file_max_bytes")]
+    pub file_max_bytes: u64,
+    /// The most `files/` may hold, in bytes. Default 5 GB.
+    #[serde(default = "files_max_total_bytes")]
+    pub files_max_total_bytes: u64,
+    /// The kinds of file a post takes, by word: `png`, `jpeg`, `webp`,
+    /// `gif`, `pdf`, `html`, `svg`, `markdown`, `csv`, `json`, `text`.
+    /// Default all of them.
+    #[serde(default = "file_kinds", deserialize_with = "file_kinds_of")]
+    pub file_kinds: Vec<crate::store::FileKind>,
+    /// The hosts a file shown in the viewer may load scripts, styles and
+    /// fonts from, over https, matched exactly: each a bare host name
+    /// ([`check_host_name`]). Default `cdnjs.cloudflare.com`.
+    #[serde(default = "file_script_hosts", deserialize_with = "script_hosts")]
+    pub file_script_hosts: Vec<String>,
+    /// The time zone, an IANA name such as `Europe/Berlin`, that the times
+    /// on a card from `yardd` are written in (console-api.md Amendment 14).
+    /// Absent, the time zone of the host `yardd` runs on. `yardd` refuses to
+    /// start on a name the system's zone database does not hold.
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    /// The app identifiers `GET /.well-known/apple-app-site-association`
+    /// lists under `webcredentials`, so a device lets the Yard app use the
+    /// console's passkey (app.md, Sign-in). Empty, that path is 404.
+    #[serde(default)]
+    pub app_ids: Vec<String>,
+    /// The push services a notification subscription's endpoint may be on,
+    /// each a bare host name matched exactly (console-api.md, Amendment
+    /// 2026-12-05 (9)). Default Apple's, Google's and Mozilla's.
+    #[serde(default = "push_hosts", deserialize_with = "push_hosts_of")]
+    pub push_hosts: Vec<String>,
+    /// The contact the push services are told for the sender: a `mailto:`
+    /// address or an `https` URL. No default: setting it is the owner's
+    /// step, and notifications cannot be turned on until it is set.
+    #[serde(default, deserialize_with = "push_contact_of")]
+    pub push_contact: Option<String>,
 }
 
 fn summary_reserve_tokens() -> u64 {
@@ -549,6 +1082,158 @@ fn max_summary_tokens_per_day() -> u64 {
     200_000
 }
 
+/// `[console] push_hosts` when none is given.
+pub const DEFAULT_PUSH_HOSTS: &[&str] = &[
+    "web.push.apple.com",
+    "fcm.googleapis.com",
+    "updates.push.services.mozilla.com",
+];
+
+fn push_hosts() -> Vec<String> {
+    DEFAULT_PUSH_HOSTS
+        .iter()
+        .map(|host| host.to_string())
+        .collect()
+}
+
+fn push_hosts_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    use serde::de::Error;
+    let hosts = Vec::<String>::deserialize(deserializer)?;
+    for host in &hosts {
+        check_host_name(host).map_err(|why| {
+            D::Error::custom(format!(
+                "[console] push_hosts holds {host:?}, not a bare host name: {why}"
+            ))
+        })?;
+    }
+    Ok(hosts)
+}
+
+fn push_contact_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let contact = String::deserialize(deserializer)?;
+    let well_formed = match contact.split_once(':') {
+        Some(("mailto", rest)) => rest.contains('@') && !rest.contains(char::is_whitespace),
+        Some(("https", rest)) => rest.starts_with("//") && !rest.contains(char::is_whitespace),
+        _ => false,
+    };
+    if !well_formed {
+        return Err(D::Error::custom(format!(
+            "[console] push_contact is {contact:?}: give a mailto: address or an https URL"
+        )));
+    }
+    Ok(Some(contact))
+}
+
+fn file_max_bytes() -> u64 {
+    crate::store::FileLimits::default().max_bytes
+}
+
+fn files_max_total_bytes() -> u64 {
+    crate::store::FileLimits::default().max_total
+}
+
+fn file_kinds() -> Vec<crate::store::FileKind> {
+    crate::store::FileKind::ALL.to_vec()
+}
+
+/// `[console] file_script_hosts` when none is given.
+pub const DEFAULT_FILE_SCRIPT_HOSTS: &[&str] = &["cdnjs.cloudflare.com"];
+
+fn file_script_hosts() -> Vec<String> {
+    DEFAULT_FILE_SCRIPT_HOSTS
+        .iter()
+        .map(|host| host.to_string())
+        .collect()
+}
+
+fn file_kinds_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<crate::store::FileKind>, D::Error> {
+    use serde::de::Error;
+    Vec::<String>::deserialize(deserializer)?
+        .iter()
+        .map(|word| {
+            crate::store::FileKind::from_word(word).ok_or_else(|| {
+                D::Error::custom(format!(
+                    "[console] file_kinds holds {word:?}, not a kind: the kinds are {}",
+                    crate::store::FileKind::ALL
+                        .map(|kind| kind.word())
+                        .join(", ")
+                ))
+            })
+        })
+        .collect()
+}
+
+fn script_hosts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    use serde::de::Error;
+    let hosts = Vec::<String>::deserialize(deserializer)?;
+    for host in &hosts {
+        check_host_name(host).map_err(|why| {
+            D::Error::custom(format!(
+                "[console] file_script_hosts holds {host:?}, not a bare host name: {why}"
+            ))
+        })?;
+    }
+    Ok(hosts)
+}
+
+/// A bare host name (console-api.md, Amendment D-318-1, part 4): ASCII; two
+/// or more labels joined by dots; each label 1 to 63 of `a-z`, `0-9` and
+/// `-`, not starting or ending with `-`; at most 253 in all; the last label
+/// not all digits. Else why not.
+pub fn check_host_name(host: &str) -> Result<(), String> {
+    if host.is_empty() {
+        return Err("it is empty".into());
+    }
+    if host.len() > 253 {
+        return Err("it is longer than 253 characters".into());
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return Err("it is a single label".into());
+    }
+    for label in &labels {
+        if label.is_empty() || label.len() > 63 {
+            return Err("each label is 1 to 63 characters".into());
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("a label holds only a-z, 0-9 and -".into());
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err("a label neither starts nor ends with -".into());
+        }
+    }
+    if labels[labels.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
+        return Err("its last label is all digits, as an address's is".into());
+    }
+    Ok(())
+}
+
+/// `[console] workflow_diff_max_lines` when none is given.
+pub const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
+
+fn workflow_diff_max_lines() -> usize {
+    DEFAULT_WORKFLOW_DIFF_MAX_LINES
+}
+
+/// `[console] quota_warn_pct` when none is given.
+pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
+
+fn quota_warn_pct() -> u32 {
+    DEFAULT_QUOTA_WARN_PCT
+}
+
 /// `[console] triage` when none is given.
 pub const DEFAULT_TRIAGE: &str = "surveyor";
 
@@ -556,8 +1241,10 @@ fn triage() -> String {
     DEFAULT_TRIAGE.to_string()
 }
 
+/// Off: Done closes a thread, so nothing is closed for being idle
+/// (console-api.md, Amendment 2026-12-06 (10)).
 fn idle_close_days() -> u32 {
-    14
+    0
 }
 
 fn session_days() -> u32 {
@@ -678,6 +1365,11 @@ pub struct Service {
     /// host as down and yardd logs an alert, in seconds.
     #[serde(default = "default_host_alert_secs")]
     pub host_alert_secs: u64,
+    /// Optional: the group the socket is given, mode 0660, so its members
+    /// reach it (identities.md section 3). Absent, the socket keeps
+    /// `yardd`'s own group.
+    #[serde(default)]
+    pub socket_group: Option<String>,
 }
 
 fn default_worker_lease_secs() -> u64 {
@@ -729,6 +1421,37 @@ pub struct Repo {
     /// a failed check gets no base run and names no test failing there.
     #[serde(default)]
     pub check_tests: Option<String>,
+    /// This repo's check timeout. Unset: `[jobs] check_timeout_secs`.
+    #[serde(default)]
+    pub check_timeout_secs: Option<u64>,
+    /// The base run's own timeout. Unset: this repo's check timeout.
+    #[serde(default)]
+    pub base_timeout_secs: Option<u64>,
+    /// Environment names this repo's check inherits besides the built-in
+    /// list. Unset: `[jobs] check_env`.
+    #[serde(default)]
+    pub check_env: Option<Vec<String>>,
+    /// A regex with one group, the test's name, matched against each line
+    /// of a failed check's log, or a list of them, so one repo can read
+    /// several runners: a line is read by the first that matches. Unset: the
+    /// libtest line `test <name> ... FAILED`. Each is checked to compile,
+    /// with a group, at load.
+    #[serde(default)]
+    pub failed_test_pattern: Option<crate::ports::github::TestPatterns>,
+    /// Optional: a shell command run at the merge step, before the merge
+    /// call, on the pushed head merged with the base branch as fetched then,
+    /// as a check is: under a build slot, with `check_env` and the check
+    /// timeout. A failure is a failed check on the merge with main
+    /// (contracts.md). Unset, the merge step runs none.
+    #[serde(default)]
+    pub merge_check: Option<String>,
+    /// A regex with one group, the test's name, matched against each line
+    /// of a check's log once it is killed at its timeout: the tests still
+    /// running then. Unset: libtest's
+    /// `test <name> has been running for over 60 seconds`. Checked as
+    /// `failed_test_pattern` is.
+    #[serde(default)]
+    pub running_test_pattern: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -792,9 +1515,122 @@ pub struct Repo {
     /// outside.
     #[serde(default)]
     pub team_logins: Vec<String>,
+    /// GitHub logins whose comment on a ticket's issue is a sighting: it
+    /// ends the ticket's `sighting` hold (move.md section 3).
+    #[serde(default)]
+    pub sighting_logins: Vec<String>,
+    /// `quiet_close = { days, base_runs }` (move.md section 4a): a ticket
+    /// whose `sighting` hold has lasted both closes with reason `quiet`.
+    /// Absent: no quiet close.
+    #[serde(default)]
+    pub quiet_close: Option<QuietClose>,
+    /// The repo's milestones in release order (order.md section 3). Within
+    /// a priority level a ready ticket in an earlier one starts first; one
+    /// with no milestone, or one not listed, starts after every listed one.
+    /// A name listed twice fails the load.
+    #[serde(default)]
+    pub milestones: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
+    /// `[repos.<repo>.export]`: the process label `yard export github` and
+    /// `yard ticket return` put back for a ticket's state (move.md section 8).
+    #[serde(default)]
+    pub export: Export,
+    /// Optional: this repo's most lanes on any one host, under the host's
+    /// own cap (repos.md section 5). Unset, it may use the whole host.
+    #[serde(default)]
+    pub lanes: Option<u32>,
+    /// Optional: this repo's most builds at once on any one host.
+    #[serde(default)]
+    pub builds: Option<u32>,
+    /// Available memory a build of this repo needs before it starts, in GB:
+    /// its measured peak. 0 checks only the host's floor.
+    #[serde(default)]
+    pub build_mem_gb: u64,
+    /// Free space the lanes disk must have, over its floor, before a build
+    /// of this repo starts, in GB: one cold build directory's size.
+    #[serde(default)]
+    pub build_free_gb: u64,
+    /// How many days a passed check's receipt answers a later check of the
+    /// same tree on the same host (pipeline.md section 5). 0 uses none.
+    #[serde(default = "default_receipt_days")]
+    pub receipt_days: u32,
+    /// Where a build a job runs through `yard slot run` keeps its output
+    /// (repos.md section 3): `slot`, the slot's directory through
+    /// `check_env`; `worktree`, the lane's worktree, taking only the slot.
+    #[serde(default)]
+    pub job_build_dir: JobBuildDir,
+    /// The most a slot directory (`{slot_dir}`) may hold, in GB: one over it
+    /// is removed before the next build in it. Unset: no cap.
+    #[serde(default)]
+    pub cache_max_gb: Option<u64>,
+}
+
+/// `[repos.<name>] job_build_dir`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobBuildDir {
+    #[default]
+    Slot,
+    Worktree,
+}
+
+fn default_receipt_days() -> u32 {
+    3
+}
+
+/// `[repos.<repo>] quiet_close` (move.md section 4a). `days` is required;
+/// `base_runs` absent is 0, days alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuietClose {
+    /// Whole days since the sighting hold was set.
+    pub days: u32,
+    /// Different commits of the base branch with a workflow run on it that
+    /// finished `success` or `failure` since the hold was set.
+    #[serde(default)]
+    pub base_runs: u32,
+}
+
+/// `[repos.<repo>.export]` (move.md section 8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Export {
+    /// One process label per state. The import's map is many to one, so it
+    /// cannot be read backwards.
+    #[serde(default)]
+    pub state: BTreeMap<ExportState, String>,
+}
+
+/// The coarse state an export compares: never the taker (D-166-1, item 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportState {
+    Ready,
+    Blocked,
+    Parked,
+}
+
+impl ExportState {
+    pub fn word(self) -> &'static str {
+        match self {
+            ExportState::Ready => "ready",
+            ExportState::Blocked => "blocked",
+            ExportState::Parked => "parked",
+        }
+    }
+}
+
+impl ImportState {
+    /// The coarse state this import entry gives.
+    pub fn coarse(&self) -> ExportState {
+        match self {
+            ImportState::Word(StateWord::Ready) => ExportState::Ready,
+            ImportState::Word(StateWord::Blocked) => ExportState::Blocked,
+            ImportState::Park { .. } => ExportState::Parked,
+        }
+    }
 }
 
 /// `[repos.<repo>.import]` (move.md section 3).
@@ -810,6 +1646,12 @@ pub struct Import {
     /// An issue with one of these is never imported.
     #[serde(default)]
     pub skip_labels: Vec<String>,
+    /// An issue with one of these is imported `low` (order.md section 5).
+    #[serde(default)]
+    pub low_labels: Vec<String>,
+    /// An issue with one of these is imported marked `fixes_main`.
+    #[serde(default)]
+    pub fixes_main_labels: Vec<String>,
     /// The kind of an issue with no mapped label, or two that disagree.
     #[serde(default = "default_kind")]
     pub default_kind: crate::store::TicketKind,
@@ -846,6 +1688,8 @@ impl Default for Import {
             kind: BTreeMap::new(),
             diagnose_first: Vec::new(),
             skip_labels: Vec::new(),
+            low_labels: Vec::new(),
+            fixes_main_labels: Vec::new(),
             default_kind: default_kind(),
             state: BTreeMap::new(),
             blockers: Vec::new(),
@@ -1192,10 +2036,74 @@ pub struct Host {
     pub lanes: u32,
     /// How many builds and checks may run at once, apart from lanes.
     pub builds: u32,
+    /// Optional: how many model jobs may run at once (worker.md section
+    /// 6a). Absent, the lane cap is the job cap.
+    #[serde(default)]
+    pub jobs: Option<u32>,
     /// Optional: the file holding the token this host's worker registers
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
     pub worker_token: Option<PathBuf>,
+    /// For a host that runs in `yardd`, the guards `worker.toml` sets for a
+    /// worker's host (repos.md section 5): the disks a build writes to,
+    /// besides the lanes disk (`worktrees`, 20 GB unless an entry names it).
+    #[serde(default)]
+    pub disks: Vec<crate::gauges::DiskFloor>,
+    /// The floor on available memory, in percent. Default 10.
+    #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
+    pub min_avail_mem_pct: u32,
+    /// The ceiling on memory pressure, Linux only. Default none.
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+    /// Free space on the lanes disk, in GB, under which idle worktrees'
+    /// build output is cleared before a launch (repos.md section 5).
+    /// Default 30.
+    #[serde(default = "crate::gauges::default_clear_below_gb")]
+    pub clear_below_gb: u64,
+    /// Optional: whether a running job on this host is given messages
+    /// (`docs/design/harness.md` section 2, "The path"). False answers each
+    /// `ended`, so a decision or a note reaches the next brief instead.
+    /// Default true.
+    #[serde(default = "yes")]
+    pub send_mid_run: bool,
+    /// For a host that runs in `yardd`, the `RUST_TEST_THREADS` each model
+    /// job it launches gets (worker.md section 6c); 0 sets nothing. A
+    /// worker's host takes `worker.toml`'s. Default 4.
+    #[serde(default = "default_test_threads")]
+    pub test_threads: u32,
+}
+
+/// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none
+/// (worker.md section 6c).
+pub fn default_test_threads() -> u32 {
+    4
+}
+
+impl Host {
+    /// `host`'s `test_threads`; the default for a host the config does not
+    /// list.
+    pub fn test_threads_of(config: &Config, host: &str) -> u32 {
+        config
+            .hosts
+            .get(host)
+            .map_or_else(default_test_threads, |h| h.test_threads)
+    }
+
+    /// `host`'s `send_mid_run`; true for a host the config does not list,
+    /// such as the review worker's.
+    pub fn sends_mid_run(config: &Config, host: &str) -> bool {
+        config.hosts.get(host).is_none_or(|h| h.send_mid_run)
+    }
+
+    /// The guards yardd keeps for this host when it runs in process.
+    pub fn guards(&self) -> crate::gauges::Guards {
+        crate::gauges::Guards {
+            disks: self.disks.clone(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+            clear_below_gb: self.clear_below_gb,
+        }
+    }
 }
 
 /// The GitHub API and the two Apps: agents act through one, the review
@@ -1207,6 +2115,14 @@ pub struct GitHub {
     pub api: String,
     pub agents: App,
     pub reviewer: App,
+    /// Seconds between two reads of each configured repo's issues (move.md
+    /// section 5); 0 reads them on every tick.
+    #[serde(default = "default_issue_poll_secs")]
+    pub issue_poll_secs: u64,
+}
+
+fn default_issue_poll_secs() -> u64 {
+    300
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1248,12 +2164,11 @@ impl App {
     }
 }
 
-/// How jobs run: `delegate` for model jobs, the repo's check for the check.
+/// How jobs run: model jobs in their harness (`[harness.<name>]`), the
+/// repo's check for the check.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Jobs {
-    /// The `delegate` binary. A bare name is looked up on `PATH`.
-    pub delegate: PathBuf,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
     /// The brief templates, one `<kind>.md` per model job kind.
@@ -1273,10 +2188,56 @@ pub struct Jobs {
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
     pub check_env: Vec<String>,
-    /// The `PATH` `delegate` and the check run with, and a bare `delegate`
-    /// is looked up on. Absent, yardd's own.
+    /// The `PATH` model jobs and the check run with, and a bare harness
+    /// program is looked up on. Required and not empty: nothing of
+    /// `yardd`'s own `PATH` reaches a job (settings.md, "What a check runs
+    /// with"). Absent, the load fails with [`no_jobs_path`].
     #[serde(default)]
-    pub path: Option<String>,
+    pub path: String,
+    /// How long a harness may give no output before it is
+    /// stopped. At least 1.
+    #[serde(default = "default_idle_secs")]
+    pub idle_secs: u64,
+    /// The same while a tool the model called runs. At least 1.
+    #[serde(default = "default_tool_idle_secs")]
+    pub tool_idle_secs: u64,
+}
+
+fn default_idle_secs() -> u64 {
+    300
+}
+
+fn default_tool_idle_secs() -> u64 {
+    1800
+}
+
+/// `[harness.<name>]`: a program model jobs run in, and the models it
+/// serves. Its name is one yard has a driver for.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Harness {
+    /// A name on the jobs' `PATH`, or a path.
+    pub program: String,
+    /// The model names it serves, or prefixes of them.
+    pub models: Vec<String>,
+    /// Whether its jobs get the caller's environment. A helper job refuses
+    /// a harness that does not (`docs/design/harness.md`, section 1).
+    #[serde(default = "yes")]
+    pub carries_env: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Harness {
+    /// Whether it serves `model`: one of its `models` is the name or a
+    /// prefix of it.
+    pub fn serves(&self, model: &str) -> bool {
+        self.models
+            .iter()
+            .any(|prefix| model.starts_with(prefix.as_str()))
+    }
 }
 
 /// The models each kind of model job runs on (`docs/design/models.md`,
@@ -1321,6 +2282,45 @@ impl Models {
             .find(|entry| entry.recorded() == model)?
             .display
             .as_deref()
+    }
+
+    /// The list of a `kind` job, by tier; `None` for a kind with none.
+    pub fn of(&self, kind: JobKind) -> Option<&Step> {
+        Some(match kind {
+            JobKind::Diagnose => &self.diagnose,
+            JobKind::Build => &self.build,
+            JobKind::Review => &self.review,
+            JobKind::Behaviour => &self.behaviour,
+            JobKind::Questions => &self.questions,
+            JobKind::Fix => &self.fix,
+            JobKind::Verify => &self.verify,
+            _ => return None,
+        })
+    }
+
+    /// Whether an entry of any step's list, at any tier, carries `harness`:
+    /// a `not-harness:` mark naming no such entry is refused (move.md
+    /// section 9).
+    pub fn carries_harness(&self, harness: &str) -> bool {
+        self.steps().iter().any(|(_, step)| {
+            Tier::ALL
+                .iter()
+                .flat_map(|tier| step.get(*tier))
+                .any(|entry| entry.harness.as_deref() == Some(harness))
+        })
+    }
+
+    /// Every step, by its key.
+    fn steps(&self) -> [(&'static str, &Step); 7] {
+        [
+            ("diagnose", &self.diagnose),
+            ("build", &self.build),
+            ("review", &self.review),
+            ("behaviour", &self.behaviour),
+            ("questions", &self.questions),
+            ("fix", &self.fix),
+            ("verify", &self.verify),
+        ]
     }
 
     /// The steps whose families wrote the change, and those that must run on
@@ -1450,7 +2450,7 @@ pub struct Model {
     #[serde(default)]
     pub display: Option<String>,
     /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
-    /// `not-harness:<name>` mark only (move.md), which is not built yet.
+    /// `not-harness:<name>` mark only (move.md section 9).
     #[serde(default, deserialize_with = "harness_name")]
     pub harness: Option<String>,
 }
@@ -1494,6 +2494,33 @@ fn default_lease_secs() -> u64 {
     2 * 60 * 60
 }
 
+/// Why a config with no `PATH` for its jobs does not load: `key` names
+/// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
+/// message gives this process's own `PATH` as a line to copy in, since
+/// nothing falls back to it.
+pub fn no_jobs_path(key: &str) -> String {
+    let here = std::env::var_os("PATH").unwrap_or_default();
+    let line = path_line(&here.to_string_lossy());
+    format!(
+        "{key} is not set: it is the PATH every job and check runs with, and nothing \
+         falls back to this process's own. This process's PATH, to copy in: {line}"
+    )
+}
+
+/// `path = <path>` as a TOML line, quoted as the file needs it.
+pub fn path_line(path: &str) -> String {
+    let mut quoted = String::new();
+    for c in path.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", c as u32)),
+            c => quoted.push(c),
+        }
+    }
+    format!("path = \"{quoted}\"")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("config {path}: {source}")]
@@ -1511,7 +2538,73 @@ pub enum ConfigError {
 /// Names that are not roles: the owner, yardd's own uid and every
 /// addressee. A role name also lands in URL paths and identity names, so
 /// it is held to a plain charset.
-const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
+const RESERVED_NAMES: [&str; 4] = [crate::store::OWNER, "admin", "all", "yardd"];
+
+/// Why a job `yardd` starts as its own child has no network API to reach.
+pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
+     on its own host reaches it at as its lane: set [client] url or [console] listen";
+
+/// The keys of `[roles]` that are settings, not a role's table.
+pub const STANDUP_KEYS: [&str; 2] = ["standup_chair", "standup_wait_minutes"];
+
+/// The default `[roles] standup_wait_minutes`.
+pub const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
+
+/// `[roles] standup_chair` and `standup_wait_minutes` (roles.md section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standup {
+    /// The role that chairs the stand-up; `flywheel`, whose area it is,
+    /// when unset.
+    pub chair: String,
+    /// Minutes after the stand-up opens that the chair's activation starts
+    /// though the others have not all ended.
+    pub wait_minutes: u64,
+}
+
+impl Default for Standup {
+    fn default() -> Standup {
+        Standup {
+            chair: "flywheel".to_string(),
+            wait_minutes: DEFAULT_STANDUP_WAIT_MINUTES,
+        }
+    }
+}
+
+/// Take `[roles] standup_chair` and `standup_wait_minutes` out of `text`'s
+/// `[roles]` table: `None` when it has neither, so the text deserializes as
+/// written; else the table without them and their values.
+fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml::de::Error> {
+    let mut table: toml::Table = toml::from_str(text)?;
+    let Some(toml::Value::Table(roles)) = table.get_mut("roles") else {
+        return Ok(None);
+    };
+    if !STANDUP_KEYS.iter().any(|key| roles.contains_key(*key)) {
+        return Ok(None);
+    }
+    let mut standup = Standup::default();
+    let given = roles.contains_key("standup_chair");
+    match roles.remove("standup_chair") {
+        Some(toml::Value::String(chair)) => standup.chair = chair,
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_chair is a role's name, a string",
+            ));
+        }
+        None => {}
+    }
+    match roles.remove("standup_wait_minutes") {
+        Some(toml::Value::Integer(minutes)) if minutes >= 1 => {
+            standup.wait_minutes = minutes as u64
+        }
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_wait_minutes is a whole number of minutes, at least 1",
+            ));
+        }
+        None => {}
+    }
+    Ok(Some((table, standup, given)))
+}
 
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
@@ -1530,6 +2623,51 @@ impl Config {
         self.hosts
             .get(host)
             .is_some_and(|host| host.worker_token.is_some())
+    }
+
+    /// Whether `yardd` starts some job as its own child: the service host,
+    /// or another host, has no `worker_token`.
+    pub fn runs_in_process(&self) -> bool {
+        std::iter::once(&self.service.host)
+            .chain(self.hosts.keys())
+            .any(|host| !self.remote(host))
+    }
+
+    /// The address a job `yardd` starts as its own child reaches its
+    /// network API at, as `YARD_URL`: `[client] url` when set, else
+    /// `http://` and `[console] listen`. With neither, why there is none:
+    /// such a job may not start, since its `yard` would otherwise reach the
+    /// socket as `yardd`'s own user, which is admin.
+    pub fn job_api_url(&self) -> Result<String, String> {
+        if let Some(url) = &self.client.url {
+            return Ok(url.clone());
+        }
+        match &self.console {
+            Some(console) => Ok(format!("http://{}", console.listen)),
+            None => Err(NO_JOB_API_URL.to_string()),
+        }
+    }
+
+    /// Why review trust (identities.md ticket 6) cannot hold under this
+    /// config, or `None` when it can: `enforce` is not `on`, or `yardd`
+    /// runs some host's jobs as its own children, which makes them admin.
+    /// `yard review trust-on` is refused for it, and once trust is on
+    /// `yardd` will not start with it.
+    pub fn review_trust_refusal(&self) -> Option<String> {
+        let service = &self.service.host;
+        let in_process = std::iter::once(service)
+            .chain(self.hosts.keys())
+            .find(|host| !self.remote(host));
+        if let Some(host) = in_process {
+            return Some(format!(
+                "yardd runs host {host}'s jobs as its own children, which makes them admin: \
+                 give it a worker_token"
+            ));
+        }
+        if self.identity.enforce != Enforce::On {
+            return Some("[identity] enforce is not \"on\"".to_string());
+        }
+        None
     }
 }
 
@@ -1599,6 +2737,17 @@ impl Config {
             parks,
             workflows,
             unknown_filer: self.tickets.unknown_filer.clone(),
+            yardd_replies_to: self
+                .console
+                .as_ref()
+                .and_then(|console| console.yardd_replies_to.clone()),
+            alerts: self.alerts.clone(),
+            workflow_diff_max_lines: self
+                .console
+                .as_ref()
+                .map_or(DEFAULT_WORKFLOW_DIFF_MAX_LINES, |console| {
+                    console.workflow_diff_max_lines
+                }),
             activating: self
                 .activating_roles()
                 .into_iter()
@@ -1608,6 +2757,8 @@ impl Config {
                         max_parallel: role.max_parallel,
                         max_minutes: role.activation_max_minutes,
                         max_tokens_per_day: role.max_tokens_per_day,
+                        improve_every_hours: role.improve_every_hours,
+                        always_max_bytes: role.lessons_always_max_bytes,
                     };
                     (name.to_string(), activating)
                 })
@@ -1618,6 +2769,13 @@ impl Config {
                 .flatten()
                 .map(|(name, role)| (name.clone(), role.attach_stale_secs))
                 .collect(),
+            charters: self
+                .roles
+                .iter()
+                .flatten()
+                .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
+                .collect(),
+            standup: self.standup.clone(),
         }
     }
 
@@ -1660,6 +2818,47 @@ impl Config {
             .collect()
     }
 
+    /// What an upload may be: `[console]`'s file settings, or their
+    /// defaults with no console, and the floor of the disk `files/` is on:
+    /// the `[[disks]]` entry, of a host that runs in `yardd` (no
+    /// `worker_token`), whose path holds the database, else the lanes disk's
+    /// floor. A worker host's disks are another machine's.
+    pub fn file_limits(&self) -> crate::store::FileLimits {
+        let dir = self.database.parent().unwrap_or(Path::new(""));
+        let floor_gb = self
+            .hosts
+            .values()
+            .filter(|host| host.worker_token.is_none())
+            .flat_map(|host| &host.disks)
+            .filter(|disk| dir.starts_with(&disk.path))
+            .max_by_key(|disk| disk.path.components().count())
+            .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+                disk.min_free_gb
+            });
+        let defaults = crate::store::FileLimits {
+            floor_bytes: floor_gb * 1_000_000_000,
+            ..Default::default()
+        };
+        match &self.console {
+            Some(console) => crate::store::FileLimits {
+                max_bytes: console.file_max_bytes,
+                max_total: console.files_max_total_bytes,
+                kinds: console.file_kinds.iter().copied().collect(),
+                ..defaults
+            },
+            None => defaults,
+        }
+    }
+
+    /// `[console] file_script_hosts`, or its default with no console.
+    pub fn file_script_hosts(&self) -> Vec<String> {
+        self.console
+            .as_ref()
+            .map_or_else(file_script_hosts, |console| {
+                console.file_script_hosts.clone()
+            })
+    }
+
     /// `[console] triage`, or `surveyor` with no console.
     pub fn triage(&self) -> &str {
         self.console
@@ -1680,6 +2879,13 @@ impl Config {
                 per_day: max_summary_tokens_per_day(),
             },
         }
+    }
+
+    /// `[console] quota_warn_pct`, or its default with no console.
+    pub fn quota_warn_pct(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
     }
 
     /// `[console] idle_close_days`, or its default with no console.
@@ -1735,16 +2941,99 @@ impl Config {
         Ok(config)
     }
 
+    /// Each repo's `milestones`, for the ready list's order.
+    pub fn milestones(&self) -> crate::store::Milestones {
+        self.repos
+            .iter()
+            .map(|(name, repo)| (name.clone(), repo.milestones.clone()))
+            .collect()
+    }
+
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
-        let mut config: Config = toml::from_str(text)?;
+        // `[roles]` holds two settings beside the roles' tables: read them
+        // out first, so the rest deserializes as the role tables it is.
+        let (mut config, standup, chair_given): (Config, Standup, bool) = match standup_keys(text)?
+        {
+            None => (toml::from_str(text)?, Standup::default(), false),
+            Some((table, standup, given)) => {
+                (toml::Value::Table(table).try_into()?, standup, given)
+            }
+        };
+        config.standup = standup;
+        if config.jobs.path.is_empty() {
+            return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
+        }
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
+            let mut listed = BTreeSet::new();
+            if let Some(twice) = repo.milestones.iter().find(|m| !listed.insert(*m)) {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}] milestones lists {twice:?} twice"
+                )));
+            }
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
+            if let Some(patterns) = &repo.failed_test_pattern {
+                patterns.compile().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                })?;
+            }
+            if let Some(pattern) = &repo.running_test_pattern {
+                crate::ports::github::FailedTestPattern::for_key("running_test_pattern", pattern)
+                    .map_err(|error| {
+                        serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                    })?;
+            }
         }
         config.role_order = table_order(text, "roles")?;
+        config
+            .role_order
+            .retain(|name| !STANDUP_KEYS.contains(&name.as_str()));
+        // A chair named must be a configured role (roles.md section 4).
+        if chair_given
+            && !config
+                .roles
+                .iter()
+                .flatten()
+                .any(|(name, _)| *name == config.standup.chair)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not a configured role: name one with a \
+                 [roles.<name>] table",
+                config.standup.chair
+            )));
+        }
+        // With two moved roles a stand-up runs, and its chair must be one of
+        // them: else each stand-up would close with no chair's turn, measure
+        // or summary, whether the chair was named or left to its default.
+        let moved = config.activating_roles();
+        if moved.len() >= 2 && !moved.iter().any(|(name, _)| *name == config.standup.chair) {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not one of the {} roles that start activations: \
+                 name one of them with standup_chair",
+                config.standup.chair,
+                moved.len()
+            )));
+        }
+        // The wait counts toward the activation's timeout, so it must fit in
+        // every role's (harness.md, Amendment 2026-12-05).
+        let wait = config.owner.permission_wait_secs;
+        if wait == 0 {
+            return Err(serde::de::Error::custom(
+                "[owner] permission_wait_secs must be at least 1",
+            ));
+        }
+        for (name, role) in config.roles.iter().flatten() {
+            if wait > role.activation_max_minutes * 60 {
+                return Err(serde::de::Error::custom(format!(
+                    "[owner] permission_wait_secs {wait} is above role {name}'s activation \
+                     timeout of {} minutes: a permission wait counts toward it",
+                    role.activation_max_minutes
+                )));
+            }
+        }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -1783,6 +3072,9 @@ impl Config {
             if let Some(token) = &mut host.worker_token {
                 resolve(token);
             }
+            for disk in &mut host.disks {
+                resolve(&mut disk.path);
+            }
         }
         if let Some(name) = config
             .roles
@@ -1818,6 +3110,23 @@ impl Config {
             .models
             .check_families()
             .map_err(serde::de::Error::custom)?;
+        config.quota.check().map_err(serde::de::Error::custom)?;
+        for pattern in &config.session_log.remove {
+            regex::Regex::new(pattern).map_err(|error| {
+                serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
+            })?;
+        }
+        if !(1..=90).contains(&config.store.wait_days) {
+            return Err(serde::de::Error::custom(format!(
+                "[store] wait_days is {}: it is from 1 to 90",
+                config.store.wait_days
+            )));
+        }
+        if config.owner.once_days == 0 {
+            return Err(serde::de::Error::custom(
+                "[owner] once_days is 0: it is at least 1",
+            ));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -1860,14 +3169,94 @@ impl Config {
         if let Some(path) = &mut config.client.token_file {
             resolve(path);
         }
-        // A bare `delegate` is looked up on `PATH`, not beside the file.
-        if jobs.delegate.components().count() > 1 {
-            resolve(&mut jobs.delegate);
+        if let Some(tools) = &config.tools {
+            if !config.repos.contains_key(&tools.repo) {
+                return Err(serde::de::Error::custom(format!(
+                    "[tools] repo {:?} is not one of [repos]",
+                    tools.repo
+                )));
+            }
+            if let Some(role) = tools
+                .notify
+                .iter()
+                .flatten()
+                .find(|role| !config.role_names().contains(&role.as_str()))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[tools] notify names {role:?}, which is not a configured role"
+                )));
+            }
+            if tools.forbid.iter().any(String::is_empty) {
+                return Err(serde::de::Error::custom(
+                    "[tools] forbid holds an empty string, which every file holds",
+                ));
+            }
+        }
+        config.check_harnesses().map_err(serde::de::Error::custom)?;
+        for (key, secs) in [
+            ("idle_secs", config.jobs.idle_secs),
+            ("tool_idle_secs", config.jobs.tool_idle_secs),
+        ] {
+            if secs == 0 {
+                return Err(serde::de::Error::custom(format!(
+                    "[jobs] {key} is 0: it is at least 1"
+                )));
+            }
         }
         if !config.role_names().contains(&config.triage()) {
             return Err(serde::de::Error::custom(format!(
                 "[console] triage {:?} is not a configured role",
                 config.triage()
+            )));
+        }
+        let bytes = config.role(config.triage()).subject_max_bytes;
+        if bytes < MIN_TRIAGE_SUBJECT_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{}] subject_max_bytes is {bytes}, less than the \
+                 {MIN_TRIAGE_SUBJECT_BYTES} bytes the triage role's subject needs for its \
+                 instructions and the roles' charters",
+                config.triage()
+            )));
+        }
+        for (key, role) in config.alerts.roles() {
+            if !config.role_names().contains(&role) {
+                return Err(serde::de::Error::custom(format!(
+                    "[alerts] {key} = {role:?} names no configured role"
+                )));
+            }
+        }
+        if config.alerts.owner_after_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[alerts] owner_after_minutes is 0: it is at least 1",
+            ));
+        }
+        if let Some(console) = &config.console {
+            if let Some(role) = &console.yardd_replies_to
+                && !config.role_names().contains(&role.as_str())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] yardd_replies_to = {role:?} names no configured role"
+                )));
+            }
+            if console.workflow_diff_max_lines < 20 {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] workflow_diff_max_lines is {}: it is at least 20",
+                    console.workflow_diff_max_lines
+                )));
+            }
+            if !(1..=100).contains(&console.quota_warn_pct) {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] quota_warn_pct is {}: it is 1 to 100",
+                    console.quota_warn_pct
+                )));
+            }
+        }
+        // A fallback title is a word and `…`, so a limit under 2 cannot hold
+        // one (`docs/design/descriptions.md`, section 7).
+        if config.tickets.title_max < 2 {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] title_max is {}: it is at least 2",
+                config.tickets.title_max
             )));
         }
         let filer = &config.tickets.unknown_filer;
@@ -1897,8 +3286,92 @@ impl Config {
         Duration::from_secs(self.lease_secs)
     }
 
+    /// The roles a tools deploy's note and alerts go to: `[tools] notify`,
+    /// else every role.
+    pub fn tools_notify(&self) -> Vec<String> {
+        match self.tools.as_ref().and_then(|tools| tools.notify.clone()) {
+            Some(roles) => roles,
+            None => self.role_names().into_iter().map(str::to_string).collect(),
+        }
+    }
+
+    /// The harness that serves `model`, by name.
+    pub fn harness_for(&self, model: &str) -> Option<(&str, &Harness)> {
+        self.harness
+            .iter()
+            .find(|(_, harness)| harness.serves(model))
+            .map(|(name, harness)| (name.as_str(), harness))
+    }
+
+    /// Every model of every list, `[models]` and the roles', is served by
+    /// exactly one harness, and every harness is one yard can drive.
+    fn check_harnesses(&self) -> Result<(), String> {
+        for name in self.harness.keys() {
+            if harness::Driver::named(name).is_none() {
+                return Err(format!(
+                    "[harness.{name}]: yard has no driver for harness {name:?} (it drives {})",
+                    harness::Driver::NAMES.join(", ")
+                ));
+            }
+        }
+        let steps = self
+            .models
+            .steps()
+            .into_iter()
+            .map(|(step, list)| (format!("[models] {step}"), list));
+        let roles = self.roles.iter().flatten().filter_map(|(name, role)| {
+            Some((format!("[roles.{name}] model"), role.model.as_ref()?))
+        });
+        for (place, step) in steps.chain(roles) {
+            for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+                let model = entry.model.as_str();
+                let serving: Vec<&str> = self
+                    .harness
+                    .iter()
+                    .filter(|(_, harness)| harness.serves(model))
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                match serving[..] {
+                    [] => {
+                        return Err(format!(
+                            "{place}: model {model:?} is served by no harness: add it, or a \
+                             prefix of it, to the models of a [harness.<name>]"
+                        ));
+                    }
+                    [_] => {}
+                    [first, second, ..] => {
+                        return Err(format!(
+                            "model {model:?} matches the models of both [harness.{first}] \
+                             and [harness.{second}]: a model is served by one harness"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn check_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.check_timeout_secs)
+    }
+
+    /// `repo`'s check timeout, or the global one.
+    pub fn repo_check_timeout(&self, repo: &Repo) -> Duration {
+        repo.check_timeout_secs
+            .map_or_else(|| self.check_timeout(), Duration::from_secs)
+    }
+
+    /// `repo`'s base-run timeout, or its check timeout.
+    pub fn repo_base_timeout(&self, repo: &Repo) -> Duration {
+        repo.base_timeout_secs
+            .map_or_else(|| self.repo_check_timeout(repo), Duration::from_secs)
+    }
+
+    /// `repo`'s check environment names, or the global ones.
+    pub fn repo_check_env(&self, repo: &Repo) -> Vec<String> {
+        repo.check_env
+            .clone()
+            .unwrap_or_else(|| self.jobs.check_env.clone())
     }
 
     pub fn job_timeout(&self) -> Duration {
@@ -1934,7 +3407,10 @@ pub(crate) mod testing {
     /// The example config, `yard.example.toml`, with `database` as its
     /// database.
     pub(crate) fn text(database: &str) -> String {
-        let example = include_str!("../yard.example.toml");
+        // A single-host config: the example is the box's, with a worker.
+        let example = include_str!("../yard.example.toml")
+            .replace("worker_token = \"keys/lane-host.token\"\n", "")
+            .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
         example.replacen(
             "database = \"yard.db\"",
             &format!("database = \"{database}\""),
@@ -1946,6 +3422,167 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
+    /// roles' tables; a chair that is not a configured role fails the load
+    /// (roles.md section 4).
+    #[test]
+    fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
+        let dir = Path::new("/tmp");
+        let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+        let config = Config::parse(
+            &with(
+                "[roles]\nstandup_chair = \"surveyor\"\nstandup_wait_minutes = 45\n\n\
+                 [roles.surveyor]\nmax_parallel = 3\n",
+            ),
+            dir,
+        )
+        .unwrap();
+        assert_eq!(
+            config.standup,
+            Standup {
+                chair: "surveyor".to_string(),
+                wait_minutes: 45
+            }
+        );
+        assert_eq!(config.role("surveyor").max_parallel, 3);
+        assert_eq!(config.role_order, ["surveyor"]);
+        assert_eq!(config.park_routing().standup.chair, "surveyor");
+        // Unset: flywheel chairs, 30 minutes.
+        let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
+        assert_eq!(config.standup, Standup::default());
+        assert_eq!(config.standup.wait_minutes, 30);
+        let error = Config::parse(
+            &with("[roles]\nstandup_chair = \"nobody\"\n\n[roles.surveyor]\nmax_parallel = 3\n"),
+            dir,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("standup_chair \"nobody\" is not a configured role"),
+            "{error}"
+        );
+        // Two moved roles and a chair that is not one of them: a stand-up
+        // would close with no chair's turn, so the load fails.
+        let charters = crate::testing::TempDir::new("config-chair", "charter");
+        let charter = charters.join("c.md");
+        std::fs::write(&charter, "# C\n").unwrap();
+        let moved = |name: &str| {
+            format!(
+                "[roles.{name}]\ncharter = {:?}\n\
+                 model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+                charter.display().to_string()
+            )
+        };
+        let two = format!("{}\n{}", moved("surveyor"), moved("switchyard"));
+        let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+        assert!(error.contains("standup_chair \"flywheel\""), "{error}");
+        let chaired = format!("[roles]\nstandup_chair = \"surveyor\"\n\n{two}");
+        Config::parse(&with(&chaired), dir).unwrap();
+        let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("standup_wait_minutes"), "{error}");
+    }
+
+    /// `[owner]`: a permission request waits 600 seconds and five may wait
+    /// by default; a wait above a role's activation timeout is refused at
+    /// load (harness.md, Amendment 2026-12-05).
+    #[test]
+    fn owner_permission_settings_default_and_must_fit_the_activation_timeout() {
+        let dir = Path::new("/tmp");
+        let with = |extra: &str| format!("{}\n{extra}", testing::text("yard.db"));
+        let config = Config::parse(&with(""), dir).unwrap();
+        assert_eq!(config.owner, OwnerSettings::default());
+        assert_eq!(
+            (
+                config.owner.permission_wait_secs,
+                config.owner.permission_open
+            ),
+            (600, 5)
+        );
+        let config = Config::parse(
+            &with("[owner]\npermission_wait_secs = 120\npermission_open = 2\n"),
+            dir,
+        )
+        .unwrap();
+        assert_eq!(config.owner.permission_wait_secs, 120);
+        assert_eq!(config.owner.permission_open, 2);
+        let error = Config::parse(
+            &with(
+                "[owner]\npermission_wait_secs = 601\n\n\
+                 [roles.surveyor]\nactivation_max_minutes = 10\n",
+            ),
+            dir,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("permission_wait_secs 601"), "{error}");
+        assert!(error.contains("surveyor"), "{error}");
+        Config::parse(
+            &with(
+                "[owner]\npermission_wait_secs = 600\n\n\
+                 [roles.surveyor]\nactivation_max_minutes = 10\n",
+            ),
+            dir,
+        )
+        .unwrap();
+    }
+
+    /// A limit pattern that does not compile fails config load, naming
+    /// it; patterns that compile load, with the backoff's default.
+    #[test]
+    fn a_limit_pattern_that_does_not_compile_fails_config_load() {
+        let dir = Path::new("/tmp");
+        let good = format!(
+            "{}\n[quota]\nlimit_patterns = [\"limit (?P<reset>\\\\d+)\"]\n\
+             [quota.providers.p1]\nlimit_patterns = [\"rate limited\"]\n",
+            testing::text("yard.db")
+        );
+        let config = Config::parse(&good, dir).unwrap();
+        assert_eq!(config.quota.backoff_minutes, 30);
+        assert_eq!(config.quota.limit("p1", "rate limited, sorry"), Some(None));
+        assert_eq!(config.quota.limit("p1", "limit 60"), Some(Some(60_000)));
+        assert_eq!(config.quota.limit("p2", "rate limited"), None);
+        let bad = format!(
+            "{}\n[quota.providers.p1]\nlimit_patterns = [\"limit (\"]\n",
+            testing::text("yard.db")
+        );
+        let error = Config::parse(&bad, dir).unwrap_err().to_string();
+        assert!(
+            error.contains("[quota.providers.p1] limit_patterns"),
+            "{error}"
+        );
+    }
+
+    /// `[session_log]` takes its defaults when absent, its keys when set,
+    /// and refuses a `remove` pattern that does not compile.
+    #[test]
+    fn session_log_keys_load_and_a_bad_pattern_fails() {
+        let dir = Path::new("/tmp");
+        let config = Config::parse(&testing::text("yard.db"), dir).unwrap();
+        assert_eq!(config.session_log, SessionLog::default());
+        assert_eq!(config.session_log.keep_days, 90);
+        let set = format!(
+            "{}\n[session_log]\nkeep_days = 7\nremove = [\"corp-[0-9]+\"]\n\
+             tool_input_max_bytes = 100\ntool_result_max_lines = 3\n",
+            testing::text("yard.db")
+        );
+        let config = Config::parse(&set, dir).unwrap();
+        let rules = config.session_log.rules();
+        assert_eq!(config.session_log.keep_days, 7);
+        assert_eq!(rules.remove, ["corp-[0-9]+"]);
+        assert_eq!(
+            (rules.tool_input_max_bytes, rules.tool_result_max_lines),
+            (100, 3)
+        );
+        let bad = format!(
+            "{}\n[session_log]\nremove = [\"(\"]\n",
+            testing::text("yard.db")
+        );
+        let error = Config::parse(&bad, dir).unwrap_err().to_string();
+        assert!(error.contains("[session_log] remove"), "{error}");
+    }
 
     /// Every `wake_on` form the example names, its own line included,
     /// parses.
@@ -1990,6 +3627,52 @@ mod tests {
     }
 
     #[test]
+    fn the_client_url_is_https_or_http_to_loopback() {
+        for good in [
+            "https://box.example.ts.net",
+            "https://box.example.ts.net/",
+            "http://127.0.0.1:7878",
+            "http://localhost:7878",
+            "http://[::1]:7878",
+        ] {
+            assert_eq!(check_url(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "http://box.example.ts.net",
+            "http://192.0.2.1:7878",
+            "http://100.64.0.1",
+            "https://",
+            "https://user@box.example.ts.net",
+            "ftp://box.example.ts.net",
+            "box.example.ts.net",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+        let with = |url: &str| {
+            let text = testing::text("yard.db").replacen(
+                "[client]\n",
+                &format!("[client]\nurl = {url:?}\n"),
+                1,
+            );
+            Config::parse(&text, Path::new("etc"))
+        };
+        let config = with("https://box.example.ts.net").unwrap();
+        assert_eq!(
+            config.client.url.as_deref(),
+            Some("https://box.example.ts.net")
+        );
+        let error = with("http://192.0.2.1:7878").unwrap_err().to_string();
+        assert!(error.contains("[client] url"), "{error}");
+        assert_eq!(
+            Config::parse(&testing::text("yard.db"), Path::new("etc"))
+                .unwrap()
+                .client
+                .url,
+            None
+        );
+    }
+
+    #[test]
     fn a_full_config_parses_and_relative_paths_follow_the_file() {
         let config = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
         assert_eq!(config.database, PathBuf::from("etc/yard.db"));
@@ -2006,7 +3689,14 @@ mod tests {
             Host {
                 lanes: 2,
                 builds: 1,
+                jobs: None,
                 worker_token: None,
+                disks: Vec::new(),
+                min_avail_mem_pct: 10,
+                max_mem_pressure: None,
+                clear_below_gb: 30,
+                send_mid_run: true,
+                test_threads: 4,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -2016,7 +3706,6 @@ mod tests {
             Some(PathBuf::from("etc/keys/agents.pem"))
         );
         let jobs = &config.jobs;
-        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
         assert_eq!(jobs.state, PathBuf::from("etc/jobs"));
         assert_eq!(jobs.briefs, PathBuf::from("etc/briefs"));
         assert_eq!(jobs.check_tmp, PathBuf::from("etc/tmp"));
@@ -2063,9 +3752,34 @@ mod tests {
 
         let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
         assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
-        let text = testing::text("yard.db").replacen("\"delegate\"", "\"bin/delegate\"", 1);
-        let beside = Config::parse(&text, Path::new("etc")).unwrap();
-        assert_eq!(beside.jobs.delegate, PathBuf::from("etc/bin/delegate"));
+    }
+
+    #[test]
+    fn milestones_are_read_and_a_name_listed_twice_fails_the_load() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert!(config.repos["example/widgets"].milestones.is_empty());
+
+        let line = "ci_start_minutes = 15\n";
+        let listed = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        );
+        let config = Config::parse(&listed, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].milestones, ["v1", "v2"]);
+        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2"]);
+
+        let twice = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\", \"v1\"]\n",
+            1,
+        );
+        let error = Config::parse(&twice, Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("milestones lists \"v1\" twice"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2286,11 +4000,78 @@ mod tests {
     }
 
     #[test]
+    fn a_repos_check_settings_fall_back_to_the_global_ones() {
+        let text = testing::text("yard.db");
+        let with = |keys: &str| {
+            text.replacen(
+                "check = \"cargo test\"\n",
+                &format!("check = \"cargo test\"\n{keys}\n"),
+                1,
+            )
+        };
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(config.repo_check_timeout(repo), config.check_timeout());
+        assert_eq!(config.repo_base_timeout(repo), config.check_timeout());
+        assert_eq!(config.repo_check_env(repo), config.jobs.check_env);
+
+        let config = Config::parse(&with("check_timeout_secs = 5400"), Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(config.repo_check_timeout(repo), Duration::from_secs(5400));
+        assert_eq!(config.repo_base_timeout(repo), Duration::from_secs(5400));
+
+        let both = with("check_timeout_secs = 5400\nbase_timeout_secs = 600");
+        let config = Config::parse(&both, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(config.repo_base_timeout(repo), Duration::from_secs(600));
+
+        // `merge_check` is unset unless a repo names one.
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].merge_check, None);
+        let set = with("merge_check = \"sh yard/scripts/merge-check.sh\"");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].merge_check.as_deref(),
+            Some("sh yard/scripts/merge-check.sh")
+        );
+
+        for bad in [
+            "failed_test_pattern = '('",
+            "failed_test_pattern = 'FAIL .*'",
+            "failed_test_pattern = ['^FAIL (.+)$', 'FAIL .*']",
+            "failed_test_pattern = []",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("failed_test_pattern"), "{error}");
+        }
+        let list = with("failed_test_pattern = ['^test (\\S+) \\.\\.\\. FAILED$', '^FAIL (.+)$']");
+        let config = Config::parse(&list, Path::new("")).unwrap();
+        let patterns = config.repos["example/widgets"].failed_test_pattern.clone();
+        assert_eq!(patterns.map(|p| p.list().len()), Some(2));
+        for bad in [
+            "running_test_pattern = '('",
+            "running_test_pattern = 'running .*'",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("running_test_pattern"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
+            merge_check: None,
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,
+            check_timeout_secs: None,
+            base_timeout_secs: None,
+            check_env: None,
+            failed_test_pattern: None,
+            running_test_pattern: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
@@ -2304,7 +4085,18 @@ mod tests {
             ci_labels: Vec::new(),
             only_label: None,
             team_logins: Vec::new(),
+            sighting_logins: Vec::new(),
+            quiet_close: None,
+            milestones: Vec::new(),
             import: Import::default(),
+            export: Export::default(),
+            lanes: None,
+            builds: None,
+            build_mem_gb: 0,
+            build_free_gb: 0,
+            receipt_days: 3,
+            job_build_dir: JobBuildDir::Slot,
+            cache_max_gb: None,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -2323,7 +4115,19 @@ mod tests {
         let text = testing::text("yard.db");
         let start = text.find("[models]").unwrap();
         let end = text.find("# The role sent the note").unwrap();
-        format!("{}{body}\n{}", &text[..start], &text[end..])
+        serve_all(&format!("{}{body}\n{}", &text[..start], &text[end..]))
+    }
+
+    /// `text` with the example's claude harness serving every model these
+    /// tests name.
+    fn serve_all(text: &str) -> String {
+        let models = "models = [\"claude-\", \"model-a\", \"model-b\"]";
+        assert!(text.contains(models));
+        text.replacen(
+            models,
+            "models = [\"claude-\", \"model-\", \"a\", \"b\", \"c\", \"d\", \"m1\", \"m2\", \"n\", \"q\", \"s\", \"role-\"]",
+            1,
+        )
     }
 
     const REVIEWS: &str = "review = { model = \"model-b\", family = \"family-b\" }\n\
@@ -2516,6 +4320,139 @@ mod tests {
         }
     }
 
+    /// The shipped example serves every model it lists, each by one
+    /// harness.
+    #[test]
+    fn the_example_serves_every_model_it_lists() {
+        let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+        let mut seen = 0;
+        for (_, step) in config.models.steps() {
+            for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+                assert!(
+                    config.harness_for(&entry.model).is_some(),
+                    "{}",
+                    entry.model
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+        let (name, claude) = config.harness_for("claude-opus-5-5").unwrap();
+        assert_eq!(name, "claude");
+        assert_eq!(claude.program, "claude");
+        assert!(claude.carries_env);
+        // Its sessions run in a daemon that does not get the job's
+        // environment.
+        let (name, fiber) = config.harness_for("fiber/provider/model").unwrap();
+        assert_eq!(name, "fiber");
+        assert!(!fiber.carries_env);
+    }
+
+    #[test]
+    fn a_model_no_harness_serves_fails_to_load() {
+        let text = testing::text("yard.db").replacen(
+            "models = [\"claude-\", \"model-a\", \"model-b\"]",
+            "models = [\"claude-\", \"model-a\"]",
+            1,
+        );
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(
+            error.contains("model \"model-b\" is served by no harness"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_model_two_harnesses_serve_fails_naming_both() {
+        let text = testing::text("yard.db").replacen(
+            "models = [\"fiber/\"]",
+            "models = [\"fiber/\", \"model-\"]",
+            1,
+        );
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("model \"model-a\""), "{error}");
+        assert!(error.contains("[harness.claude]"), "{error}");
+        assert!(error.contains("[harness.fiber]"), "{error}");
+    }
+
+    /// A harness is one yard drives: any other name fails the load, and
+    /// a `via` key is no longer read.
+    #[test]
+    fn a_harness_yard_has_no_driver_for_fails_to_load() {
+        let full = testing::text("yard.db");
+        let other = full
+            + "\n[harness.example-agent]\nprogram = \"example-agent\"\nmodels = [\"other-\"]\n";
+        let error = Config::parse(&other, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[harness.example-agent]: yard has no driver for harness"),
+            "{error}"
+        );
+        assert!(error.contains("claude, fiber"), "{error}");
+        let via = testing::text("yard.db").replacen(
+            "program = \"claude\"",
+            "program = \"claude\"\nvia = \"builtin\"",
+            1,
+        );
+        let error = Config::parse(&via, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("unknown field `via`"), "{error}");
+        let delegate =
+            testing::text("yard.db").replacen("[jobs]", "[jobs]\ndelegate = \"delegate\"", 1);
+        let error = Config::parse(&delegate, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown field `delegate`"), "{error}");
+    }
+
+    /// `[jobs] path` is required, and nothing falls back to `yardd`'s own
+    /// `PATH`: a file without it, or with it empty, does not load, and the
+    /// refusal names the key, the file and this process's `PATH` as a line
+    /// to copy in (D-268-1).
+    #[test]
+    fn a_config_without_jobs_path_is_refused_naming_the_key_the_file_and_this_path() {
+        let full = testing::text("yard.db");
+        let line = full
+            .lines()
+            .find(|line| line.starts_with("path = "))
+            .unwrap()
+            .to_string();
+        // hermetic: the refusal names this process's own PATH, and the test compares it.
+        let here = std::env::var("PATH").unwrap();
+        let copy = path_line(&here);
+        for text in [
+            full.replacen(&line, "", 1),
+            full.replacen(&line, "path = \"\"", 1),
+        ] {
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[jobs] path is not set"), "{error}");
+            assert!(error.contains(&copy), "{error}");
+            let dir = crate::testing::temp_path("no-path");
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("yard.toml");
+            std::fs::write(&file, &text).unwrap();
+            let error = Config::load(&file).unwrap_err().to_string();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(error.contains(&file.display().to_string()), "{error}");
+            assert!(error.contains("[jobs] path is not set"), "{error}");
+        }
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(
+            config.jobs.path,
+            "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+        );
+    }
+
+    #[test]
+    fn an_idle_window_of_zero_fails() {
+        for key in ["idle_secs", "tool_idle_secs"] {
+            let text =
+                testing::text("yard.db").replacen("[jobs]", &format!("[jobs]\n{key} = 0"), 1);
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains(&format!("[jobs] {key} is 0")), "{error}");
+        }
+    }
+
     #[test]
     fn an_activating_role_with_no_daily_budget_is_warned_about_and_a_long_session_is_not() {
         let full = testing::text("yard.db");
@@ -2568,20 +4505,10 @@ mod tests {
         assert!(error.to_string().contains("unknown field"), "{error}");
     }
 
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
     #[test]
     fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
         let full = testing::text("yard.db");
-        let dir = std::env::temp_dir().join(format!("yard-charter-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = Dir(dir);
+        let dir = crate::testing::TempDir::new("charter", "cap");
         std::fs::write(dir.path().join("charter.md"), "x".repeat(101)).unwrap();
         let table =
             |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
@@ -2590,7 +4517,7 @@ mod tests {
         assert_eq!(role.charter, Some(dir.path().join("charter.md")));
         assert_eq!(
             (role.decisions_max_bytes, role.brief_max_bytes),
-            (6000, 81920)
+            (6000, 98304)
         );
         // The cap holds the rendered part: the file and its 14-byte heading.
         let error = Config::parse(&table("charter_max_bytes = 114\n"), dir.path()).unwrap_err();
@@ -2606,6 +4533,9 @@ mod tests {
             "commitments_max_bytes",
             "decisions_max_bytes",
             "factory_max_bytes",
+            "headlines_max_bytes",
+            "journal_max_bytes",
+            "journal_session_max_bytes",
             "lessons_matched_max_bytes",
             "lessons_always_max_bytes",
         ] {
@@ -2615,16 +4545,31 @@ mod tests {
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 29000\n"), dir.path()).unwrap_err();
+        let error = Config::parse(&table("subject_max_bytes = 35900\n"), dir.path()).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 29000"), "{error}");
+        assert!(error.contains("subject_max_bytes 35900"), "{error}");
+        assert!(error.contains("headlines_max_bytes 3000"), "{error}");
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
+        assert!(error.contains("journal_max_bytes 4000"), "{error}");
         assert!(
-            error.contains("sum to 82000, more than brief_max_bytes 81920"),
+            error.contains("sum to 98400, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 29000\nbrief_max_bytes = 82000\n");
+        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98400\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
+        // The improve brief's input budgets, the charter's among them,
+        // hold to improve_brief_max_bytes (roles.md section 4).
+        let low = table("improve_brief_max_bytes = 137999\n");
+        let error = Config::parse(&low, dir.path()).unwrap_err().to_string();
+        assert!(error.contains("owner 16000"), "{error}");
+        assert!(error.contains("charter 12000"), "{error}");
+        assert!(
+            error.contains("sum to 138000, more than improve_brief_max_bytes 137999"),
+            "{error}"
+        );
+        let exact = table("improve_brief_max_bytes = 138000\nimprove_every_hours = 0\n");
+        let parsed = Config::parse(&exact, dir.path()).unwrap();
+        assert_eq!(parsed.role("coordinator").improve_every_hours, 0);
         // Two budgets at the largest integer a config holds refuse, naming
         // the budgets and the sum, rather than overflow the sum.
         let huge = i64::MAX;
@@ -2644,7 +4589,7 @@ mod tests {
 
     #[test]
     fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
-        let full = testing::text("yard.db");
+        let full = serve_all(&testing::text("yard.db"));
         let names = |config: &Config| {
             let step = config.role("flywheel").model.unwrap();
             Tier::ALL.map(|tier| {
@@ -2672,6 +4617,15 @@ mod tests {
         // A tier table missing a tier fails, as it does under `[models]`.
         let missing = tiers.replacen("deep = ", "other = ", 1);
         assert!(Config::parse(&missing, Path::new("")).is_err());
+        // A role `effort` key fails, naming the model step to put it on.
+        let effort = one.clone() + "effort = \"high\"\n";
+        let error = Config::parse(&effort, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.flywheel] effort") && error.contains("model step"),
+            "{error}"
+        );
         // No `model`: none.
         let none = full + "\n[roles.flywheel]\ncommitments_cap = 5\n";
         assert!(
@@ -2778,6 +4732,37 @@ mod tests {
         let zero = full.replace("absent_minutes = 30", "absent_minutes = 0");
         let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
         assert!(error.contains("absent_minutes"), "{error}");
+    }
+
+    #[test]
+    fn store_wait_days_defaults_to_90_and_takes_1_to_90() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.store.wait_days, 90);
+        for (days, ok) in [(0, false), (1, true), (30, true), (90, true), (91, false)] {
+            let text = full.replace("wait_days = 90", &format!("wait_days = {days}"));
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.store.wait_days == days, "{days}"),
+                Err(error) => assert!(!ok && error.to_string().contains("wait_days"), "{days}"),
+            }
+        }
+    }
+
+    #[test]
+    fn owner_once_days_defaults_to_7_and_is_at_least_1() {
+        let full = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&full, Path::new("")).unwrap().owner.once_days,
+            7
+        );
+        let set = format!("{full}\n[owner]\nonce_days = 3\n");
+        assert_eq!(
+            Config::parse(&set, Path::new("")).unwrap().owner.once_days,
+            3
+        );
+        let zero = format!("{full}\n[owner]\nonce_days = 0\n");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("once_days"), "{error}");
     }
 
     #[test]
@@ -2917,6 +4902,22 @@ mod tests {
     }
 
     #[test]
+    fn the_triage_role_needs_room_for_its_instructions() {
+        let text = testing::text("yard.db");
+        let small = format!("{text}\n[roles.surveyor]\nsubject_max_bytes = 4000\n");
+        let error = Config::parse(&small, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.surveyor] subject_max_bytes is 4000"),
+            "{error}"
+        );
+        // Another role keeps the general least.
+        let other = format!("{text}\n[roles.flywheel]\nsubject_max_bytes = 4000\n");
+        Config::parse(&other, Path::new("")).unwrap();
+    }
+
+    #[test]
     fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
         let text = testing::text("yard.db");
         let config = Config::parse(&text, Path::new("")).unwrap();
@@ -2933,6 +4934,269 @@ mod tests {
                 .to_string()
                 .contains("triage \"nobody\" is not a configured role"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn the_idle_sweep_is_off_unless_idle_close_days_is_set() {
+        let text = testing::text("yard.db");
+        let none = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(none.idle_close_days(), 0, "no console section");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let omitted = Config::parse(&on, Path::new("")).unwrap();
+        assert_eq!(omitted.idle_close_days(), 0, "console without the key");
+        let set = format!("{on}idle_close_days = 14\n");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
+    }
+
+    #[test]
+    fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
+        let text = testing::text("yard.db");
+        let alerts = Config::parse(&text, Path::new(""))
+            .unwrap()
+            .park_routing()
+            .alerts;
+        assert_eq!(alerts.host, "switchyard");
+        assert_eq!(alerts.github_repo, "switchyard");
+        assert_eq!(alerts.ci_queued, "switchyard");
+        assert_eq!(alerts.token_cap, "flywheel");
+        assert_eq!(alerts.activation_failed, "switchyard");
+        assert_eq!(alerts.owner_after_minutes, 60);
+        let set = format!(
+            "{text}\n[roles.machines]\n\n[alerts]\nhost = \"machines\"\ntoken_cap = \"surveyor\"\n\
+             owner_after_minutes = 5\n"
+        );
+        let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
+        assert_eq!(
+            (
+                alerts.host.as_str(),
+                alerts.token_cap.as_str(),
+                alerts.owner_after_minutes
+            ),
+            ("machines", "surveyor", 5)
+        );
+        for key in [
+            "host",
+            "github_repo",
+            "ci_queued",
+            "token_cap",
+            "activation_failed",
+        ] {
+            let bad = format!("{text}\n[alerts]\n{key} = \"nobody\"\n");
+            let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!(
+                    "[alerts] {key} = \"nobody\" names no configured role"
+                )),
+                "{error}"
+            );
+        }
+        let zero = format!("{text}\n[alerts]\nowner_after_minutes = 0\n");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("owner_after_minutes is 0"), "{error}");
+    }
+
+    #[test]
+    fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
+        let text = testing::text("yard.db");
+        let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
+        assert_eq!(routing.yardd_replies_to, None);
+        assert_eq!(routing.workflow_diff_max_lines, 200);
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        let set = console("yardd_replies_to = \"flywheel\"\nworkflow_diff_max_lines = 20\n");
+        let routing = Config::parse(&set, Path::new("")).unwrap().park_routing();
+        assert_eq!(routing.yardd_replies_to.as_deref(), Some("flywheel"));
+        assert_eq!(routing.workflow_diff_max_lines, 20);
+        let error = Config::parse(&console("yardd_replies_to = \"nobody\"\n"), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[console] yardd_replies_to"), "{error}");
+        let error = Config::parse(&console("workflow_diff_max_lines = 19\n"), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn quota_warn_pct_defaults_to_20_and_is_set_from_1_to_100() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        for pct in [1, 35, 100] {
+            let set = console(&format!("quota_warn_pct = {pct}\n"));
+            assert_eq!(
+                Config::parse(&set, Path::new("")).unwrap().quota_warn_pct(),
+                pct
+            );
+        }
+        for pct in [0, 101] {
+            let error = Config::parse(
+                &console(&format!("quota_warn_pct = {pct}\n")),
+                Path::new(""),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("[console] quota_warn_pct is"), "{error}");
+            assert!(error.contains("1 to 100"), "{error}");
+        }
+    }
+
+    #[test]
+    fn file_settings_default_and_a_host_that_is_not_bare_stops_the_load() {
+        let text = testing::text("yard.db");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let config = Config::parse(&on, Path::new("")).unwrap();
+        let console = config.console.clone().unwrap();
+        assert_eq!(console.file_script_hosts, vec!["cdnjs.cloudflare.com"]);
+        assert_eq!(console.file_kinds.len(), 11);
+        let limits = config.file_limits();
+        assert_eq!(
+            (limits.max_bytes, limits.max_total),
+            (10_000_000, 5_000_000_000)
+        );
+        let set = format!(
+            "{on}file_max_bytes = 5\nfile_kinds = [\"png\", \"html\"]\n\
+             file_script_hosts = [\"cdnjs.cloudflare.com\", \"xn--bcher-kva.example\", \"a-1.b2.io\"]\n"
+        );
+        let limits = Config::parse(&set, Path::new("")).unwrap().file_limits();
+        assert_eq!((limits.max_bytes, limits.kinds.len()), (5, 2));
+        let empty = format!("{on}file_script_hosts = []\n");
+        assert!(
+            Config::parse(&empty, Path::new(""))
+                .unwrap()
+                .file_script_hosts()
+                .is_empty()
+        );
+        let kind = format!("{on}file_kinds = [\"exe\"]\n");
+        let error = Config::parse(&kind, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("not a kind"), "{error}");
+        for bad in [
+            "CDN.example.com",
+            "cdn.example.com.",
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "::1",
+            "bücher.example",
+            "",
+            "cdn .example.com",
+            " cdn.example.com",
+            "*.example.com",
+            "cdn.example.com:443",
+            "https://cdn.example.com",
+            "cdn.example.com/x",
+            "-a.example.com",
+            "a-.example.com",
+            "a..example.com",
+        ] {
+            let hosts = format!("{on}file_script_hosts = [{bad:?}]\n");
+            let error = Config::parse(&hosts, Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("not a bare host name"), "{bad:?}: {error}");
+        }
+        let long = format!("{}.com", "a".repeat(64));
+        assert!(check_host_name(&long).is_err());
+        let longest = vec!["a".repeat(63); 4].join(".");
+        assert!(check_host_name(&longest).is_err(), "255 characters");
+    }
+
+    #[test]
+    fn push_hosts_default_and_push_contact_is_a_mailto_or_https_or_nothing() {
+        let text = testing::text("yard.db");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let console = Config::parse(&on, Path::new("")).unwrap().console.unwrap();
+        assert_eq!(console.push_hosts, DEFAULT_PUSH_HOSTS);
+        assert_eq!(console.push_contact, None);
+        for good in ["mailto:ops@example.com", "https://example.com/contact"] {
+            let set = format!("{on}push_contact = {good:?}\npush_hosts = [\"push.example.com\"]\n");
+            let console = Config::parse(&set, Path::new("")).unwrap().console.unwrap();
+            assert_eq!(console.push_contact.as_deref(), Some(good));
+            assert_eq!(console.push_hosts, ["push.example.com"]);
+        }
+        for bad in [
+            "ops@example.com",
+            "http://example.com",
+            "mailto:nobody",
+            "mailto:a b@c.d",
+            "",
+        ] {
+            let set = format!("{on}push_contact = {bad:?}\n");
+            let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[console] push_contact"), "{bad:?}: {error}");
+        }
+        let hosts = format!("{on}push_hosts = [\"https://push.example.com\"]\n");
+        assert!(Config::parse(&hosts, Path::new("")).is_err());
+    }
+
+    #[test]
+    fn the_upload_floor_is_the_service_hosts_not_a_workers() {
+        let mut config = Config::parse(&testing::text("/data/yard.db"), Path::new("")).unwrap();
+        let disk = |gb| crate::gauges::DiskFloor {
+            path: PathBuf::from("/data"),
+            min_free_gb: gb,
+        };
+        let host = |token: Option<&str>, gb| Host {
+            worker_token: token.map(PathBuf::from),
+            disks: vec![disk(gb)],
+            ..config.hosts["lane-host"].clone()
+        };
+        let service = host(None, 20);
+        let worker = host(Some("keys/other.token"), 0);
+        config.hosts.insert("a-service".into(), service);
+        config.hosts.insert("z-worker".into(), worker);
+        assert_eq!(config.file_limits().floor_bytes, 20_000_000_000);
+    }
+
+    /// Each host that runs in `yardd` gives its own `test_threads`, 4 when
+    /// it sets none; a host the config does not list has the default
+    /// (worker.md section 6c).
+    #[test]
+    fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 4);
+        assert_eq!(Host::test_threads_of(&config, "unlisted"), 4);
+        let set = text.replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\ntest_threads = 0\n",
+            1,
+        );
+        assert_ne!(set, text);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 0);
+    }
+
+    #[test]
+    fn the_owners_time_zone_is_a_name_or_absent() {
+        let text = testing::text("yard.db");
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        let zone = |line: &str| {
+            Config::parse(&console(line), Path::new(""))
+                .unwrap()
+                .console
+                .unwrap()
+                .time_zone
+        };
+        assert_eq!(zone(""), None);
+        assert_eq!(
+            zone("time_zone = \"Europe/Berlin\"\n").as_deref(),
+            Some("Europe/Berlin")
         );
     }
 
@@ -3007,7 +5271,7 @@ mod tests {
             "{error}"
         );
         // The same through `load`, which is what yardd and the CLI call.
-        let dir = std::env::temp_dir().join(format!("yard-enforce-{}", std::process::id()));
+        let dir = crate::testing::temp_path("enforce");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.toml");
         std::fs::write(&path, &on).unwrap();
@@ -3090,7 +5354,7 @@ mod tests {
         let config = Config::parse(&full, Path::new("")).unwrap();
         assert_eq!(config.tickets.unknown_filer, "surveyor");
         assert_eq!(config.park_routing().unknown_filer, "surveyor");
-        let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
+        let line = "[tickets]\nunknown_filer = \"surveyor\"\ntitle_max = 80\n";
         assert!(full.contains(line));
         let absent = full.replacen(line, "", 1);
         let error = Config::parse(&absent, Path::new(""))
@@ -3118,6 +5382,31 @@ mod tests {
         ) + "\n[roles.triage]\n";
         let config = Config::parse(&added, Path::new("")).unwrap();
         assert_eq!(config.park_routing().unknown_filer, "triage");
+    }
+
+    #[test]
+    fn tickets_title_max_loads_and_defaults_to_80() {
+        let full = testing::text("yard.db");
+        assert!(full.contains("\ntitle_max = 80\n"));
+        let absent = full.replacen("\ntitle_max = 80\n", "\n", 1);
+        let config = Config::parse(&absent, Path::new("")).unwrap();
+        assert_eq!(config.tickets.title_max, 80);
+        let set = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 60\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.tickets.title_max, 60);
+        for bad in ["0", "1"] {
+            let text = full.replacen("\ntitle_max = 80\n", &format!("\ntitle_max = {bad}\n"), 1);
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[tickets] title_max"), "{error}");
+        }
+        let two = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 2\n", 1);
+        assert_eq!(
+            Config::parse(&two, Path::new(""))
+                .unwrap()
+                .tickets
+                .title_max,
+            2
+        );
     }
 
     #[test]
@@ -3164,6 +5453,15 @@ mod tests {
         );
     }
 
+    /// The example is the box's: its host has a worker token and yardd a
+    /// worker listener, so no job runs as yardd's user (D-62-1 4).
+    #[test]
+    fn the_example_gives_the_box_host_a_worker_token() {
+        let config = Config::load(Path::new("yard.example.toml")).unwrap();
+        assert!(config.remote(&config.service.host));
+        assert!(config.service.worker_listen.is_some());
+    }
+
     #[test]
     fn load_makes_every_path_absolute_against_the_files_dir() {
         // Tests run in the crate dir, so this path is relative.
@@ -3191,7 +5489,6 @@ mod tests {
             assert!(path.is_absolute(), "{}", path.display());
             assert_eq!(*path, dir.join(relative));
         }
-        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
     }
 
     #[test]

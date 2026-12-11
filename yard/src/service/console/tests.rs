@@ -10,7 +10,8 @@ use crate::store::{NewTicket, TicketKind};
 use crate::types::Tier;
 
 struct World {
-    dir: PathBuf,
+    /// Removed when the world drops, pass or fail.
+    dir: crate::testing::TempDir,
     /// The console's config, for a test that calls it directly.
     config: Config,
     addr: SocketAddr,
@@ -35,6 +36,8 @@ struct Stops(
     std::sync::Mutex<Vec<TicketId>>,
     /// What every worktree holds, as the stop reads it.
     std::sync::Mutex<Option<crate::ports::git::WorktreeState>>,
+    /// What a pass reports, for a test that runs one.
+    std::sync::Mutex<Option<crate::conductor::Report>>,
 );
 
 impl Stops {
@@ -49,7 +52,10 @@ impl Lanes for Stops {
         _: TicketId,
         _: &Shared,
     ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
-        unreachable!("the console runs no pass")
+        match self.5.lock().unwrap().clone() {
+            Some(report) => Ok(report),
+            None => unreachable!("the console runs no pass"),
+        }
     }
 
     fn main_ci(
@@ -79,6 +85,10 @@ impl Lanes for Stops {
         }
     }
 
+    fn stop_job(&self, _: TicketId, _: &str) -> Result<(), crate::conductor::ConductorError> {
+        Ok(())
+    }
+
     fn worktree_state(
         &self,
         _: TicketId,
@@ -93,12 +103,6 @@ impl Lanes for Stops {
         _: &str,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the console adopts nothing")
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -156,10 +160,20 @@ fn world_from(
     passkeys: Option<bool>,
     text: &str,
 ) -> World {
-    let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::TempDir::new("console", name);
     let mut config = Config::parse(text, &dir).unwrap();
+    // A `[console] push_contact` in `text` is kept by the consoles below.
+    let push_contact = config
+        .console
+        .as_ref()
+        .and_then(|console| console.push_contact.clone());
+    // An upload here takes any disk: a test machine may have little free.
+    for host in config.hosts.values_mut() {
+        host.disks.push(crate::gauges::DiskFloor {
+            path: dir.to_path_buf(),
+            min_free_gb: 0,
+        });
+    }
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),
@@ -170,6 +184,20 @@ fn world_from(
         max_summary_tokens_per_day: 200_000,
         signed_writes: false,
         triage: "surveyor".to_string(),
+        yardd_replies_to: None,
+        workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
+        file_max_bytes: 10_000_000,
+        files_max_total_bytes: 5_000_000_000,
+        file_kinds: crate::store::FileKind::ALL.to_vec(),
+        file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
+        time_zone: None,
+        app_ids: Vec::new(),
+        push_hosts: crate::config::DEFAULT_PUSH_HOSTS
+            .iter()
+            .map(|h| h.to_string())
+            .collect(),
+        push_contact: push_contact.clone(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -190,6 +218,20 @@ fn world_from(
             max_summary_tokens_per_day: 200_000,
             signed_writes,
             triage: "surveyor".to_string(),
+            yardd_replies_to: None,
+            workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+            quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
+            file_max_bytes: 10_000_000,
+            files_max_total_bytes: 5_000_000_000,
+            file_kinds: crate::store::FileKind::ALL.to_vec(),
+            file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
+            time_zone: None,
+            app_ids: Vec::new(),
+            push_hosts: crate::config::DEFAULT_PUSH_HOSTS
+                .iter()
+                .map(|h| h.to_string())
+                .collect(),
+            push_contact,
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -263,6 +305,29 @@ fn only_the_console_assets_are_served_with_cache_control_no_cache() {
     assert_eq!(header(&post, "cache-control"), None, "{post}");
 }
 
+/// The app is called Yard wherever a name is shown: the tab, the header and
+/// the home screen, and no screen text calls it the console
+/// (console-cards.md, The name).
+#[test]
+fn the_served_pages_name_the_app_yard() {
+    let world = world("name", Duration::from_secs(5));
+    let index = body(&get(world.addr, "/")).to_string();
+    assert!(index.contains("<title>Yard</title>"), "{index}");
+    let enrol = body(&get(world.addr, "/enrol")).to_string();
+    assert!(
+        enrol.contains("<title>Yard: register a passkey</title>"),
+        "{enrol}"
+    );
+    for page in [&index, &enrol] {
+        assert!(page.contains(r#"<meta name="apple-mobile-web-app-title" content="Yard">"#));
+        assert!(!page.to_lowercase().contains("console"), "{page}");
+    }
+    // The header is drawn by the script into the nav column.
+    let script = body(&get(world.addr, "/app.js")).to_string();
+    assert!(script.contains(r##"$("#nav").innerHTML = `<h1>Yard</h1>"##));
+    assert!(script.contains(r#"document.title = n ? `(${n}) Yard` : "Yard";"#));
+}
+
 #[test]
 fn the_page_and_its_files_are_served_with_their_types() {
     let world = world("files", Duration::from_secs(5));
@@ -271,6 +336,11 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
+        (
+            "/vendor/markdown-it.min.js",
+            "text/javascript; charset=utf-8",
+            MARKDOWN_JS,
+        ),
     ] {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "200", "{path}");
@@ -304,6 +374,11 @@ fn the_typeface_is_served_by_yardd() {
         (
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2",
             FONT_REGULAR,
+        ),
+        ("/fonts/AtkinsonHyperlegibleNext-Medium.woff2", FONT_MEDIUM),
+        (
+            "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2",
+            FONT_SEMIBOLD,
         ),
         ("/fonts/AtkinsonHyperlegibleNext-Bold.woff2", FONT_BOLD),
     ] {
@@ -430,7 +505,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     );
     assert_eq!(
         value["launching"],
-        json!({"on": false, "paused_by": "owner", "reason": null})
+        json!({"on": false, "paused_by": "owner", "reason": null, "since": null})
     );
     assert_eq!(
         value["mains"],
@@ -449,7 +524,9 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 
 /// `recorded_answers` lists the owner answers recorded in session in the
 /// last 30 days by when they were recorded, newest first, retracted ones
-/// marked; one recorded 31 days ago is gone.
+/// marked, and each says whether it holds; one recorded 31 days ago that
+/// still holds, and so replaces an answer the owner said before it, is
+/// listed too.
 #[test]
 fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
     let world = world("system-answers", Duration::from_secs(5));
@@ -468,7 +545,7 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
             })
             .unwrap()
     };
-    record(100, "Too old.", 100);
+    let old = record(100, "Too old.", 100);
     let live = record(102, "Ship it.", 60);
     let gone = record(130, "Not that.", 130);
     world.store.retract_decision(&gone.name(), "owner").unwrap();
@@ -488,6 +565,15 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 "recorded_at": 130 * day,
                 "topic": null,
                 "retracted": true,
+                "holds": false,
+                "asked": null,
+                "covers": null,
+                "life": "once",
+                "until": null,
+                "ends_when": null,
+                "keep_list": null,
+                "state": "retracted",
+                "for": [],
             },
             {
                 "decision": live.name(),
@@ -497,15 +583,222 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 "recorded_at": 102 * day,
                 "topic": null,
                 "retracted": false,
+                // "Too old." was recorded before the window but said later,
+                // on the same ticket, so it holds over this one.
+                "holds": false,
+                "asked": null,
+                "covers": null,
+                "life": "once",
+                "until": null,
+                "ends_when": null,
+                "keep_list": null,
+                "state": "replaced",
+                "for": [],
+            },
+            {
+                "decision": old.name(),
+                "text": "Too old.",
+                "role": "surveyor",
+                "said_at": 100 * day,
+                "recorded_at": 100 * day,
+                "topic": null,
+                "retracted": false,
+                "holds": true,
+                "asked": null,
+                "covers": null,
+                "life": "once",
+                "until": null,
+                "ends_when": null,
+                "keep_list": null,
+                "state": "holds",
+                "for": [],
             },
         ])
     );
 }
 
-/// More than 200 recent answers: the response holds the newest 200 by when
-/// they were recorded, so the limit is applied after the sort.
+/// A record that holds or is `pending` is listed whatever its age; one in
+/// any other state only for 30 days. A `standing` record 90 days old is
+/// listed with its life and terms, and a `used` one 31 days old is not.
 #[test]
-fn api_system_lists_at_most_the_newest_200_recorded_answers() {
+fn api_system_lists_what_holds_whatever_its_age_and_the_rest_for_30_days() {
+    use crate::store::{KeepItem, Life, Terms};
+    let world = world("system-answers-life", Duration::from_secs(5));
+    let day = 86_400_000;
+    let rule = crate::store::testing::ticket(&world.store, "rule", &[]).id;
+    let once = crate::store::testing::ticket(&world.store, "once", &[]).id;
+    let wait = crate::store::testing::ticket(&world.store, "wait", &[]).id;
+    let record = |at: i64, ticket, text: &str, terms: &Terms<'_>| {
+        world.clock.step(Timestamp(at * day));
+        world
+            .store
+            .record_owner_said_with(
+                &crate::store::OwnerSaid {
+                    ticket: Some(ticket),
+                    topic: None,
+                    text,
+                    recorded_by: "surveyor",
+                    said_at: Timestamp(at * day),
+                },
+                terms,
+            )
+            .unwrap()
+    };
+    let standing = record(
+        10,
+        rule,
+        "From now on, merge docs on green.",
+        &Terms {
+            asked: Some("May docs merge on green?"),
+            covers: Some("merging docs-only tickets on green"),
+            life: Life::Standing,
+            ends_when: Some("the docs move to their own repo"),
+            for_roles: vec!["coordinator".into()],
+            ..Terms::default()
+        },
+    );
+    let used = record(
+        69,
+        once,
+        "Yes, rerun it.",
+        &Terms {
+            asked: Some("May I rerun the check?"),
+            covers: Some("one rerun of the check"),
+            ..Terms::default()
+        },
+    );
+    world
+        .store
+        .use_decision(&used.name(), "surveyor", "reran it")
+        .unwrap();
+    world.clock.step(Timestamp(99 * day));
+    let pending = record(
+        99,
+        wait,
+        "Yes, rotate the key.",
+        &Terms {
+            asked: Some("May I rotate the deploy key?"),
+            covers: Some("rotating the deploy key"),
+            keep_list: Some(KeepItem::Credentials),
+            ..Terms::default()
+        },
+    );
+    world.clock.step(Timestamp(100 * day));
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(
+        value["recorded_answers"],
+        json!([
+            {
+                "decision": pending.name(),
+                "text": "Yes, rotate the key.",
+                "role": "surveyor",
+                "said_at": 99 * day,
+                "recorded_at": 99 * day,
+                "topic": null,
+                "retracted": false,
+                "holds": false,
+                "asked": "May I rotate the deploy key?",
+                "covers": "rotating the deploy key",
+                "life": "once",
+                "until": null,
+                "ends_when": null,
+                "keep_list": "credentials",
+                "state": "pending",
+                "for": [],
+            },
+            {
+                "decision": standing.name(),
+                "text": "From now on, merge docs on green.",
+                "role": "surveyor",
+                "said_at": 10 * day,
+                "recorded_at": 10 * day,
+                "topic": null,
+                "retracted": false,
+                "holds": true,
+                "asked": "May docs merge on green?",
+                "covers": "merging docs-only tickets on green",
+                "life": "standing",
+                "until": null,
+                "ends_when": "the docs move to their own repo",
+                "keep_list": null,
+                "state": "holds",
+                "for": ["coordinator"],
+            },
+        ])
+    );
+
+    // One day younger, the used record is listed, with its state.
+    world.clock.step(Timestamp(98 * day));
+    let answer = get(world.addr, "/api/system");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    let states: Vec<(&str, &str)> = value["recorded_answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["text"].as_str().unwrap(),
+                row["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("Yes, rotate the key.", "pending"),
+            ("Yes, rerun it.", "used"),
+            ("From now on, merge docs on green.", "holds"),
+        ]
+    );
+}
+
+/// A `pending` record counts in what needs the owner: `GET /api/nav`'s
+/// `needs_you` and `pending_answers` hold it until it is confirmed.
+#[test]
+fn a_pending_record_counts_in_what_needs_the_owner() {
+    use crate::store::{KeepItem, Terms};
+    let world = world("nav-pending-answer", Duration::from_secs(5));
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let needs = || {
+        let answer = get(world.addr, "/api/nav");
+        let value: Value = serde_json::from_str(body(&answer)).unwrap();
+        (value["needs_you"].clone(), value["pending_answers"].clone())
+    };
+    let before = needs();
+    assert_eq!(before.1, 0);
+    let decision = world
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Yes, rotate it.",
+                recorded_by: "surveyor",
+                said_at: world.clock.now(),
+            },
+            &Terms {
+                asked: Some("May I rotate the key?"),
+                covers: Some("rotating the deploy key"),
+                keep_list: Some(KeepItem::Credentials),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(needs(), (json!(before.0.as_u64().unwrap() + 1), json!(1)));
+    world
+        .store
+        .confirm_decision(&decision.name(), "owner")
+        .unwrap();
+    assert_eq!(needs(), before);
+}
+
+/// More than 200 recent answers: the response holds every one, newest
+/// first, so a pending record is never left without its buttons.
+#[test]
+fn api_system_lists_every_recorded_answer_however_many() {
     let world = world("system-answers-max", Duration::from_secs(5));
     let day = 86_400_000;
     let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
@@ -534,7 +827,7 @@ fn api_system_lists_at_most_the_newest_200_recorded_answers() {
         .iter()
         .map(|row| row["text"].as_str().unwrap().to_string())
         .collect();
-    let newest: Vec<String> = (5..205).rev().map(|n| n.to_string()).collect();
+    let newest: Vec<String> = (0..205).rev().map(|n| n.to_string()).collect();
     assert_eq!(texts, newest);
 }
 
@@ -543,7 +836,7 @@ fn api_system_lists_at_most_the_newest_200_recorded_answers() {
 #[test]
 fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
     let world = world("system-answers-topic", Duration::from_secs(5));
-    let question = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+    let question = r#"{"topic": "t", "keep_list": false, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
     let topic = world
         .store
         .new_post(&crate::store::NewPost {
@@ -582,6 +875,15 @@ fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
             "recorded_at": said_at.0,
             "topic": topic,
             "retracted": false,
+            "holds": true,
+            "asked": null,
+            "covers": null,
+            "life": "once",
+            "until": null,
+            "ends_when": null,
+            "keep_list": null,
+            "state": "holds",
+            "for": [],
         }])
     );
 }
@@ -917,10 +1219,17 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod command;
+mod fiber_end;
+mod files;
 mod parks;
 mod passkey;
+mod pictures;
+mod push;
 mod roles;
 mod rounds;
+mod sessions;
+mod system;
 mod threads;
 mod tickets;
 mod topics;
@@ -946,7 +1255,116 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
     connection.receive(Message::Capacity {
         lanes: Some(1),
         builds: Some(0),
+        jobs: None,
         repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: None,
     });
     assert_eq!(caps(), (json!(1), json!(0)));
+}
+
+#[test]
+fn the_app_site_association_lists_app_ids_and_is_404_while_unset() {
+    let world = world_with(
+        "aasa",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net"),
+    );
+    let path = "/.well-known/apple-app-site-association";
+    assert_eq!(status(&get(world.addr, path)), "404");
+
+    let mut config = world.config.clone();
+    let apps = [
+        "ABCDE12345.com.example.yard",
+        "ABCDE12345.com.example.other",
+    ];
+    config.console.as_mut().unwrap().app_ids = apps.map(str::to_string).to_vec();
+    let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let answer = get(addr, path);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(header(&answer, "content-type"), Some("application/json"));
+    let file: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(file, json!({ "webcredentials": { "apps": apps } }));
+}
+
+#[test]
+fn the_app_site_association_is_read_on_the_bare_rp_id_host() {
+    // The owner forwards the file from port 443 of the `rp_id` host to an
+    // origin on another port, so it arrives with the bare host.
+    let world = world_with(
+        "aasa-host",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net:8443"),
+    );
+    let mut config = world.config.clone();
+    let console_config = config.console.as_mut().unwrap();
+    console_config.rp_id = Some("Box.example.ts.net".to_string());
+    console_config.app_ids = vec!["ABCDE12345.com.example.yard".to_string()];
+    let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let path = "/.well-known/apple-app-site-association";
+    for host in [
+        "box.example.ts.net",
+        "Box.Example.ts.net",
+        "box.example.ts.net:443",
+        "box.example.ts.net:8443",
+    ] {
+        let answer = send(
+            addr,
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status(&answer), "200", "{host}: {answer}");
+        let file: Value = serde_json::from_str(body(&answer)).unwrap();
+        assert_eq!(
+            file,
+            json!({ "webcredentials": { "apps": ["ABCDE12345.com.example.yard"] } })
+        );
+        let head = send(
+            addr,
+            format!("HEAD {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status(&head), "200", "{host}: {head}");
+    }
+    // Every other path, and a write to this one, keeps the Host check.
+    for host in ["box.example.ts.net", "box.example.ts.net:443"] {
+        for request in [
+            format!("GET /api/system HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            format!("GET /auth/origin HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n"),
+        ] {
+            assert_eq!(status(&send(addr, request.as_bytes())), "421", "{request}");
+        }
+    }
+    // Another host is refused on this path as well.
+    for host in [
+        "attacker.example",
+        "box.example.ts.net:80",
+        "example.ts.net",
+    ] {
+        let answer = send(
+            addr,
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status(&answer), "421", "{host}");
+    }
 }

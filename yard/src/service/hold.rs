@@ -87,6 +87,7 @@ impl GitHub for HoldMerges<'_> {
                 port: "yardd",
                 wait: self.wait,
                 message: format!("merges into {repo} are held: CI on its main is red"),
+                held_by: crate::ports::HeldBy::MainRed,
             });
         }
         drop(state);
@@ -158,12 +159,55 @@ impl GitHub for HoldMerges<'_> {
         self.github.issue_state(repo, issue)
     }
 
+    fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        self.github.issue_labels(repo, issue)
+    }
+
+    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        self.github.reopen_issue(repo, issue)
+    }
+
+    fn base_runs_since(
+        &self,
+        repo: &str,
+        since: crate::types::Timestamp,
+    ) -> Result<u32, PortError> {
+        self.github.base_runs_since(repo, since)
+    }
+
+    fn upsert_comment(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<crate::ports::github::CommentWrite, PortError> {
+        self.github.upsert_comment(repo, issue, marker, body)
+    }
+
+    fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.github.add_label(repo, issue, label)
+    }
+
+    fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.github.remove_label(repo, issue, label)
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.github.base_failed(repo)
     }
 
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
         self.github.base_head(repo)
+    }
+
+    fn merged_pr(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        pr: Option<crate::types::PrNumber>,
+    ) -> Result<Option<crate::ports::github::PrText>, PortError> {
+        self.github.merged_pr(repo, commit, pr)
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
@@ -207,6 +251,17 @@ mod tests {
         let held = hold.merge("example/widgets", pr, &head).unwrap_err();
         assert!(
             matches!(held, PortError::RateLimited { wait, .. } if wait.as_secs() == 60),
+            "{held}"
+        );
+        // The wait names its limit: the red main (worker.md 6b).
+        assert!(
+            matches!(
+                held,
+                PortError::RateLimited {
+                    held_by: crate::ports::HeldBy::MainRed,
+                    ..
+                }
+            ),
             "{held}"
         );
 

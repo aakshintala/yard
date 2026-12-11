@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use clap::Parser;
 
-use crate::config::Config;
+use crate::config::{Config, Harness};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{
@@ -38,6 +38,27 @@ impl Check {
     }
 }
 
+/// The address a job `yardd` starts as its own child reaches it at: failed
+/// when some host runs jobs in process and the config names none, since
+/// every such job would then be refused; not applicable when every host has
+/// a worker.
+fn job_api_check(config: &Config) -> Check {
+    let name = "network API address for jobs in process";
+    if !config.runs_in_process() {
+        return Check {
+            note: Some("not applicable: every host's jobs run in its worker".to_string()),
+            ..Check::new(name, Ok(()))
+        };
+    }
+    match config.job_api_url() {
+        Ok(url) => Check {
+            note: Some(url),
+            ..Check::new(name, Ok(()))
+        },
+        Err(why) => Check::new(name, Err(why)),
+    }
+}
+
 /// The brief files `prepare` reads: one per model job kind, the check
 /// repair section and the merge repair brief, and the activation preamble
 /// `yard activation brief` reads.
@@ -60,6 +81,9 @@ pub fn brief_files() -> Vec<String> {
             MERGE_REVIEW_BRIEF,
             TASK_QUESTIONS_BRIEF,
             crate::brief::PREAMBLE_FILE,
+            crate::brief::TRIAGE_FILE,
+            crate::improve::PREAMBLE_FILE,
+            crate::standup::BRIEF_FILE,
         ]
         .map(str::to_string),
     );
@@ -101,8 +125,39 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
     checks
 }
 
+/// `files/` against the database (console-api.md, Amendment 2026-12-06
+/// (12)): a row whose bytes are gone fails, as after a move that left
+/// `files/` behind; hashes no row uses are a note, for `yard file purge`.
+/// Both are listed when both are found.
+fn files_check(database: &Path) -> Check {
+    let (missing, unused) = match crate::store::files_report(database) {
+        Ok(report) => report,
+        Err(error) => return Check::new("files", Err(error.to_string())),
+    };
+    let result = match missing.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "{} stored files are missing, their posts show them as missing: {}",
+            missing.len(),
+            missing.join(" ")
+        )),
+    };
+    let note = (!unused.is_empty()).then(|| {
+        format!(
+            "{} hashes no file uses, {} bytes; `yard file purge` lists them: {}",
+            unused.len(),
+            unused.values().sum::<u64>(),
+            unused.keys().cloned().collect::<Vec<_>>().join(" ")
+        )
+    });
+    Check {
+        note,
+        ..Check::new("files", result)
+    }
+}
+
 /// Every check: [`start_checks`], the App key files, each repo's clone and
-/// the programs `delegate` and the check start, looked up on the jobs'
+/// the programs each harness and the check start, looked up on the jobs'
 /// `PATH`.
 pub fn all_checks(config: &Config) -> Vec<Check> {
     let mut checks = start_checks(config);
@@ -118,11 +173,18 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         format!("[console] signed_writes = {signed}"),
         Ok(()),
     ));
+    checks.push(job_api_check(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
+    git.credential_config = config.source.clone();
+    git.credential_socket = true;
     git.timeout = Duration::from_secs(30);
     let path = jobs_path(config);
-    let delegate = executable(&config.jobs.delegate, &path);
-    checks.push(Check::new("[jobs] delegate", delegate));
+    for (name, harness) in &config.harness {
+        checks.push(harness_check(name, harness, &path));
+    }
+    if config.database.exists() {
+        checks.push(files_check(&config.database));
+    }
     for (name, repo) in &config.repos {
         let clone = git.check_clone(name).map_err(|error| error.to_string());
         checks.push(Check::new(format!("clone {name}"), clone));
@@ -142,12 +204,34 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     checks
 }
 
-/// The `PATH` jobs run with: `[jobs] path`, else this process's own.
-fn jobs_path(config: &Config) -> OsString {
-    match &config.jobs.path {
-        Some(path) => path.into(),
-        None => std::env::var_os("PATH").unwrap_or_default(),
+/// A harness's program on the jobs' `PATH` and the version it reports. It
+/// must be there: `yard supervise` starts it.
+fn harness_check(name: &str, harness: &Harness, path: &OsString) -> Check {
+    let check = format!("[harness.{name}] {}", harness.program);
+    let program = Path::new(&harness.program);
+    let found = match program.components().count() > 1 {
+        true => Some(program.to_path_buf()),
+        false => std::env::split_paths(path)
+            .map(|dir| dir.join(program))
+            .find(|file| executable(file, path).is_ok()),
+    };
+    let version = match &found {
+        Some(file) => harness::version(&file.to_string_lossy())
+            .map(|version| format!("{}: version {version}", file.display())),
+        None => Err(format!("not found on PATH {}", path.to_string_lossy())),
+    };
+    match version {
+        Ok(note) => Check {
+            note: Some(note),
+            ..Check::new(check, Ok(()))
+        },
+        Err(why) => Check::new(check, Err(why)),
     }
+}
+
+/// The `PATH` jobs run with: `[jobs] path`, never this process's own.
+fn jobs_path(config: &Config) -> OsString {
+    OsString::from(&config.jobs.path)
 }
 
 /// A shell word with its quoting removed, and whether any of it was quoted
@@ -237,7 +321,7 @@ fn assignment(word: &str) -> bool {
 
 /// Whether `program` names a file this process may execute, as the OS
 /// answers `access(X_OK)`: itself when it has a `/`, else in a directory of
-/// `path`, as `Command` finds it. A shell builtin does not count: `delegate`
+/// `path`, as `Command` finds it. A shell builtin does not count: a harness
 /// is started directly, not through a shell.
 fn executable(program: &Path, path: &OsString) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
@@ -423,7 +507,13 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
                 None => writeln!(out, "ok   {}", check.name),
                 Some(note) => writeln!(out, "ok   {}: {note}", check.name),
             },
-            Some(problem) => writeln!(out, "FAIL {}: {problem}", check.name),
+            Some(problem) => {
+                let _ = writeln!(out, "FAIL {}: {problem}", check.name);
+                match &check.note {
+                    None => Ok(()),
+                    Some(note) => writeln!(out, "     {}: {note}", check.name),
+                }
+            }
         };
     }
     u8::from(checks.iter().any(|check| check.problem.is_some()))

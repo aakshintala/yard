@@ -20,13 +20,47 @@ base_branch = "main"
 # The local check, run with /bin/sh -c in the worktree.
 check = "cargo test"
 # Optional: a shell command that runs the tests named in its arguments. A
-# failed check's failing tests run again on the base branch as
+# failed check's failing tests run again once in the worktree, and those
+# that fail again run on the base branch, each as
 # `sh -c '<check_tests> "$@"' sh <name>...`, so the command must take the
-# names last. Their failures are the `test <name> ... FAILED` lines of that
-# run's output. Unset, a failed check gets no base run and parks.
-# Yard's own repo, whose crate is under yard/:
-#   check_tests = "cd yard && cargo test -- --exact"
+# names last. Their failures are read from that run's output as the check's
+# are. Unset, a failed check reruns whole once and gets no base run.
+# Yard's own repo, whose check also runs yard/console/check.sh, sends
+# libtest names to cargo and console names back to that script:
+#   check_tests = "bash yard/scripts/check-tests.sh"
 check_tests = "cargo test -- --exact"
+# Optional: this repo's own check settings, each falling back to the global value in the jobs table below.
+# check_timeout_secs = 5400
+# The base run's timeout; unset, this repo's check_timeout_secs.
+# base_timeout_secs = 1800
+# Environment names this repo's check inherits; unset, the global check_env.
+# check_env = ["CI"]
+# A regex with one group, the failed test's name, matched against each line
+# of a failed check's log, or a list of them for a check that runs more than
+# one test runner: each line is read with the first that matches. Unset, the
+# libtest line `test <name> ... FAILED`. A pattern that does not compile or
+# has no group, or an empty list, fails config load.
+# failed_test_pattern = '^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$'
+# Yard's own repo: libtest, then console/check.sh's app.test.js and
+# browser.test.js lines.
+#   failed_test_pattern = [
+#     '^test (\S+) \.\.\. FAILED$',
+#     '^app\.test\.js: FAIL (.+)$',
+#     '^FAIL (headless Chrome):',
+#   ]
+# The same for a test still running when the check is killed at its timeout;
+# unset, libtest's `test <name> has been running for over 60 seconds`.
+# running_test_pattern = '^\s*SLOW \[[^\]]*\] (?:\S+ )?(\S+)$'
+# Optional: a command run at the merge step, before the merge call, on the
+# pushed head merged with the base branch as fetched then. It runs as the
+# check does (a build slot, check_env, check_timeout_secs) and is meant to
+# take seconds. A failure sends the lane's last build or fix job back once
+# with its output, then parks job_failed. Unset, none runs. Yard's own repo:
+#   merge_check = "sh yard/scripts/merge-check.sh"
+# merge_check = "scripts/merge-check.sh"
+# Optional: GitHub logins whose comment on a ticket's issue is a sighting:
+# it ends the ticket's `sighting` hold. Default none.
+# sighting_logins = ["tester"]
 # Optional: path prefixes relative to the repo root. A change to any file
 # under one, tests and fakes included, raises a ticket's review tier to
 # deep. Default none. Yard's own repo lists its core directories.
@@ -56,6 +90,19 @@ merge_uncounted = ["Cargo.lock"]
 # Optional: globs of files in which any line a resolution adds or drops
 # resets the reviews, such as docs that state invariants. Default none.
 # merge_always_full = ["docs/contracts.md"]
+# Optional: this repo's most lanes and builds on any one host, under the
+# host's own. Default none: the host's whole caps.
+# lanes = 1  # one lane of this repo at a time
+# builds = 1  # one build of this repo at a time
+# Optional: the memory (GB) one build may grow to, and the free space (GB)
+# it needs on the lanes disk over that disk's floor. A build starts only
+# when both fit; else it waits for its slot. Default 0.
+# build_mem_gb = 8
+# build_free_gb = 10
+# Optional: how many days a passed local check answers the next check of
+# the same tree, command and tools on the same host, which then does not
+# run. 0 turns receipts off. Default 3.
+# receipt_days = 3
 
 # Optional: the repo docs every model job's brief names, by file name, never
 # their text, in this order: `always`, the job kind's `by_step` list, the
@@ -75,15 +122,38 @@ merge_uncounted = ["Cargo.lock"]
 lanes = 2
 # Builds and checks that may run at once, apart from lanes.
 builds = 1
+# Optional: model jobs that may run at once (a check is not one). Default: the
+# lane cap. `yard caps --host <h> --jobs <n>` sets it while yardd runs.
+# jobs = 2
 # Optional: the file holding the token this host's worker (`yard worker`,
 # configured as in worker.example.toml) registers with. Set, the host's jobs
-# run through its worker, and [service] worker_listen is required. Absent,
-# they run inside yardd.
-# worker_token = "keys/lane-host.token"
+# run through its worker, and [service] worker_listen is required. This
+# example is the box's: no job runs as yardd's user (deploy/INSTALL.md,
+# section 9). A single-host install has no worker: delete this line and
+# [service] worker_listen, and its jobs run inside yardd.
+worker_token = "keys/lane-host.token"
+# Optional, for a host that runs inside yardd: its guards (docs/design/
+# repos.md, section 5), as worker.toml sets them for a worker. Past one, the
+# host takes no ticket and starts no build. The lanes disk (top-level
+# worktrees) is guarded at 20 GB unless an entry names it.
+# min_avail_mem_pct = 10
+# max_mem_pressure = 40
+# clear_below_gb = 30
+# Optional, for a host that runs inside yardd: RUST_TEST_THREADS for each
+# model job it launches, as worker.toml's test_threads sets it for a worker
+# (docs/design/worker.md section 6c). 0 sets nothing. Default 4.
+# test_threads = 4
+# [[hosts.lane-host.disks]]
+# path = "/var"
+# min_free_gb = 10
 
 [github]
 # The API root: https://api.github.com for github.com.
 api = "https://api.github.com"
+# Optional: seconds between two reads of each repo's issues changed since
+# the last read (docs/design/move.md, section 5). 0 reads them every tick.
+# Default 300.
+# issue_poll_secs = 300
 
 # The App agents act through: opens, reads and merges PRs.
 [github.agents]
@@ -100,8 +170,6 @@ app_id = 2
 key_path = "keys/reviewer.pem"
 
 [jobs]
-# The delegate binary. A bare name is looked up on PATH.
-delegate = "delegate"
 # Where the job runner keeps one dir per job.
 state = "jobs"
 # The brief templates, one <kind>.md per model job kind (yard/briefs).
@@ -116,12 +184,40 @@ job_timeout_secs = 14400
 # Optional: environment names the check inherits besides PATH, HOME, USER,
 # LANG, CARGO_HOME and RUSTUP_HOME. Default none.
 check_env = []
-# Optional: the PATH delegate and the check run with, and a bare delegate
-# is looked up on. Default yardd's own, which under systemd has neither
-# rustup's cargo nor anything outside the system directories.
-# path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+# The PATH model jobs and the check run with, and a bare harness program is
+# looked up on. Required: nothing of yardd's own PATH reaches a job, and a
+# config without it does not load. Name every directory a check's programs
+# (cargo, gh) and the harnesses live in.
+path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+# Optional: how long a model job's harness may give no output
+# before it is stopped and fails, in seconds. Default 300.
+# idle_secs = 300
+# Optional: the same while a tool the model called runs. Default 1800.
+# tool_idle_secs = 1800
 
-# The models per model job kind, as `delegate models` ids, with an optional
+# The program each model's jobs run in. Every model of every list, the
+# model steps below and the roles' own, is served by exactly one harness:
+# its name, or a prefix of it, is in that harness's models.
+# `yard supervise` starts and holds the harness itself, which yard can do
+# for "claude" and "fiber" only: a harness of any other name fails the load.
+# A host that must not run a harness lists it in its worker.toml
+# refuse_harness (deploy/INSTALL.md).
+# Optional: carries_env = false marks a harness whose jobs do not get the
+# caller's environment. Default true.
+# The lists below name placeholder models, model-a and model-b, which claude
+# serves here: name your own.
+[harness.claude]
+program = "claude"
+models = ["claude-", "model-a", "model-b"]
+
+# Fiber's sessions run in its hub, a daemon reached over a socket
+# ($FIBER_HOME/run/hub), so they do not get the job's environment.
+[harness.fiber]
+program = "fiber"
+models = ["fiber/"]
+carries_env = false
+
+# The models per model job kind, as the harness takes them, with an optional
 # effort (low, medium, high, xhigh or max) and the model's family. A step is
 # an ordered list, the first entry the one wanted: a job takes the first
 # entry the family rules allow. One table is a list of one. A step may
@@ -187,8 +283,12 @@ family = "family-b"
 # today or what changes after it, when the ticket's filer is not a configured
 # role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
 # role since removed. Required; it must name a role.
+# `title_max` is the longest title, in characters, that `yard ticket create`
+# and `yard ticket edit --title` take; an imported issue keeps a longer one.
+# At least 2.
 [tickets]
 unknown_filer = "surveyor"
+title_max = 80
 
 # yardd: the service that owns the database and runs passes.
 [service]
@@ -209,7 +309,7 @@ backup_secs = 3600
 backup_keep = 24
 # Optional: the address yardd listens on for workers, the box's tailnet
 # address. Absent, no listener runs. Required by any host with worker_token.
-# worker_listen = "100.64.0.1:7879"
+worker_listen = "100.64.0.1:7879"
 # Optional: how long a worker's jobs may outlive its last heartbeat ack, in
 # seconds. A worker cut off from yardd longer stops its jobs, and
 # `yard host forget` waits this plus 60 s. At least 120. Default 7200.
@@ -217,6 +317,10 @@ worker_lease_secs = 7200
 # Optional: how long a host's worker may be gone before yard status shows
 # it down and yardd logs an alert, in seconds. Default 3600.
 host_alert_secs = 3600
+# Optional: the group the socket is given (mode 0660), so its members reach
+# it. Absent, the socket keeps yardd's own group. The box sets yard-clients
+# (deploy/INSTALL.md).
+# socket_group = "yard-clients"
 
 # Optional: who is asking. yardd resolves an actor for each request: a peer
 # on yardd's own uid is admin; otherwise the token the request carries.
@@ -238,6 +342,15 @@ worker_token_days = 30
 # A file holding this caller's token (mode 0600), read when YARD_TOKEN is
 # unset. Default none: no token is sent.
 # token_file = "surveyor.token"
+# Optional: the address of yardd's network API, POST /v1/command on
+# [console] listen, usually behind `tailscale serve`. Set, the yard command
+# asks it with the token as a bearer instead of the socket; YARD_URL comes
+# first. https, or http to a loopback address: anything else is refused
+# before a token is sent. Only lane and worker tokens, and a running
+# activation's, are accepted there. A job yardd starts on its own host
+# reaches it here as YARD_URL; without url it uses http:// and [console]
+# listen, and with neither such a job does not start.
+# url = "https://box.example.ts.net"
 
 # Optional: the console, served over HTTP. Absent, yardd opens no TCP port.
 # The address must be loopback until the console has sign-in.
@@ -247,9 +360,13 @@ worker_token_days = 30
 # rp_id = "box.example.ts.net"
 # Days a passkey sign-in lasts.
 # session_days = 7
+# The Yard app's identifiers (team id and bundle id), served in
+# /.well-known/apple-app-site-association so the app may use the passkey.
+# Default none: that path is 404.
+# app_ids = ["ABCDE12345.com.example.yard"]
 # Days with no post after which yardd closes a topic the owner started, or
-# its own alert to the owner, that holds no unanswered question.
-# idle_close_days = 14
+# its own alert to the owner, that holds no unanswered question. 0 is off.
+# idle_close_days = 0
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
@@ -258,11 +375,48 @@ worker_token_days = 30
 # summary_reserve_tokens = 20000
 # Tokens thread summaries may use in a UTC day.
 # max_summary_tokens_per_day = 200000
+# Under this percent left, System names the subscription that runs out
+# first. 1 to 100.
+# quota_warn_pct = 20
+# Files on a post: the largest file and the most files/ holds, in bytes,
+# and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
+# json, text; default all).
+# file_max_bytes = 10000000
+# files_max_total_bytes = 5000000000
+# file_kinds = ["png", "jpeg", "webp", "gif", "pdf", "html", "svg", "markdown", "csv", "json", "text"]
+# The hosts a file in the viewer may load scripts, styles and fonts from,
+# over https: bare host names, matched exactly. Anything else stops yardd
+# at start. An empty list lets a page load nothing.
+# file_script_hosts = ["cdnjs.cloudflare.com"]
+# The time zone, an IANA name, that the times on a card to the owner are
+# written in. yardd refuses to start on a name the system's zone database
+# lacks. Absent, the zone of the host yardd runs on.
+# time_zone = "Europe/Berlin"
+
+# Optional: the tools' repo. Each worker with a `tools` directory installs a
+# version per merge to it, and each job keeps the version it started with
+# (docs/design/worker.md, section 9). Absent, jobs start unpinned.
+# [tools]
+# One of [repos].
+# repo = "example/widgets"
+# The roles a deploy's note and a failed install's alert go to. Default:
+# every role.
+# notify = ["switchyard", "flywheel"]
+# Strings no file under a version's bin/ may hold, such as a home directory
+# a script would reach its siblings through. Default none.
+# forbid = ["/home/"]
 
 # Optional: the roles, one [roles.<name>] table each. The table names are
 # the roles: the names `yard status --role` takes and the console lists.
 # A name is lowercase letters, digits, - and _, and not owner, admin, all or yardd.
 # Absent, the roles are surveyor, flywheel and switchyard, with defaults.
+# Two settings sit in [roles] itself, beside the tables (docs/design/roles.md,
+# section 4): the role that chairs the stand-up, default flywheel, which
+# must have a [roles.<name>] table; and the minutes after the stand-up opens
+# that the chair starts though the others have not all ended, default 30.
+# [roles]
+# standup_chair = "flywheel"
+# standup_wait_minutes = 30
 # [roles.coordinator]
 # Open commitments the role may have at most. Default 30.
 # commitments_cap = 30
@@ -290,7 +444,6 @@ worker_token_days = 30
 # The models the role runs on, a [models] step: one table, a list, or a
 # table of small, normal and deep (docs/design/models.md, section 1).
 # model = { model = "claude-opus-5-5", effort = "medium", family = "anthropic" }
-# effort = "medium"
 # Brief budgets in bytes, part by part (docs/design/roles.md, section 6).
 # With the 6,000 of briefs/activation.md and the 1,000 of the ask, they must
 # sum within brief_max_bytes, or config load fails.
@@ -300,8 +453,11 @@ worker_token_days = 30
 # lessons_matched_max_bytes = 8000
 # subject_max_bytes = 28000
 # decisions_max_bytes = 6000
+# headlines_max_bytes = 3000
+# journal_max_bytes = 4000
+# journal_session_max_bytes = 2000
 # factory_max_bytes = 4000
-# brief_max_bytes = 81920
+# brief_max_bytes = 98304
 # Every role holds every role command (docs/design/identities.md, section
 # 1). The one grant is workflows: a gh-token that may push workflow files.
 # Switchyard holds it by default; may gives it to another role and may_not
@@ -312,11 +468,41 @@ worker_token_days = 30
 # How long a wait lasts before yardd tells the role that can act
 # (docs/design/parks.md, section 1). A GitHub outage, a host that is down and
 # a red main alert after alert_after_minutes; a ticket that has waited
-# ci_minutes on one head's checks alerts switchyard, and the owner too when a
-# required job is queued. Each ends with a note when it clears.
+# ci_minutes on one head's checks alerts switchyard, and the [alerts] ci_queued
+# role too when a required job is queued. Each ends with a line when it clears.
 [waits]
 alert_after_minutes = 30
 ci_minutes = 60
+
+# How long the store keeps what it records (docs/design/settings.md). A
+# closed row of why a ticket waited (docs/design/worker.md, section 6b) or of
+# a wait condition is deleted once it is wait_days old: from 1 to 90.
+[store]
+wait_days = 90
+
+# How a job that fails on a provider's limit is seen (docs/design/models.md,
+# sections 2 to 4). A failed job whose output matches one of limit_patterns,
+# or of its provider's under [quota.providers.<name>], marks the provider
+# depleted until the epoch seconds a named group `reset` captured, else for
+# backoff_minutes, and starts again on the next entry of its list. With no
+# entry left, tickets wait on quota:<step> and flywheel hears once. A
+# pattern that does not compile fails the load.
+# [quota]
+# limit_patterns = ["usage limit reached(?: until (?P<reset>\\d+))?"]
+# backoff_minutes = 30
+# [quota.providers.p1]
+# limit_patterns = ["rate_limit_error"]
+
+# The session log (docs/design/harness.md, section 3): what each run on a
+# builtin harness was told, wrote and ran, with secrets removed on the host
+# that ran it. remove adds patterns to the built-in shapes; one that does not
+# compile fails the load. A run's events go after keep_days, its row stays;
+# a run of a ticket still open, or closed under 30 days ago, is kept.
+# [session_log]
+# keep_days = 90
+# remove = ["corp-[0-9a-f]{32}"]
+# tool_input_max_bytes = 2000
+# tool_result_max_lines = 20
 
 # When a park nobody acts on reaches the owner (docs/design/parks.md,
 # section 4). While the park's taker has no running activation and no
@@ -324,3 +510,16 @@ ci_minutes = 60
 # owner hears after absent_minutes. At least 1.
 [parks]
 absent_minutes = 30
+
+# Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
+# 15): each key names a configured role. The owner gets one when the role is
+# what it is about, cannot be reached (no connected `yard wait` and no
+# activation that can start), hands it on with `yard alert hand`, or has not
+# answered it for owner_after_minutes (at least 1).
+# [alerts]
+# host = "switchyard"
+# github_repo = "switchyard"
+# ci_queued = "switchyard"
+# token_cap = "flywheel"
+# activation_failed = "switchyard"
+# owner_after_minutes = 60

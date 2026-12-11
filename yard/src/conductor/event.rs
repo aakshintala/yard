@@ -39,6 +39,16 @@ pub enum Event {
     /// Surveyor settled the question pass's questions.
     #[serde(rename = "questions.answered")]
     QuestionsAnswered { by: String },
+    /// A role answered the question an author job ended with (a `question`
+    /// park). The node that asked runs again, or `then`, an earlier job node
+    /// of the ticket's pipeline, when the answer names one
+    /// (`docs/design/pipeline.md`, section 2).
+    #[serde(rename = "question.answered")]
+    QuestionAnswered {
+        by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then: Option<String>,
+    },
     /// The diagnosis ran; `report` is where its text is. `verdict` and its
     /// fields are absent on a record from before verdicts, which reads as
     /// a confirmed cause (`docs/design/review-rounds.md`, section 2a).
@@ -54,21 +64,46 @@ pub enum Event {
     /// ticket.
     #[serde(rename = "diagnose.again")]
     DiagnoseAgain { by: String },
+    /// A role ruled on a `cause_not_found` park that more evidence is
+    /// needed (`yard ticket capture`): `capture` is the ticket filed for the
+    /// change that collects it. The ticket waits on a `sighting` hold, then
+    /// diagnoses again on the ordinary list (`docs/design/move.md`, 4a).
+    #[serde(rename = "capture.filed")]
+    CaptureFiled { capture: TicketId, by: String },
+    /// A ticket closed `quiet` was opened again by a sighting on its issue:
+    /// the close and its after-merge steps stand no more, and the ticket
+    /// diagnoses again (`docs/design/move.md`, 4a).
+    #[serde(rename = "ticket.reopened")]
+    TicketReopened { by: String },
+    /// The issue of a ticket `ticket.reopened` opened was reopened on GitHub.
+    #[serde(rename = "issue.reopened")]
+    IssueReopened { issue: IssueNumber },
     #[serde(rename = "build.done")]
     Built { job: JobId, commit: CommitSha },
     /// The local check passed on `commit`, the worktree's head when the
     /// check started; the head did not move while it ran.
+    /// With `receipt`, no check ran: the receipt that check `job` left on
+    /// the same tree answered it (pipeline.md section 5).
     #[serde(rename = "check.done")]
-    Checked { job: JobId, commit: CommitSha },
+    Checked {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<JobId>,
+    },
     /// The local check on `commit` failed in a way the lane can repair: a
     /// failed test the base does not share, or no test named. `tests` are the
-    /// failed tests, `log` the check's full output. The job that made
-    /// `commit` runs again next, once, to repair it.
+    /// failed tests, `log` the check's full output. `running`: for a check
+    /// killed at `check_timeout_secs`, the tests still running at the kill;
+    /// absent for one that ended on its own. The job that made `commit` runs
+    /// again next, once, to repair it.
     #[serde(rename = "check.failed")]
     CheckFailed {
         job: JobId,
         commit: CommitSha,
         tests: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        running: Option<Vec<String>>,
         log: String,
     },
     /// The check `job` on `commit` was lost: its supervisor ended with no
@@ -82,6 +117,12 @@ pub enum Event {
     /// checked.
     #[serde(rename = "check.repaired")]
     CheckRepaired { job: JobId, commit: CommitSha },
+    /// The repair job `job` sent back to repair the failed local check on
+    /// `commit` left the head where it was. The check runs again on
+    /// `commit` before anything parks: a pass goes on, and a failure parks
+    /// `job_failed` with no second repair (parks.md section 3a).
+    #[serde(rename = "check.unchanged")]
+    CheckUnchanged { job: JobId, commit: CommitSha },
     /// The job sent back to repair the failed local check on `commit` ended
     /// `STATUS: BLOCKED main_red: <what>` while main was red: the failure is
     /// main's. The repair is not spent and no round counts; once main is
@@ -191,9 +232,24 @@ pub enum Event {
     /// fix as the head's job, with a check repair of its own.
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun { commit: CommitSha },
-    /// `test` failed in CI on `commit` and passed when rerun.
+    /// `test` failed on `commit` and passed when rerun: in CI (`source`
+    /// `ci`, `host` `ci`) or in the local check on the worker `host`
+    /// (`source` `local`). A sighting written before these two fields was
+    /// CI's.
     #[serde(rename = "flake.seen")]
-    FlakeSeen { test: String, commit: CommitSha },
+    FlakeSeen {
+        test: String,
+        commit: CommitSha,
+        #[serde(default = "ci")]
+        host: String,
+        #[serde(default = "ci")]
+        source: String,
+        /// The local check job that showed it, so a pass that reads the same
+        /// job's result again does not count it twice, and one that reads
+        /// another job's counts it. Absent for CI's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<JobId>,
+    },
     /// A flake ticket was filed for `test`: it was seen a second time.
     #[serde(rename = "flake.filed")]
     FlakeFiled { test: String, ticket: TicketId },
@@ -225,6 +281,11 @@ pub enum Event {
         /// records from before finding causes.
         #[serde(default)]
         causes: Vec<Cause>,
+        /// The `review` node this was the job of. Absent in records from
+        /// before pipelines, and read as the default pipeline's node of
+        /// `kind`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
     },
     /// A fix job ended. `commit` is the new head, or the head before when
     /// the fix changed no file (it refuted every finding). `report` is where
@@ -249,6 +310,11 @@ pub enum Event {
         unclaimed: Vec<FindingId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         evidence_notes: Vec<EvidenceNote>,
+        /// The fix's claim on each finding it named in its form's `claims`:
+        /// `fixed`, `not_a_defect` or `cannot`, and its line. Absent on a
+        /// record from before forms, whose claims are lines in `report`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        claims: Vec<(FindingId, String)>,
     },
     /// A fix job's `EVIDENCE` block for `finding`: what it measured or
     /// found, at most 20 lines. Appended with the job's `fix.done`, whether
@@ -259,6 +325,19 @@ pub enum Event {
         job: JobId,
         finding: FindingId,
         text: String,
+    },
+    /// A sign the pipeline is going round in a circle, recorded for a reader
+    /// and read by no step. `smell` `why_not_quoted` (t-292): fix job `job`
+    /// answered `finding`, which a verify kept open with the reason `why`,
+    /// as not fixed or already fixed, with the claim line `line`, which
+    /// quotes none of `why` (D-292-1). Appended with the job's `fix.done`.
+    #[serde(rename = "pipeline.smell")]
+    PipelineSmell {
+        job: JobId,
+        finding: FindingId,
+        smell: String,
+        line: String,
+        why: String,
     },
     #[serde(rename = "verify.done")]
     Verified {
@@ -278,6 +357,22 @@ pub enum Event {
         /// Absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reading: Option<String>,
+        /// Of `open`, the findings the verify kept open with no line quoted
+        /// from `commit` that still shows them (D-203-1). The first verify of
+        /// a fix that has one is not counted toward `finding_stuck`: the
+        /// verify runs again. Absent when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unquoted: Vec<FindingId>,
+        /// The `review` node whose findings this verify judged. Absent in
+        /// records from before pipelines, and read as the default
+        /// pipeline's first review node.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        /// What the verify's form gave that was ignored: a `titles` key that
+        /// names no pre-existing finding and no `elsewhere` string. Absent
+        /// when nothing was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A role settled open findings, held for surveyor or not; they are
     /// closed.
@@ -300,6 +395,17 @@ pub enum Event {
         commit: CommitSha,
         message: String,
         count: u32,
+    },
+    /// The repo's `merge_check` failed at the merge step on `commit`, the
+    /// pushed head merged with the base branch's `base` (`None` when the
+    /// branch already held the base's head). `output` is the tail of its
+    /// log, as a failed check's repair is given. A failed check on the merge
+    /// with main: a `check.failed` or a park follows.
+    #[serde(rename = "merge_check.failed")]
+    MergeCheckFailed {
+        commit: CommitSha,
+        base: Option<CommitSha>,
+        output: String,
     },
     /// Close the ticket with no merge: won't-do, duplicate, split, a cause
     /// that changed, an abandoned lane. Appended by whoever decides it; the
@@ -348,6 +454,11 @@ pub enum Event {
     /// appends this.
     #[serde(rename = "job.started")]
     JobStarted { job: JobId, revision: i64 },
+    /// The check `job` holds build slot `slot`, numbered from 1, and runs
+    /// in that slot's checkout (repos.md section 3). Appended once the check
+    /// has started, after its `job.started`.
+    #[serde(rename = "check.started")]
+    CheckStarted { job: JobId, slot: u32 },
     /// The entry the job `job` starts on, and each entry of its list passed
     /// over before it with why (`docs/design/models.md`, section 3): the
     /// job's start. `revision` is the ticket revision its brief was built
@@ -384,6 +495,15 @@ pub enum Event {
         head: Option<CommitSha>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uncommitted: Vec<String>,
+    },
+    /// `yard job end`: the job `job` recorded `outcome` with its form, the
+    /// handoff `handoff` (`docs/design/pipeline.md`, section 2). Appended by
+    /// the lane while the job runs, not by the conductor.
+    #[serde(rename = "job.ended")]
+    JobEnded {
+        job: JobId,
+        outcome: String,
+        handoff: i64,
     },
     /// A close with no merge saved the worktree as it stood, uncommitted
     /// files included, as `commit` under `reference` on the remote, before
@@ -431,6 +551,12 @@ pub enum Event {
         /// merge with no CI job proving it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         waive_proof: bool,
+        /// `yard unpark --recheck` on a `job_failed` park at the check step:
+        /// the host, not the change, failed the check, so it runs again
+        /// before any repair. A pass goes on; a failure goes to the repair
+        /// (parks.md section 3a).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        recheck: bool,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -456,8 +582,66 @@ pub struct Skipped {
     pub why: String,
 }
 
+/// The node an event is of and the outcome it records, as stored beside its
+/// payload (`docs/design/pipeline.md`, "How the position is derived").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub node: String,
+    pub outcome: &'static str,
+}
+
+/// The default pipeline's `review` node that runs `kind`: the code review
+/// also stands for a merge resolution's review and a verify.
+pub fn default_review_node(kind: ReviewKind) -> &'static str {
+    match kind {
+        ReviewKind::Behaviour => "behaviour_review",
+        ReviewKind::Code | ReviewKind::Verify | ReviewKind::Merge => "code_review",
+    }
+}
+
 impl Event {
-    /// The name and payload to append to the record.
+    /// The default pipeline's node this event is of, and the outcome its
+    /// name implies; `None` for an event no node writes as its result. A
+    /// stored event with no `node` reads as this.
+    pub fn mark(&self) -> Option<Mark> {
+        let mark = |node: &str, outcome| {
+            Some(Mark {
+                node: node.to_string(),
+                outcome,
+            })
+        };
+        let judged = |open: bool| if open { "findings" } else { "approved" };
+        match self {
+            Event::QuestionsAsked { .. } => mark("questions", "done"),
+            Event::Diagnosed { .. } => mark("diagnose", "done"),
+            Event::Built { .. } => mark("build", "done"),
+            Event::Checked { .. } => mark("check", "pass"),
+            Event::CheckFailed { .. } => mark("check", "fail"),
+            Event::CheckRepaired { .. } => mark("repair", "done"),
+            Event::Pushed { .. } | Event::PrOpened { .. } => mark("publish", "done"),
+            Event::CiPassed { .. } => mark("wait_ci", "pass"),
+            Event::Reviewed {
+                kind,
+                findings,
+                node,
+                ..
+            } => mark(
+                node.as_deref().unwrap_or(default_review_node(*kind)),
+                judged(!findings.is_empty()),
+            ),
+            // A fix's verify is the job of the review node whose findings
+            // it judged; with none named, the first.
+            Event::Verified { open, node, .. } => mark(
+                node.as_deref().unwrap_or("code_review"),
+                judged(!open.is_empty()),
+            ),
+            Event::Fixed { .. } => mark("fix", "done"),
+            Event::Merged { .. } => mark("merge", "merged"),
+            _ => None,
+        }
+    }
+
+    /// The event's name and its own fields as a payload.
     pub fn to_row(&self) -> Result<(String, Value), serde_json::Error> {
         if let Event::Other { name, payload } = self {
             return Ok((name.clone(), payload.clone()));
@@ -472,8 +656,21 @@ impl Event {
         Ok((parts.name, parts.payload))
     }
 
+    /// The name and payload to append to the record: [`Event::to_row`],
+    /// with a node's event carrying its `node` and `outcome`.
+    pub fn to_record(&self) -> Result<(String, Value), serde_json::Error> {
+        let (name, mut payload) = self.to_row()?;
+        if let (Some(mark), Value::Object(fields)) = (self.mark(), &mut payload) {
+            fields.insert("node".to_string(), json!(mark.node));
+            fields.insert("outcome".to_string(), json!(mark.outcome));
+        }
+        Ok((name, payload))
+    }
+
     /// Read a stored event. Fails when a known name has a payload this build
-    /// cannot read.
+    /// cannot read. A node's event whose stored `outcome` is not the one its
+    /// name implies reads as [`Event::Other`]: a run that ended `question`
+    /// or `blocked` did not do the node's work, and is no round.
     pub fn from_row(row: &EventRow) -> Result<Event, serde_json::Error> {
         // `Unknown` carries no payload, so an unknown name is told by the name alone.
         if let Ok(Event::Unknown) = serde_json::from_value(json!({ "name": row.name })) {
@@ -482,8 +679,47 @@ impl Event {
                 payload: row.payload.clone(),
             });
         }
-        serde_json::from_value(json!({ "name": row.name, "payload": row.payload }))
+        let mut payload = row.payload.clone();
+        let outcome = match &mut payload {
+            Value::Object(fields) => {
+                // A review's and a verify's `node` is a field of the event.
+                if !matches!(row.name.as_str(), "review.done" | "verify.done") {
+                    fields.remove("node");
+                }
+                // `job.ended` carries its own `outcome` as a field.
+                match row.name.as_str() {
+                    "job.ended" => None,
+                    _ => fields.remove("outcome"),
+                }
+            }
+            _ => None,
+        };
+        let mut event: Event =
+            serde_json::from_value(json!({ "name": row.name, "payload": payload }))?;
+        // The default pipeline's node is what a record with none reads as.
+        match &mut event {
+            Event::Reviewed { kind, node, .. }
+                if node.as_deref() == Some(default_review_node(*kind)) =>
+            {
+                *node = None;
+            }
+            Event::Verified { node, .. } if node.as_deref() == Some("code_review") => *node = None,
+            _ => {}
+        }
+        match (outcome, event.mark()) {
+            (Some(stored), Some(mark)) if stored != json!(mark.outcome) => Ok(Event::Other {
+                name: row.name.clone(),
+                payload: row.payload.clone(),
+            }),
+            _ => Ok(event),
+        }
     }
+}
+
+/// The host and source of a sighting CI made, and of one recorded before
+/// `flake.seen` named either.
+fn ci() -> String {
+    "ci".to_string()
 }
 
 #[cfg(test)]
@@ -512,11 +748,82 @@ mod tests {
             findings: Vec::new(),
             unclaimed: Vec::new(),
             evidence_notes: Vec::new(),
+            claims: Vec::new(),
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");
         assert_eq!(payload, json!({"job": 7, "commit": "c2", "round": 1}));
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), event);
+        let (name, payload) = event.to_record().unwrap();
+        assert_eq!(
+            payload,
+            json!({"job": 7, "commit": "c2", "round": 1, "node": "fix", "outcome": "done"})
+        );
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), event);
+    }
+
+    #[test]
+    fn a_node_event_without_node_and_outcome_reads_as_the_default_node_s() {
+        let old = row("fix.done", json!({"job": 7, "commit": "c2", "round": 1}));
+        let event = Event::from_row(&old).unwrap();
+        assert!(matches!(event, Event::Fixed { round: 1, .. }), "{event:?}");
+        let mark = event.mark().unwrap();
+        assert_eq!((mark.node.as_str(), mark.outcome), ("fix", "done"));
+        // An event no node writes as its result carries neither.
+        let (_, payload) = Event::RoundsAcknowledged {
+            by: "flywheel".to_string(),
+        }
+        .to_record()
+        .unwrap();
+        assert_eq!(payload, json!({"by": "flywheel"}));
+    }
+
+    #[test]
+    fn a_node_event_whose_outcome_is_not_its_work_is_no_such_event() {
+        let asked = row(
+            "fix.done",
+            json!({"job": 7, "commit": "c2", "round": 1, "node": "fix", "outcome": "question"}),
+        );
+        assert!(matches!(
+            Event::from_row(&asked).unwrap(),
+            Event::Other { .. }
+        ));
+        let review = Event::Reviewed {
+            node: None,
+            job: JobId(3),
+            review: ReviewId(1),
+            commit: CommitSha("c1".to_string()),
+            findings: vec![FindingId(4)],
+            kind: ReviewKind::Behaviour,
+            causes: Vec::new(),
+        };
+        let (name, payload) = review.to_record().unwrap();
+        assert_eq!(payload["node"], "behaviour_review");
+        assert_eq!(payload["outcome"], "findings");
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), review);
+    }
+
+    #[test]
+    fn a_verify_is_recorded_under_the_node_whose_findings_it_judged() {
+        let verify = Event::Verified {
+            job: JobId(5),
+            commit: CommitSha("c2".to_string()),
+            open: Vec::new(),
+            surveyor: Vec::new(),
+            causes: Causes::default(),
+            reading: None,
+            unquoted: Vec::new(),
+            node: Some("behaviour_review".to_string()),
+            warning: None,
+        };
+        let (name, payload) = verify.to_record().unwrap();
+        assert_eq!(payload["node"], "behaviour_review");
+        assert_eq!(payload["outcome"], "approved");
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), verify);
+        // One with no node is the first review node's, as before.
+        let old = row("verify.done", json!({"job": 5, "commit": "c2", "open": []}));
+        let event = Event::from_row(&old).unwrap();
+        assert_eq!(event.mark().unwrap().node, "code_review");
     }
 
     #[test]
@@ -569,6 +876,7 @@ mod tests {
                 causes: Causes::new(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
@@ -582,6 +890,7 @@ mod tests {
                 causes: Causes::new(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }
         );
     }

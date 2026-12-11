@@ -43,7 +43,7 @@ What does not change: the conductor, parks, the job runner's port, the worker an
 | The watchdogs: no output from the model for `idle_secs`, no output while a tool runs for `tool_idle_secs`, process-group stop with a grace period | Copied. `[jobs]` gains `idle_secs` (default 300) and `tool_idle_secs` (default 1800), beside `job_timeout_secs`. What counts as a sign of life is each harness's own rule and comes with its parser: on one harness raw output does not count, and on three the token count stays 0 until the end |
 | The retry of a passing failure: on a provider's 5xx, or one 401, the session is resumed, at most twice, and usage adds up across the attempts | Copied. The job row gains `retries`. Without it a job fails where the same job through `delegate` finishes |
 | The status instruction added to every prompt, and the reading of the final `STATUS:` line into the job's status | Copied as it is. Yard's conductor reads that status today |
-| Cost for a harness that reports none, worked out from token counts and a price per model | Copied as data in the `harness` crate, with the cost marked an estimate as today. A model with no price leaves the cost empty, and models.md section 4's rule for a job with no cost applies |
+| Cost for a harness that reports none, worked out from token counts and a price per model | Copied as data in the `harness` crate, with the cost marked an estimate as today. A model with no price leaves the cost empty, and so does a run that reported no usage (zero counts are not priced into an estimate of $0); models.md section 4's rule for a job with no cost applies |
 | Steering code for the harnesses that have a long-lived mode | Copied with that harness's ticket, as its mid-run channel (section 2) |
 | Job records, the cost ledger, `watch`, `status`, `list`, `ack` | Not copied. Yard's jobs table and job directory are the record |
 | The gate, and the capture of the git head and changed files | Not copied. Yard runs the check and owns git |
@@ -99,11 +99,9 @@ The parser also reports a compaction when the stream shows one. roles.md reads t
 
 ### Moving one harness at a time
 
-`[harness.<name>] via = "delegate"` keeps a harness on today's path: the supervisor runs `delegate run` as now. `via = "builtin"` uses the layer. The default is `delegate` until that harness's ticket lands and a role changes the value. Sections 2 and 3 apply to `builtin` harnesses only: a job on a `delegate` harness takes no message mid-run and leaves no session log, and the job row says which path ran.
+Each harness moved to the layer by a `via` value on its `[harness.<name>]`, `"delegate"` for today's path and `"builtin"` for the layer, one ticket at a time. H10 removed the value and the `delegate` path with it: every harness yard drives runs through the layer, and a `[harness.<name>]` that names a harness yard has no driver for, or still sets `via`, fails config load. `[jobs] delegate`, `worker.toml`'s `delegate`, the `doctor` check for it and the `delegate` part of a tools version (worker.md section 9) went with it.
 
-When no harness is left on `delegate`: `[jobs] delegate`, `worker.toml`'s `delegate`, the `doctor` check for it and the `delegate` part of a tools version (worker.md section 9) are removed by H10.
-
-`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn (below).
+`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn by H9 (below), and R11 is built on H9's helper jobs, not on them.
 
 ### A role's helper jobs
 
@@ -116,7 +114,7 @@ roles.md section 3 lets an activation hand reading and computing to jobs "starte
 | Accounting | Its usage is on its own job row and counts against the role's day. `activations.delegated_jobs` and `delegated_tokens` are sums over its helper rows. No tag and no second record |
 | The end | When the activation ends, `yardd` cancels its helper jobs by parent. A helper's result is given to nobody by `yardd`: the activation reads it with `yard job wait`. One that ended and was never read stays on its job row and in its session log, where a later activation of the subject can read it |
 | Visible | A helper job is listed with the activation that started it, and has a session log like any job (section 3) |
-| One harness refused | A harness whose jobs run in a daemon that does not get the caller's environment cannot carry `YARD_DELEGATED`. `[harness.<name>] carries_env = false` marks it, and `yard job run` refuses a model it serves, naming the reason. This replaces `DELEGATE_NO_FIBER`. Such a harness still runs a ticket's jobs, as it does today: only helper jobs are refused, because a helper's one safeguard is that variable |
+| One harness refused | A harness whose jobs run in a daemon that does not get the caller's environment cannot carry `YARD_DELEGATED`. `[harness.<name>] carries_env = false` marks it, and `yard job run` refuses a model it serves, naming the reason. This replaces `DELEGATE_NO_FIBER`. Such a harness still runs a ticket's jobs, as it does today: only helper jobs are refused, because a helper's one safeguard is that variable. A ticket's job on such a harness learns its key and token from its prompt (t-483): the supervisor writes the lane's token to `token` in the job dir, mode 0600, removed when the run ends, and adds a section `Ending this job` giving the absolute path of the `yard` program, the job's key, `yardd`'s address (`YARD_URL`, else `YARD_CONFIG`) and the token file's path, with the one command that ends the job: `env -u YARD_CONFIG -u YARD_TOKEN YARD_URL=<address> YARD_TOKEN_FILE=<file> <yard> job end <outcome> --job <key> --form -`, the form on stdin. The token's value is never in a prompt, a brief, an event or the session log. A harness that carries the environment gets neither the file nor the section |
 
 A subagent of the activation's own harness is still allowed and is inside the activation's own usage, as roles.md says.
 
@@ -148,11 +146,11 @@ The rule that bounds this: a job never takes an instruction from text another jo
 
 | Harness mode | Mid-run channel |
 |---|---|
-| A print-mode run that reads a stream of user messages on standard input | The supervisor keeps standard input open and writes the message as a line. When the harness reports the turn's end and nothing is waiting, the supervisor closes it and the run ends. Tested once (Evidence) |
-| A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate`. Where the harness answers that a steer was not consumed or cannot be confirmed, the supervisor waits for the turn's end and reads the harness's own record for it before it answers: `sent` only when the record shows the model was given it, else `held`, and the message is given at the turn's end marked as possibly a repeat. So `message.delivered` never records a message the model did not get |
+| A print-mode run that reads a stream of user messages on standard input | The supervisor keeps standard input open and writes the message as a line. When the harness reports the turn's end and nothing is waiting, the supervisor closes it and the run ends. Tested (H5): Claude Code 2.1.337 on `claude-opus-5-5`, the build list's first model, repeating the Evidence run through the channel: a message sent during a tool call was given after its result and acted on, answered `sent` (`harness/tests/send.rs`, the ignored live test) |
+| A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate`. Where the harness answers that a steer was not consumed or cannot be confirmed, the supervisor waits for the turn's end and reads the harness's own record for it before it answers: `sent` only when the record shows the model was given it, else `held`, and the message is given at the turn's end marked as possibly a repeat. So `message.delivered` never records a message the model did not get. Tested (H5): Fiber 0.0.0's hub on `codex/gpt-6-luna`, the review lists' first model: a steer sent during a tool call was queued, applied after the call's result and acted on in the same turn, answered `sent` (`harness/tests/fiber.rs`, the ignored live test). A steer the hub has not applied when the turn ends is `held` |
 | A harness with neither | None: `held` |
 
-By the reading of `delegate`'s code so far, three harnesses have a steer request and two have neither; one of the three expands a message that starts with `/` as a command, which the frame's first character rules out. Which mode each configured harness has is UNVERIFIED for all but the first row's one test. H5 tests the first harness's channel, since the channel does not exist before it; H2 to H4 each test their own. Each writes its result in this table, and a harness is `held` until its test passes. H1 is complete without that test: a harness moved by H1 alone takes no message mid-run.
+By the reading of `delegate`'s code so far, three harnesses have a steer request and two have neither; one of the three expands a message that starts with `/` as a command, which the frame's first character rules out. Which mode each configured harness has is UNVERIFIED except where a row names its test. H5 tests the first harness's channel, since the channel does not exist before it; H2 to H4 each test their own. Each writes its result in this table, and a harness is `held` until its test passes. H1 is complete without that test: a harness moved by H1 alone takes no message mid-run.
 
 - Held messages are not lost and are not late for the result. When a turn ends with messages waiting (`held`, or arrived after the turn began), the supervisor gives them in one more turn, and again while any are waiting. When a turn ends with none waiting, the supervisor closes `ctl` to `send` in the same step, so a later one is answered `ended`, and only then reports the job's end. So a job's result is always given by a session that has read every message the supervisor accepted. `yardd` waits for those turns, inside `job_timeout_secs`.
 - A message for a job that has ended is not sent. A decision is in the next brief's Amendments as today, and a note waits as above.
@@ -264,17 +262,17 @@ roles.md section 10 rejected "an archive that copies session logs into a databas
 
 | Where | Was | Becomes |
 |---|---|---|
-| spec 4.4 | "Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON)" | Each step is a model job started by yard's own harness layer (this document); a harness still on `delegate` is so by config |
+| spec 4.4 | "Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON)" | Each step is a model job started by yard's own harness layer (this document) |
 | roles.md section 3, "An activation delegates" | Helper jobs "started with `delegate run`"; "Two things in `delegate` come first" (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) | Helper jobs are `yard job run` (section 1). The two changes in `delegate` are withdrawn |
 | roles.md section 7 | "Which harness runs it is set by `model`, through `delegate`" | Set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | "State reaches a live session only at a boundary. Nothing is pushed while an activation runs." | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, Looking things up | Session logs are "the harness's own log files"; `yard session show` prints their paths; the archive is rejected for now | The session log of section 3, and its commands |
 | roles.md section 10, What the harness must do | "Resume a session by id: `delegate resume`"; a compaction is found by reading the transcript | Resume is the layer's; a compaction is reported by the parser |
 | worker.md section 2 | | Adds `send` and `log.append` |
-| worker.md section 9 | A version is a commit "with the `delegate` program of that moment"; "`delegate`'s job records are such a state" | When no harness is on `delegate` (H10), a version is the commit alone. Harness programs are installed per host and are not pinned; the job row records the version that ran |
+| worker.md section 9 | A version is a commit "with the `delegate` program of that moment"; "`delegate`'s job records are such a state" | A version is the commit alone (H10). Harness programs are installed per host and are not pinned; the job row records the version that ran |
 | contracts.md Store | | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`; kind `helper` |
 | contracts.md Events | | `message.delivered` |
-| contracts.md Config | `[jobs] delegate` | `[harness.<name>]` (`program`, `models`, `via`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
+| contracts.md Config | `[jobs] delegate` | `[harness.<name>]` (`program`, `models`, `carries_env`; `via` until H10); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
 | contracts.md CLI | | `yard job run`, `yard job wait`, `yard session list`, `show`, `search`; `yard post --to lane` |
 
 ## Decided
@@ -306,6 +304,8 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 
 ### H2. A second harness (after H1)
 
+A deployment whose review lists name the harness of H3 has no H2: one harness is built once, by H3, and H2's second box is H3's. That is the case where this repo is built, so H2's ticket closed into H3's. The boxes below stand for a deployment whose review lists name a harness that runs as a child process.
+
 - [ ] The harness the review lists name, by the same boxes as H1's third to fifth.
 - [ ] A test of its mid-run channel against the real program: a message sent during a tool call is read in that run, or the harness is `held`. The result is written in its row of section 2's table. When H5 has not landed, this box moves to H5.
 
@@ -325,6 +325,7 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 - [ ] The worker writes `send` to `ctl` and passes the answer back (worker.md section 2). The supervisor takes a `send` only from a uid that is not its own and counts a refused one; on a host where the worker is the jobs' user the worker starts the supervisor to take one from its own uid. `[hosts.<name>] send_mid_run` false turns sending off. Tests: where the users differ, a `send` from the job's own uid is refused and no message reaches the session; where they are one, a decision reaches the running session; with `send_mid_run` false a decision is answered `ended` and is in the next brief.
 - [ ] Tests with a fake harness: a message during a tool call is in the stream after that call's result; two messages keep their order; a message to an ended job answers `ended`; a `held` message is read in one more turn and the result comes after it; a message that arrives during that turn is read in a further one; a `send` after the queue was found empty answers `ended`.
 - [ ] One live test on the first harness, on the model the build list names first, repeating the run in Evidence. Its result replaces the UNVERIFIED mark on the first harness's row or fails the ticket. H1 carries no such test because the channel does not exist until this ticket.
+- [ ] The mid-run tests that H2 and H3 moved here, because they landed first: the review lists' harness is tested against the real program and the daemon harness's steer request against the real daemon, each as its own ticket words the test. Each result is written in that harness's row of section 2's table, and a harness that passes answers `sent` in place of `held`.
 
 ### H6. What is sent (after H5)
 
@@ -353,11 +354,72 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 - [ ] `delegated_jobs` and `delegated_tokens` are sums over helper rows; ending the activation cancels them.
 - [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built to this ticket and not to `DELEGATE_TAG`.
 
+As built (D-223-1): `yard job run` prints the job's id. `yard job wait <id>`, for the role whose activation started it, prints a helper that ended done's final text and exits 0, or with no text prints nothing and says "the helper ended with no text" on stderr; one that failed or was cancelled prints nothing, exits 1 and says `failed: <reason>` or `cancelled: <why>` on stderr. A helper's row has `run_id` NULL, `parent` set and `reason` saying why it did not end done. A helper that reported no usage adds 0 to the day cap and is counted apart in the activation's delegated sums, which show `at least <n> tokens (<k> of them unknown)` or `unknown tokens`, never 0. `briefs/activation.md`'s budget rose from 6,000 to 6,500 bytes to hold the two commands.
+
 ### H10. The last of `delegate` in yard (after every harness in a configured list is `builtin`)
 
 - [ ] `via` and the `delegate` path are removed; `[jobs] delegate`, `worker.toml`'s `delegate` and the `doctor` check go; a tools version is named by its commit alone.
 - [ ] The docs named in "Contract changes" are brought into line.
+- [ ] Cutover: H10 is deployed with no model job running through `delegate` on any host, since the supervisor no longer reads a `delegate` job id and a dir whose `exit` records only that `delegate run` started would read as ended. A job dir that holds a `delegate` job id and no `session` is not resumable: `can_resume` is false and the caller starts a fresh session.
 
 ### H11. Sessions on the console (after H8)
 
 - [ ] A section of console-api.md for a ticket's sessions and a search, and the pages for them.
+
+## Amendment 2026-12-05: a permission prompt reaches the owner
+
+A role's session runs with nobody at its terminal. When its harness asks "may I run this", nobody can answer, and the call is refused or the run stalls. With the harness started by yard (section 1), yard can take the question and put it to the owner on the console.
+
+### What is routed
+
+| Case | Rule |
+|---|---|
+| A role's activation, on a `builtin` harness that can hand a prompt to a tool | The prompt goes to the owner as a card (console-api.md, Amendment 2026-12-05 (8)). The session waits for the answer |
+| A ticket job on a lane | Started with no prompt tool, so the harness itself refuses a call that would prompt, as it does today. A lane never holds a worker on a person. The refusal is in the session log; yard stores no request |
+| A harness still run through `delegate`, or one with no such hook | As today: yard is not asked |
+| A call the harness decides without asking: its deny rules, its allow rules, its permission mode, a hook that runs before a tool, or its safety classifier | Never reaches yard. Yard sees the outcome only in the session log. The flags and settings a session is started with therefore decide how often the owner is asked at all, and this design changes none of them |
+| A prompt from a subagent of the session | It reaches the tool (H12, below), and is a request like any other. The call does not say which subagent made it; the session's stream does, by the `parent_tool_use_id` of its lines |
+
+Yard does not change the harness's own settings or rules. It only answers what the harness would have asked a person.
+
+### How
+
+For Claude Code the hook is its permission prompt tool, an MCP tool. In print mode the harness is started with `--permission-prompt-tool mcp__<server>__<tool>` and an MCP config that holds that server; where a session is started with a strict MCP config, yard's server is in it. The harness calls the tool with the tool name and input it wants to use and takes back one text block of JSON: `{"behavior":"allow","updatedInput":{...}}`, where yard returns the input it was given, unchanged, or `{"behavior":"deny","message":"..."}`. H12 ran this on Claude Code 2.1.340 and found it as stated:
+- The flag is left out of `--help` and works. The call's arguments are `{tool_name, input, tool_use_id}`; the answer is one text block holding the JSON above.
+- A deny ends the call as a tool error with the message, and the result's `permission_denials` lists it. A JSON-RPC error, a result with `isError`, or a call past the MCP client's timeout is a tool error the model may retry, which is why the timeout is set above the wait.
+- Calls the model makes in one turn come as separate `tools/call` requests, each answered on its own.
+- A subagent's prompt reaches the tool too.
+- The deny and allow rules, the permission mode (yard starts a session with `--permission-mode auto`, whose classifier allows most calls) and hooks decide first; only what is left reaches the tool.
+
+- `yard supervise` serves that MCP server to the session it started. The tool sends the request to `yardd` with the activation's token: the harness tool's name, its input, the session's id, and a `reason`: the last text the model wrote before the call, cut at 300 bytes. The reason is the role's own words and is shown as such; yard writes no explanation of its own.
+- `yardd` stores a `permission` request and writes a post of kind `permission` from the role, in the role's direct thread with the owner, which the owner owes. The input shown has passed the secret removal of section 3, and the request stores how many values were removed. `allow` runs the input as the session asked it, so the card says when the owner is not seeing all of it.
+- The owner answers `allow` or `deny`, with a note on a deny. The message a deny returns to the model is: "Denied by the owner<: note>. Do not retry this action in another form or in parts. Say what you could not do." No answer and a limit are not the owner's refusal and are worded apart from one, below. Only the owner's console session may answer. No role, admin token or CLI command can.
+- `allow` lets that one call run, with the input exactly as asked. Nothing is stored as a rule, and the next identical call asks again. There is no "always".
+- With no answer in `[owner] permission_wait_secs`, default 600, the request is `expired` with `why` `timeout`. A request also expires when its activation ends (`session_ended`), when its worker goes (`worker_gone`), and every waiting request expires when `yardd` starts (`restart`) (D-283-1). Its card then reads "Not answered", and an answer to it is refused with 409 `answered`, as a second answer is. The harness has to be told `deny` to carry on, and the message says what happened: "The owner has not answered in 10 minutes. This is not a refusal. Do not retry it in this session, in this form or another; say what you could not do. It may be asked again in a later session." An expired request is never recorded or counted as the owner's deny, so a rule about a second refusal being final does not apply to it. A request denied for a limit is worded the same way.
+- The deadline is enforced by `yardd`, not by the session's client. An owner's answer that arrives after `expires_at` is refused with 409 `answered` and the request is kept as `expired` with `why` `timeout`, whether or not anything has polled it; and `yardd` expires every request past its wait on each tick, so a card for a call that was already denied does not stay open when the client's polling has failed. The client gives up on an unreachable `yardd` a few seconds after the wait, and the supervisor ends an ask command that has not returned 30 seconds after it, each answering the session the expiry message, both well inside the 60 seconds by which the MCP timeout exceeds the wait.
+- An activation that is to put its prompts to the owner and cannot bind the supervisor's prompt socket (a job directory path past the platform's limit for a socket, for one) does not start; it fails and the harness never runs.
+- The wait is not idleness: the `tool_idle_secs` watchdog does not count it. It does count toward the activation's timeout, so `permission_wait_secs` above the activation's timeout is refused at config load.
+- A session may have several requests open, since a harness can ask for several calls in one turn; each is its own card. At most `[owner] permission_open` requests, default 5, are open across all sessions. Past that, nothing is stored or posted and no card is made: the session is told the expired message with its first sentence replaced by "Too many requests are waiting for the owner; try again later.", and the activation counts the refusal, shown in its log line as "<n> permission requests refused" (D-283-1).
+- An MCP tool call has a client timeout of its own. The session is started with that timeout set above `permission_wait_secs`, so the wait ends by yard's deny and never by the call failing, which the harness would treat as an error.
+
+The owner learns of a waiting card from Needs you. The console has no way yet to reach a phone that is not open on it, so until it does, a request made while the owner is away expires, and that is the expected outcome: a role told "no answer" says what it could not do and the owner sees it later. A notification for a waiting permission card belongs to the console's notifications, which are not designed.
+
+Rejected: allowing on no answer. Rejected: "always allow" on the card: a standing rule is a widening of permission and is not made by a tap on a phone. Rejected: one role answering another's prompt.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Events | `permission.asked` (activation, role, tool, a hash of the input), `permission.answered` (answer, by, waited ms), `permission.expired` (`why`), each a record in `audit` |
+| Config | `[owner] permission_wait_secs`, `[owner] permission_open`: kept settings in the sense of settings.md, read from the file only. A role cannot change how long or how many requests may wait on the owner |
+| Store | `permission_requests`: id, activation, role, tool, input as shown, values removed, reason, session, post, asked at, expires at, state, note, `why`, answered at |
+
+### H12. A permission prompt is put to the owner (after H1)
+
+Done when:
+- [ ] A note in the PR states what the installed Claude Code version does with a prompt tool: the flag, the request and the answer shapes, and what it does when the call times out or errors, which rules and modes decide before the tool is asked, and whether a subagent's prompt reaches it. Built only if it matches the section above.
+- [ ] An activation on a `builtin` harness whose session asks for a tool gets a stored request and a `permission` post the owner owes; `allow` runs the call with the input unchanged and `deny` returns the note (tests with a fake harness).
+- [ ] The stored request holds the count of removed values; the deny text is as ruled; two prompts from one turn make two requests (tests).
+- [ ] No answer in `permission_wait_secs` denies; the idle watchdog does not fire during the wait; the open limits deny (tests).
+- [ ] A lane job is started with no prompt tool, and no request is stored for it (test). The session's MCP timeout is above `permission_wait_secs` (test).
+- [ ] An answer from a role token, the admin token or the CLI is refused (tests). The three events are written.

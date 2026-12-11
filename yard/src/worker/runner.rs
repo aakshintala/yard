@@ -24,27 +24,50 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::protocol::Message;
-use super::protocol::{CallError, Ended, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile};
+use super::protocol::{
+    CallError, Ended, EventLines, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, JobTools,
+};
+use super::tools::{self, Tools};
 use super::{
-    WorkerConfig, failed, holding, job_file, key_kind, key_ticket, read, ticket_lock,
-    write_tombstone,
+    WorkerConfig, failed, job_file, key_kind, key_ticket, read, ticket_lock, write_tombstone,
 };
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::job_runner::live::{LiveJobRunner, ORDER, Order, Tokens, check_key};
-use crate::ports::job_runner::supervise::{STOPPED, lease_past};
+use crate::ports::job_runner::builtin;
+use crate::ports::job_runner::live::{
+    BASE_SUFFIX, BASE_WAIT, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, RERUN_SUFFIX,
+    ReviewOrder, TOOLS_LINK, Tokens, check_key, lock_held,
+};
+use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a wait on a job whose token file could not be removed sleeps
+/// before it tries the removal again.
+const TOKEN_RETRY: Duration = Duration::from_secs(1);
+
+/// What a deploy note names as unpinned for a model job on a host whose
+/// `worker.toml` has no `[skills]`: no harness has a per-job skills dir.
+pub const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
+
+/// What a launch's error starts its reason with when the tools version the
+/// job must run with is not on the host: the worker installs it again and
+/// retries, or fails naming it.
+pub const TOOLS_GONE: &str = "tools version gone: ";
+
+/// How recent a check's `exit` must be for a check with no `base-wait` file
+/// to be taken as still waited on when the runner starts.
+const UNMARKED_WINDOW: Duration = Duration::from_secs(600);
 
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
@@ -64,25 +87,70 @@ impl Peer {
     }
 
     /// Whether the worker still holds this connection. The reader notes the
-    /// end when it reads it; a peek catches an end it has not read yet.
+    /// end when it reads it; a poll for the peer's hangup catches an end it
+    /// has not read yet. A peek would not: bytes the worker sent before it
+    /// went are still queued and read as data, not as the end.
     fn open(&self) -> bool {
         if !self.open.load(Ordering::SeqCst) {
             return false;
         }
-        let mut byte = 0u8;
-        // SAFETY: `fd` is the writer's, which lives as long as `self`; the
-        // peek reads one byte into `byte` and consumes nothing.
-        let peeked = unsafe {
-            libc::recv(
-                self.fd,
-                (&mut byte as *mut u8).cast(),
-                1,
-                libc::MSG_PEEK | libc::MSG_DONTWAIT,
-            )
+        let mut poll = libc::pollfd {
+            fd: self.fd,
+            events: HANGUP_EVENT,
+            revents: 0,
         };
-        peeked != 0
+        // SAFETY: `fd` is the writer's, which lives as long as `self`; a
+        // zero timeout polls once and reads nothing.
+        let polled = unsafe { libc::poll(&mut poll, 1, 0) };
+        if polled > 0 && poll.revents & (libc::POLLHUP | libc::POLLERR | HANGUP_EVENT) != 0 {
+            return false;
+        }
+        !self.read_side_ended()
+    }
+
+    /// macOS poll hides a hangup while bytes are unread; a kqueue read
+    /// filter reports the peer's end (`EV_EOF`) whatever is queued.
+    #[cfg(target_os = "macos")]
+    fn read_side_ended(&self) -> bool {
+        // SAFETY: the kqueue is made and closed here; `fd` outlives `self`;
+        // the zero timeout makes one non-blocking pass that reads nothing.
+        unsafe {
+            let kq = libc::kqueue();
+            if kq < 0 {
+                return false;
+            }
+            let change = libc::kevent {
+                ident: self.fd as libc::uintptr_t,
+                filter: libc::EVFILT_READ,
+                flags: libc::EV_ADD | libc::EV_ONESHOT,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            let mut out: libc::kevent = std::mem::zeroed();
+            let none = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            let got = libc::kevent(kq, &change, 1, &mut out, 1, &none);
+            libc::close(kq);
+            got > 0 && out.flags & libc::EV_EOF != 0
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn read_side_ended(&self) -> bool {
+        false
     }
 }
+
+/// The event that reports the peer's end of a stream socket whether or not
+/// bytes it sent are unread. Linux names it; elsewhere a hangup is reported
+/// once nothing is queued, which the reader's own read of the end covers.
+#[cfg(target_os = "linux")]
+const HANGUP_EVENT: libc::c_short = libc::POLLRDHUP;
+#[cfg(not(target_os = "linux"))]
+const HANGUP_EVENT: libc::c_short = 0;
 
 /// The runner: its config and the worker connections it serves.
 pub struct Runner {
@@ -111,7 +179,7 @@ pub(crate) enum Answer {
 
 impl Runner {
     /// A runner for `config`. It reads `state`, `clones`, `worktrees`,
-    /// `check_tmp`, `yard`, `delegate`, `lease` and `runner`, and never
+    /// `check_tmp`, `yard`, `lease` and `runner`, and never
     /// `token_file`.
     pub fn new(config: WorkerConfig) -> Runner {
         Runner {
@@ -172,6 +240,7 @@ impl Runner {
     /// Wait on every job left unfinished by an earlier runner, then serve each
     /// worker connection on its own thread until the listener fails.
     pub fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
+        self.adopt_unmarked_checks();
         self.watch_unfinished();
         for stream in listener.incoming() {
             let stream = stream?;
@@ -226,8 +295,14 @@ impl Runner {
 
     fn call(self: Arc<Runner>, peer: &Peer, message: Message, arrived: Instant) {
         let (id, answer) = match message {
-            Message::Launch { id, key, order } => (id, self.launch(peer, &key, &order, arrived)),
+            Message::Launch {
+                id,
+                key,
+                order,
+                token,
+            } => (id, self.launch(peer, &key, &order, token, arrived)),
             Message::Find { id, key } => (id, self.find(&key)),
+            Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
             Message::Fetch {
@@ -243,7 +318,9 @@ impl Runner {
                 ticket,
                 base_branch,
                 call,
-            } => (id, self.git(peer, ticket, &base_branch, call)),
+                token,
+            } => (id, self.git(peer, ticket, &base_branch, call, token)),
+            Message::Cache { id, call } => (id, self.cache(call)),
             Message::Jobs { id } => (
                 id,
                 serde_json::to_value(self.jobs())
@@ -256,6 +333,17 @@ impl Runner {
                     .map(Answer::Value)
                     .map_err(|e| failed(e.to_string())),
             ),
+            Message::ToolsTree {
+                id,
+                repo,
+                sha,
+                github_token,
+            } => (id, self.tools_tree(&repo, &sha, github_token)),
+            Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
+            Message::Retool { id, key, to } => {
+                (id, self.retool_if(&key, to.as_deref(), || peer.open()))
+            }
+            Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
                 return;
@@ -264,6 +352,7 @@ impl Runner {
         let reply = match answer {
             Ok(Answer::Started(key)) => Message::Started {
                 id,
+                tools: self.job_tools(&key),
                 handle: key.clone(),
                 key,
             },
@@ -276,13 +365,30 @@ impl Runner {
         peer.send(&reply);
     }
 
-    /// Every job dir under the state root and how it stands. A model job's
-    /// `exit` says only how `delegate run` ended: while its supervisor still
-    /// holds the `delegate` job that run started, the job runs.
+    /// A call on the host's repo caches, which the runner's user owns.
+    fn cache(&self, call: super::protocol::CacheCall) -> Result<Answer, PortError> {
+        use crate::ports::job_runner::slots;
+        let value = match call {
+            super::protocol::CacheCall::Clear { repo } => {
+                let removed = slots::clear_cache(&self.config.worktrees, Path::new(&repo))
+                    .map_err(|error| failed(format!("removing {repo}'s cache: {error}")))?;
+                serde_json::to_value(removed)
+            }
+            super::protocol::CacheCall::SlotDirs => {
+                serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
+            }
+        };
+        value
+            .map(Answer::Value)
+            .map_err(|error| failed(error.to_string()))
+    }
+
+    /// Every job dir under the state root and how it stands.
     pub(crate) fn jobs(&self) -> Vec<JobEntry> {
         let Ok(dirs) = fs::read_dir(&self.config.state) else {
             return Vec::new();
         };
+        let watching = self.lock_watching().clone();
         let mut jobs: Vec<JobEntry> = dirs
             .flatten()
             .filter_map(|entry| {
@@ -291,13 +397,33 @@ impl Runner {
                     return None;
                 }
                 let dir = entry.path();
-                let state = match (dir.join("exit").exists(), dir.join("lock").exists()) {
-                    (true, true) if holding(&dir) => JobDirState::Running,
-                    (true, _) => JobDirState::Ended,
-                    (false, true) => JobDirState::Running,
-                    (false, false) => JobDirState::Pending,
-                };
-                Some(JobEntry { key, state })
+                let mut state = dir_state(&dir);
+                // A check that has ended is still the runner's to finish
+                // until the wait on it ends: that wait is what starts its
+                // base run, which runs through the check's link. Between the
+                // check's shell ending and the base run's dir existing,
+                // neither entry would keep the version for the GC. The
+                // check's `base-wait` file says so on disk, so a runner
+                // restarted in that window keeps the version and waits on
+                // the check again; a thread waiting on it says so too, for
+                // a check launched before that file was written.
+                if state == JobDirState::Ended
+                    && key_kind(&key) == Some(JobKind::Check)
+                    && (dir.join(BASE_WAIT).exists() || watching.contains(&key))
+                {
+                    state = JobDirState::Running;
+                }
+                // A check's base run and rerun have no link of their own:
+                // each runs through its check's, which ended when the check's
+                // shell did, so the version is the check's for as long as
+                // either goes on.
+                let tools = link_version(&dir).or_else(|| {
+                    let parent = key
+                        .strip_suffix(BASE_SUFFIX)
+                        .or_else(|| key.strip_suffix(RERUN_SUFFIX))?;
+                    link_version(&self.config.state.join(parent))
+                });
+                Some(JobEntry { key, state, tools })
             })
             .collect();
         jobs.sort_by(|a, b| a.key.cmp(&b.key));
@@ -315,6 +441,119 @@ impl Runner {
             None => config,
         })
         .with_tokens(self.tokens.clone())
+    }
+
+    /// `order` with this host's `check_env` appended after the repo's, so
+    /// a small host can lower a build's threads for itself. The job dir
+    /// records the result, which later reads of the check see.
+    pub(crate) fn with_host_env(&self, order: &Order) -> Order {
+        let mut order = order.clone();
+        if let Some(check) = &mut order.check {
+            for name in &self.config.check_env {
+                if !check.check_env.contains(name) {
+                    check.check_env.push(name.clone());
+                }
+            }
+        }
+        order
+    }
+
+    /// `order` to run in the review runner's own checkout of its head
+    /// (identities.md ticket 6): `<worktrees>/<owner>/<name>/<ticket>`, each
+    /// directory made mode 0700, so no lane reads it. The head and the base
+    /// branch are fetched with the order's fetch token set in that one git
+    /// command's environment, then checked out detached in a directory emptied first. Refused by a runner that is not the review
+    /// worker's.
+    pub fn review_checkout(&self, order: &Order, review: &ReviewOrder) -> Result<Order, PortError> {
+        if !self.config.review {
+            return Err(failed(
+                "a lane host's runner takes no review order".to_string(),
+            ));
+        }
+        let parts: Vec<&str> = review.repo.split('/').collect();
+        let named = |part: &&str| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        if parts.len() != 2 || !parts.iter().all(named) {
+            return Err(failed(format!("{:?} is not a repo name", review.repo)));
+        }
+        let commit = &review.commit.0;
+        if commit.len() < 7 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(failed(format!("{commit:?} is not a commit")));
+        }
+        let base = &review.base_branch;
+        if base.starts_with('-') || base.contains("..") || base.contains(':') {
+            return Err(failed(format!("{base:?} is not a branch")));
+        }
+        let mut dir = self.config.worktrees.clone();
+        let io =
+            |path: &Path, error: std::io::Error| failed(format!("{}: {error}", path.display()));
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
+        }
+        for part in parts
+            .iter()
+            .copied()
+            .chain([order.ticket.to_string().as_str()])
+        {
+            private_dir(&dir).map_err(|error| io(&dir, error))?;
+            dir.push(part);
+        }
+        // Never reuse a checkout: the last review's job wrote there as this
+        // user, and a hook or setting it left in `.git` would run in, or
+        // shape, this review's checkout. Start from an empty directory.
+        match fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(io(&dir, error));
+            }
+            _ => {}
+        }
+        private_dir(&dir).map_err(|error| io(&dir, error))?;
+        git(&dir, &["init", "--quiet"], &[])?;
+        let remote = self
+            .config
+            .remote
+            .as_deref()
+            .unwrap_or("https://github.com")
+            .trim_end_matches('/');
+        let url = format!("{remote}/{}", review.repo);
+        let token = review.fetch_token.as_ref().map(|token| &token.0);
+        let header = token.map(|token| {
+            let basic = STANDARD.encode(format!("x-access-token:{token}"));
+            (
+                format!("http.{remote}/.extraheader"),
+                format!("AUTHORIZATION: basic {basic}"),
+            )
+        });
+        let mut env = Vec::new();
+        if let Some((key, value)) = &header {
+            env = vec![
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", key.as_str()),
+                ("GIT_CONFIG_VALUE_0", value.as_str()),
+            ];
+        }
+        let base_ref = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+        git(
+            &dir,
+            &["fetch", "--quiet", "--no-tags", &url, commit, &base_ref],
+            &env,
+        )?;
+        git(
+            &dir,
+            &["checkout", "--quiet", "--detach", "--force", commit],
+            &[],
+        )?;
+        git(&dir, &["clean", "--quiet", "-ffdx"], &[])?;
+        Ok(Order {
+            worktree: dir,
+            token: None,
+            ..order.clone()
+        })
     }
 
     /// Hold `ticket`'s lock while `f` runs.
@@ -339,9 +578,10 @@ impl Runner {
         peer: &Peer,
         key: &str,
         order: &Order,
+        token: Option<String>,
         arrived: Instant,
     ) -> Result<Answer, PortError> {
-        self.launch_if(key, order, arrived, || peer.open())
+        self.launch_if(key, order, token, arrived, || peer.open())
     }
 
     /// [`Runner::launch`], with `open` saying whether the call's connection
@@ -350,6 +590,7 @@ impl Runner {
         self: &Arc<Runner>,
         key: &str,
         order: &Order,
+        token: Option<String>,
         arrived: Instant,
         open: impl FnOnce() -> bool,
     ) -> Result<Answer, PortError> {
@@ -389,26 +630,296 @@ impl Runner {
             if self.closed(&ticket).exists() {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
-            let config = self.config.live();
+            let order = match &order.review {
+                Some(review) => self.review_checkout(order, review)?,
+                None => order.clone(),
+            };
+            let order = self.with_host_env(&order);
+            // A runner that is not confined runs as the worker's user, so
+            // the worker's `send` comes from the jobs' own uid.
+            let config = LiveConfig {
+                token,
+                own_uid_sends: !self.confined,
+                ..self.config.live()
+            };
             let config = match &order.check {
                 Some(check) => config.with_check(check),
                 None => config,
             };
+            let mut order = order.clone();
+            order.tools = self.pick_tools(key, &order)?;
             LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
-                .launch(key, order)
+                .launch(key, &order)
         })??;
         self.watch_in_thread(&started.0);
         Ok(Answer::Started(started.0))
     }
 
-    /// Wait on every job that is running or pending and that no thread of
+    /// The tools a job under `key` runs with, whose version must be on the
+    /// host: a job dir that exists keeps the version its link names; a new
+    /// resume takes the version of the job it resumes; any other new job the
+    /// version `current` names. None when `yardd` has no `[tools]` (the
+    /// order's `pin_tools`), when the host keeps no tools or holds no version
+    /// yet, or for the resume of an unpinned job. A version that is not on
+    /// the host fails with [`TOOLS_GONE`], so the worker installs it again or
+    /// the job fails naming it.
+    fn pick_tools(&self, key: &str, order: &Order) -> Result<Option<OrderTools>, PortError> {
+        let dir = self.config.state.join(key);
+        let Some(root) = self.config.tools.as_ref().filter(|_| order.pin_tools) else {
+            return Ok(None);
+        };
+        let tools = Tools::new(root);
+        let version = if dir.exists() {
+            link_version(&dir)
+        } else {
+            match order.resume.as_deref() {
+                Some(from) => link_version(&self.config.state.join(from)),
+                // A host set to pin that has no `current` (it was removed
+                // after the worker registered holding one) waits for a
+                // deploy: a job started here would run unpinned.
+                None => Some(tools.current().map(|at| at.version).ok_or_else(|| {
+                    PortError::NoTools {
+                        host: self.config.host.clone(),
+                    }
+                })?),
+            }
+        };
+        if let Some(version) = &version
+            && !tools.has(version)
+        {
+            return Err(failed(format!("launch {key}: {TOOLS_GONE}{version}")));
+        }
+        Ok(version.map(|version| OrderTools {
+            dir: tools.dir(&version),
+            skills: self
+                .config
+                .skills
+                .values()
+                .filter(|name| !name.is_empty())
+                .cloned()
+                .collect(),
+        }))
+    }
+
+    /// The tools the job under `key` runs with, as its link names them.
+    pub(crate) fn job_tools(&self, key: &str) -> Option<JobTools> {
+        let dir = self.config.state.join(key);
+        let version = link_version(&dir)?;
+        let mut unpinned: Vec<String> = self
+            .config
+            .skills
+            .iter()
+            .filter(|(_, name)| name.is_empty())
+            .map(|(harness, _)| harness.clone())
+            .collect();
+        // The harness the job's order names, when it names one: one the
+        // table does not list, or lists with no variable, reads its live
+        // skills dir.
+        let named = fs::read_to_string(dir.join(ORDER))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Order>(&text).ok())
+            .and_then(|order| order.harness)
+            .map(|harness| harness.name);
+        if let Some(name) = named
+            && !self.config.skills.is_empty()
+            && !self.config.skills.contains_key(&name)
+            && !unpinned.contains(&name)
+        {
+            unpinned.push(name);
+        }
+        // A host with no `[skills]` maps no harness's skills dir, so a model
+        // job there reads its harness's live one: said, not left silent. A
+        // check has no harness.
+        let model_job = fs::read_to_string(dir.join("kind"))
+            .is_ok_and(|kind| !kind.trim().is_empty() && kind.trim() != JobKind::Check.to_string());
+        if model_job && self.config.skills.is_empty() {
+            unpinned.push(NO_SKILLS_TABLE.to_string());
+        }
+        Some(JobTools { version, unpinned })
+    }
+
+    /// The tree of the tools repo `repo` at `sha`, read from this runner's
+    /// clone, for a worker that cannot read the clone itself.
+    pub(crate) fn tools_tree(
+        &self,
+        repo: &str,
+        sha: &str,
+        github_token: Option<crate::ports::job_runner::LaneToken>,
+    ) -> Result<Answer, PortError> {
+        let parts: Vec<&str> = repo.split('/').collect();
+        let named = parts.len() == 2 && parts.iter().all(|p| tools::valid_name(p) && *p != "..");
+        if !named || !sha.chars().all(|c| c.is_ascii_hexdigit()) || sha.is_empty() {
+            return Err(failed(format!(
+                "tools tree: {repo}@{sha} is not a repo and commit"
+            )));
+        }
+        // The one token of the call, for the fetch alone: the runner holds
+        // no `yard` token of the worker's.
+        let mut git = self.config.host_git(None);
+        git.github_token = github_token.map(|token| token.0);
+        let tree = tools::tree_of(&git, &self.config.clones, repo, sha).map_err(failed)?;
+        serde_json::to_value(tree)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Under the ticket's lock, end the job under `key` as failed, with
+    /// `note` in the log its failure is read from. A job that has ended is
+    /// left as it ended, once its token file is gone: a removal that fails
+    /// is an error, and the next `fail` tries it again. One that has not
+    /// ended is stopped.
+    pub(crate) fn fail(&self, key: &str, note: &str) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        self.locked(ticket, || {
+            let dir = self.config.state.join(key);
+            if !dir.is_dir() {
+                return Ok(());
+            }
+            if dir.join("exit").exists() {
+                return builtin::remove_token(&dir).map_err(|e| {
+                    let token = dir.join(builtin::TOKEN_FILE);
+                    failed(format!("{key}: removing {}: {e}", token.display()))
+                });
+            }
+            let line = format!("\nyard: {note}\n");
+            let model = key_kind(key).is_some_and(|kind| kind != JobKind::Check);
+            // A check's log is its stdout. A model job's is its stderr when
+            // it failed before its harness ran, and its text with the
+            // timeout marker's note after it otherwise: both are written,
+            // so the reason is in whichever the failure is read from.
+            let log = if model { "stderr" } else { "stdout" };
+            supervise::append(&dir.join(log), &line).map_err(|e| failed(format!("{key}: {e}")))?;
+            // Before the stop: the stop lets the job's own watcher see its
+            // end and send `ended` at once, and the worker keeps the result
+            // that carries. The marker makes the job failed whatever its
+            // harness did before it was stopped, and puts its note in the
+            // text, so it must be there before the end can be read.
+            if model {
+                supervise::write_atomic(&dir.join(supervise::TIMED_OUT), note)
+                    .map_err(|e| failed(format!("{key}: {e}")))?;
+            }
+            self.live(key).stop(key)?;
+            Ok(())
+        })??;
+        Ok(Answer::Value(serde_json::Value::Null))
+    }
+
+    /// `tools_of`: the tools the job under `key` runs with, read under the
+    /// ticket's lock. A `retool` moves the link under that lock, so this
+    /// read comes before a move still queued on it, which then finds its
+    /// connection dropped and refuses, or after the move.
+    pub(crate) fn tools_of(&self, key: &str) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        let tools = self.locked(ticket, || self.job_tools(key))?;
+        serde_json::to_value(tools)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Under the ticket's lock, unless by then the connection that carried
+    /// it has dropped, point the job under `key` at the installed version
+    /// `to`: its link is replaced in one rename, so the job finds one
+    /// version or the other at every moment. Answers `{from, to}`.
+    ///
+    /// A retool whose connection dropped is one whose `yardd` may already
+    /// have read the link with `tools_of` on a new connection and settled
+    /// the written move as not made; moving the link after that would leave
+    /// the job's record naming a version it does not run.
+    pub(crate) fn retool_if(
+        &self,
+        key: &str,
+        to: Option<&str>,
+        open: impl FnOnce() -> bool,
+    ) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        let root = self
+            .config
+            .tools
+            .as_ref()
+            .ok_or_else(|| failed("this host keeps no tools versions".to_string()))?;
+        let tools = Tools::new(root);
+        let to = match to {
+            Some(to) => to.to_string(),
+            None => tools
+                .current()
+                .map(|at| at.version)
+                .ok_or_else(|| failed("this host has no current tools version".to_string()))?,
+        };
+        if !tools.has(&to) {
+            return Err(failed(format!("tools version {to} is not installed")));
+        }
+        let dir = self.config.state.join(key);
+        let from = self.locked(ticket, || {
+            if !open() {
+                return Err(failed(format!(
+                    "retool {key}: the connection that sent it has dropped"
+                )));
+            }
+            let from = link_version(&dir)
+                .ok_or_else(|| failed(format!("job {key} is not pinned to a tools version")))?;
+            tools::replace_link(&tools.dir(&to), &dir.join(TOOLS_LINK))
+                .map_err(|e| failed(format!("retool {key}: {e}")))?;
+            Ok::<_, PortError>(from)
+        })??;
+        Ok(Answer::Value(serde_json::json!({"from": from, "to": to})))
+    }
+
+    /// Wait on every job that is running, pending or lost and that no thread of
     /// this process waits on: one that started before this process did. A
     /// pending one may have a supervisor on its way, and `watch` waits for
     /// its lock.
+    /// A check launched before the `base-wait` file existed has none, so a
+    /// runner upgraded after its shell ended and before its base run's dir
+    /// exists would count it ended and let the GC take its version. A failed
+    /// check with a link, no base run and an `exit` written within
+    /// [`UNMARKED_WINDOW`] is given the file, and so waited on again; the
+    /// wait removes it. An older one had its wait end long since.
+    pub(crate) fn adopt_unmarked_checks(&self) {
+        let Ok(entries) = fs::read_dir(&self.config.state) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Some(key) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let dir = entry.path();
+            let exit = dir.join("exit");
+            let recent = fs::metadata(&exit)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| SystemTime::now().duration_since(at).ok())
+                .is_some_and(|age| age < UNMARKED_WINDOW);
+            let failed = fs::read_to_string(&exit).is_ok_and(|text| text.trim() != "0");
+            if key_ticket(&key).is_some()
+                && key_kind(&key) == Some(JobKind::Check)
+                && dir.is_dir()
+                && recent
+                && failed
+                && link_version(&dir).is_some()
+                && !dir.join(BASE_WAIT).exists()
+                && !self
+                    .config
+                    .state
+                    .join(format!("{key}{BASE_SUFFIX}"))
+                    .exists()
+            {
+                let _ = fs::write(dir.join(BASE_WAIT), "");
+            }
+        }
+    }
+
     fn watch_unfinished(self: &Arc<Runner>) {
         for job in self.jobs() {
-            let unfinished = matches!(job.state, JobDirState::Running | JobDirState::Pending);
+            // A lost one is waited on too: the wait writes its `exit` as
+            // `lost` and sends `finished`.
+            let unfinished = matches!(
+                job.state,
+                JobDirState::Running | JobDirState::Pending | JobDirState::Lost
+            );
             if unfinished && key_kind(&job.key).is_some() {
                 self.watch_in_thread(&job.key);
             }
@@ -442,11 +953,25 @@ impl Runner {
             std::thread::sleep(Duration::from_millis(50));
         }
         let handle = JobHandle(key.to_string());
-        let ended = self
-            .live(key)
-            .wait(&handle)
-            .and_then(|_| self.ended(key))
-            .and_then(|ended| ended.ok_or_else(|| failed(format!("job {key} has not ended"))));
+        // A job whose token file could not be removed has not ended, with or
+        // without an `exit`: the wait keeps trying the removal, and `ended`
+        // reads `None` meanwhile. It is asked again until it answers, so a
+        // removal another consumer made first still sends `ended`.
+        let ended = loop {
+            let ended = self
+                .live(key)
+                .wait(&handle)
+                .and_then(|_| self.ended(key))
+                .transpose();
+            match ended {
+                None => std::thread::sleep(TOKEN_RETRY),
+                Some(Err(error)) if token_held(&dir) => {
+                    eprintln!("yard runner: waiting on {key}: {error}; trying again");
+                    std::thread::sleep(TOKEN_RETRY);
+                }
+                Some(ended) => break ended,
+            }
+        };
         // No `ended` for a failure: yardd asks with `result`, which fails
         // the same way and says why.
         match ended {
@@ -524,6 +1049,19 @@ impl Runner {
             .map_err(|e| failed(e.to_string()))
     }
 
+    /// The whole lines of the job's `events.jsonl` from line `from` on: at
+    /// least one, and no more once `max` bytes are read. A line still being
+    /// written, with no newline yet, is left for the next call.
+    fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let dir = self.config.state.join(key);
+        let (lines, eof) = crate::ports::job_runner::builtin::read_events(&dir, from, max)
+            .map_err(|error| failed(format!("events {key}: {error}")))?;
+        serde_json::to_value(EventLines { lines, eof })
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
     fn find(&self, key: &str) -> Result<Answer, PortError> {
         let found = self.live(key).find(key)?;
         Ok(Answer::Value(
@@ -572,6 +1110,7 @@ impl Runner {
         ticket: TicketId,
         base_branch: &str,
         call: GitCall,
+        token: Option<String>,
     ) -> Result<Answer, PortError> {
         let git_failed = |message: String| PortError::Failed {
             port: "git",
@@ -588,7 +1127,13 @@ impl Runner {
             )));
         }
         let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
+        git.credential_config = LiveGit::credential_config_from_env();
         git.main = base_branch.to_string();
+        git.yard = Some(self.config.yard.clone());
+        // The lane's token, never this host's own: a job can plant
+        // programs in the worktree that git would run with it.
+        git.url = self.config.url.clone();
+        git.token = token;
         let value = self.locked(&name, || {
             if !peer.open() {
                 return Err(git_failed(format!(
@@ -609,15 +1154,25 @@ impl Runner {
                 GitCall::Worktree { repo } => {
                     json(serde_json::to_value(git.worktree(&repo, ticket)?))
                 }
+                GitCall::FreshWorktree { repo } => {
+                    json(serde_json::to_value(git.fresh_worktree(&repo, ticket)?))
+                }
                 GitCall::Locate {
                     repo,
                     recorded,
                     branch,
+                    given_up,
+                    start,
                 } => json(serde_json::to_value(git.locate(
                     &repo,
                     ticket,
                     &recorded,
                     branch.as_deref(),
+                    &start.unwrap_or(if given_up {
+                        crate::ports::git::Start::Branch
+                    } else {
+                        crate::ports::git::Start::Wip
+                    }),
                 )?)),
                 GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
                     git.worktree_on(&repo, ticket, &branch)?,
@@ -631,10 +1186,6 @@ impl Runner {
                 GitCall::CurrentHead { worktree } => {
                     json(serde_json::to_value(git.current_head(&worktree)?))
                 }
-                GitCall::Push { worktree } => json(serde_json::to_value(git.push(&worktree)?)),
-                GitCall::SaveWip { worktree } => {
-                    json(serde_json::to_value(git.save_wip(&worktree)?))
-                }
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
@@ -643,6 +1194,9 @@ impl Runner {
                 }
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
+                }
+                GitCall::Tree { worktree, commit } => {
+                    json(serde_json::to_value(git.tree(&worktree, &commit)?))
                 }
                 GitCall::Parents { worktree, commit } => {
                     json(serde_json::to_value(git.parents(&worktree, &commit)?))
@@ -685,9 +1239,23 @@ impl Runner {
                 GitCall::DiffStat { worktree } => {
                     json(serde_json::to_value(git.diff_stat(&worktree)?))
                 }
+                GitCall::Uncommitted { worktree } => {
+                    json(serde_json::to_value(git.uncommitted(&worktree)?))
+                }
+                GitCall::WorktreeDiff { worktree } => {
+                    json(serde_json::to_value(git.worktree_diff(&worktree)?))
+                }
                 GitCall::OnMain { worktree, paths } => {
                     json(serde_json::to_value(git.on_main(&worktree, &paths)?))
                 }
+                GitCall::HasLine {
+                    worktree,
+                    commit,
+                    path,
+                    line,
+                } => json(serde_json::to_value(
+                    git.has_line(&worktree, &commit, &path, &line)?,
+                )),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }
@@ -703,20 +1271,93 @@ impl Runner {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
-                GitCall::DeleteBranch { repo, imported } => json(serde_json::to_value(
-                    git.delete_branch(&repo, ticket, imported.as_deref())?,
-                )),
+                GitCall::ClearBuild { repo } => {
+                    json(serde_json::to_value(git.clear_build(&repo, ticket)?))
+                }
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
-                GitCall::SaveClosed { repo } => {
-                    json(serde_json::to_value(git.save_closed(&repo, ticket)?))
+                GitCall::Bundle {
+                    repo,
+                    outgoing,
+                    whole,
+                } => json(serde_json::to_value(
+                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                )),
+                GitCall::ClosedWorkflows { repo } => {
+                    json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))
                 }
-                GitCall::DeleteClosed { repo } => {
-                    json(serde_json::to_value(git.delete_closed(&repo, ticket)?))
-                }
+                // Every write to the remote goes from the worker's own
+                // repository, never from here, where a lane can write.
+                GitCall::Push { .. }
+                | GitCall::SaveWip { .. }
+                | GitCall::DeleteBranch { .. }
+                | GitCall::SaveClosed { .. }
+                | GitCall::DeleteClosed { .. } => Err(git_failed(format!(
+                    "git for {name}: the runner pushes nothing; the worker pushes \
+                     from its own repository"
+                ))),
             }
         })??;
         Ok(Answer::Value(value))
     }
+}
+
+/// How long an empty `lock` reads as a supervisor on its way to writing its
+/// pid, by the file's modification time; after that it is `lost`.
+pub(crate) const EMPTY_LOCK_GRACE: Duration = Duration::from_secs(60);
+
+/// How the job dir `dir` stands. A dir with a `lock` and no `exit` is
+/// `running` while its supervisor holds the lock, and `lost` once it does
+/// not: the supervisor died with no `exit` written. A lock a stop took
+/// ([`STOPPED`]) names no supervisor and reads `running`: the job is being
+/// stopped. An empty lock reads `running` for [`EMPTY_LOCK_GRACE`]. A dir
+/// with an `exit` has ended only once its token file is gone: each look
+/// tries to remove it, and reads `running` while it cannot.
+pub(crate) fn dir_state(dir: &Path) -> JobDirState {
+    dir_state_at(dir, SystemTime::now())
+}
+
+/// [`dir_state`] as of `now`, which the empty-lock grace is measured to.
+pub(crate) fn dir_state_at(dir: &Path, now: SystemTime) -> JobDirState {
+    if dir.join("exit").exists() {
+        return match builtin::remove_token(dir) {
+            Ok(()) => JobDirState::Ended,
+            Err(_) => JobDirState::Running,
+        };
+    }
+    let path = dir.join("lock");
+    let Ok(lock) = fs::read_to_string(&path) else {
+        return match path.exists() {
+            true => JobDirState::Running,
+            false => JobDirState::Pending,
+        };
+    };
+    let lock = lock.trim();
+    let held = if lock == STOPPED {
+        true
+    } else if lock.is_empty() {
+        fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_none_or(|age| age < EMPTY_LOCK_GRACE)
+    } else {
+        lock_held(lock)
+    };
+    match held {
+        true => JobDirState::Running,
+        false => JobDirState::Lost,
+    }
+}
+
+/// Whether the job dir `dir` has an `exit` and still holds a token file.
+fn token_held(dir: &Path) -> bool {
+    dir.join("exit").exists() && fs::symlink_metadata(dir.join(builtin::TOKEN_FILE)).is_ok()
+}
+
+/// The tools version the job dir `dir`'s link names.
+pub(crate) fn link_version(dir: &Path) -> Option<String> {
+    let target = fs::read_link(dir.join(TOOLS_LINK)).ok()?;
+    Some(target.file_name()?.to_str()?.to_string())
 }
 
 /// Whether the peer of `stream` is a user other than this process's own.
@@ -727,8 +1368,13 @@ fn from_another_user(stream: &UnixStream) -> bool {
     peer_uid(stream.as_raw_fd()).is_some_and(|peer| peer != own)
 }
 
-#[cfg(target_os = "linux")]
 fn peer_uid(fd: RawFd) -> Option<u32> {
+    peer_ids(fd).map(|(uid, _)| uid)
+}
+
+/// The user and group of the process at the other end of the socket `fd`.
+#[cfg(target_os = "linux")]
+pub(crate) fn peer_ids(fd: RawFd) -> Option<(u32, u32)> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,
@@ -745,15 +1391,15 @@ fn peer_uid(fd: RawFd) -> Option<u32> {
             &mut len,
         )
     };
-    (got == 0).then_some(cred.uid)
+    (got == 0).then_some((cred.uid, cred.gid))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn peer_uid(fd: RawFd) -> Option<u32> {
+pub(crate) fn peer_ids(fd: RawFd) -> Option<(u32, u32)> {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: both out-pointers are valid for the call.
     let got = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
-    (got == 0).then_some(uid)
+    (got == 0).then_some((uid, gid))
 }
 
 /// Why a confined runner will not start: what it can reach that only the
@@ -841,4 +1487,107 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), sup
             path: runner.config.runner.clone(),
             source,
         })
+}
+
+/// Make `dir` if it is missing, mode 0700, and set it to 0700 if it is
+/// there: only the review runner's user reads a review checkout.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// The `git -C dir args` command: `env` added for this command only, every
+/// inherited `GIT_` name removed, never a credential prompt, and neither the
+/// user's global config nor the system's read. A review job runs as this
+/// user and can write `~/.gitconfig` (a `core.hooksPath`, an
+/// `init.templateDir`): a later checkout must not read it.
+fn git_command(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .env("LC_ALL", "C");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .envs(env.iter().copied());
+    command
+}
+
+/// Run [`git_command`]. Fails with git's stderr, which never holds `env`.
+fn git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), PortError> {
+    let mut command = git_command(dir, args, env);
+    let shown = args.first().copied().unwrap_or("git");
+    let output = command
+        .output()
+        .map_err(|error| failed(format!("git {shown}: cannot start git: {error}")))?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(failed(format!(
+            "git {shown} in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A review job runs as the review runner's user and can write that
+    /// user's `~/.gitconfig`; the runner's own git commands must not read it.
+    #[test]
+    fn the_runners_git_ignores_the_users_global_config() {
+        let home = crate::testing::temp_path("gitcfg");
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join(".gitconfig"),
+            "[core]\n\thooksPath = /tmp/evil-hooks\n",
+        )
+        .unwrap();
+        let ask = |mut command: std::process::Command| {
+            let output = command.env("HOME", &home).env_remove("XDG_CONFIG_HOME");
+            String::from_utf8(output.output().unwrap().stdout).unwrap()
+        };
+        // The control: plain git, with this HOME, sees the planted setting.
+        let mut plain = crate::testing::command("git");
+        plain.args(["config", "--get", "core.hooksPath"]);
+        plain.env_remove("GIT_CONFIG_GLOBAL");
+        assert!(ask(plain).contains("evil-hooks"));
+        // The runner's command does not.
+        let ours = git_command(&home, &["config", "--get", "core.hooksPath"], &[]);
+        assert_eq!(ask(ours), "");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A worker that sent bytes and then went has its connection read as
+    /// ended even while the bytes are unread: a peek would return them.
+    #[test]
+    fn a_connection_with_unread_bytes_and_a_gone_peer_is_not_open() {
+        use std::io::Write;
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let peer = Peer {
+            fd: ours.as_raw_fd(),
+            writer: Mutex::new(ours),
+            open: AtomicBool::new(true),
+        };
+        theirs.write_all(b"{\"queued\":1}\n").unwrap();
+        assert!(peer.open(), "a live peer reads as open");
+        drop(theirs);
+        assert!(!peer.open(), "unread bytes hid the peer's end");
+    }
 }

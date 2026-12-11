@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::passkey::Admitted;
 use super::writes::Refusal;
 use super::{Answer, Console};
-use crate::store::{Store, StoreError, TicketState};
+use crate::store::{OWNER, Store, StoreError, TicketState};
 use crate::types::TicketId;
 
 /// The paths under `/api/actions/` that are buttons.
@@ -21,9 +21,6 @@ pub const ACTIONS: [&str; 5] = [
     "restart-role",
     "restart-workers",
 ];
-
-/// The name a press is recorded under in `launching.paused_by`.
-const OWNER: &str = "owner";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,7 +57,8 @@ struct Empty {}
 /// a failed commit rolls the challenge back, and the press must not have
 /// run.
 enum Effect {
-    Pause(Option<String>),
+    /// The reason and the since the stored pause holds.
+    Pause(Option<String>, crate::types::Timestamp),
     Resume,
     Stop(TicketId),
     /// `restart` goes to the first hosts' workers, which are connected; the
@@ -167,7 +165,15 @@ impl Console {
                                     Some(store.action_post(OWNER, None, &line)?.id)
                                 }
                             };
-                            effect = Some(Effect::Pause(reason));
+                            // Stored in the press's transaction; memory
+                            // follows once it commits.
+                            let since = state.pause_since(self.clock.now());
+                            store.set_pause(&crate::store::Pause {
+                                by: OWNER.to_string(),
+                                reason: reason.clone(),
+                                since,
+                            })?;
+                            effect = Some(Effect::Pause(reason, since));
                             Ok((json!({ "ok": true, "text": "Launching paused" }), post))
                         }
                         "resume" => {
@@ -192,6 +198,9 @@ impl Console {
                                 ),
                                 false => (None, "Launching is already on"),
                             };
+                            if state.paused {
+                                store.clear_pause()?;
+                            }
                             effect = Some(Effect::Resume);
                             Ok((json!({ "ok": true, "text": text }), post))
                         }
@@ -223,7 +232,7 @@ impl Console {
                                     format!("{id} is already parked"),
                                 ));
                             }
-                            crate::cli::record_lane_stop(
+                            let (_, warning) = crate::cli::record_lane_stop(
                                 &store,
                                 id,
                                 OWNER,
@@ -234,12 +243,15 @@ impl Console {
                                 &store,
                                 id,
                                 OWNER,
-                                format!("the owner pressed Stop on the console: {why}"),
+                                format!("the owner pressed Stop in Yard: {why}"),
                             )?;
                             let post =
                                 store.action_post(OWNER, Some(id), &format!("Stopped {id}"))?;
                             effect = Some(Effect::Stop(id));
-                            let text = format!("Stopped {id}; it is parked");
+                            let mut text = format!("Stopped {id}; it is parked");
+                            if let Some(warning) = warning {
+                                text = format!("{text}\n{warning}");
+                            }
                             Ok((json!({ "ok": true, "text": text }), Some(post.id)))
                         }
                         "restart-role" => {
@@ -272,16 +284,10 @@ impl Console {
             });
         let (mut stop, mut restart) = (None, None);
         match (&done, effect) {
-            (Ok(_), Some(Effect::Pause(reason))) => {
-                state.paused = true;
-                state.pause_reason = reason;
-                state.paused_by = Some(OWNER.to_string());
+            (Ok(_), Some(Effect::Pause(reason, since))) => {
+                state.pause(OWNER.to_string(), reason, since);
             }
-            (Ok(_), Some(Effect::Resume)) => {
-                state.paused = false;
-                state.pause_reason = None;
-                state.paused_by = None;
-            }
+            (Ok(_), Some(Effect::Resume)) => state.resume(),
             (Ok(_), Some(Effect::Stop(id))) => stop = Some(id),
             (Ok(_), Some(Effect::Restart(up, down))) => restart = Some((up, down)),
             _ => {}

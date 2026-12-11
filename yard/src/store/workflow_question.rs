@@ -1,0 +1,916 @@
+//! The owner's question for a push that changes a workflow's `permissions:`
+//! (console-api.md Amendment 14, "The question"): what each job may do
+//! before and after, the change in words, what it widens, a recommendation
+//! only when nothing widens, and each file's diff.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use yaml_rust2::{Yaml, YamlLoader};
+
+use super::posts::HEADLINE_MAX;
+use super::{QuestionBody, QuestionDiff, QuestionOption};
+use crate::conductor::WorkflowChange;
+use crate::types::TicketId;
+
+/// The key of the option that approves the push.
+pub(super) const APPROVE: &str = "A";
+
+/// The scopes GitHub documents for a workflow's token.
+const SCOPES: [&str; 15] = [
+    "actions",
+    "attestations",
+    "checks",
+    "contents",
+    "deployments",
+    "discussions",
+    "id-token",
+    "issues",
+    "models",
+    "packages",
+    "pages",
+    "pull-requests",
+    "repository-projects",
+    "security-events",
+    "statuses",
+];
+
+const DEFAULT: &str = "the repository's default";
+
+/// The question for `changes`, the files whose `permissions:` a push of
+/// ticket `id`, titled `title`, in `repo` changes. Each diff draws its first
+/// `max_lines` lines.
+pub(super) fn permissions_question(
+    title: &str,
+    id: TicketId,
+    repo: &str,
+    changes: &[WorkflowChange],
+    max_lines: usize,
+) -> QuestionBody {
+    let mut context = Vec::new();
+    let mut widens = Widens::default();
+    for change in changes {
+        context.push(file_context(change, &mut widens));
+    }
+    let widened = widens.line();
+    context.push(
+        widened
+            .clone()
+            .unwrap_or_else(|| "Nothing is widened.".to_string()),
+    );
+    let nothing_widens = widened.is_none();
+    let options = vec![
+        QuestionOption {
+            key: APPROVE.to_string(),
+            label: "Approve the push".to_string(),
+            recommended: nothing_widens,
+            body: Vec::new(),
+            for_: Some(vec![
+                "The holder of the `workflows` grant pushes it, and the ticket goes on."
+                    .to_string(),
+            ]),
+            against: Some(widened.iter().cloned().collect()),
+        },
+        QuestionOption {
+            key: "B".to_string(),
+            label: "Do not approve".to_string(),
+            recommended: false,
+            body: Vec::new(),
+            for_: Some(vec![
+                "The workflow keeps the permissions it has now.".to_string(),
+            ]),
+            against: Some(vec![
+                "The ticket stays stopped until its change is reworked.".to_string(),
+            ]),
+        },
+    ];
+    let recommendation = match nothing_widens {
+        true => "Approve: nothing is widened.".to_string(),
+        false => "Yard recommends nothing: what a workflow may do is yours to weigh.".to_string(),
+    };
+    QuestionBody {
+        topic: repo.to_string(),
+        keep_list: true,
+        title: question_title(title, id),
+        context,
+        options,
+        recommendation,
+        diffs: changes
+            .iter()
+            .map(|change| {
+                let text = diff(
+                    change.before.as_deref().unwrap_or(""),
+                    change.after.as_deref().unwrap_or(""),
+                );
+                let shown = text.lines().count().min(max_lines);
+                QuestionDiff {
+                    path: change.path.clone(),
+                    text,
+                    shown,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// "<ticket title> (t-N): a workflow's permissions change", with the ticket's
+/// title cut so the whole stays within a headline and keeps the ticket id.
+fn question_title(title: &str, id: TicketId) -> String {
+    let suffix = format!(" ({id}): a workflow's permissions change");
+    let line = title.trim().replace(['\r', '\n'], " ");
+    let room = HEADLINE_MAX.saturating_sub(suffix.len());
+    if line.len() <= room {
+        return format!("{line}{suffix}");
+    }
+    let mut end = room.saturating_sub("…".len());
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…{suffix}", line[..end].trim_end())
+}
+
+/// What the change widens, over every file.
+#[derive(Default)]
+struct Widens {
+    scopes: BTreeSet<String>,
+    default: bool,
+    cannot_tell: Vec<String>,
+}
+
+impl Widens {
+    /// "Widens: …" and "Cannot tell: …" as one line, or `None` when nothing
+    /// is widened.
+    fn line(&self) -> Option<String> {
+        let mut widened: Vec<String> = self.scopes.iter().cloned().collect();
+        if self.default {
+            widened.push(DEFAULT.to_string());
+        }
+        let mut parts = Vec::new();
+        if !widened.is_empty() {
+            parts.push(format!("Widens: {}.", widened.join(", ")));
+        }
+        if !self.cannot_tell.is_empty() {
+            parts.push(format!("Cannot tell: {}.", self.cannot_tell.join("; ")));
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+}
+
+/// One file's part of the card: its path, its blocks before and after, and
+/// the change in words.
+fn file_context(change: &WorkflowChange, widens: &mut Widens) -> String {
+    let path = &change.path;
+    // A file whose permissions stay as they were has nothing to compare; its
+    // diff is under "The whole change".
+    if !change.permissions {
+        return match change.after {
+            Some(_) => format!("**{path}**\n\nIts permissions are unchanged."),
+            None => format!("**{path}**\n\nFile removed."),
+        };
+    }
+    let read = |text: &Option<String>| text.as_deref().map(Workflow::parse).transpose();
+    let (before, after) = match (read(&change.before), read(&change.after)) {
+        (Ok(before), Ok(after)) => (before, after),
+        (before, _) => {
+            let side = if before.is_err() { "before" } else { "after" };
+            let unread = format!("Yard cannot read {path} {side} the change");
+            widens.cannot_tell.push(unread.clone());
+            return format!("**{path}**\n\n{unread}.");
+        }
+    };
+    let lines = in_words(before.as_ref(), after.as_ref(), widens);
+    let mut text = format!(
+        "**{path}**\n\nBefore:{}\n\nAfter:{}",
+        blocks(before.as_ref(), "New file"),
+        blocks(after.as_ref(), "File removed"),
+    );
+    if !lines.is_empty() {
+        text.push_str("\n\n");
+        let bullets: Vec<String> = lines.iter().map(|line| format!("- {line}")).collect();
+        text.push_str(&bullets.join("\n"));
+    }
+    text
+}
+
+/// A side's `permissions:` blocks, the workflow's and each job's that has
+/// one, as YAML; `absent` when the file is not there.
+fn blocks(side: Option<&Workflow>, absent: &str) -> String {
+    let Some(workflow) = side else {
+        return format!(" {absent}.");
+    };
+    let mut yaml = String::new();
+    let mut lead = String::new();
+    match &workflow.top {
+        Some(block) => yaml.push_str(&block.yaml(0)),
+        None => lead
+            .push_str(" None set. Jobs without their own block then get the repository's default."),
+    }
+    let jobs: Vec<_> = workflow
+        .jobs
+        .iter()
+        .filter_map(|(name, block)| block.as_ref().map(|block| (name, block)))
+        .collect();
+    if !jobs.is_empty() {
+        yaml.push_str("jobs:\n");
+        for (name, block) in jobs {
+            yaml.push_str(&format!("  {name}:\n{}", block.yaml(4)));
+        }
+    }
+    match (lead.is_empty(), yaml.is_empty()) {
+        (_, true) => lead,
+        (true, false) => format!("\n\n```yaml\n{yaml}```"),
+        (false, false) => format!("{lead}\n\n```yaml\n{yaml}```"),
+    }
+}
+
+/// One line per job and scope whose access differs, adding to `widens`.
+fn in_words(
+    before: Option<&Workflow>,
+    after: Option<&Workflow>,
+    widens: &mut Widens,
+) -> Vec<String> {
+    let mut names: Vec<&str> = Vec::new();
+    for side in [after, before].into_iter().flatten() {
+        for (name, _) in &side.jobs {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
+            }
+        }
+    }
+    // A job missing from a side has no access there.
+    let access = |side: Option<&Workflow>, name: &str| {
+        side.and_then(|workflow| workflow.access(name))
+            .unwrap_or_else(|| Access::Scopes(BTreeMap::new()))
+    };
+    let mut scoped: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut whole: Vec<String> = Vec::new();
+    for name in names {
+        match (access(before, name), access(after, name)) {
+            (Access::Default, Access::Default) => {}
+            (Access::Scopes(_), Access::Default) => {
+                widens.default = true;
+                whole.push(format!(
+                    "{name} falls back to the repository's default, which may allow writes"
+                ));
+            }
+            (Access::Default, Access::Scopes(scopes)) => {
+                widens
+                    .cannot_tell
+                    .push(format!("{name} had the repository's default"));
+                whole.push(format!(
+                    "{name} moves from the repository's default to {}",
+                    inline(&scopes)
+                ));
+            }
+            (Access::Scopes(was), Access::Scopes(will)) => {
+                let keys: BTreeSet<&String> = was.keys().chain(will.keys()).collect();
+                let mut lines = Vec::new();
+                for scope in keys {
+                    let from = was.get(scope).copied().unwrap_or(Level::None);
+                    let to = will.get(scope).copied().unwrap_or(Level::None);
+                    if from == to {
+                        continue;
+                    }
+                    if to > from {
+                        widens.scopes.insert(scope.clone());
+                    }
+                    lines.push(match (from, to) {
+                        (Level::None, to) => format!("{scope} is added with {}", to.word()),
+                        (_, Level::None) => format!("{scope} is removed"),
+                        (from, to) => format!("{scope} goes from {} to {}", from.word(), to.word()),
+                    });
+                }
+                scoped.push((name, lines));
+            }
+        }
+    }
+    // When every job changes alike its name is left off.
+    let alike = whole.is_empty()
+        && scoped
+            .first()
+            .is_some_and(|(_, first)| scoped.iter().all(|(_, lines)| lines == first));
+    let mut lines: Vec<String> = match alike {
+        true => scoped.swap_remove(0).1,
+        false => scoped
+            .into_iter()
+            .flat_map(|(name, lines)| lines.into_iter().map(move |line| format!("{name}: {line}")))
+            .collect(),
+    };
+    lines.extend(whole);
+    lines
+}
+
+/// A block's scopes on one line: `contents: read, issues: write`.
+fn inline(scopes: &BTreeMap<String, Level>) -> String {
+    let set: Vec<String> = scopes
+        .iter()
+        .filter(|(_, level)| **level != Level::None)
+        .map(|(scope, level)| format!("{scope}: {}", level.word()))
+        .collect();
+    match set.is_empty() {
+        true => "no access".to_string(),
+        false => set.join(", "),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    None,
+    Read,
+    Write,
+}
+
+impl Level {
+    /// The level `scope` takes in a mapping, or `None` when GitHub does not
+    /// document it for that scope: `id-token` has no `read`, `models` no
+    /// `write`.
+    fn parse_for(scope: &str, word: &str) -> Option<Level> {
+        let level = Level::parse(word)?;
+        (level <= Level::ceiling(scope) && !(scope == "id-token" && level == Level::Read))
+            .then_some(level)
+    }
+
+    /// The most `scope` can be granted.
+    fn ceiling(scope: &str) -> Level {
+        match scope {
+            "models" => Level::Read,
+            _ => Level::Write,
+        }
+    }
+
+    /// What `read-all` or `write-all` (`all`) grants `scope`: the most it
+    /// supports up to `all`.
+    fn granted(scope: &str, all: Level) -> Level {
+        match (scope, all) {
+            ("id-token", Level::Read) => Level::None,
+            _ => all.min(Level::ceiling(scope)),
+        }
+    }
+
+    fn parse(word: &str) -> Option<Level> {
+        match word {
+            "none" => Some(Level::None),
+            "read" => Some(Level::Read),
+            "write" => Some(Level::Write),
+            _ => None,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Level::None => "none",
+            Level::Read => "read",
+            Level::Write => "write",
+        }
+    }
+}
+
+/// What a job may do: the repository's default, which Yard does not know,
+/// or a set of scopes, every one not listed being none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Access {
+    Default,
+    Scopes(BTreeMap<String, Level>),
+}
+
+/// A `permissions:` block as written: `read-all` or `write-all`, or a
+/// mapping of scopes in file order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Block {
+    All(Level),
+    Map(Vec<(String, Level)>),
+}
+
+impl Block {
+    fn parse(value: &Yaml) -> Option<Block> {
+        match value {
+            Yaml::String(word) => match word.as_str() {
+                "read-all" => Some(Block::All(Level::Read)),
+                "write-all" => Some(Block::All(Level::Write)),
+                _ => None,
+            },
+            Yaml::Hash(map) => map
+                .iter()
+                .map(|(scope, level)| {
+                    let scope = scope.as_str().filter(|scope| SCOPES.contains(scope))?;
+                    Some((scope.to_string(), Level::parse_for(scope, level.as_str()?)?))
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(Block::Map),
+            _ => None,
+        }
+    }
+
+    fn scopes(&self) -> BTreeMap<String, Level> {
+        match self {
+            Block::All(level) => SCOPES
+                .iter()
+                .map(|s| (s.to_string(), Level::granted(s, *level)))
+                .collect(),
+            Block::Map(scopes) => scopes.iter().cloned().collect(),
+        }
+    }
+
+    /// The block as YAML, its `permissions:` key indented by `indent`.
+    fn yaml(&self, indent: usize) -> String {
+        let pad = " ".repeat(indent);
+        match self {
+            Block::All(level) => format!("{pad}permissions: {}-all\n", level.word()),
+            Block::Map(scopes) if scopes.is_empty() => format!("{pad}permissions: {{}}\n"),
+            Block::Map(scopes) => {
+                let mut text = format!("{pad}permissions:\n");
+                for (scope, level) in scopes {
+                    text.push_str(&format!("{pad}  {scope}: {}\n", level.word()));
+                }
+                text
+            }
+        }
+    }
+}
+
+/// A workflow's blocks: its own, and each job's in file order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Workflow {
+    top: Option<Block>,
+    jobs: Vec<(String, Option<Block>)>,
+}
+
+impl Workflow {
+    /// The blocks of a workflow's text, or `Err` when it is not YAML or its
+    /// `permissions:` or jobs are not in a form GitHub documents.
+    fn parse(text: &str) -> Result<Workflow, ()> {
+        let documents = YamlLoader::load_from_str(text).map_err(|_| ())?;
+        let Some(Yaml::Hash(root)) = documents.first() else {
+            return Err(());
+        };
+        let key = |name: &str| Yaml::String(name.to_string());
+        let top = root
+            .get(&key("permissions"))
+            .map(|value| Block::parse(value).ok_or(()))
+            .transpose()?;
+        let jobs = match root.get(&key("jobs")) {
+            Some(Yaml::Hash(jobs)) if !jobs.is_empty() => jobs
+                .iter()
+                .map(|(name, job)| {
+                    let name = name.as_str().ok_or(())?.to_string();
+                    let Yaml::Hash(job) = job else {
+                        return Err(());
+                    };
+                    let block = job
+                        .get(&key("permissions"))
+                        .map(|value| Block::parse(value).ok_or(()))
+                        .transpose()?;
+                    Ok((name, block))
+                })
+                .collect::<Result<_, ()>>()?,
+            // GitHub requires a `jobs` section with at least one job.
+            _ => return Err(()),
+        };
+        Ok(Workflow { top, jobs })
+    }
+
+    /// What job `name` may do: its own block, else the workflow's, else the
+    /// repository's default. `None` when the workflow has no such job.
+    fn access(&self, name: &str) -> Option<Access> {
+        let (_, own) = self.jobs.iter().find(|(job, _)| job == name)?;
+        Some(match own.as_ref().or(self.top.as_ref()) {
+            Some(block) => Access::Scopes(block.scopes()),
+            None => Access::Default,
+        })
+    }
+}
+
+/// The line diff from `before` to `after`: hunks with three lines of
+/// context, each line led by ` `, `-` or `+`.
+fn diff(before: &str, after: &str) -> String {
+    let a: Vec<&str> = before.lines().collect();
+    let b: Vec<&str> = after.lines().collect();
+    let ops = edit_script(&a, &b);
+    const CONTEXT: usize = 3;
+    let changed: Vec<usize> = (0..ops.len()).filter(|&i| ops[i].0 != ' ').collect();
+    let mut text = String::new();
+    let mut i = 0;
+    while i < changed.len() {
+        let start = changed[i].saturating_sub(CONTEXT);
+        let mut end = changed[i];
+        while i < changed.len() && changed[i] <= end + 2 * CONTEXT {
+            end = changed[i];
+            i += 1;
+        }
+        let end = (end + CONTEXT + 1).min(ops.len());
+        let old_from = ops[..start].iter().filter(|op| op.0 != '+').count();
+        let new_from = ops[..start].iter().filter(|op| op.0 != '-').count();
+        let hunk = &ops[start..end];
+        let old_len = hunk.iter().filter(|op| op.0 != '+').count();
+        let new_len = hunk.iter().filter(|op| op.0 != '-').count();
+        let from = |at: usize, len: usize| if len == 0 { at } else { at + 1 };
+        text.push_str(&format!(
+            "@@ -{},{old_len} +{},{new_len} @@\n",
+            from(old_from, old_len),
+            from(new_from, new_len)
+        ));
+        for (op, line) in hunk {
+            text.push_str(&format!("{op}{line}\n"));
+        }
+    }
+    text
+}
+
+/// The lines of `a` and `b` as kept (` `), removed (`-`) or added (`+`),
+/// by their longest common subsequence. Past a size where the table grows
+/// large, every line of `a` is removed and every line of `b` added.
+fn edit_script<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(char, &'a str)> {
+    if a.len().saturating_mul(b.len()) > 4_000_000 {
+        let removed = a.iter().map(|line| ('-', *line));
+        return removed.chain(b.iter().map(|line| ('+', *line))).collect();
+    }
+    let mut lcs = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i][j] = match a[i] == b[j] {
+                true => lcs[i + 1][j + 1] + 1,
+                false => lcs[i + 1][j].max(lcs[i][j + 1]),
+            };
+        }
+    }
+    let (mut i, mut j, mut ops) = (0, 0, Vec::new());
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            ops.push((' ', a[i]));
+            (i, j) = (i + 1, j + 1);
+        } else if i < a.len() && (j == b.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
+            ops.push(('-', a[i]));
+            i += 1;
+        } else {
+            ops.push(('+', b[j]));
+            j += 1;
+        }
+    }
+    ops
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PATH: &str = ".github/workflows/app.yml";
+
+    fn change(before: Option<&str>, after: Option<&str>) -> WorkflowChange {
+        WorkflowChange {
+            path: PATH.to_string(),
+            before: before.map(str::to_string),
+            after: after.map(str::to_string),
+            permissions: true,
+        }
+    }
+
+    fn ask(before: Option<&str>, after: Option<&str>) -> QuestionBody {
+        permissions_question(
+            "Build the app",
+            TicketId(293),
+            "yard",
+            &[change(before, after)],
+            200,
+        )
+    }
+
+    fn approve_recommended(question: &QuestionBody) -> bool {
+        question
+            .options
+            .iter()
+            .any(|option| option.key == APPROVE && option.recommended)
+    }
+
+    const APP: &str = "name: app\non: push\npermissions:\n  contents: read\njobs:\n  build:\n    runs-on: macos-latest\n    steps:\n      - run: swift build\n";
+
+    /// t-293: a new workflow file with `contents: read`. The scope counts
+    /// as added, so the card says it widens and recommends nothing.
+    #[test]
+    fn a_new_file_with_contents_read_shows_the_block_and_widens_contents() {
+        let question = ask(None, Some(APP));
+        assert_eq!(
+            question.title,
+            "Build the app (t-293): a workflow's permissions change"
+        );
+        assert!(question.keep_list);
+        let file = &question.context[0];
+        assert!(file.contains(PATH), "{file}");
+        assert!(file.contains("Before: New file."), "{file}");
+        assert!(
+            file.contains("After:\n\n```yaml\npermissions:\n  contents: read\n```"),
+            "{file}"
+        );
+        assert!(file.contains("- contents is added with read"), "{file}");
+        assert_eq!(question.context[1], "Widens: contents.");
+        assert!(!approve_recommended(&question));
+        assert!(
+            question
+                .recommendation
+                .starts_with("Yard recommends nothing")
+        );
+        assert_eq!(
+            question.options[0].against.as_deref().unwrap(),
+            ["Widens: contents."]
+        );
+        assert!(
+            question.options[1]
+                .for_
+                .as_ref()
+                .is_some_and(|f| !f.is_empty())
+        );
+        assert!(
+            question.options[1]
+                .against
+                .as_ref()
+                .is_some_and(|a| !a.is_empty())
+        );
+        let diff = &question.diffs[0];
+        assert_eq!(diff.path, PATH);
+        assert!(
+            diff.text.starts_with("@@ -0,0 +1,9 @@\n+name: app\n"),
+            "{}",
+            diff.text
+        );
+        // The hunk's header and its nine lines.
+        assert_eq!(diff.shown, 10);
+    }
+
+    #[test]
+    fn an_edit_that_adds_a_write_scope_widens_it_and_recommends_nothing() {
+        let after = APP.replace("  contents: read\n", "  contents: read\n  issues: write\n");
+        let question = ask(Some(APP), Some(&after));
+        let file = &question.context[0];
+        assert!(
+            file.contains("Before:\n\n```yaml\npermissions:\n  contents: read\n```"),
+            "{file}"
+        );
+        assert!(
+            file.contains("permissions:\n  contents: read\n  issues: write\n"),
+            "{file}"
+        );
+        assert!(file.contains("- issues is added with write"), "{file}");
+        assert!(!file.contains("contents is"), "{file}");
+        assert_eq!(question.context[1], "Widens: issues.");
+        assert!(!approve_recommended(&question));
+        assert!(question.diffs[0].text.contains("+  issues: write\n"));
+        assert!(question.diffs[0].text.contains("   contents: read\n"));
+    }
+
+    #[test]
+    fn a_narrowing_recommends_approve() {
+        let wide = APP.replace("contents: read", "contents: write");
+        let question = ask(Some(&wide), Some(APP));
+        assert!(question.context[0].contains("- contents goes from write to read"));
+        assert_eq!(question.context[1], "Nothing is widened.");
+        assert!(approve_recommended(&question));
+        assert_eq!(question.recommendation, "Approve: nothing is widened.");
+    }
+
+    #[test]
+    fn read_to_write_is_named_and_a_job_block_overrides_the_workflows() {
+        let job = APP.replace(
+            "    runs-on: macos-latest\n",
+            "    runs-on: macos-latest\n    permissions:\n      contents: write\n",
+        );
+        let question = ask(Some(APP), Some(&job));
+        let file = &question.context[0];
+        assert!(
+            file.contains("jobs:\n  build:\n    permissions:\n      contents: write\n"),
+            "{file}"
+        );
+        assert!(
+            file.contains("- contents goes from read to write"),
+            "{file}"
+        );
+        assert_eq!(question.context[1], "Widens: contents.");
+    }
+
+    #[test]
+    fn jobs_that_change_differently_are_named() {
+        let two = APP.replace(
+            "jobs:\n",
+            "jobs:\n  lint:\n    runs-on: x\n    permissions:\n      contents: read\n      checks: write\n",
+        );
+        let question = ask(
+            Some(&two),
+            Some(&two.replace("contents: read\njobs", "contents: write\njobs")),
+        );
+        let file = &question.context[0];
+        assert!(
+            file.contains("- build: contents goes from read to write"),
+            "{file}"
+        );
+        assert!(!file.contains("- lint"), "{file}");
+    }
+
+    #[test]
+    fn the_repositorys_default_is_never_a_narrowing() {
+        let bare = APP.replace("permissions:\n  contents: read\n", "");
+        // Removing the workflow's block: the job falls back to the default.
+        let question = ask(Some(APP), Some(&bare));
+        assert!(question.context[0].contains(
+            "After: None set. Jobs without their own block then get the repository's default."
+        ));
+        assert!(
+            question.context[0]
+                .contains("- build falls back to the repository's default, which may allow writes")
+        );
+        assert_eq!(question.context[1], "Widens: the repository's default.");
+        assert!(!approve_recommended(&question));
+        // Adding one where there was none: Yard cannot tell.
+        let question = ask(Some(&bare), Some(APP));
+        assert!(
+            question.context[0]
+                .contains("- build moves from the repository's default to contents: read")
+        );
+        assert_eq!(
+            question.context[1],
+            "Cannot tell: build had the repository's default."
+        );
+        assert!(!approve_recommended(&question));
+        // A new file with no block: its job falls back to the default.
+        let question = ask(None, Some(&bare));
+        assert_eq!(question.context[1], "Widens: the repository's default.");
+    }
+
+    #[test]
+    fn an_unreadable_side_cannot_tell_and_still_carries_the_diff() {
+        let broken = "permissions: [\n";
+        let question = ask(Some(APP), Some(broken));
+        assert!(
+            question.context[0].contains(&format!("Yard cannot read {PATH} after the change."))
+        );
+        assert!(!question.context[0].contains("- "));
+        assert_eq!(
+            question.context[1],
+            format!("Cannot tell: Yard cannot read {PATH} after the change.")
+        );
+        assert!(!approve_recommended(&question));
+        assert!(!question.diffs[0].text.is_empty());
+        let unknown = APP.replace("contents: read", "contents: admin");
+        let question = ask(Some(APP), Some(&unknown));
+        assert!(question.context[1].starts_with("Cannot tell"));
+    }
+
+    #[test]
+    fn read_all_and_write_all_read_as_github_reads_them() {
+        let all = APP.replace(
+            "permissions:\n  contents: read\n",
+            "permissions: read-all\n",
+        );
+        let question = ask(Some(&all), Some(APP));
+        assert!(question.context[0].contains("permissions: read-all"));
+        assert!(question.context[0].contains("- issues is removed"));
+        assert_eq!(question.context[1], "Nothing is widened.");
+        let question = ask(Some(&all), Some(&all.replace("read-all", "write-all")));
+        assert!(question.context[0].contains("- contents goes from read to write"));
+    }
+
+    #[test]
+    fn a_level_github_does_not_support_for_a_scope_cannot_be_told() {
+        let write = APP.replace("contents: read", "id-token: write");
+        let read = write.replace("id-token: write", "id-token: read");
+        let question = ask(Some(&write), Some(&read));
+        assert!(
+            question.context[1].starts_with("Cannot tell"),
+            "{:?}",
+            question.context
+        );
+        assert!(!approve_recommended(&question));
+        let models = APP.replace("contents: read", "models: write");
+        let question = ask(Some(APP), Some(&models));
+        assert!(
+            question.context[1].starts_with("Cannot tell"),
+            "{:?}",
+            question.context
+        );
+        // The levels GitHub does support still read.
+        let ok = APP.replace("contents: read", "id-token: write\n  models: read");
+        let question = ask(Some(APP), Some(&ok));
+        assert!(
+            question.context[1].starts_with("Widens:"),
+            "{:?}",
+            question.context
+        );
+    }
+
+    #[test]
+    fn read_all_and_write_all_grant_only_what_a_scope_supports() {
+        let read = Workflow::parse(&APP.replace(
+            "permissions:\n  contents: read\n",
+            "permissions: read-all\n",
+        ))
+        .unwrap();
+        let Some(Access::Scopes(scopes)) = read.access("build") else {
+            panic!("scopes");
+        };
+        assert_eq!(scopes["id-token"], Level::None);
+        assert_eq!(scopes["models"], Level::Read);
+        assert_eq!(scopes["contents"], Level::Read);
+        let write = Workflow::parse(&APP.replace(
+            "permissions:\n  contents: read\n",
+            "permissions: write-all\n",
+        ))
+        .unwrap();
+        let Some(Access::Scopes(scopes)) = write.access("build") else {
+            panic!("scopes");
+        };
+        assert_eq!(scopes["id-token"], Level::Write);
+        assert_eq!(scopes["models"], Level::Read);
+        assert_eq!(scopes["issues"], Level::Write);
+    }
+
+    #[test]
+    fn a_workflow_with_no_jobs_cannot_be_read() {
+        let none = "name: app\non: push\npermissions:\n  contents: read\n";
+        let question = ask(Some(none), Some(&none.replace("read", "write")));
+        assert!(
+            question.context[1].starts_with("Cannot tell"),
+            "{:?}",
+            question.context
+        );
+        assert!(!approve_recommended(&question));
+        let empty = format!("{none}jobs: {{}}\n");
+        assert!(Workflow::parse(&empty).is_err());
+    }
+
+    #[test]
+    fn every_changed_file_has_its_diff_not_only_the_one_that_asks() {
+        let asks = change(Some(APP), Some(&APP.replace("read", "none")));
+        let steps = WorkflowChange {
+            path: ".github/workflows/ci.yml".to_string(),
+            before: Some(APP.to_string()),
+            after: Some(APP.replace("swift build", "swift test")),
+            permissions: false,
+        };
+        let gone = WorkflowChange {
+            path: ".github/workflows/old.yml".to_string(),
+            before: Some(APP.to_string()),
+            after: None,
+            permissions: false,
+        };
+        let question = permissions_question("T", TicketId(1), "yard", &[asks, steps, gone], 200);
+        let paths: Vec<_> = question.diffs.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                PATH,
+                ".github/workflows/ci.yml",
+                ".github/workflows/old.yml"
+            ]
+        );
+        assert!(
+            question.diffs[1]
+                .text
+                .contains("+      - run: swift test\n")
+        );
+        assert!(question.diffs[2].text.contains("-name: app\n"));
+        assert!(
+            question.context[1].contains("ci.yml") && question.context[1].contains("unchanged")
+        );
+        assert!(question.context[2].contains("File removed."));
+        assert_eq!(question.context[3], "Nothing is widened.");
+    }
+
+    #[test]
+    fn a_long_ticket_title_is_cut_and_the_ticket_id_stays_in_the_headline() {
+        let long = "word ".repeat(60);
+        let question = permissions_question(
+            &long,
+            TicketId(293),
+            "yard",
+            &[change(None, Some(APP))],
+            200,
+        );
+        assert!(question.title.len() <= HEADLINE_MAX, "{}", question.title);
+        assert!(
+            question
+                .title
+                .ends_with("(t-293): a workflow's permissions change")
+        );
+        assert_eq!(
+            super::super::posts::fit_headline(&question.title),
+            question.title
+        );
+    }
+
+    #[test]
+    fn the_diff_is_cut_at_the_setting_and_keeps_the_rest() {
+        let long: String = (0..300).map(|i| format!("# line {i}\n")).collect();
+        let after = format!("{APP}{long}");
+        let question =
+            permissions_question("T", TicketId(1), "yard", &[change(None, Some(&after))], 200);
+        assert_eq!(question.diffs[0].shown, 200);
+        assert_eq!(question.diffs[0].text.lines().count(), 310);
+    }
+
+    #[test]
+    fn diff_hunks_keep_three_lines_of_context() {
+        let a: String = (0..20).map(|i| format!("{i}\n")).collect();
+        let b = a.replace("10\n", "ten\n");
+        assert_eq!(
+            diff(&a, &b),
+            "@@ -8,7 +8,7 @@\n 7\n 8\n 9\n-10\n+ten\n 11\n 12\n 13\n"
+        );
+        assert_eq!(diff(&a, &a), "");
+    }
+}

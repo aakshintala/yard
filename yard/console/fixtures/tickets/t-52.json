@@ -12,6 +12,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "fixing 2 review findings",
@@ -103,5 +104,10 @@
     }
   ],
   "title": "Back up the store with VACUUM INTO every hour",
-  "tone": "normal"
+  "tone": "normal",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": [],
+  "waiting": null
 }

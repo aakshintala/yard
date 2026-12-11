@@ -8,7 +8,7 @@ use super::*;
 use crate::store::{
     CommitmentState, DecisionKind, LessonKind, NewLesson, NewPost, NewReach, PostKind, ReachKind,
 };
-use crate::types::TicketId;
+use crate::types::{TicketId, Timestamp};
 
 fn write(
     world: &World,
@@ -71,17 +71,29 @@ fn role_reads_rebuild_the_fixtures() {
             doc: Some(doc.to_string()),
             doc_ticket: Some(doc_ticket),
             replaces: None,
+            major: false,
             repos: vec!["example/yard".to_string()],
         };
+        // A repo decision is major (roles.md section 2b): surveyor, to whom
+        // it is addressed, ratifies it, so it stands.
         let new = NewPost {
             sender: "flywheel".to_string(),
-            addressee: Some("all".to_string()),
+            addressee: Some("surveyor".to_string()),
             kind: PostKind::Decision,
             ticket: None,
             reply_to: None,
             body: text.to_string(),
         };
-        world.store.new_post_reaching(&new, Some(&asked)).unwrap();
+        let post = world.store.new_post_reaching(&new, Some(&asked)).unwrap();
+        let ratify = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(post.id),
+            body: format!("RATIFIED P-{}", post.id),
+        };
+        world.store.new_post(&ratify).unwrap();
     };
     repo_decision(
         1_796_130_000_000,
@@ -322,6 +334,17 @@ fn role_reads_rebuild_the_fixtures() {
         .store
         .close_commitment(done.id, CommitmentState::Done, None)
         .unwrap();
+    // A repeating one, which the park below fires and leaves open.
+    world
+        .store
+        .add_repeating_commitment(
+            "flywheel",
+            "ticket:*:parked:questions",
+            "read the questions and rule",
+            30,
+            Some(1_000_000),
+        )
+        .unwrap();
     at(&world, 1_796_220_600_000);
     world
         .store
@@ -411,7 +434,14 @@ fn role_reads_rebuild_the_fixtures() {
         json!(["repo:example/fiber", "ticket:t-38"])
     );
     assert_eq!(flywheel["lessons_changed_7d"], 4);
-    assert_eq!(ids(&flywheel["commitments"]), ["C-1", "C-2"]);
+    assert_eq!(ids(&flywheel["commitments"]), ["C-1", "C-2", "C-5"]);
+    let repeating = &flywheel["commitments"][2];
+    assert_eq!(repeating["state"], "open");
+    assert_eq!(repeating["repeat"], true);
+    assert_eq!(repeating["fires"], 1);
+    assert_eq!(repeating["tokens"], 0);
+    assert_eq!(flywheel["commitments"][1]["repeat"], false);
+    assert_eq!(flywheel["commitments"][1]["fires"], 1);
     let repo = &flywheel["repo_decisions"];
     assert_eq!(repo.as_array().unwrap().len(), 2, "{repo}");
     assert_eq!(repo[0]["state"], "lapsed");
@@ -537,9 +567,164 @@ fn trouble_names_a_role_with_no_budget_whose_posts_started_nothing_until_it_writ
     board_post(&world, "owner", Some("flywheel"), None);
     assert_eq!(
         json_of(&world, "/api/system")["trouble"],
-        json!([{ "role": "flywheel", "count": 2, "since": at }])
+        json!([{ "kind": "unstarted", "role": "flywheel", "count": 2, "since": at, "topic": null }])
     );
     board_post(&world, "flywheel", None, Some(first));
     board_post(&world, "flywheel", None, Some(second));
     assert_eq!(json_of(&world, "/api/system")["trouble"], json!([]));
+}
+
+/// `GET /api/roles/{name}/activations` rebuilds its fixture: the last
+/// seven UTC days of flywheel's activations beside its long session's
+/// recorded days, and each activation in them.
+#[test]
+fn a_roles_activations_rebuild_the_fixture() {
+    let world = world("roles-activations", Duration::from_secs(5));
+    // 00:00 UTC on 2026-12-02 is 1_796_169_600_000.
+    const DAY: i64 = 86_400_000;
+    let today = 1_796_169_600_000;
+    let ended = crate::store::testing::ended_activation;
+    ended(
+        &world.store,
+        "flywheel",
+        (today - 3 * DAY + 3_600_000, today - 3 * DAY + 4_500_000),
+        [
+            Some(6),
+            Some(91_200),
+            Some(18_400),
+            Some(2_950),
+            Some(900_000),
+        ],
+        "4c1f9a7e20d1b6aa",
+    );
+    ended(
+        &world.store,
+        "flywheel",
+        (today + 7_200_000, today + 7_980_000),
+        [
+            Some(8),
+            Some(108_073),
+            Some(25_027),
+            Some(3_619),
+            Some(780_000),
+        ],
+        "4c1f9a7e20d1b6aa",
+    );
+    // A job whose record gave no usage.
+    ended(
+        &world.store,
+        "flywheel",
+        (today + 30_000_000, today + 30_600_000),
+        [None, None, None, None, None],
+        "4c1f9a7e20d1b6aa",
+    );
+    // Another role's activation is not on flywheel's table.
+    ended(
+        &world.store,
+        "surveyor",
+        (today + 8_000_000, today + 8_600_000),
+        [Some(1), Some(2), Some(3), Some(4), Some(5)],
+        "0d2e5b7c11aa9f30",
+    );
+    let session = |day: &str, turns| crate::store::SessionDay {
+        role: "flywheel".to_string(),
+        day: day.to_string(),
+        tokens_in: 412,
+        cache_read: 9_830_000,
+        cache_write: 402_000,
+        tokens_out: 61_400,
+        wall_ms: 21_600_000,
+        turns,
+        recorded_by: "flywheel".to_string(),
+        recorded_at: Timestamp(today + 40_000_000),
+        cost_usd: Some(41.2),
+    };
+    world
+        .store
+        .record_session_day(&session("2026-12-02", 37))
+        .unwrap();
+    world
+        .store
+        .record_session_day(&session("2026-11-29", 52))
+        .unwrap();
+    write(
+        &world,
+        today + 45_000_000,
+        "flywheel",
+        PostKind::Report,
+        None,
+        "Launches resumed",
+    );
+    let post = world
+        .store
+        .posts_from("flywheel", Timestamp(today), &[PostKind::Report]);
+    let post = post.unwrap()[0].id;
+    world
+        .store
+        .add_miss(post, "context", "flywheel", "missed the t-38 park")
+        .unwrap();
+    world
+        .store
+        .add_miss(post, "commitment", "surveyor", "said it would start t-56")
+        .unwrap();
+    at(&world, today + 50_000_000);
+
+    let table = json_of(&world, "/api/roles/flywheel/activations?days=7");
+    rebuilt("roles/flywheel/activations.json", &table);
+    for name in ["surveyor", "switchyard"] {
+        let other = json_of(&world, &format!("/api/roles/{name}/activations?days=7"));
+        rebuilt(&format!("roles/{name}/activations.json"), &other);
+    }
+    let days = table["days"].as_array().unwrap();
+    assert_eq!(days.len(), 7);
+    assert_eq!(days[0]["day"], "2026-12-02");
+    assert_eq!(days[0]["activations"], 2);
+    assert_eq!(days[0]["tokens_out"], 3_619);
+    assert_eq!(days[0]["session"]["turns"], 37);
+    assert_eq!(
+        (
+            days[0]["misses_by_role"].clone(),
+            days[0]["misses_by_others"].clone()
+        ),
+        (json!(1), json!(1))
+    );
+    assert_eq!(days[1]["session"], Value::Null);
+    assert_eq!(days[3]["activations"], 1);
+    assert_eq!(days[3]["session"]["turns"], 52);
+    assert!(days[0].get("cost_usd").is_none(), "the API shows no cost");
+    let rows = table["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["id"], "A-3");
+    assert_eq!(rows[0]["tokens_in"], Value::Null);
+    assert_eq!(rows[1]["stable_hash"], "4c1f9a7e");
+    assert_eq!(json_of(&world, "/api/roles/flywheel/activations"), table);
+
+    let answer = get(world.addr, "/api/roles/nobody/activations");
+    assert_eq!(status(&answer), "404", "{answer}");
+    for bad in ["0", "91", "x"] {
+        let answer = get(
+            world.addr,
+            &format!("/api/roles/flywheel/activations?days={bad}"),
+        );
+        assert_eq!(status(&answer), "400", "{bad}: {answer}");
+    }
+}
+
+/// An activation queued before the window that ended inside it is in the
+/// day's totals, so it is in the rows too.
+#[test]
+fn an_activation_queued_before_the_window_and_ended_in_it_is_listed() {
+    let world = world("roles-activations-edge", Duration::from_secs(5));
+    let today = 1_796_169_600_000;
+    crate::store::testing::ended_activation(
+        &world.store,
+        "flywheel",
+        (today - 3_600_000, today + 3_600_000),
+        [Some(1), Some(2), Some(3), Some(4), Some(5)],
+        "4c1f9a7e20d1b6aa",
+    );
+    at(&world, today + 7_200_000);
+    let table = json_of(&world, "/api/roles/flywheel/activations?days=1");
+    assert_eq!(table["days"][0]["activations"], 1);
+    assert_eq!(table["rows"].as_array().unwrap().len(), 1);
 }

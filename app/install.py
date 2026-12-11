@@ -1,0 +1,635 @@
+#!/usr/bin/env python3
+"""Builds the Yard app, signs it for development and installs it: on this Mac into
+/Applications, or on an iPhone over the cable or the network (yard/docs/design/app.md, Install).
+
+    python3 app/install.py mac|iphone [--settings FILE] [--check]
+    python3 app/install.py icon mac|simulator APP RENDER-ICON
+
+The settings file is ~/.config/yard/app/signing.toml unless --settings or YARD_APP_SIGNING
+names another; app/signing.example.toml shows its keys. The first act is a preflight of the
+settings file, the profile, the toolchain and the signing certificate, which says what is
+missing and how to add it. --check stops after it. The second form puts the app icon into a
+bundle the run scripts made.
+
+Signing may stop on a Keychain prompt for the certificate's key. Runs on the Mac's own
+python3 (3.9), so it reads the settings file itself rather than with tomllib.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.parsers.expat
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent
+EXAMPLE = APP_DIR / "signing.example.toml"
+# The app icon's one source: light, dark and tinted drawings, rendered when a bundle is made.
+ICON_DIR = APP_DIR / "icon"
+DEFAULT_SETTINGS = Path.home() / ".config" / "yard" / "app" / "signing.toml"
+EXECUTABLE = "yard-app"
+MIN_IOS = "15.0"
+MIN_MAC = "13.0"
+IOS_TARGET = "aarch64-apple-ios"
+SIM_TARGET = "aarch64-apple-ios-sim"
+# Where the installed Mac app goes; the app reads its profile from inside it at run time.
+MAC_DEST = Path("/Applications/Yard.app")
+
+KEYS = {
+    "": {"team", "bundle_id", "console_host", "identity"},
+    "mac": {"profile"},
+    "iphone": {"profile", "device"},
+}
+NAME = {"mac": "Mac", "iphone": "iPhone"}
+PROFILE_PLATFORM = {"mac": "OSX", "iphone": "iOS"}
+
+
+class Refused(Exception):
+    """Problems that stop the install, each a line saying what is wrong and how to fix it."""
+
+    def __init__(self, problems: list[str]):
+        super().__init__("\n".join(problems))
+        self.problems = problems
+
+
+ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+VALUE = r"""\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?"""
+
+
+def unescape(body: str) -> str:
+    """A TOML basic string's body with its escapes resolved; ValueError on an unknown one."""
+    out, i = [], 0
+    while i < len(body):
+        c = body[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+        elif body[i + 1] in ESCAPES:
+            out.append(ESCAPES[body[i + 1]])
+            i += 2
+        elif body[i + 1] in "uU":
+            n = 4 if body[i + 1] == "u" else 8
+            digits = body[i + 2:i + 2 + n]
+            if len(digits) != n or not re.fullmatch(r"[0-9A-Fa-f]+", digits):
+                raise ValueError(f"bad escape \\{body[i + 1]}{digits}")
+            out.append(chr(int(digits, 16)))
+            i += 2 + n
+        else:
+            raise ValueError(f"unknown escape \\{body[i + 1]}")
+    return "".join(out)
+
+
+def parse_settings(text: str) -> dict[str, dict[str, str]]:
+    """The subset of TOML the settings file uses: `[section]` lines and `key = "value"` lines,
+    the value a basic string (with its escapes) or a literal one in single quotes."""
+    out: dict[str, dict[str, str]] = {"": {}}
+    section = ""
+    problems = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"\[\s*([A-Za-z_]+)\s*\]\s*(#.*)?", line)
+        if m:
+            section = m.group(1)
+            if section not in KEYS:
+                problems.append(f"line {n}: unknown section [{section}]")
+            out.setdefault(section, {})
+            continue
+        m = re.fullmatch(r"([A-Za-z_]+)" + VALUE, line)
+        if not m:
+            problems.append(f'line {n}: not a `key = "value"` line: {line}')
+            continue
+        key = m.group(1)
+        try:
+            value = m.group(3) if m.group(3) is not None else unescape(m.group(2))
+        except ValueError as e:
+            problems.append(f"line {n}: {e}")
+            continue
+        if section in KEYS and key not in KEYS[section]:
+            where = f"[{section}]" if section else "the top"
+            problems.append(f"line {n}: unknown key {key} at {where}")
+        out.setdefault(section, {})[key] = value
+    if problems:
+        raise Refused(problems)
+    return out
+
+
+def placeholders() -> set[str]:
+    """Every value the example file writes, its commented-out lines included."""
+    text = EXAMPLE.read_text()
+    return set(re.findall(r'^\s*#?\s*[A-Za-z_]+\s*=\s*"([^"]*)"', text, re.M))
+
+
+def load_settings(path: Path, platform: str) -> dict[str, str]:
+    """The settings for `platform`, flattened (both platforms' profiles are required, so that
+    each is checked before any build): team, bundle_id, console_host, profile (absolute),
+    and identity and device when set."""
+    if not path.is_file():
+        raise Refused([
+            f"No settings file at {path}. Copy {EXAMPLE} there and fill it in, "
+            "or name another with --settings or YARD_APP_SIGNING."
+        ])
+    settings = parse_settings(path.read_text())
+    top, own = settings[""], settings.get(platform, {})
+    problems = []
+    examples = placeholders()
+    for section, values in settings.items():
+        for key, value in values.items():
+            if value in examples:
+                name = f"[{section}] {key}" if section else key
+                problems.append(f'{name} still holds the example\'s value "{value}": replace it')
+    for key in ("team", "bundle_id", "console_host"):
+        if not top.get(key):
+            problems.append(f"{key} is missing at the top of the settings file")
+    for each in PROFILE_PLATFORM:
+        if not settings.get(each, {}).get("profile"):
+            problems.append(f"[{each}] profile is missing: the path of the {NAME[each]}'s development profile")
+    team = top.get("team", "")
+    if team and not re.fullmatch(r"[A-Z0-9]{10}", team):
+        problems.append(f'team "{team}" is not a Team ID: ten capital letters and digits')
+    bundle = top.get("bundle_id", "")
+    if bundle and not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", bundle):
+        problems.append(f'bundle_id "{bundle}" is not an identifier such as com.example.yard')
+    host = top.get("console_host", "")
+    if re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]*", host):
+        problems.append(
+            "console_host is a host name with no port. The app's associated domain is served "
+            "on port 443 of that host (app.md)."
+        )
+    elif host and not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+        problems.append(f'console_host "{host}" is not a host name: leave out https:// and any path')
+    if problems:
+        raise Refused(problems)
+    profile = Path(os.path.expanduser(own["profile"]))
+    if not profile.is_absolute():
+        profile = path.parent / profile
+    flat = {"team": team, "bundle_id": bundle, "console_host": host, "profile": str(profile)}
+    if top.get("identity"):
+        flat["identity"] = top["identity"]
+    if own.get("device"):
+        flat["device"] = own["device"]
+    return flat
+
+
+# The types of the profile's fields the script reads; a field of another type is a profile
+# that cannot be read, not a crash further on.
+PROFILE_FIELDS = {
+    "Platform": list,
+    "TeamIdentifier": list,
+    "Entitlements": dict,
+    "DeveloperCertificates": list,
+    "ProvisionedDevices": list,
+    "ExpirationDate": datetime.datetime,
+}
+
+
+def parse_profile(data: bytes) -> dict:
+    """The property list inside a provisioning profile. The profile is a signed CMS message
+    whose content, the list, is stored in it as plain XML."""
+    start, end = data.find(b"<?xml"), data.find(b"</plist>")
+    if start < 0 or end < start:
+        raise ValueError("holds no property list")
+    profile = plistlib.loads(data[start:end + len(b"</plist>")])
+    if not isinstance(profile, dict):
+        raise ValueError("its property list is not a dictionary")
+    for key, kind in PROFILE_FIELDS.items():
+        if key in profile and not isinstance(profile[key], kind):
+            raise ValueError(f"{key} is not a {kind.__name__}")
+    ents = profile.get("Entitlements", {})
+    for key in ("application-identifier", "com.apple.application-identifier"):
+        if key in ents and not isinstance(ents[key], str):
+            raise ValueError(f"Entitlements {key} is not a string")
+    for key in ("Platform", "TeamIdentifier", "ProvisionedDevices"):
+        if not all(isinstance(each, str) for each in profile.get(key, [])):
+            raise ValueError(f"{key} holds more than strings")
+    if not all(isinstance(each, bytes) for each in profile.get("DeveloperCertificates", [])):
+        raise ValueError("DeveloperCertificates holds more than certificates")
+    return profile
+
+
+def now() -> datetime.datetime:
+    """Now in UTC, naive. YARD_INSTALL_NOW (an ISO time) stands in for it in a test."""
+    fixed = os.environ.get("YARD_INSTALL_NOW")
+    if fixed:
+        return datetime.datetime.fromisoformat(fixed).replace(tzinfo=None)
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
+def check_profile(settings: dict[str, str], platform: str) -> tuple[dict, bytes]:
+    """The profile and its bytes, once it is for this platform, team and identifier, has push
+    and associated domains, and has not ended. The bytes are the ones checked: the bundle embeds
+    them, not a second read of the file."""
+    name = NAME[platform]
+    path = Path(settings["profile"])
+    if not path.is_file():
+        raise Refused([f"The {name} profile is not at {path}: download it from the developer site"])
+    try:
+        data = path.read_bytes()
+        profile = parse_profile(data)
+    except (OSError, ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError) as e:
+        raise Refused([f"The {name} profile at {path} could not be read: {e}"]) from e
+    problems = []
+    platforms = profile.get("Platform", [])
+    if PROFILE_PLATFORM[platform] not in platforms:
+        problems.append(f"The {name} profile is for {', '.join(platforms) or 'no platform'}, not the {name}")
+    teams = profile.get("TeamIdentifier", [])
+    if settings["team"] not in teams:
+        problems.append(
+            f"The {name} profile is for team {', '.join(teams) or '(none)'}; "
+            f"the settings file says {settings['team']}"
+        )
+    ents = profile.get("Entitlements", {})
+    app_id = ents.get("application-identifier") or ents.get("com.apple.application-identifier", "")
+    held = app_id.split(".", 1)[1] if "." in app_id else app_id
+    if held != settings["bundle_id"]:
+        problems.append(
+            f"The {name} profile is for identifier {held or '(none)'}; "
+            f"the settings file says {settings['bundle_id']}"
+        )
+    if not (ents.get("aps-environment") or ents.get("com.apple.developer.aps-environment")):
+        problems.append(
+            f"The {name} profile does not allow push: turn on Push Notifications for the "
+            "identifier, then make the profile again"
+        )
+    if "com.apple.developer.associated-domains" not in ents:
+        problems.append(
+            f"The {name} profile does not allow associated domains: turn on Associated Domains "
+            "for the identifier, then make the profile again"
+        )
+    ends = profile.get("ExpirationDate")
+    if ends is not None and ends <= now():
+        problems.append(f"The {name} profile ended on {ends:%d %b %Y}: make it again on the developer site")
+    if problems:
+        raise Refused(problems)
+    return profile, data
+
+
+def run(*cmd: str, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, check=False, text=True, capture_output=True, **kw)
+
+
+def toolchain_problems() -> list[str]:
+    """The Rust toolchain the app pins and its iOS device and simulator targets, whichever
+    platform is installed: the first act of the script checks both."""
+    if not shutil.which("rustup"):
+        return ["rustup is missing: install it from https://rustup.rs"]
+    pinned = re.search(r'channel\s*=\s*"([^"]+)"', (APP_DIR / "rust-toolchain.toml").read_text())
+    channel = pinned.group(1) if pinned else "stable"
+    if run("rustup", "run", channel, "rustc", "--version").returncode != 0:
+        return [f"The Rust toolchain {channel} is missing. Add it with: rustup toolchain install {channel}"]
+    installed = run("rustup", "target", "list", "--installed", "--toolchain", channel).stdout.split()
+    return [
+        f"The Rust target {t} is missing. Add it with: rustup target add {t} --toolchain {channel}"
+        for t in (IOS_TARGET, SIM_TARGET)
+        if t not in installed
+    ]
+
+
+def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> str:
+    """The keychain's signing identity among the certificates the profile allows: the one named
+    by `identity`, or the only one."""
+    listed = run("security", "find-identity", "-v", "-p", "codesigning").stdout
+    identities = re.findall(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"([^"]+)"', listed, re.M)
+    allowed = {hashlib.sha1(c).hexdigest().upper() for c in profile.get("DeveloperCertificates", [])}
+    fitting = [(h, n) for h, n in identities if h in allowed]
+    want = settings.get("identity")
+    if want:
+        named = [(h, n) for h, n in fitting if want in (h, n)]
+        if named:
+            return named[0][0]
+        raise Refused([
+            f'identity "{want}" is not a certificate in the keychain that the {NAME[platform]} '
+            "profile allows. `security find-identity -v -p codesigning` lists the keychain's"
+        ])
+    if len(fitting) == 1:
+        return fitting[0][0]
+    if not fitting:
+        raise Refused([
+            f"No certificate in the keychain is one the {NAME[platform]} profile allows: install "
+            "the Apple Development certificate and its key on this Mac, or add this Mac's "
+            "certificate to the profile and download it again"
+        ])
+    names = "; ".join(n for _, n in fitting)
+    raise Refused([f"The keychain holds more than one certificate the profile allows ({names}): name one as identity"])
+
+
+def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict, bytes, str]:
+    """Every problem found before the build, all at once."""
+    problems: list[str] = []
+    settings, profile, data, identity = None, None, b"", ""
+    try:
+        settings = load_settings(settings_path, platform)
+        profile, data = check_profile(settings, platform)
+    except Refused as e:
+        problems += e.problems
+    if settings is not None:
+        # The other platform's profile too: a wrong one is found now, not at the next install
+        # on that platform.
+        other = "iphone" if platform == "mac" else "mac"
+        try:
+            check_profile(load_settings(settings_path, other), other)
+        except Refused as e:
+            problems += e.problems
+    if sys.platform != "darwin":
+        problems.append("The app is built and signed only on a Mac")
+    else:
+        problems += toolchain_problems()
+        if platform == "iphone" and run("xcrun", "--find", "devicectl").returncode != 0:
+            problems.append("devicectl is missing: install Xcode 15 or later, then run xcode-select -s on it")
+        if profile is not None:
+            try:
+                identity = choose_identity(settings, profile, platform)
+            except Refused as e:
+                problems += e.problems
+    if problems:
+        raise Refused(problems)
+    return settings, profile, data, identity
+
+
+def git(*args: str) -> str:
+    return run("git", *args, cwd=APP_DIR).stdout.strip()
+
+
+def build(platform: str) -> Path:
+    """The release executable."""
+    env = dict(os.environ)
+    cmd = ["cargo", "build", "--release", "--locked"]
+    if platform == "iphone":
+        env["IPHONEOS_DEPLOYMENT_TARGET"] = MIN_IOS
+        cmd += ["--target", IOS_TARGET]
+        out = APP_DIR / "target" / IOS_TARGET / "release" / EXECUTABLE
+    else:
+        out = APP_DIR / "target" / "release" / EXECUTABLE
+    subprocess.run(cmd, cwd=APP_DIR, env=env, check=True)
+    return out
+
+
+def info_plist(platform: str, settings: dict[str, str], commit: str) -> dict:
+    version = re.search(r'^version\s*=\s*"([^"]+)"', (APP_DIR / "Cargo.toml").read_text(), re.M).group(1)
+    info = {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleName": "Yard",
+        "CFBundleDisplayName": "Yard",
+        "CFBundleIdentifier": settings["bundle_id"],
+        "CFBundleExecutable": EXECUTABLE,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version,
+        # The About sheet reads the commit from here.
+        "YardCommit": commit,
+        # Rises with every commit, so the device takes each install as newer.
+        "CFBundleVersion": git("rev-list", "--count", "HEAD") or "1",
+    }
+    if platform == "mac":
+        info |= {"LSMinimumSystemVersion": MIN_MAC, "NSHighResolutionCapable": True}
+    else:
+        info |= {
+            "LSRequiresIPhoneOS": True,
+            "MinimumOSVersion": MIN_IOS,
+            "CADisableMinimumFrameDurationOnPhone": True,
+            "UIDeviceFamily": [1],
+            "UILaunchScreen": {},
+            "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": False},
+            "UIRequiredDeviceCapabilities": ["arm64"],
+            "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
+        }
+    return info
+
+
+def entitlements(platform: str, settings: dict[str, str]) -> dict:
+    """Development signing, push through Apple's sandbox, and the console's host as an associated
+    domain the device fetches directly (`?mode=developer`, Sign-in)."""
+    team, app_id = settings["team"], f"{settings['team']}.{settings['bundle_id']}"
+    domains = [f"webcredentials:{settings['console_host']}?mode=developer"]
+    if platform == "mac":
+        return {
+            "com.apple.application-identifier": app_id,
+            "com.apple.developer.team-identifier": team,
+            "com.apple.developer.aps-environment": "development",
+            "com.apple.developer.associated-domains": domains,
+            "com.apple.security.get-task-allow": True,
+        }
+    return {
+        "application-identifier": app_id,
+        "com.apple.developer.team-identifier": team,
+        "aps-environment": "development",
+        "com.apple.developer.associated-domains": domains,
+        "get-task-allow": True,
+    }
+
+
+def icon_catalog(platform: str, folder: Path, render: Path) -> Path:
+    """An asset catalog in `folder` holding the app icon, its images rendered from app/icon/ by
+    `render` (the `render-icon` program). The iPhone's is one 1024-pixel image in each of its
+    three appearances, from which actool makes the rest. The Mac's has every size: its catalog
+    takes no dark or tinted appearance, so the Mac shows the light one."""
+    catalog = folder / "Icon.xcassets"
+    icon = catalog / "AppIcon.appiconset"
+    icon.mkdir(parents=True)
+    info = {"author": "xcode", "version": 1}
+    (catalog / "Contents.json").write_text(json.dumps({"info": info}))
+    images = []
+    if platform == "mac":
+        for points in (16, 32, 128, 256, 512):
+            for scale in (1, 2):
+                images.append({"filename": f"light-{points * scale}.png", "idiom": "mac", "size": f"{points}x{points}", "scale": f"{scale}x"})
+    else:
+        for look in ("light", "dark", "tinted"):
+            image = {"filename": f"{look}-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}
+            if look != "light":
+                image["appearances"] = [{"appearance": "luminosity", "value": look}]
+            images.append(image)
+    for name in sorted({i["filename"] for i in images}):
+        look, pixels = name[: -len(".png")].split("-")
+        subprocess.run([str(render), str(ICON_DIR / f"{look}.svg"), str(icon / name), pixels], check=True)
+    (icon / "Contents.json").write_text(json.dumps({"images": images, "info": info}, indent=1))
+    return catalog
+
+
+def add_icon(platform: str, app: Path, render: Path | None = None) -> None:
+    """Puts the app icon into the bundle `app`: actool compiles the catalog into its resources and
+    the keys it names are added to its Info.plist. `platform` is mac, iphone or simulator; with no
+    `render`, the release `render-icon` is built for this Mac."""
+    if render is None:
+        subprocess.run(["cargo", "build", "--release", "--locked", "--bin", "render-icon"], cwd=APP_DIR, check=True)
+        render = APP_DIR / "target" / "release" / "render-icon"
+    if platform == "mac":
+        info, resources = app / "Contents" / "Info.plist", app / "Contents" / "Resources"
+        target = ["--platform", "macosx", "--minimum-deployment-target", MIN_MAC]
+    else:
+        info, resources = app / "Info.plist", app
+        sdk = "iphoneos" if platform == "iphone" else "iphonesimulator"
+        target = ["--platform", sdk, "--minimum-deployment-target", MIN_IOS, "--target-device", "iphone"]
+    resources.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        partial = Path(folder) / "icon.plist"
+        cmd = ["xcrun", "actool", str(icon_catalog(platform, Path(folder), render)), "--compile", str(resources),
+               "--app-icon", "AppIcon", "--output-partial-info-plist", str(partial), *target,
+               "--errors", "--warnings", "--output-format", "human-readable-text"]
+        done = run(*cmd)
+        if done.returncode != 0:
+            print(done.stdout + done.stderr, file=sys.stderr)
+            raise subprocess.CalledProcessError(done.returncode, cmd)
+        keys = plistlib.loads(partial.read_bytes())
+    if not keys:
+        raise Refused([f"actool named no icon for the {platform} bundle"])
+    info.write_bytes(plistlib.dumps(plistlib.loads(info.read_bytes()) | keys))
+
+
+def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str, commit: str, profile: bytes) -> Path:
+    """Yard.app under target/install/<platform>, with the checked profile's bytes embedded and
+    signed."""
+    app = APP_DIR / "target" / "install" / platform / "Yard.app"
+    if app.exists():
+        shutil.rmtree(app)
+    if platform == "mac":
+        contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        shutil.copy2(binary, contents / "MacOS" / EXECUTABLE)
+        info, embedded = contents / "Info.plist", contents / "embedded.provisionprofile"
+    else:
+        app.mkdir(parents=True)
+        shutil.copy2(binary, app / EXECUTABLE)
+        info, embedded = app / "Info.plist", app / "embedded.mobileprovision"
+    info.write_bytes(plistlib.dumps(info_plist(platform, settings, commit)))
+    add_icon(platform, app)
+    embedded.write_bytes(profile)
+    with tempfile.NamedTemporaryFile("wb", suffix=".entitlements", delete=False) as f:
+        f.write(plistlib.dumps(entitlements(platform, settings)))
+    try:
+        print("Signing; the Keychain may ask for the certificate's key.")
+        subprocess.run(
+            ["codesign", "--force", "--timestamp=none", "--sign", identity, "--entitlements", f.name, str(app)],
+            check=True,
+        )
+    finally:
+        os.unlink(f.name)
+    return app
+
+
+def install_mac(app: Path, settings: dict[str, str]) -> None:
+    if MAC_DEST.exists():
+        try:
+            held = plistlib.loads((MAC_DEST / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier")
+        except (OSError, plistlib.InvalidFileException):
+            held = None
+        if held != settings["bundle_id"]:
+            raise Refused([f"{MAC_DEST} is another app ({held or 'unreadable'}): move it away first"])
+    # Copy beside the old app and swap only once the copy is whole, so a failed or interrupted
+    # copy leaves the app that works.
+    new = MAC_DEST.with_name(MAC_DEST.name + ".installing")
+    old = MAC_DEST.with_name(MAC_DEST.name + ".old")
+    # An earlier install that stopped between its two renames left the working app as .old and
+    # nothing in place: put it back before anything is deleted.
+    if old.exists() and not MAC_DEST.exists():
+        os.rename(old, MAC_DEST)
+    for stale in (new, old):
+        if stale.exists():
+            shutil.rmtree(stale)
+    try:
+        subprocess.run(["ditto", str(app), str(new)], check=True)
+    except BaseException:
+        shutil.rmtree(new, ignore_errors=True)
+        raise
+    if MAC_DEST.exists():
+        os.rename(MAC_DEST, old)
+    try:
+        os.rename(new, MAC_DEST)
+    except BaseException:
+        if old.exists():
+            os.rename(old, MAC_DEST)
+        raise
+    if old.exists():
+        shutil.rmtree(old)
+    print(f"Installed {MAC_DEST}.")
+
+
+def choose_device(settings: dict[str, str], profile: dict) -> str:
+    """The iPhone named by `device`, or the only one paired with this Mac."""
+    if settings.get("device"):
+        return settings["device"]
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "devices.json"
+        listed = run("xcrun", "devicectl", "list", "devices", "--json-output", str(out))
+        if listed.returncode != 0:
+            why = (listed.stderr.strip() or listed.stdout.strip() or "no output").splitlines()[-1]
+            raise Refused([f"devicectl could not list the devices ({listed.returncode}): {why}"])
+        devices = json.loads(out.read_text())["result"]["devices"] if out.exists() else []
+    phones = [
+        d for d in devices
+        if d.get("hardwareProperties", {}).get("platform") == "iOS"
+        and d.get("connectionProperties", {}).get("pairingState") == "paired"
+    ]
+    if len(phones) != 1:
+        found = "none is" if not phones else f"{len(phones)} are"
+        raise Refused([
+            f"Pair one iPhone with this Mac ({found}): connect it by cable and trust this Mac, "
+            "or name one as [iphone] device"
+        ])
+    phone = phones[0]
+    udid = phone.get("hardwareProperties", {}).get("udid")
+    if udid and udid not in profile.get("ProvisionedDevices", [udid]):
+        name = phone.get("deviceProperties", {}).get("name", udid)
+        raise Refused([f"{name} is not in the iPhone profile: register it, then make the profile again"])
+    return phone["identifier"]
+
+
+def install_iphone(app: Path, settings: dict[str, str], profile: dict) -> None:
+    device = choose_device(settings, profile)
+    subprocess.run(["xcrun", "devicectl", "device", "install", "app", "--device", device, str(app)], check=True)
+    print(
+        "Installed on the iPhone. The first time, trust the developer under Settings, General, "
+        "VPN & Device Management before it opens."
+    )
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["icon"]:
+        # The run scripts' bundles take the icon this way: icon mac|simulator APP RENDER-ICON.
+        if len(argv) != 4 or argv[1] not in ("mac", "simulator"):
+            print("usage: install.py icon mac|simulator APP RENDER-ICON", file=sys.stderr)
+            return 2
+        add_icon(argv[1], Path(argv[2]), Path(argv[3]))
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("platform", choices=["mac", "iphone"])
+    parser.add_argument("--settings", type=Path, help=f"the settings file (default {DEFAULT_SETTINGS})")
+    parser.add_argument("--check", action="store_true", help="stop after the preflight")
+    args = parser.parse_args(argv)
+    settings_path = args.settings or Path(os.environ.get("YARD_APP_SIGNING") or DEFAULT_SETTINGS)
+    try:
+        settings, profile, data, identity = preflight(settings_path.expanduser(), args.platform)
+        if args.check:
+            print(f"Ready to build for the {NAME[args.platform]}.")
+            return 0
+        commit = git("rev-parse", "--short=12", "HEAD") or "unknown"
+        if git("status", "--porcelain", "--", "."):
+            commit += " with changes"
+        app = bundle(args.platform, settings, build(args.platform), identity, commit, data)
+        if args.platform == "mac":
+            install_mac(app, settings)
+        else:
+            install_iphone(app, settings, profile)
+    except Refused as e:
+        print(f"install.py {args.platform}: refused:", file=sys.stderr)
+        for line in e.problems:
+            print(f"- {line}", file=sys.stderr)
+        return 1
+    except subprocess.CalledProcessError as e:
+        print(f"install.py {args.platform}: {' '.join(map(str, e.cmd))} failed ({e.returncode})", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

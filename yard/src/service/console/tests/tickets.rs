@@ -100,6 +100,7 @@ fn to_ci(world: &World, id: TicketId, pr: i64) {
             Event::Checked {
                 job: JobId(3),
                 commit: sha("a"),
+                receipt: None,
             },
             Event::Pushed { commit: sha("a") },
             Event::PrOpened { pr: PrNumber(pr) },
@@ -122,7 +123,7 @@ pub(super) fn fixture(name: &str) -> Value {
 /// The fixture `name` is the reply the seeded store gives. Run with
 /// `YARD_WRITE_FIXTURES=1` to write it; otherwise the file must match.
 pub(super) fn rebuilt(name: &str, reply: &Value) {
-    if std::env::var_os("YARD_WRITE_FIXTURES").is_some() {
+    if crate::testing::opt_in("YARD_WRITE_FIXTURES").is_some() {
         let path = format!("{}/console/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let text = serde_json::to_string_pretty(reply).unwrap();
         std::fs::write(path, text + "\n").unwrap();
@@ -181,6 +182,7 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
             &findings,
             |review, ids| {
                 Event::Reviewed {
+                    node: None,
                     job: job.id,
                     review,
                     commit: sha("a"),
@@ -206,6 +208,7 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
         report: None,
         findings: ids[..2].to_vec(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     };
     let (name, payload) = fixed.to_row().unwrap();
@@ -257,6 +260,7 @@ fn a_reviewer_is_named_by_its_review_entry_whatever_an_earlier_entry_says() {
         &world,
         id,
         &[Event::Reviewed {
+            node: None,
             job: job.id,
             review: ReviewId(1),
             commit: sha("a"),
@@ -301,6 +305,7 @@ fn a_reviewer_takes_no_display_from_another_tiers_entry() {
         &world,
         id,
         &[Event::Reviewed {
+            node: None,
             job: job.id,
             review: ReviewId(1),
             commit: sha("a"),
@@ -364,6 +369,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         &[
             Event::CiPassed { commit: sha("a") },
             Event::Reviewed {
+                node: None,
                 job: job.id,
                 review: ReviewId(1),
                 commit: sha("a"),
@@ -436,6 +442,11 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             Some("surveyor"),
             Some("flywheel"),
         )
+        .unwrap();
+    // Its merge waits on a measured stretch (move.md, section 3).
+    world
+        .store
+        .set_merge_hold(flight, true, "flywheel", Some("wait for a measured week"))
         .unwrap();
     at(&world, 1_796_219_400_000);
 
@@ -523,6 +534,10 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["problem"], "The notice stays up.");
     assert_eq!(one["after"], "The notice fades.");
     assert_eq!(one["review"], Value::Null);
+    assert_eq!(
+        one["merge_hold"],
+        json!({"by": "flywheel", "why": "wait for a measured week", "since": 1_796_216_280_000_i64})
+    );
 
     let one = json_of(&world, &format!("/api/tickets/{parked}"));
     rebuilt("tickets/t-49.json", &one);
@@ -581,6 +596,81 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "404", "{path}");
     }
+}
+
+/// D-164-1: a ticket in flight that holds a host's harness wait reads
+/// "waits for a harness on <name>", and `GET /api/system` lists the wait
+/// among the conditions.
+#[test]
+fn a_ticket_waiting_for_a_harness_says_so_and_the_system_lists_the_wait() {
+    let world = world("tickets-harness", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Marked", "", None);
+    to_ci(&world, id, 7);
+    let name = crate::store::harness_condition("mac");
+    world
+        .store
+        .harness_hold(&name, id, "review", crate::types::Tier::Normal, &[])
+        .unwrap();
+
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["position"], "waits for a harness on mac");
+    assert_eq!(one["tone"], "warn");
+    let system = json_of(&world, "/api/system");
+    let conditions = system["conditions"].as_array().unwrap();
+    assert_eq!(conditions.len(), 1, "{conditions:?}");
+    assert_eq!(conditions[0]["name"], "host:mac:harness");
+    assert_eq!(conditions[0]["role"], "switchyard");
+    assert_eq!(conditions[0]["detail"], format!("{id} at review"));
+
+    world.store.condition_release(&name, id).unwrap();
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_ne!(one["position"], "waits for a harness on mac");
+}
+
+/// parks.md, "Tickets no lane works": a ticket marked `run` says so in its
+/// detail as `run: true`; an unmarked one carries no `run` key.
+#[test]
+fn a_ticket_marked_run_says_so_in_its_detail() {
+    let world = world("tickets-run-mark", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "By hand", "", None);
+    let path = format!("/api/tickets/{id}");
+    assert!(json_of(&world, &path).get("run").is_none());
+    world.store.set_run_mark(id, false, "surveyor").unwrap();
+    assert_eq!(json_of(&world, &path)["run"], true);
+    world.store.set_run_mark(id, true, "surveyor").unwrap();
+    assert!(json_of(&world, &path).get("run").is_none());
+}
+
+/// worker.md 6b: a ticket's detail gives its open wait row as `waiting`,
+/// null once it ends.
+#[test]
+fn a_ticket_detail_gives_why_the_ticket_waits_now() {
+    let world = world("tickets-waiting", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Waiting", "", None);
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let since = world.store.now().0;
+    let waiting = crate::store::Waiting::new(crate::store::Reason::BuildSlot)
+        .on("mac")
+        .cause("memory")
+        .detail("available memory is short")
+        .holding(true);
+    world.store.wait_set(id, &waiting).unwrap();
+
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(
+        one["waiting"],
+        json!({
+            "reason": "build_slot",
+            "host": "mac",
+            "cause": "memory",
+            "detail": "available memory is short",
+            "since": since,
+        })
+    );
+    world.store.wait_end(id).unwrap();
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["waiting"], Value::Null);
 }
 
 #[test]

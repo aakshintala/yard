@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone, WorkflowFile, Worktree,
-    WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Remerged, Resolution, Start, Undone,
+    WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -25,13 +25,21 @@ pub struct FakeGit {
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
+    /// A real checkout `worktree_diff` and `save_wip` read and save instead
+    /// of answering from the fake.
+    real: RefCell<Option<(super::live::LiveGit, Worktree)>>,
     fail_commit: Cell<bool>,
     /// The next `push` fails as GitHub refuses a workflow push.
     refuse_workflow_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
+    /// How many `merge_main` calls still find main in the branch before
+    /// `merge_main` holds; see [`FakeGit::set_merge_main_after`].
+    merge_main_after: Cell<u32>,
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
+    /// Each ticket whose build output `clear_build` deleted, in order.
+    cleared: RefCell<Vec<TicketId>>,
     fail_remove: Cell<bool>,
     /// The next `merge_main` fails, as a pass that dies after its worktree
     /// is made.
@@ -39,6 +47,8 @@ pub struct FakeGit {
     fail_diff_stat: Cell<bool>,
     /// How many times `worktree` was called.
     worktrees: Cell<u32>,
+    /// How many of those were `fresh_worktree`.
+    fresh: Cell<u32>,
     /// The tickets with a worktree now, and how many were made in all: a
     /// call for a ticket in the first is found, not made.
     existing: RefCell<Vec<TicketId>>,
@@ -49,8 +59,23 @@ pub struct FakeGit {
     workflows: RefCell<Vec<String>>,
     /// What `workflow_files` returns.
     workflow_files: RefCell<Vec<WorkflowFile>>,
+    /// The remote branch's head `workflow_files` read: `None`, no branch.
+    remote_head: RefCell<Option<CommitSha>>,
+    /// The workflow paths a close's saved commit changes. GitHub refuses
+    /// the save of each one the closed ref does not hold yet.
+    closed_workflows: RefCell<Vec<String>>,
+    /// The workflow paths a holder of `workflows` pushed to the closed ref.
+    closed_held: RefCell<Vec<String>>,
+    /// Each bundle `bundle_commit` wrote: the ticket and the commit.
+    bundles: RefCell<Vec<(TicketId, CommitSha)>>,
+    /// The next `save_closed` is refused for want of `workflows`, though
+    /// no compare saw a workflow change.
+    refuse_save_workflows: Cell<bool>,
     /// Paths `on_main` leaves out: every other path is at main.
     not_on_main: RefCell<Vec<String>>,
+    /// Lines `has_line` finds in no file: every other non-empty line is
+    /// in every file.
+    absent_lines: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -78,6 +103,8 @@ pub struct FakeGit {
     conflicted: RefCell<HashMap<CommitSha, Vec<String>>>,
     /// The paths `state` names as uncommitted.
     uncommitted: RefCell<Vec<String>>,
+    /// The uncommitted paths each ticket's latest save held, by ticket.
+    saved_paths: RefCell<HashMap<TicketId, Vec<String>>>,
     /// Each closed ticket's saved commit, by ticket, while its ref lives.
     closed: RefCell<HashMap<TicketId, CommitSha>>,
     /// The next `save_closed` fails, as a refused push.
@@ -92,9 +119,28 @@ pub struct FakeGit {
     remerge: RefCell<Option<Remerge>>,
     /// The diff of the branch against main, as `diff_stat` gives it.
     diff_stat: RefCell<String>,
+    /// The worktree's diff against its head, as `worktree_diff` gives it.
+    worktree_diff: RefCell<String>,
     /// What the next `locate` answers; `Here` when unset.
     locate: RefCell<Option<Located>>,
+    /// The `start` each `locate` was called with, in order.
+    located_starts: RefCell<Vec<Start>>,
+    /// Each remote branch `push_saved` wrote, with its head.
+    branches: RefCell<HashMap<String, CommitSha>>,
+    /// Called with the branch at the start of each `push_saved`. Unit tests
+    /// only: it is not `Send`.
+    #[cfg(test)]
+    on_push_saved: RefCell<Option<PushHook>>,
+    /// The tree of each commit given one; any other commit's is
+    /// `tree-<sha>`, its own.
+    trees: RefCell<HashMap<CommitSha, String>>,
+    /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
+    /// a change: what `changed` answers, before any other rule.
+    dirty: Cell<Option<bool>>,
 }
+
+#[cfg(test)]
+type PushHook = Box<dyn Fn(&str)>;
 
 /// A resolution's shape: its remerged files, its binary conflicted files and
 /// what it undid.
@@ -115,6 +161,14 @@ pub enum FakeRepair {
     /// The merge dropped and a plain commit made on the head: no merge
     /// commit.
     Plain,
+    /// A merge commit of the head and a later main, `<main>+1`, whose
+    /// history holds the main asked for, every marker resolved.
+    NewerMain,
+    /// As `NewerMain`, but the merged commit is no longer in main's history.
+    NewerMainOffMain,
+    /// A merge commit of the head and an older main, `<main>-1`, which the
+    /// main asked for holds, every marker resolved.
+    OlderMain,
 }
 
 impl FakeGit {
@@ -126,15 +180,20 @@ impl FakeGit {
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
+            real: RefCell::new(None),
             refuse_workflow_push: Cell::new(false),
             fail_commit: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             removed: RefCell::new(Vec::new()),
+            cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
             fail_diff_stat: Cell::new(false),
+            worktree_diff: RefCell::new(String::new()),
             worktrees: Cell::new(0),
+            fresh: Cell::new(0),
             existing: RefCell::new(Vec::new()),
             made: Cell::new(0),
             deleted: RefCell::new(Vec::new()),
@@ -142,7 +201,13 @@ impl FakeGit {
             changed_paths: RefCell::new(Vec::new()),
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
+            remote_head: RefCell::new(None),
+            closed_workflows: RefCell::new(Vec::new()),
+            closed_held: RefCell::new(Vec::new()),
+            bundles: RefCell::new(Vec::new()),
+            refuse_save_workflows: Cell::new(false),
             not_on_main: RefCell::new(Vec::new()),
+            absent_lines: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             repair: Cell::new(FakeRepair::Merged),
@@ -155,6 +220,7 @@ impl FakeGit {
             tracking: RefCell::new(HashMap::new()),
             conflicted: RefCell::new(HashMap::new()),
             uncommitted: RefCell::new(Vec::new()),
+            saved_paths: RefCell::new(HashMap::new()),
             closed: RefCell::new(HashMap::new()),
             fail_save: Cell::new(false),
             saves: Cell::new(0),
@@ -164,12 +230,36 @@ impl FakeGit {
                 "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
             ),
             locate: RefCell::new(None),
+            located_starts: RefCell::new(Vec::new()),
+            branches: RefCell::new(HashMap::new()),
+            #[cfg(test)]
+            on_push_saved: RefCell::new(None),
+            trees: RefCell::new(HashMap::new()),
+            dirty: Cell::new(None),
         }
+    }
+
+    /// Run `hook` with the branch at the start of each `push_saved`.
+    #[cfg(test)]
+    pub fn on_push_saved(&self, hook: impl Fn(&str) + 'static) {
+        *self.on_push_saved.borrow_mut() = Some(Box::new(hook));
+    }
+
+    /// The head `push_saved` left on the remote branch `branch`, if any.
+    pub fn remote_branch(&self, branch: &str) -> Option<CommitSha> {
+        self.branches.borrow().get(branch).cloned()
     }
 
     /// Every commit `save_wip` pushed to the wip ref, oldest first.
     pub fn wip_saves(&self) -> Vec<CommitSha> {
         self.saved.borrow().clone()
+    }
+
+    /// Read `worktree_diff` and save `save_wip` from `worktree`, a real
+    /// checkout `git` works in, so a file a job wrote there is seen as live
+    /// git sees it.
+    pub fn use_real_worktree(&self, git: super::live::LiveGit, worktree: Worktree) {
+        *self.real.borrow_mut() = Some((git, worktree));
     }
 
     /// Make the next `save_wip` fail.
@@ -196,6 +286,15 @@ impl FakeGit {
     /// What `state` names as uncommitted from now on.
     pub fn set_uncommitted(&self, paths: &[&str]) {
         *self.uncommitted.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// The uncommitted paths the ticket's latest save held.
+    pub fn saved_paths(&self, ticket: TicketId) -> Vec<String> {
+        self.saved_paths
+            .borrow()
+            .get(&ticket)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Make the next `save_closed` fail, as a refused push.
@@ -245,6 +344,27 @@ impl FakeGit {
         self.deleted.borrow().clone()
     }
 
+    /// Give `commit` the tree `tree`, as a commit that changes no file has
+    /// its parent's.
+    pub fn set_tree(&self, commit: &str, tree: &str) {
+        self.trees
+            .borrow_mut()
+            .insert(CommitSha(commit.to_string()), tree.to_string());
+    }
+
+    /// From now on `changed` says what the worktree holds, as live git
+    /// does: clean now and after each commit, changed after
+    /// [`FakeGit::touch`].
+    pub fn track_changes(&self) {
+        self.dirty.set(Some(false));
+    }
+
+    /// Change a file in the worktree, as a job does, once
+    /// [`FakeGit::track_changes`] is on.
+    pub fn touch(&self) {
+        self.dirty.set(Some(true));
+    }
+
     /// Make the next `changed` say the worktree has nothing to commit, as
     /// after a fix job that refuted every finding.
     pub fn leave_unchanged(&self) {
@@ -262,6 +382,39 @@ impl FakeGit {
         *self.workflow_files.borrow_mut() = files.to_vec();
     }
 
+    /// The remote branch's head `workflow_files` reads from now on; `None`
+    /// for a branch not on the remote.
+    pub fn set_remote_head(&self, head: Option<&str>) {
+        *self.remote_head.borrow_mut() = head.map(|head| CommitSha(head.to_string()));
+    }
+
+    /// The workflow paths a close's saved commit changes from now on.
+    pub fn set_closed_workflows(&self, paths: &[&str]) {
+        *self.closed_workflows.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// A holder of `workflows` pushed the close's commit, holding `paths`,
+    /// to the closed ref: GitHub accepts a later save of the same change.
+    pub fn push_closed_by_hand(&self, ticket: TicketId, paths: &[&str]) {
+        self.closed_held
+            .borrow_mut()
+            .extend(paths.iter().map(|path| path.to_string()));
+        self.closed
+            .borrow_mut()
+            .insert(ticket, CommitSha(format!("saved-{ticket}")));
+    }
+
+    /// Make the next `save_closed` fail as GitHub refuses a workflow change
+    /// the compare did not see.
+    pub fn refuse_next_save_for_workflows(&self) {
+        self.refuse_save_workflows.set(true);
+    }
+
+    /// Every bundle `bundle_commit` wrote, oldest first.
+    pub fn bundles(&self) -> Vec<(TicketId, CommitSha)> {
+        self.bundles.borrow().clone()
+    }
+
     /// What `workflows` returns from now on: the text of each workflow file.
     pub fn set_workflows(&self, texts: &[&str]) {
         *self.workflows.borrow_mut() = texts.iter().map(|text| text.to_string()).collect();
@@ -271,6 +424,12 @@ impl FakeGit {
     /// as files main does not have.
     pub fn set_not_on_main(&self, paths: &[&str]) {
         *self.not_on_main.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// Lines `has_line` finds in no file from now on, compared trimmed.
+    pub fn set_absent_lines(&self, lines: &[&str]) {
+        *self.absent_lines.borrow_mut() =
+            lines.iter().map(|line| line.trim().to_string()).collect();
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -284,6 +443,14 @@ impl FakeGit {
     /// `UpToDate`.
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
+    }
+
+    /// As [`FakeGit::set_merge_main`], once `calls` more `merge_main` calls
+    /// have found main in the branch: main moves on after them, as after a
+    /// claim.
+    pub fn set_merge_main_after(&self, calls: u32, result: MergeMain) {
+        self.merge_main_after.set(calls);
+        self.set_merge_main(result);
     }
 
     /// What the job sent a conflicted merge leaves in the worktree. The
@@ -303,6 +470,11 @@ impl FakeGit {
     /// What `diff_stat` returns from now on.
     pub fn set_diff_stat(&self, stat: &str) {
         *self.diff_stat.borrow_mut() = stat.to_string();
+    }
+
+    /// What `worktree_diff` returns from now on. Empty by default.
+    pub fn set_worktree_diff(&self, diff: &str) {
+        *self.worktree_diff.borrow_mut() = diff.to_string();
     }
 
     /// Whether a conflicted merge is in progress in the worktree.
@@ -341,6 +513,11 @@ impl FakeGit {
         self.merge_main_by_hand(commit);
     }
 
+    /// Each ticket whose build output was cleared, in order.
+    pub fn cleared(&self) -> Vec<TicketId> {
+        self.cleared.borrow().clone()
+    }
+
     /// Every worktree removed so far, oldest first.
     pub fn removed(&self) -> Vec<Worktree> {
         self.removed.borrow().clone()
@@ -366,10 +543,27 @@ impl FakeGit {
         *self.locate.borrow_mut() = Some(located);
     }
 
+    /// Whether each `locate` started from the wip ref (`Start::Wip`), in order.
+    pub fn located_from_saved(&self) -> Vec<bool> {
+        let starts = self.located_starts.borrow();
+        starts.iter().map(|start| *start == Start::Wip).collect()
+    }
+
+    /// The `start` each `locate` was called with, in order.
+    pub fn located_starts(&self) -> Vec<Start> {
+        self.located_starts.borrow().clone()
+    }
+
     /// How many times `worktree` was called: each returns the ticket's one
     /// worktree, made or found.
     pub fn worktree_calls(&self) -> u32 {
         self.worktrees.get()
+    }
+
+    /// How many times `fresh_worktree` was called, each counted by
+    /// [`FakeGit::worktree_calls`] too.
+    pub fn fresh_worktree_calls(&self) -> u32 {
+        self.fresh.get()
     }
 
     /// How many worktrees `worktree` made, as opposed to found: a ticket's
@@ -393,13 +587,41 @@ impl FakeGit {
                 *self.merging.borrow_mut() = None;
                 return false;
             }
+            let merged = match repair {
+                FakeRepair::NewerMain => {
+                    let newer = CommitSha(format!("{main}+1"));
+                    self.parents
+                        .borrow_mut()
+                        .insert(newer.clone(), main.clone());
+                    // In main's history, its own history holding `main`.
+                    self.main_merges
+                        .borrow_mut()
+                        .insert(newer.clone(), main.clone());
+                    newer
+                }
+                FakeRepair::NewerMainOffMain => {
+                    let newer = CommitSha(format!("{main}+1"));
+                    self.parents
+                        .borrow_mut()
+                        .insert(newer.clone(), main.clone());
+                    newer
+                }
+                FakeRepair::OlderMain => {
+                    let older = CommitSha(format!("{main}-1"));
+                    self.parents
+                        .borrow_mut()
+                        .insert(main.clone(), older.clone());
+                    older
+                }
+                _ => main,
+            };
             let merge = self.new_commit();
             self.parents
                 .borrow_mut()
                 .insert(merge.clone(), head.clone());
             self.merges
                 .borrow_mut()
-                .insert(merge.clone(), vec![head, main]);
+                .insert(merge.clone(), vec![head, merged]);
             self.conflicted
                 .borrow_mut()
                 .insert(merge.clone(), paths.clone());
@@ -430,6 +652,34 @@ impl FakeGit {
         commit
     }
 
+    /// Whether the branch's history holds the main a `merge_main` would
+    /// merge: the `Merged` commit itself, or a merge whose second parent is
+    /// the `Conflict`'s main or a later main ([`FakeRepair::NewerMain`]).
+    fn holds_main(&self, merge: &MergeMain) -> bool {
+        let (parents, merges) = (self.parents.borrow(), self.merges.borrow());
+        let later = self.main_merges.borrow();
+        let mut at = self.head.borrow().clone();
+        while let Some(commit) = at {
+            let held = match merge {
+                MergeMain::Merged(merged) => &commit == merged,
+                MergeMain::Conflict { main, .. } => merges
+                    .get(&commit)
+                    .and_then(|parents| parents.get(1))
+                    .is_some_and(|second| {
+                        second == main
+                            || later.get(second) == Some(main)
+                            || parents.get(second) == Some(main)
+                    }),
+                MergeMain::UpToDate => true,
+            };
+            if held {
+                return true;
+            }
+            at = parents.get(&commit).cloned();
+        }
+        false
+    }
+
     fn branch_head(&self) -> CommitSha {
         self.head
             .borrow()
@@ -450,13 +700,34 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn push_saved(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<bool, PortError> {
+        #[cfg(test)]
+        if let Some(hook) = &*self.on_push_saved.borrow() {
+            hook(branch);
+        }
+        let mut branches = self.branches.borrow_mut();
+        if branches.get(branch) == Some(saved) {
+            return Ok(false);
+        }
+        branches.insert(branch.to_string(), saved.clone());
+        Ok(true)
+    }
+
     fn locate(
         &self,
         _repo: &str,
         _ticket: TicketId,
         _recorded: &Worktree,
         _branch: Option<&str>,
+        start: &Start,
     ) -> Result<Located, PortError> {
+        self.located_starts.borrow_mut().push(start.clone());
         let located = self.locate.borrow_mut().take().unwrap_or(Located::Here);
         if let Located::Rerooted { commit, .. } = &located {
             *self.head.borrow_mut() = Some(commit.clone());
@@ -472,6 +743,11 @@ impl Git for FakeGit {
             self.made.set(self.made.get() + 1);
         }
         Ok(located(ticket))
+    }
+
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        self.fresh.set(self.fresh.get() + 1);
+        self.worktree(repo, ticket)
     }
 
     fn worktree_on(
@@ -569,6 +845,18 @@ impl Git for FakeGit {
         Ok(self.diff_stat.borrow().clone())
     }
 
+    /// The fake keeps no file contents: one line naming what is changed.
+    fn uncommitted(&self, _worktree: &Worktree) -> Result<String, PortError> {
+        Ok(" M src/lib.rs".to_string())
+    }
+
+    fn worktree_diff(&self, _worktree: &Worktree) -> Result<String, PortError> {
+        if let Some((git, real)) = self.real.borrow().as_ref() {
+            return git.worktree_diff(real);
+        }
+        Ok(self.worktree_diff.borrow().clone())
+    }
+
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.changed_paths.borrow().clone())
     }
@@ -581,8 +869,11 @@ impl Git for FakeGit {
         Ok(self.workflows.borrow().clone())
     }
 
-    fn workflow_files(&self, _worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
-        Ok(self.workflow_files.borrow().clone())
+    fn workflow_files(&self, _worktree: &Worktree) -> Result<WorkflowFiles, PortError> {
+        Ok(WorkflowFiles {
+            remote: self.remote_head.borrow().clone(),
+            files: self.workflow_files.borrow().clone(),
+        })
     }
 
     fn on_main(&self, _worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
@@ -594,6 +885,22 @@ impl Git for FakeGit {
             .collect())
     }
 
+    fn has_line(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+        _path: &str,
+        line: &str,
+    ) -> Result<bool, PortError> {
+        let line = line.trim();
+        Ok(!line.is_empty()
+            && !self
+                .absent_lines
+                .borrow()
+                .iter()
+                .any(|absent| absent == line))
+    }
+
     fn exists_on_base(&self, _repo: &str, path: &str) -> Result<bool, PortError> {
         Ok(!self
             .not_on_main
@@ -603,6 +910,9 @@ impl Git for FakeGit {
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
+        if let Some(dirty) = self.dirty.get() {
+            return Ok(dirty);
+        }
         Ok(self.changed_now())
     }
 
@@ -621,6 +931,9 @@ impl Git for FakeGit {
                 port: "git",
                 message: "nothing to commit, working tree clean".to_string(),
             });
+        }
+        if self.dirty.get().is_some() {
+            self.dirty.set(Some(false));
         }
         let head = self.new_commit();
         let parent = self.branch_head();
@@ -645,6 +958,11 @@ impl Git for FakeGit {
                 port: "git",
                 message: "refusing to allow a GitHub App to create or update workflow".into(),
             });
+        }
+        if let Some((git, real)) = self.real.borrow().as_ref() {
+            let commit = git.save_wip(real)?;
+            self.saved.borrow_mut().push(commit.clone());
+            return Ok(commit);
         }
         let head = self.branch_head();
         self.saved.borrow_mut().push(head.clone());
@@ -684,12 +1002,18 @@ impl Git for FakeGit {
                 message: "merge_main failed".to_string(),
             });
         }
+        if self.merge_main_after.get() > 0 {
+            self.merge_main_after.set(self.merge_main_after.get() - 1);
+            return Ok(MergeMain::UpToDate);
+        }
         let result = self.merge_main.borrow().clone();
+        // A branch that holds main already, as a merge of it or a repaired
+        // merge of it, is up to date, as git finds.
+        if self.holds_main(&result) {
+            return Ok(MergeMain::UpToDate);
+        }
         match &result {
             MergeMain::Merged(commit) => {
-                if self.head.borrow().as_ref() == Some(commit) {
-                    return Ok(MergeMain::UpToDate);
-                }
                 let onto = self.branch_head();
                 self.main_merges.borrow_mut().insert(commit.clone(), onto);
                 *self.head.borrow_mut() = Some(commit.clone());
@@ -713,6 +1037,14 @@ impl Git for FakeGit {
         self.markers.borrow_mut().clear();
         *self.head.borrow_mut() = Some(to.clone());
         Ok(())
+    }
+
+    fn tree(&self, _worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        let trees = self.trees.borrow();
+        Ok(trees
+            .get(commit)
+            .cloned()
+            .unwrap_or_else(|| format!("tree-{}", commit.0)))
     }
 
     fn parents(
@@ -818,6 +1150,11 @@ impl Git for FakeGit {
         Ok(worktree)
     }
 
+    fn clear_build(&self, _repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+        self.cleared.borrow_mut().push(ticket);
+        Ok(0)
+    }
+
     fn delete_branch(
         &self,
         _repo: &str,
@@ -861,7 +1198,33 @@ impl Git for FakeGit {
                 message: "push refs/yard/closed: refused by the fake remote".to_string(),
             });
         }
+        // As GitHub: a workflow change the ref does not hold yet is refused
+        // to a token without `workflows`; one it holds is accepted.
+        let held = self.closed_held.borrow();
+        let anyway = self
+            .refuse_save_workflows
+            .replace(false)
+            .then(|| ".github/workflows/ci.yml".to_string());
+        let unheld = self
+            .closed_workflows
+            .borrow()
+            .iter()
+            .find(|path| !held.contains(path))
+            .cloned();
+        if let Some(path) = anyway.or(unheld) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!(
+                    "git push failed: remote: refusing to allow a GitHub App to create or \
+                     update workflow `{path}` without `workflows` permission"
+                ),
+            });
+        }
+        drop(held);
         let commit = CommitSha(format!("saved-{ticket}"));
+        self.saved_paths
+            .borrow_mut()
+            .insert(ticket, self.uncommitted.borrow().clone());
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(commit.clone(), parent);
         self.closed.borrow_mut().insert(ticket, commit.clone());
@@ -871,6 +1234,51 @@ impl Git for FakeGit {
     fn delete_closed(&self, _repo: &str, ticket: TicketId) -> Result<(), PortError> {
         self.closed.borrow_mut().remove(&ticket);
         Ok(())
+    }
+
+    /// The commit is `saved-<ticket>`, as `save_closed` names it; each path
+    /// of [`FakeGit::set_closed_workflows`] differs from the remote branch
+    /// and the base.
+    fn closed_workflows(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+    ) -> Result<Option<ClosedWorkflows>, PortError> {
+        if !self.has_worktree(ticket) {
+            return Ok(None);
+        }
+        let files = self
+            .closed_workflows
+            .borrow()
+            .iter()
+            .map(|path| WorkflowFile {
+                path: path.clone(),
+                head: Some("on: push\njobs: {changed: {runs-on: x}}\n".to_string()),
+                remote: None,
+                base: Some("on: push\njobs: {base: {runs-on: x}}\n".to_string()),
+            })
+            .collect();
+        Ok(Some(ClosedWorkflows {
+            commit: CommitSha(format!("saved-{ticket}")),
+            files,
+        }))
+    }
+
+    /// The bundle's bytes are `bundle <ticket> <commit>`.
+    fn bundle_commit(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Vec<u8>, PortError> {
+        if !self.has_worktree(ticket) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("{ticket} has no worktree on this host"),
+            });
+        }
+        self.bundles.borrow_mut().push((ticket, commit.clone()));
+        Ok(format!("bundle {ticket} {}", commit.0).into_bytes())
     }
 }
 

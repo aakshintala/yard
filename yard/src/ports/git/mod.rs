@@ -108,6 +108,24 @@ pub struct WorkflowFile {
     pub base: Option<String>,
 }
 
+/// What [`Git::workflow_files`] read: the remote branch's head it compared
+/// against (`None` when the branch is not on the remote) and every workflow
+/// file on the three sides.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowFiles {
+    pub remote: Option<CommitSha>,
+    pub files: Vec<WorkflowFile>,
+}
+
+/// What a close would save, read before it is pushed: the commit
+/// [`Git::save_closed`] would push and the workflow files at it, against
+/// the remote branch's head and the base branch (parks.md section 3b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedWorkflows {
+    pub commit: CommitSha,
+    pub files: Vec<WorkflowFile>,
+}
+
 /// What a ticket's worktree holds now, read before a job is stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeState {
@@ -115,6 +133,25 @@ pub struct WorktreeState {
     /// The paths of its changed, new and deleted files, untracked ones
     /// included and ignored ones left out.
     pub uncommitted: Vec<String>,
+}
+
+/// Where [`Git::locate`] starts a worktree from (parks.md section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "from", content = "commit")]
+pub enum Start {
+    /// The newer of the branch's head and the ticket's [`wip_ref`]; a local
+    /// ticket branch that already holds it is kept.
+    Wip,
+    /// The branch's head: a move gave the saved work up (`--from-branch`).
+    Branch,
+    /// This commit, which a move recorded as the newest save while giving the
+    /// later jobs' work up. The wip ref may have moved past it, so it is read
+    /// by name; the local ticket branch is reset to it.
+    Commit(CommitSha),
+    /// The branch's head, else nothing: a move gave up everything and found
+    /// no save. A local ticket branch is reset to the head, or dropped when
+    /// nothing is pushed, so the caller starts fresh from the base.
+    Base,
 }
 
 /// Where a ticket's work is on this host, against the worktree its record
@@ -174,6 +211,13 @@ pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
+    /// As [`Git::worktree`], but never reading the ticket's [`wip_ref`]: a
+    /// worktree it makes starts from the branch's local or pushed head, else
+    /// the base. For a ticket whose move gave all its work up (`saved:
+    /// "none"`): a save that failed or went unrecorded may still have moved
+    /// the wip ref, and that work stays given up.
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
+
     /// As [`Git::worktree`], for a ticket whose work is on the remote branch
     /// `branch`: the ticket's branch starts from it and tracks it, and a push
     /// or fetch of the worktree goes to it. `None` when neither the ticket's
@@ -188,14 +232,19 @@ pub trait Git {
     /// Whether `recorded`, the worktree the ticket's record names, can be
     /// used here, and if not, a worktree made for it under this host's root
     /// from what the remote holds: the ticket's remote branch (`branch`, the
-    /// one a moved ticket's work is on, else its own) or its [`wip_ref`].
-    /// Never starts from main. A worktree a call before made is found again.
+    /// one a moved ticket's work is on, else its own) or its [`wip_ref`], as
+    /// `start` says. After a move that gave work up (`--from-branch`,
+    /// parks.md section 3) `start` is not [`Start::Wip`], and a local ticket
+    /// branch this host kept from an earlier stay is reset to it, so the
+    /// work given up does not come back. Never starts from main. A worktree
+    /// a call before made is found again.
     fn locate(
         &self,
         repo: &str,
         ticket: TicketId,
         recorded: &Worktree,
         branch: Option<&str>,
+        start: &Start,
     ) -> Result<Located, PortError>;
 
     /// Whether the worktree has any change to commit: a changed, new or
@@ -236,6 +285,10 @@ pub trait Git {
     /// Put the branch and the worktree's tracked files at `to`, dropping any
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
+
+    /// The git tree `commit` points at: its files, whatever commit holds
+    /// them.
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError>;
 
     /// The parents of `commit`, first parent first.
     fn parents(&self, worktree: &Worktree, commit: &CommitSha)
@@ -290,6 +343,17 @@ pub trait Git {
     /// --shortstat` gives it: files changed, lines added and removed.
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError>;
 
+    /// What the branch holds, committed or not, for a job sent to finish an
+    /// earlier one's work: `git status --short`, then the diff from where
+    /// the branch left main to the files as they stand, then the text of each
+    /// untracked file. Cut at 60 KiB.
+    fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError>;
+
+    /// The worktree's files against its head, as a patch: `git diff HEAD`
+    /// after marking each untracked file with `git add -N`, so a new file
+    /// shows whole. Empty when nothing changed (review-rounds.md, 2e).
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError>;
+
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
@@ -306,15 +370,28 @@ pub trait Git {
 
     /// Every path under `.github/workflows/` at the worktree's head, at the
     /// head of the remote branch it pushes to (fetched first) and at the
-    /// newest commit of main (`origin/<main>` as last fetched) that the head
+    /// newest commit of main (`origin/<main>`, fetched first) that the head
     /// descends from, with its text at each: what decides whether a push
     /// edits a workflow (`docs/design/identities.md`, section 5, D-161-1).
-    /// In path order.
-    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError>;
+    /// In path order, with the remote branch's head as it was read.
+    fn workflow_files(&self, worktree: &Worktree) -> Result<WorkflowFiles, PortError>;
 
     /// The paths of `paths` that exist at main as the clone last fetched it
     /// (`origin/<main>`), in their order. No fetch.
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError>;
+
+    /// Whether file `path` at `commit` holds a line equal to `line`, both
+    /// trimmed of whitespace at both ends: a Verifier's quote of the line
+    /// that still shows a finding (D-203-1). A path the commit lacks, or
+    /// that names no file, holds none; a commit the worktree cannot read is
+    /// an error. No fetch.
+    fn has_line(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        line: &str,
+    ) -> Result<bool, PortError>;
 
     /// Whether `path` is a file on the repo's base branch: fetches the base
     /// into the repo's clone first, then reads `origin/<main>`. A file only
@@ -322,6 +399,17 @@ pub trait Git {
     /// so the document a ruling points at settled the question before the
     /// ticket's change (review-rounds.md, section 1f).
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError>;
+
+    /// Whether `commit` is on the repo's base branch: fetches the base into
+    /// the repo's clone first (`yard tools deploy`).
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!(
+                "{repo}: whether {commit} is on the base branch is read in yardd's own clone"
+            ),
+        })
+    }
 
     /// Whether the worktree's head holds a commit that main, as the clone
     /// last fetched it (`origin/<main>`), lacks: the branch has something to
@@ -344,6 +432,13 @@ pub trait Git {
     /// ticket, so this needs no record of having made it: a worktree that
     /// does not exist, or is already gone, is removed with success.
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
+
+    /// Delete the build output in the ticket's worktree, found by repo and
+    /// ticket: every directory named `target` that holds a `CACHEDIR.TAG`,
+    /// as cargo's do, so a source directory of that name is kept. The
+    /// worktree, its other files and its branch stay. Returns the bytes the
+    /// worktree's disk gained. A worktree that does not exist frees nothing.
+    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError>;
 
     /// Delete the ticket's branch on the remote and return its name. Found by
     /// repo and ticket, like [`Git::remove_worktree`]. A moved ticket's work
@@ -372,4 +467,78 @@ pub trait Git {
     /// Delete [`closed_ref`] from the remote. A ref already gone is deleted
     /// with success.
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
+
+    /// The commit [`Git::save_closed`] would push now, made as it makes it
+    /// and pushed nowhere, with every workflow file at it, at the head of the
+    /// remote branch the worktree pushes to (fetched first) and at the newest
+    /// commit of main its head descends from: the push step's compare, for a
+    /// close (parks.md section 3b). `None` when the ticket has no worktree.
+    fn closed_workflows(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+    ) -> Result<Option<ClosedWorkflows>, PortError> {
+        let _ = (repo, ticket);
+        Err(PortError::Failed {
+            port: "git",
+            message: "this git adapter cannot read what a close would save".to_string(),
+        })
+    }
+
+    /// A git bundle, as its bytes, holding one ref, [`bundle::bundle_ref`]
+    /// of the ticket, at `commit`, written in the ticket's worktree on the
+    /// host that holds it: what `yard park bundle` hands the taker of a
+    /// `workflow_edit` park (parks.md section 3b). It leaves out what the
+    /// base branch held when the clone last fetched it. An error when the
+    /// worktree does not hold `commit`.
+    ///
+    /// [`bundle::bundle_ref`]: live::bundle::bundle_ref
+    fn bundle_commit(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Vec<u8>, PortError> {
+        let _ = (repo, ticket, commit);
+        Err(PortError::Failed {
+            port: "git",
+            message: "this git adapter cannot write a bundle".to_string(),
+        })
+    }
+
+    /// Put `saved`, the ticket's head saved under the [`wip_ref`] of its own
+    /// branch, on the remote branch `branch`, from the repo's clone and with
+    /// no worktree (move.md section 8). Never forces: a branch that holds
+    /// `saved` already is left alone and gives false, and one that has moved
+    /// past it on another path fails. True when it pushed.
+    fn push_saved(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        _saved: &CommitSha,
+        _branch: &str,
+    ) -> Result<bool, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: "this git adapter cannot push a saved head".to_string(),
+        })
+    }
+
+    /// `yard park bundle` (parks.md section 3b): the commit `outgoing` names
+    /// in the ticket's worktree on its host, written by the runner as a git
+    /// bundle holding the one ref [`live::bundle::bundle_ref`], as the
+    /// worker's push step has it written (identities.md, ticket 16). Writes
+    /// no other ref and pushes nothing. `None` only for
+    /// [`live::bundle::Outgoing::Closed`] with no worktree.
+    fn park_bundle(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _outgoing: live::bundle::Outgoing,
+    ) -> Result<Option<live::bundle::Bundled>, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("this git adapter cannot bundle {ticket}'s commit"),
+        })
+    }
 }

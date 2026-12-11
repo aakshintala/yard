@@ -1,0 +1,76 @@
+home "" 0 0 300 800 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
+home-list "" 0 67 300 660 bg=#e0e0e0 ink=#202020
+needs-you "" 0 67 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 75 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 79 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 103 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 144 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 148 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 182 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 220 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 258 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 296 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 325 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 365 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 369 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 401 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 401 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 405 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 437 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 437 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 441 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 473 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 473 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 509 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 509 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 545 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 545 236 20 bg=#e0e0e0 ink=#202020
+side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 0 900 800 bg=#e0e0e0 ink=#202020
+channel "" 300 0 900 800 bg=#e0e0e0 ink=#202020
+- "Identities" 316 14 868 21 bg=#e0e0e0 ink=#202020
+channel-list "" 300 49 900 702 bg=#e0e0e0 ink=#202020
+- "2 Dec" 735 62 30 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 316 86 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 94 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 86 24 20 bg=#e0e0e0 ink=#202020
+- "needs you" 392 90 55 12 bg=#e0e0e0 ink=#806000
+- "11:10" 460 90 24 12 bg=#e0e0e0 ink=#808080
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 354 110 830 20 bg=#e0e0e0 ink=#202020
+- "8 replies" 366 136 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:06" 483 136 83 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 316 166 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 174 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 166 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 386 170 26 12 bg=#e0e0e0 ink=#808080
+- "If I answer in two places, which counts?" 354 190 830 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 354 216 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 12:01" 426 216 80 12 bg=#e0e0e0 ink=#808080
+- "29 Nov" 731 250 38 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 316 274 28 28 bg=#e0e0e0 ink=#808080
+- "Y" 326 282 8 12 bg=#e0e0e0 ink=#808080
+- "You" 354 274 24 20 bg=#e0e0e0 ink=#808080
+- "Done" 386 278 28 12 bg=#e0e0e0 ink=#a0a0a0
+- "18:20" 421 278 28 12 bg=#e0e0e0 ink=#c0c0c0
+- "The sign-in page reads like a legal notice." 354 298 830 20 bg=#e0e0e0 ink=#808080
+- "2 replies" 354 324 44 12 bg=#e0e0e0 ink=#a0a0a0
+- "Last reply 18:40" 426 324 82 12 bg=#e0e0e0 ink=#c0c0c0
+- "2 Dec" 735 358 30 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 316 382 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 390 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 382 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 386 386 28 12 bg=#e0e0e0 ink=#808080
+- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 354 406 830 200 bg=#e0e0e0 ink=#202020
+- "Show more" 354 610 830 12 bg=#e0e0e0 ink=#606060
+compose "" 312 755 876 34 bg=#e0e0e0 ink=#202020
+- "Attach" 324 761 41 20 bg=#e0e0e0 ink=#202020
+compose-text "" 385 755 740 34 bg=#e0e0e0 ink=#202020
+- "#identities " 393 763 724 18 bg=#e0e0e0 ink=#202020 label="New thread"
+compose-send "" 1132 759 56 24 bg=#e0e0e0 ink=#a0a0a0 label="Send"
+- "Send" 1144 761 32 20 bg=#e0e0e0 ink=#a0a0a0

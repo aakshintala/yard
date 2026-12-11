@@ -1,0 +1,486 @@
+//! Sessions (`docs/design/roles.md`, section 10; ticket R15): a role's
+//! memory of one subject, one harness conversation every activation on that
+//! subject resumes; and the write log a session's prompts read from, whose
+//! sequence number is the session's cursor, `shown_seq`.
+
+use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
+
+use super::{Activation, Store, StoreError, Subject, SubjectKind};
+use crate::types::{TicketId, Timestamp};
+
+/// A `sessions` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleSession {
+    pub id: i64,
+    pub role: String,
+    /// `ticket`, `topic`, `post`, `dm`, `due` or `improve`.
+    pub kind: String,
+    /// `ticket:<id>`, `topic:<root>`, `post:<id>`, `dm:<role>` or
+    /// `activation:<id>`: the key a journal line's `session_id` holds.
+    pub key: String,
+    /// The harness conversation's handle; None before the first activation
+    /// and after a reset.
+    pub job: Option<String>,
+    /// The stable part the session last saw.
+    pub fixed_hash: Option<String>,
+    /// The write sequence number its last prompt read the store at.
+    pub shown_seq: Option<i64>,
+    pub last_ended_at: Option<Timestamp>,
+    pub compactions: i64,
+    pub reset_at: Option<Timestamp>,
+    pub reset_by: Option<String>,
+    pub reset_why: Option<String>,
+    pub created_at: Timestamp,
+}
+
+const COLUMNS: &str = "id, role, kind, key, job, fixed_hash, shown_seq, last_ended_at, \
+     compactions, reset_at, reset_by, reset_why, created_at";
+
+fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
+    let at = |index: usize| -> rusqlite::Result<Option<Timestamp>> {
+        Ok(row.get::<_, Option<i64>>(index)?.map(Timestamp))
+    };
+    Ok(RoleSession {
+        id: row.get(0)?,
+        role: row.get(1)?,
+        kind: row.get(2)?,
+        key: row.get(3)?,
+        job: row.get(4)?,
+        fixed_hash: row.get(5)?,
+        shown_seq: row.get(6)?,
+        last_ended_at: at(7)?,
+        compactions: row.get(8)?,
+        reset_at: at(9)?,
+        reset_by: row.get(10)?,
+        reset_why: row.get(11)?,
+        created_at: Timestamp(row.get(12)?),
+    })
+}
+
+/// What kind of write a headline reports (section 10, Headlines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteKind {
+    Decision,
+    Journal,
+    Commitment,
+    Lesson,
+    /// A topic opened: a root post that is not a decision.
+    Topic,
+}
+
+/// One write of a role, as a headline shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Write {
+    pub seq: i64,
+    pub kind: WriteKind,
+    /// `P-<id>`, `D-<ticket>-<n>`, `J-<id>`, `C-<id>` or `L-<id>`.
+    pub name: String,
+    /// What happened: `decision`, `journal line`, `topic opened`,
+    /// `commitment added`, `done` or `dropped`, `lesson added`, `replaces
+    /// L-<id>` or `retired`.
+    pub what: String,
+    pub ticket: Option<TicketId>,
+    /// The topic it was written in, or opened.
+    pub topic: Option<i64>,
+    /// The ticket's repo, or a `repo` decision's.
+    pub repo: Option<String>,
+    pub activation: Option<i64>,
+    pub session_id: Option<i64>,
+    pub at: Timestamp,
+    pub text: String,
+}
+
+/// A decision recorded after a session's cursor that corrects one of the
+/// session's own: it replaces a decision the session recorded, or replies
+/// to one of its posts (section 10, Boundaries).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Correction {
+    pub post: i64,
+    /// The session's post it corrects.
+    pub corrects: i64,
+    pub sender: String,
+    pub at: Timestamp,
+    pub body: String,
+}
+
+/// The kind and key of the session a subject gets by the table of section
+/// 10, and the other key the same subject may already have: a post and the
+/// topic it opened are one subject. `activation` is the activation's own
+/// id, the key of a subject that is its own session.
+fn session_key(
+    subject: Subject,
+    ticket: Option<TicketId>,
+    activation: i64,
+) -> (&'static str, String, Option<String>) {
+    match (ticket, subject.kind, subject.id) {
+        (Some(ticket), _, _) => ("ticket", format!("ticket:{}", ticket.0), None),
+        (None, SubjectKind::Topic, Some(id)) => {
+            ("topic", format!("topic:{id}"), Some(format!("post:{id}")))
+        }
+        (None, SubjectKind::Post, Some(id)) => {
+            ("post", format!("post:{id}"), Some(format!("topic:{id}")))
+        }
+        (None, SubjectKind::Improve, _) => ("improve", format!("activation:{activation}"), None),
+        _ => ("due", format!("activation:{activation}"), None),
+    }
+}
+
+/// The SQL that reads the writes a headline reports, with each one's
+/// ticket, topic, repo and text: decisions (posts and rows), journal lines,
+/// commitments added, done or dropped, lessons added, replaced or retired,
+/// and topics opened. A reply that is not a decision is no headline.
+const WRITES: &str = "
+    WITH w AS (
+        SELECT w.seq, w.kind, w.ref, w.op, w.activation, a.session_id, a.role, w.at,
+               p.kind AS post_kind, p.reply_to, p.topic AS post_topic, p.repo AS post_repo,
+               d.n AS decision_n, l.replaces AS lesson_replaces,
+               CASE w.kind WHEN 'post' THEN p.ticket WHEN 'decision' THEN d.ticket_id
+                           WHEN 'journal' THEN j.ticket WHEN 'commitment' THEN c.ticket END
+                   AS ticket,
+               CASE w.kind WHEN 'post' THEN COALESCE(p.topic, p.id)
+                           WHEN 'decision' THEN d.topic WHEN 'journal' THEN j.topic END
+                   AS topic,
+               CASE w.kind WHEN 'post' THEN p.body WHEN 'decision' THEN d.text
+                           WHEN 'journal' THEN j.text WHEN 'commitment' THEN c.text
+                           WHEN 'lesson' THEN l.text END
+                   AS text
+        FROM writes AS w
+        JOIN activations AS a ON a.id = w.activation
+        LEFT JOIN posts AS p ON w.kind = 'post' AND p.id = w.ref
+        LEFT JOIN decisions AS d ON w.kind = 'decision' AND d.id = w.ref
+        LEFT JOIN journal AS j ON w.kind = 'journal' AND j.id = w.ref
+        LEFT JOIN commitments AS c ON w.kind = 'commitment' AND c.id = w.ref
+        LEFT JOIN lessons AS l ON w.kind = 'lesson' AND l.id = w.ref
+    )
+    SELECT w.seq, w.kind, w.ref, w.op, w.activation, w.session_id, w.at, w.post_kind,
+           w.reply_to, w.ticket, w.topic, COALESCE(t.repo, w.post_repo), w.decision_n,
+           w.lesson_replaces, COALESCE(w.text, '')
+    FROM w LEFT JOIN tickets AS t ON t.id = w.ticket
+    WHERE w.role = ?1
+      AND (w.kind != 'post'
+           OR w.post_kind = 'decision'
+           OR (w.reply_to IS NULL
+               AND w.post_kind IN ('question', 'note', 'alert', 'report')))
+      AND NOT (w.kind = 'lesson' AND w.op = 'retired'
+               AND EXISTS (SELECT 1 FROM lessons WHERE replaces = w.ref))";
+
+fn row_write(row: &Row<'_>) -> rusqlite::Result<Write> {
+    let kind: String = row.get(1)?;
+    let id: i64 = row.get(2)?;
+    let op: String = row.get(3)?;
+    let post_kind: Option<String> = row.get(7)?;
+    let ticket: Option<i64> = row.get(9)?;
+    let decision_n: Option<i64> = row.get(12)?;
+    let replaces: Option<i64> = row.get(13)?;
+    let (kind, name, what) = match kind.as_str() {
+        "post" if post_kind.as_deref() == Some("decision") => (
+            WriteKind::Decision,
+            format!("P-{id}"),
+            "decision".to_string(),
+        ),
+        "post" => (
+            WriteKind::Topic,
+            format!("P-{id}"),
+            "topic opened".to_string(),
+        ),
+        "decision" => (
+            WriteKind::Decision,
+            format!(
+                "D-{}-{}",
+                ticket.unwrap_or_default(),
+                decision_n.unwrap_or_default()
+            ),
+            "decision".to_string(),
+        ),
+        "journal" => (
+            WriteKind::Journal,
+            format!("J-{id}"),
+            "journal line".to_string(),
+        ),
+        "commitment" => (
+            WriteKind::Commitment,
+            format!("C-{id}"),
+            match op.as_str() {
+                "new" => "commitment added".to_string(),
+                op => format!("commitment {op}"),
+            },
+        ),
+        _ => (
+            WriteKind::Lesson,
+            format!("L-{id}"),
+            match (op.as_str(), replaces) {
+                ("retired", _) => "lesson retired".to_string(),
+                (_, Some(old)) => format!("lesson replaces L-{old}"),
+                _ => "lesson added".to_string(),
+            },
+        ),
+    };
+    Ok(Write {
+        seq: row.get(0)?,
+        kind,
+        name,
+        what,
+        ticket: ticket.map(TicketId),
+        topic: row.get(10)?,
+        repo: row.get(11)?,
+        activation: row.get(4)?,
+        session_id: row.get(5)?,
+        at: Timestamp(row.get(6)?),
+        text: row.get(14)?,
+    })
+}
+
+impl Store {
+    /// Give activation `id` of `role` its session by the table of section
+    /// 10, adding the session when the subject has none yet. For the
+    /// caller's transaction.
+    pub(super) fn assign_session(
+        &self,
+        id: i64,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+    ) -> Result<i64, StoreError> {
+        let (kind, key, other) = session_key(subject, ticket, id);
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM sessions WHERE role = ?1 AND key IN (?2, ?3) ORDER BY id LIMIT 1",
+                params![role, key, other],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let session = match found {
+            Some(session) => session,
+            None => self.conn.query_row(
+                "INSERT INTO sessions (role, kind, key, created_at) VALUES (?1, ?2, ?3, ?4)
+                 RETURNING id",
+                params![role, kind, key, self.now().0],
+                |row| row.get(0),
+            )?,
+        };
+        self.conn.execute(
+            "UPDATE activations SET session_id = ?2 WHERE id = ?1",
+            params![id, session],
+        )?;
+        Ok(session)
+    }
+
+    /// The session `role`'s activations on `subject` share, if it has one
+    /// already: none for a subject that is its own session. Reads only.
+    pub fn find_session(
+        &self,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+    ) -> Result<Option<RoleSession>, StoreError> {
+        let (kind, key, other) = session_key(subject, ticket, 0);
+        if matches!(kind, "due" | "improve") {
+            return Ok(None);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM sessions WHERE role = ?1 AND key IN (?2, ?3)
+                     ORDER BY id LIMIT 1"
+                ),
+                params![role, key, other],
+                row_session,
+            )
+            .optional()?)
+    }
+
+    pub fn role_session(&self, id: i64) -> Result<RoleSession, StoreError> {
+        self.conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM sessions WHERE id = ?1"),
+                [id],
+                row_session,
+            )
+            .optional()?
+            .ok_or(StoreError::NoSession(id))
+    }
+
+    /// Sessions, of `role` when given, the most recently active first.
+    pub fn role_sessions(&self, role: Option<&str>) -> Result<Vec<RoleSession>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM sessions AS s WHERE ?1 IS NULL OR role = ?1
+             ORDER BY (SELECT MAX(id) FROM activations WHERE session_id = s.id) DESC, id DESC"
+        ))?;
+        let rows = statement.query_map(params![role], row_session)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The activations of session `id`, oldest first.
+    pub fn session_activations(&self, id: i64) -> Result<Vec<Activation>, StoreError> {
+        let mut ids: Vec<i64> = {
+            let mut statement = self
+                .conn
+                .prepare("SELECT id FROM activations WHERE session_id = ?1 ORDER BY id")?;
+            let rows = statement.query_map([id], |row| row.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        ids.dedup();
+        ids.into_iter().map(|id| self.activation(id)).collect()
+    }
+
+    /// The store's write sequence number now: what a prompt built from here
+    /// on reads the store at.
+    pub fn write_seq(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM writes", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    /// The write sequence number the store stood at, at `at`: the cursor of
+    /// a session that ran before cursors were kept.
+    pub fn write_seq_at(&self, at: Timestamp) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM writes WHERE at <= ?1",
+            [at.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Record a prompt the session was given: the sequence number it read
+    /// the store at, the stable part it carried or the session already had,
+    /// and the harness conversation it went to.
+    pub fn record_prompt(
+        &self,
+        session: i64,
+        shown_seq: i64,
+        fixed_hash: &str,
+        job: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET shown_seq = ?2, fixed_hash = ?3, job = ?4 WHERE id = ?1",
+            params![session, shown_seq, fixed_hash, job],
+        )?;
+        Ok(())
+    }
+
+    /// Mark the session of an activation that ended.
+    pub(super) fn session_ended(
+        &self,
+        session: Option<i64>,
+        at: Timestamp,
+    ) -> Result<(), StoreError> {
+        if let Some(session) = session {
+            self.conn.execute(
+                "UPDATE sessions SET last_ended_at = ?2 WHERE id = ?1",
+                params![session, at.0],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `yard session reset`: the session's next activation starts a new
+    /// conversation from a full brief. Its cursor and record stay.
+    pub fn reset_session(&self, id: i64, by: &str, why: &str) -> Result<RoleSession, StoreError> {
+        if why.trim().is_empty() {
+            return Err(StoreError::Activation("--why is blank".to_string()));
+        }
+        let session = self.role_session(id)?;
+        if !matches!(by, super::OWNER | "admin") && by != session.role {
+            return Err(StoreError::Activation(format!(
+                "S-{id} is {}'s session: only that role or the owner resets it",
+                session.role
+            )));
+        }
+        self.conn.execute(
+            "UPDATE sessions SET job = NULL, reset_at = ?2, reset_by = ?3, reset_why = ?4
+             WHERE id = ?1",
+            params![id, self.now().0, by, why],
+        )?;
+        self.role_session(id)
+    }
+
+    /// The writes of `role`'s activations a headline reports, newest first:
+    /// those after `after` when given, of sessions other than `session`
+    /// when given.
+    pub fn role_writes(
+        &self,
+        role: &str,
+        session: Option<i64>,
+        after: Option<i64>,
+    ) -> Result<Vec<Write>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "{WRITES} AND (?2 IS NULL OR w.session_id IS NOT ?2) AND w.seq > COALESCE(?3, 0)
+             ORDER BY w.seq DESC"
+        ))?;
+        let rows = statement.query_map(params![role, session, after], row_write)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// `yard read --by <role> --since <time>`: every write of `role` a
+    /// headline reports, at or after `since`, newest first. Journal lines
+    /// are held to the caller's reach: a role reads only its own.
+    pub fn role_writes_since(
+        &self,
+        role: &str,
+        since: Timestamp,
+    ) -> Result<Vec<Write>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare(&format!("{WRITES} AND w.at >= ?2 ORDER BY w.seq DESC"))?;
+        let rows = statement.query_map(params![role, since.0], row_write)?;
+        let writes: Vec<Write> = rows.collect::<Result<_, _>>()?;
+        let reader = self
+            .caller
+            .as_deref()
+            .filter(|name| !matches!(*name, super::OWNER | "admin"));
+        Ok(writes
+            .into_iter()
+            .filter(|write| {
+                write.kind != WriteKind::Journal || reader.is_none_or(|reader| reader == role)
+            })
+            .collect())
+    }
+
+    /// Each (`kind`, `ref`) written after `after`: a post, a decision row,
+    /// a lesson and the rest, by table name.
+    pub fn written_after(&self, after: i64) -> Result<Vec<(String, i64, String)>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT kind, ref, op FROM writes WHERE seq > ?1 ORDER BY seq")?;
+        let rows =
+            statement.query_map([after], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The decisions recorded after `after` that correct session
+    /// `session`'s own: a decision post that replaces one of its posts or
+    /// replies to one, written by any other session or writer.
+    pub fn corrections(&self, session: i64, after: i64) -> Result<Vec<Correction>, StoreError> {
+        // `own`: the posts the session's activations wrote.
+        let mut statement = self.conn.prepare(
+            "WITH own AS (SELECT p.id FROM posts AS p
+                          JOIN activations AS a ON a.id = p.activation
+                          WHERE a.session_id = ?1)
+             SELECT p.id, CASE WHEN p.replaces IN (SELECT id FROM own) THEN p.replaces
+                               ELSE p.reply_to END,
+                    p.sender, p.at, p.body
+             FROM writes AS w JOIN posts AS p ON w.kind = 'post' AND p.id = w.ref
+             WHERE w.seq > ?2 AND p.kind = 'decision'
+               AND (p.replaces IN (SELECT id FROM own) OR p.reply_to IN (SELECT id FROM own))
+               AND (p.activation IS NULL
+                    OR p.activation NOT IN (SELECT id FROM activations WHERE session_id = ?1))
+             ORDER BY w.seq",
+        )?;
+        let rows = statement.query_map(params![session, after], |row| {
+            Ok(Correction {
+                post: row.get(0)?,
+                corrects: row.get(1)?,
+                sender: row.get(2)?,
+                at: Timestamp(row.get(3)?),
+                body: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+}

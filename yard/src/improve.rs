@@ -1,0 +1,579 @@
+//! The self-improvement run's brief (`docs/design/roles.md`, section 4;
+//! ticket R8): `briefs/improve.md`, the charter, then each input of the
+//! period, rendered whole in its order until its budget is reached and the
+//! rest replaced by "<n> left out", naming the command that prints them
+//! all. Also what an `improve` activation's token may run.
+
+use crate::brief::{Brief, Part, fit, hold, whole};
+use crate::cli::{
+    ActivationCommand, Command, CommitmentCommand, JournalCommand, LessonCommand, PostArgs,
+    TicketCommand,
+};
+use crate::config::Role;
+use crate::store::{ImprovePeriod, OWNER, PostKind, Store, StoreError};
+
+/// The run's preamble, in the briefs dir, and its budget.
+pub const PREAMBLE_FILE: &str = "improve.md";
+pub const PREAMBLE_MAX_BYTES: usize = 6000;
+
+/// One input of the brief: its name for `yard improve inputs --input`, the
+/// heading it renders under, and its budget (`None`: `charter_max_bytes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Input {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub budget: Option<usize>,
+}
+
+const fn input(name: &'static str, title: &'static str, budget: usize) -> Input {
+    Input {
+        name,
+        title,
+        budget: Some(budget),
+    }
+}
+
+/// The brief's inputs in brief order.
+pub const INPUTS: &[Input] = &[
+    input(
+        "preamble",
+        "How a self-improvement run works",
+        PREAMBLE_MAX_BYTES,
+    ),
+    Input {
+        name: "charter",
+        title: "Charter",
+        budget: None,
+    },
+    input("owner", "The owner's words", 16_000),
+    input("misses", "Misses", 8_000),
+    input("parks", "Parks", 8_000),
+    input("retries", "Retries", 12_000),
+    input("refusals", "Refused commands", 8_000),
+    input("cost", "Cost", 6_000),
+    input("activations", "Other activations", 8_000),
+    input("repeating", "Repeating commitments", 2_000),
+    input("commitments", "Commitments", 6_000),
+    input("cross", "Cross-subject", 14_000),
+    input("reach", "Reach", 4_000),
+    input("lessons", "Live lessons", 16_000),
+    input("journal", "Journal", 8_000),
+    input("report", "The last run's report", 4_000),
+];
+
+/// What the report input says when no earlier run reported.
+pub const NO_REPORT: &str = "No earlier report.";
+
+/// What one input holds for the period.
+enum Rendered {
+    /// Items, each rendered whole; cut by count.
+    Items(Vec<String>),
+    /// A fixed text, cut at its budget.
+    Fixed(String),
+}
+
+/// The last report as one item, so it is kept whole or left out with the
+/// line that names the command that prints it.
+fn report_item(period: &ImprovePeriod) -> String {
+    match &period.report {
+        Some(post) => format!(
+            "P-{}, {}:\n{}\n",
+            post.id,
+            crate::brief::when(post.at),
+            post.body.trim_end()
+        ),
+        None => format!("{NO_REPORT}\n"),
+    }
+}
+
+fn rendered(
+    store: &Store,
+    role: &str,
+    name: &str,
+    period: &ImprovePeriod,
+) -> Result<Rendered, StoreError> {
+    Ok(match name {
+        "owner" => Rendered::Items(store.improve_owner(role, period)?),
+        "misses" => Rendered::Items(store.improve_misses(role, period)?),
+        "parks" => Rendered::Items(store.improve_parks(role, period)?),
+        "retries" => Rendered::Items(store.improve_retries(role, period)?),
+        "refusals" => Rendered::Items(store.improve_refusals(role, period)?),
+        "activations" => Rendered::Items(store.improve_activations(role, period)?),
+        "repeating" => Rendered::Items(store.improve_repeating(role, period)?),
+        "commitments" => Rendered::Items(store.improve_commitments(role, period)?),
+        "cross" => Rendered::Items(store.improve_cross(role, period)?),
+        "reach" => Rendered::Items(store.improve_reach(role, period)?),
+        "lessons" => Rendered::Items(store.improve_lessons(role, period)?),
+        "journal" => Rendered::Items(store.improve_journal(role, period)?),
+        "cost" => Rendered::Fixed(store.improve_cost(role, period)?),
+        "report" => Rendered::Items(vec![report_item(period)]),
+        // The preamble and the charter are fixed texts, not inputs.
+        _ => Rendered::Fixed(String::new()),
+    })
+}
+
+/// The line that replaces `n` items left out of `name`.
+pub fn left_out(n: usize, role: &str, name: &str) -> String {
+    format!("{n} left out; `yard improve inputs --role {role} --input {name}`\n")
+}
+
+/// The `improve` brief of `role`: `preamble` is `briefs/improve.md` and
+/// `charter` the role's charter. Reads only.
+pub fn build(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    preamble: &str,
+    charter: &str,
+) -> Result<Brief, String> {
+    let period = store
+        .improve_period(name)
+        .map_err(|error| error.to_string())?;
+    let mut parts = Vec::with_capacity(INPUTS.len());
+    for input in INPUTS {
+        let budget = input.budget.unwrap_or(role.charter_max_bytes);
+        let part = match input.name {
+            "preamble" | "charter" => {
+                let (text, file) = match input.name {
+                    "preamble" => (preamble, "briefs/improve.md"),
+                    _ => (charter, "the charter"),
+                };
+                let part = whole(input.title, text, budget);
+                if part.text.len() > budget {
+                    return Err(format!(
+                        "{file} is {} bytes with its heading, more than {budget}",
+                        part.text.len()
+                    ));
+                }
+                part
+            }
+            _ => match rendered(store, name, input.name, &period).map_err(|e| e.to_string())? {
+                Rendered::Items(items) => {
+                    fit(input.title, &items, budget, "None.\n", |n| {
+                        left_out(n, name, input.name)
+                    })
+                    .0
+                }
+                Rendered::Fixed(text) => hold(whole(input.title, &text, budget)),
+            },
+        };
+        parts.push(part);
+    }
+    let stable_bytes = parts[..2].iter().map(|part: &Part| part.text.len()).sum();
+    Ok(Brief {
+        parts,
+        stable_bytes,
+        lessons_applied: Vec::new(),
+        lessons_left_out: Vec::new(),
+        lessons_always: Vec::new(),
+        posts: Vec::new(),
+    })
+}
+
+/// `yard improve inputs`: input `input` of `role`'s current period whole,
+/// with no budget.
+pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, String> {
+    let listed: Vec<&str> = INPUTS
+        .iter()
+        .map(|input| input.name)
+        .filter(|name| !matches!(*name, "preamble" | "charter"))
+        .collect();
+    if !listed.contains(&input) {
+        return Err(format!(
+            "`{input}` is not an input; one of: {}",
+            listed.join(", ")
+        ));
+    }
+    let period = store
+        .improve_period(role)
+        .map_err(|error| error.to_string())?;
+    Ok(
+        match rendered(store, role, input, &period).map_err(|e| e.to_string())? {
+            Rendered::Items(items) if items.is_empty() => "None.\n".to_string(),
+            Rendered::Items(items) => items.concat(),
+            Rendered::Fixed(text) => format!("{}\n", text.trim_end()),
+        },
+    )
+}
+
+/// Why an `improve` activation of `role` may not run `command`, if it may
+/// not (section 4): it reads, writes its own lessons (a retire only with
+/// evidence) and journal lines, files tickets, keeps its commitments, marks misses on its own
+/// posts, opens a topic to `owner` and posts its report to itself, and
+/// nothing else.
+pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
+    let allowed = match command {
+        Command::Events { .. }
+        | Command::Read(_)
+        | Command::Status { .. }
+        | Command::Wait { .. }
+        | Command::Improve { .. }
+        // Its supervisor puts its permission prompts to the owner (harness.md).
+        | Command::Ticket {
+            command: TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::New(_),
+        }
+        | Command::Lesson {
+            command:
+                LessonCommand::List { .. }
+                | LessonCommand::Add { .. }
+                | LessonCommand::Rescope { .. }
+                | LessonCommand::Retire {
+                    evidence: Some(_), ..
+                },
+        }
+        // Its own journal: lines of this run's own, for the next (section 10).
+        | Command::Journal {
+            command: JournalCommand::Add { .. } | JournalCommand::List { .. } | JournalCommand::Show { .. },
+        }
+        | Command::Commitment {
+            command:
+                CommitmentCommand::List { .. }
+                | CommitmentCommand::Add { .. }
+                | CommitmentCommand::Done { .. }
+                | CommitmentCommand::Drop { .. },
+        }
+        | Command::Activation {
+            command:
+                ActivationCommand::List { .. }
+                | ActivationCommand::Show { .. }
+                | ActivationCommand::Brief { .. }
+                | ActivationCommand::Cost { .. }
+                | ActivationCommand::Permission { .. },
+        } => true,
+        Command::Miss { post, .. } => {
+            return match store.post(*post) {
+                Ok(post) if post.sender == role => None,
+                _ => Some(format!(
+                    "an improve activation marks a miss only on {role}'s own posts"
+                )),
+            };
+        }
+        Command::Post(PostArgs {
+            to,
+            kind,
+            reply_to: None,
+            reach: None,
+            tags,
+            cc,
+            ..
+        }) => {
+            let to = to.as_deref().unwrap_or_default();
+            let only_owner = |names: &[String]| names.iter().all(|name| name == OWNER);
+            let report = *kind == PostKind::Report && to == role;
+            // A topic opened to `owner` is a question or a note; any other
+            // kind to owner is a standalone post.
+            let to_owner = to == OWNER && matches!(kind, PostKind::Question | PostKind::Note);
+            if (report || to_owner) && only_owner(tags) && only_owner(cc) {
+                return None;
+            }
+            return Some(
+                "an improve activation posts only its report to itself or a topic opened to \
+                 owner (roles.md section 4)"
+                    .to_string(),
+            );
+        }
+        _ => false,
+    };
+    (!allowed).then(|| {
+        "an improve activation may not run this: it reads, changes its own lessons, files \
+         tickets, keeps its commitments, marks misses on its own posts, opens a topic to owner \
+         and posts its report (roles.md section 4)"
+            .to_string()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
+
+    use super::*;
+    use crate::brief::heading;
+    use crate::store::testing::execute;
+    use crate::types::Timestamp;
+
+    const ROLE: &str = "flywheel";
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+    fn preamble() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("briefs")
+            .join(PREAMBLE_FILE);
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn the_preamble_fits_its_budget_and_says_what_the_run_may_do() {
+        let text = preamble();
+        let part = whole(INPUTS[0].title, &text, PREAMBLE_MAX_BYTES);
+        assert!(part.text.len() <= PREAMBLE_MAX_BYTES, "{}", part.text.len());
+        for needed in [
+            "## Inputs",
+            "## Evidence",
+            "## What you may write",
+            "A defect is not a lesson",
+            "A charter change is only proposed",
+        ] {
+            assert!(text.contains(needed), "{needed}");
+        }
+    }
+
+    fn refused(args: &[&str]) -> Option<String> {
+        let (store, _) = crate::store::testing::store();
+        let args = ["yard", "--config", "unused.toml"]
+            .into_iter()
+            .chain(args.iter().copied());
+        let cli = crate::cli::Cli::try_parse_from(args).unwrap();
+        refusal(&store, ROLE, &cli.command)
+    }
+
+    #[test]
+    fn a_standalone_post_to_owner_and_a_retire_without_evidence_are_refused() {
+        let to_owner = |kind: &str| {
+            refused(&[
+                "post", "--from", ROLE, "--to", "owner", "--kind", kind, "--text", "x",
+            ])
+        };
+        // A topic opened to owner is a question or a note.
+        assert_eq!(to_owner("note"), None);
+        assert_eq!(to_owner("question"), None);
+        for kind in ["report", "alert", "decision", "answer"] {
+            assert!(to_owner(kind).is_some(), "{kind} to owner is standalone");
+        }
+        // The report to itself is allowed.
+        assert_eq!(
+            refused(&[
+                "post", "--from", ROLE, "--to", ROLE, "--kind", "report", "--text", "x"
+            ]),
+            None
+        );
+        let retire = |extra: &[&str]| {
+            let mut args = vec!["lesson", "retire", "1", "--why", "stale"];
+            args.extend(extra);
+            refused(&args)
+        };
+        assert!(retire(&[]).is_some());
+        assert_eq!(retire(&["--evidence", "A-1"]), None);
+    }
+
+    #[test]
+    fn a_report_longer_than_its_budget_is_left_out_with_the_recovery_line() {
+        let (store, clock) = crate::store::testing::store();
+        let now = 10 * DAY_MS;
+        clock.step(Timestamp(now));
+        execute(
+            &store,
+            "INSERT INTO activations (role, subject_kind, state, end_reason, queued_at,
+                 started_at, ended_at, tokens)
+             VALUES (?1, 'improve', 'ended', 'settled', ?2, ?2, ?2, 0)",
+            params![ROLE, now - 1000],
+        );
+        let body = "r".repeat(4000);
+        execute(
+            &store,
+            "INSERT INTO posts (at, sender, addressee, kind, body, activation)
+             VALUES (?1, ?2, ?2, 'report', ?3, ?4)",
+            params![now - 900, ROLE, body, 1],
+        );
+        let brief = build(&store, ROLE, &Role::default(), &preamble(), "# Flywheel\n").unwrap();
+        let part = brief.parts.last().unwrap();
+        assert!(part.text.len() <= 4000, "{}", part.text.len());
+        assert!(
+            part.text.contains(&left_out(1, ROLE, "report")),
+            "{}",
+            part.text
+        );
+        assert!(!part.text.contains("rrrr"), "{}", part.text);
+        // The recovery command prints the report whole.
+        let whole = input_text(&store, ROLE, "report").unwrap();
+        assert!(whole.contains(&body), "{}", whole.len());
+    }
+
+    /// Roles ticket R14: the improve brief carries the role's journal lines
+    /// of the period, open and closed, newest first, within 8,000 bytes,
+    /// with the left-out line; a line before the period or of another role
+    /// is not in it, and `yard improve inputs --input journal` prints all.
+    #[test]
+    fn the_journal_input_holds_the_periods_lines_within_its_budget() {
+        let (store, clock) = crate::store::testing::store();
+        let now = 10 * DAY_MS;
+        clock.step(Timestamp(now));
+        execute(
+            &store,
+            "INSERT INTO activations (role, subject_kind, state, end_reason, queued_at,
+                 started_at, ended_at, tokens)
+             VALUES (?1, 'improve', 'ended', 'settled', ?2, ?2, ?2, 0)",
+            params![ROLE, now - DAY_MS],
+        );
+        let line = |role: &str, at: i64, text: String, closed_by: Option<i64>| {
+            execute(
+                &store,
+                "INSERT INTO journal (role, activation, session_id, text, at, closed_by)
+                 VALUES (?1, 1, 'activation:1', ?2, ?3, ?4)",
+                params![role, text, at, closed_by],
+            );
+        };
+        line(
+            ROLE,
+            now - 2 * DAY_MS,
+            "before the period".to_string(),
+            None,
+        );
+        line("surveyor", now - 1000, "another role's".to_string(), None);
+        for i in 0..100_i64 {
+            let closed = (i == 1).then_some(3);
+            line(
+                ROLE,
+                now - 10_000 + i,
+                format!("note {i} {}", "j".repeat(380)),
+                closed,
+            );
+        }
+        let brief = build(&store, ROLE, &Role::default(), &preamble(), "# Flywheel\n").unwrap();
+        let part = brief
+            .parts
+            .iter()
+            .find(|part| part.name == "Journal")
+            .unwrap();
+        assert!(part.text.len() <= 8000, "{}", part.text.len());
+        assert!(part.text.contains("note 99"), "{}", part.text);
+        assert!(!part.text.contains("before the period"), "{}", part.text);
+        assert!(!part.text.contains("another role"), "{}", part.text);
+        let kept = part.text.matches("- J-").count();
+        assert!(
+            part.text.contains(&left_out(100 - kept, ROLE, "journal")),
+            "{}",
+            part.text
+        );
+        let all = input_text(&store, ROLE, "journal").unwrap();
+        assert_eq!(all.matches("- J-").count(), 100);
+        assert!(all.contains("(closed by J-3)"), "{all}");
+    }
+
+    #[test]
+    fn an_improve_activation_may_run_the_journal_commands() {
+        for args in [
+            &["journal", "add", "--text", "x"][..],
+            &["journal", "list"],
+            &["journal", "show", "J-1"],
+        ] {
+            assert_eq!(refused(args), None, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_default_budgets_sum_within_the_cap() {
+        let role = Role::default();
+        let sum: usize = role.improve_budgets().iter().map(|(_, bytes)| bytes).sum();
+        assert_eq!(sum, 126_000 + role.charter_max_bytes);
+        assert!(sum <= role.improve_brief_max_bytes);
+    }
+
+    /// Roles ticket R8: 300 activations, 100 refusals, 60 owner notes and
+    /// 200 lessons give a brief within `improve_brief_max_bytes`, each
+    /// input within its budget, and each cut input's "left out" count is
+    /// the items it did not render, the next of which would not have fit.
+    #[test]
+    fn a_full_period_fits_every_budget_with_the_right_left_out_counts() {
+        let (store, clock) = crate::store::testing::store();
+        let now = 10 * DAY_MS;
+        clock.step(Timestamp(now));
+        for i in 0..300_i64 {
+            let at = now - DAY_MS + i * 1000;
+            execute(
+                &store,
+                "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason,
+                     queued_at, started_at, ended_at, tokens, brief_bytes, lessons_left_out)
+                 VALUES (?1, 'post', ?2, 'ended', 'settled', ?3, ?3, ?3, ?4, 30000, ?5)",
+                params![ROLE, i + 1, at, 1000 + i, format!("[{}]", i % 200 + 1)],
+            );
+        }
+        for i in 0..100_i64 {
+            execute(
+                &store,
+                "INSERT INTO refusals (activation, command, error, at) VALUES (?1, 'unpark', ?2, ?3)",
+                params![
+                    i + 1,
+                    format!("refusal number {i}: {}", "x".repeat(60)),
+                    now - 1000
+                ],
+            );
+        }
+        for i in 0..60_i64 {
+            execute(
+                &store,
+                "INSERT INTO posts (at, sender, addressee, kind, body)
+                 VALUES (?1, 'owner', ?2, 'note', ?3)",
+                params![
+                    now - i * 60_000,
+                    ROLE,
+                    format!("note {i} {}", "y".repeat(1500))
+                ],
+            );
+        }
+        for i in 0..200_i64 {
+            execute(
+                &store,
+                "INSERT INTO lessons (role, kind, text, evidence, created_at, created_by)
+                 VALUES (?1, 'fact', ?2, 'P-1', ?3, ?1)",
+                params![ROLE, format!("lesson {i} {}", "z".repeat(150)), i],
+            );
+        }
+        let role = Role::default();
+        let brief = build(
+            &store,
+            ROLE,
+            &role,
+            &preamble(),
+            "# Flywheel\n\nLand tickets.\n",
+        )
+        .unwrap();
+        assert!(brief.text().len() <= role.improve_brief_max_bytes);
+        let period = store.improve_period(ROLE).unwrap();
+        let mut cut = Vec::new();
+        for (input, part) in INPUTS.iter().zip(&brief.parts) {
+            let budget = input.budget.unwrap_or(role.charter_max_bytes);
+            assert!(
+                part.text.len() <= budget,
+                "{} {}",
+                input.name,
+                part.text.len()
+            );
+            let Ok(Rendered::Items(items)) = rendered(&store, ROLE, input.name, &period) else {
+                continue;
+            };
+            let Some(line) = part.text.lines().rev().find(|l| l.contains(" left out; ")) else {
+                let body = match items.is_empty() {
+                    true => "None.\n".to_string(),
+                    false => items.concat(),
+                };
+                assert_eq!(part.text, format!("{}{body}\n", heading(input.title)));
+                continue;
+            };
+            let n: usize = line.split(' ').next().unwrap().parse().unwrap();
+            let kept = items.len() - n;
+            let expected = format!(
+                "{}{}{}\n",
+                heading(input.title),
+                items[..kept].concat(),
+                left_out(n, ROLE, input.name)
+            );
+            assert_eq!(part.text, expected, "{}", input.name);
+            let next = expected.len() + items[kept].len() - left_out(n, ROLE, input.name).len()
+                + left_out(n - 1, ROLE, input.name).len();
+            assert!(next > budget, "{}: one more would fit", input.name);
+            cut.push((input.name, items.len()));
+        }
+        assert_eq!(
+            cut,
+            vec![
+                ("owner", 60),
+                ("refusals", 100),
+                ("activations", 300),
+                ("lessons", 200)
+            ]
+        );
+        // The report input of a first run.
+        let report = brief.parts.last().unwrap();
+        assert!(report.text.contains(NO_REPORT), "{}", report.text);
+    }
+}

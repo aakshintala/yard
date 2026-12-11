@@ -26,6 +26,8 @@
     "surveyor",
     "flywheel"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 62,
   "last_from": "flywheel",
@@ -37,13 +39,19 @@
       "sender": "yardd",
       "kind": "alert",
       "text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
+      "detail": "main of fiber red since 15:37\nfailed: socket test (ubuntu-latest), run 41822\nhead 3f9c2a1",
+      "card": true,
       "headline": "Fiber's main has been red for 25 minutes, so nothing more merges into fiber.",
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 61,
@@ -51,13 +59,19 @@
       "sender": "yardd",
       "kind": "event",
       "text": "Surveyor added flywheel.",
+      "detail": null,
+      "card": false,
       "headline": "Surveyor added flywheel.",
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 62,
@@ -65,13 +79,19 @@
       "sender": "flywheel",
       "kind": "reply",
       "text": "Undoing the merge.",
+      "detail": null,
+      "card": false,
       "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": {
@@ -82,11 +102,19 @@
     "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [
     {
       "role": "flywheel",
       "since": 1796216400000
     }
-  ]
+  ],
+  "root_text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
+  "root_more": false,
+  "repliers": [
+    "flywheel"
+  ],
+  "unread": false,
+  "activity": []
 }

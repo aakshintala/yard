@@ -5,23 +5,28 @@
 //! happened and starts again.
 
 mod adopt;
-mod claims;
 mod describe;
 mod drive;
 mod event;
 mod evidence;
+mod fix_quotes;
 mod measure;
 mod path_filter;
+pub mod pipeline;
 mod position;
 mod rounds;
 mod step;
 mod workflow_edit;
 
 pub use adopt::adopt;
-pub use drive::{Conductor, ConductorError, Config, Report, run_outcome};
+pub use drive::{
+    Conductor, ConductorError, Config, Report, checks_queued, ends_only_through_tool, run_outcome,
+};
+pub(crate) use drive::{amendment_items, decision_amendment};
 pub use event::Event;
 pub use measure::{Full, Measured, measure};
+pub use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
-pub use rounds::{ALERT_AT, Rounds, STOP_AT};
+pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
-pub use workflow_edit::{WorkflowEdits, refused_for_workflows, workflow_edits};
+pub use workflow_edit::{WorkflowChange, WorkflowEdits, refused_for_workflows, workflow_edits};

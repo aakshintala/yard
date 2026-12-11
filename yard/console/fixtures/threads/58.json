@@ -21,6 +21,8 @@
   "members": [
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": 2,
   "last_id": 58,
   "last_from": "coordinator",
@@ -32,13 +34,19 @@
       "sender": "coordinator",
       "kind": "alert",
       "text": "Fixed by pinning the time zone.",
+      "detail": null,
+      "card": false,
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": {
@@ -49,6 +57,12 @@
     "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "Fixed by pinning the time zone.",
+  "root_more": false,
+  "repliers": [],
+  "unread": false,
+  "activity": []
 }

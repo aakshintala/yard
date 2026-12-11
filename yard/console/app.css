@@ -1,9 +1,19 @@
 /* Yard console. Layout, type and colour follow docs/design/console-sketch.html. */
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Medium.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 600; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-SemiBold.woff2") format("woff2"); }
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
 :root {
-  --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1;
-  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --red: #A8201A;
+  --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff; --tint: rgba(28, 42, 36, .04);
+  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --red: #A8201A;
+}
+/* Dark follows the device, with the palette of console-home-sketch-dark.html. A role's mark takes its colour's dark value. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ballast: #111613; --sheet: #161c18; --ink: #EEF1EC; --quiet: #93A097; --rule: #2A332D; --card: #1B221E; --tint: rgba(255, 255, 255, .04);
+    --lamp-soft: #3A3115; --owner: #7FC8A4; --owner-ink: #111613; --tick: #6F8FF0; --red: #EF6B6B;
+    color-scheme: dark;
+  }
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -25,8 +35,9 @@ a { color: var(--owner); }
 [data-role] { --role: #66736C; }
 [data-role="surveyor"] { --role: #2F5DA8; } [data-role="flywheel"] { --role: #7A3E7A; } [data-role="switchyard"] { --role: #A8502F; }
 [data-role="coordinator"] { --role: #1F7A72; } [data-role="design"] { --role: #5C6B1E; } [data-role="yardd"] { --role: #66736C; }
+@media (prefers-color-scheme: dark) { [style*="--role-dark"] { --role: var(--role-dark) !important; } }
 
-/* column 1: pieces of work */
+/* column 1: channels */
 .work { padding: 20px 12px 16px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
 .work h1 { font-size: 19px; font-weight: 700; margin: 0 8px 2px; }
 .status { margin: 0 8px 18px; color: var(--quiet); font-size: 14px; }
@@ -45,6 +56,8 @@ a { color: var(--owner); }
 .work .stream, .work .dm { font-size: 15px; padding-top: 6px; padding-bottom: 6px; }
 .work .add { color: var(--quiet); font-size: 15px; }
 .work .waiting { color: var(--quiet); }
+.work button.unread > span:first-child::after { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--owner); margin-left: 8px; vertical-align: middle; }
+.work button.unread[aria-current="true"] > span:first-child::after { background: var(--sheet); }
 .work .foot { margin-top: auto; padding: 14px 0 0; font-size: 14px; color: var(--quiet); border-top: 1px solid var(--rule); text-align: left; }
 .work .foot p { margin: 4px 0 0; padding: 0 10px; }
 .work .foot a { color: inherit; }
@@ -61,7 +74,7 @@ a { color: var(--owner); }
 .t { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); padding: 13px 18px 14px; position: relative; }
 .t:hover { background: #E8ECE5; }
 .t[aria-current="true"] { background: var(--sheet); }
-.t .title { display: block; font-weight: 700; font-size: 16px; line-height: 1.3; padding-right: 52px; overflow-wrap: anywhere; }
+.t .title { display: block; font-weight: 700; font-size: 16px; line-height: 1.3; padding-right: 96px; overflow-wrap: anywhere; }
 .t .last { display: block; color: var(--quiet); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere; }
 .t .in { display: block; color: var(--quiet); font-size: 13px; margin-top: 5px; padding-right: 80px; }
 .t time { position: absolute; right: 18px; top: 14px; font-size: 13px; color: var(--quiet); }
@@ -83,13 +96,71 @@ a { color: var(--owner); }
 .ico.un svg path:nth-child(3) { display: none; }
 .empty { color: var(--quiet); padding: 0 18px 18px; font-size: 15px; }
 
+/* A channel or a role's page as a chat (Amendment 2026-12-05 (5)): one entry per thread, by when it started, with day lines.
+   An entry is the starter's mark, name and time, the root's text, and one line of the replies. */
+.chattools { display: flex; gap: 8px; flex: none; align-items: center; }
+.chat .trow.entry { margin: 0 0 6px; }
+.chat .ew { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 12px; border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+.chat .ew:hover, .chat .ew.cur { background: var(--ballast); }
+/* The entry's button is its header line; the root's Markdown stands beside it, outside it. */
+.chat .trow.entry .t.e, .chat .trow.entry .t.e:hover { display: block; width: 100%; border: 0; border-radius: 0; padding: 0; background: none; }
+.ew .eb { display: block; min-width: 0; }
+.ew .eh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.ew .eh time { position: static; font-size: 13px; color: var(--quiet); }
+.ew .etext { margin-top: 3px; overflow-wrap: anywhere; line-height: 1.45; }
+.ew .eseen, .ew .eact { display: block; margin-top: 4px; font-size: 13px; color: var(--quiet); }
+.ew .rl { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 14px; color: var(--quiet); }
+.ew .rl .mark.sm { width: 20px; height: 20px; font-size: 11px; }
+.ew .rl .rn { margin-left: 4px; }
+.ew .rl.new { color: var(--ink); font-weight: 700; }
+.ew .udot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--owner); margin-left: 4px; align-self: center; }
+.t.e.ask { box-shadow: none; }
+.etag { font-size: 12px; border-radius: 6px; padding: 0 6px; }
+.etag.ask { background: var(--lamp); color: #1C2A24; font-weight: 700; }   /* yellow: what the owner owes, and nothing else */
+.etag.done { border: 1px solid var(--rule); color: var(--quiet); }
+.trow.is-done .ew { opacity: .6; }
+.trow.entry.is-muted .ew > * { opacity: .78; }
+.trow.entry.is-muted .t.e, .trow.entry.is-muted .t.e > * { opacity: 1; }   /* dimmed once, by the entry */
+.showmore { display: block; margin: -4px 0 4px 52px; background: none; border: 0; padding: 4px 0; color: var(--owner); font-weight: 700; font-size: 14px; }
+.chat .older { display: block; margin: 0 auto 12px; }
+.chat .rowacts { bottom: auto; top: 6px; }
+.threads .chat { padding: 0 8px 12px; }
+
 /* column 3: the thread, or a pane */
 .thread { background: var(--sheet); display: flex; flex-direction: column; min-width: 0; height: 100vh; overflow: auto; }
 .thread > header { padding: 18px 28px 14px; border-bottom: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; justify-content: space-between; }
 .thread h2 { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 700; }
 .thread .where { color: var(--quiet); font-size: 14px; margin: 3px 0 0; }
 .thread > header > div { flex: 1 1 260px; min-width: 0; }
-.thread .tools { display: flex; gap: 8px; flex: none; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+/* A thread's bar is one quiet row at every width (Amendment 2026-12-07 (19)): the place, the title on one line cut with
+   an ellipsis, the members' marks and ⋯. No rule under it and no outlined control; a soft shadow once the thread is
+   scrolled from its top (app.js sets .scrolled). */
+.thread > header.one { flex-wrap: nowrap; align-items: center; gap: 12px; padding-top: 10px; padding-bottom: 10px; border-bottom: 0; position: relative; z-index: 3; background: var(--sheet); }
+.thread > header.one.scrolled { box-shadow: 0 2px 8px rgba(0, 0, 0, .08); }
+.thread > header.one > div { flex: 1 1 0; min-width: 8em; }
+.thread > header.one h2 { display: flex; align-items: center; min-width: 0; white-space: nowrap; font-size: 18px; }
+.place { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--quiet); font-weight: 400; text-decoration: none; }
+.place:hover { color: var(--ink); text-decoration: underline; }
+.sep { flex: none; color: var(--quiet); font-weight: 400; white-space: pre; }
+.ttl { flex: 1 1 auto; min-width: 0; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.people { flex: none; position: relative; display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; border-radius: 8px; padding: 4px 6px; color: var(--quiet); font-size: 14px; font-variant-numeric: tabular-nums; }
+.people:hover { background: var(--ballast); color: var(--ink); }
+.people .marks { display: flex; }
+.people .mark { box-shadow: 0 0 0 2px var(--sheet); background-color: var(--sheet); }
+.people .mark:not(.glyph) { background-color: var(--role); }
+.people .mark + .mark { margin-left: -7px; }
+.people .tip { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 4; width: max-content; max-width: 320px; padding: 6px 10px; border-radius: 6px; background: var(--ink); color: var(--sheet); font-size: 13px; line-height: 1.35; text-align: left; white-space: normal; }
+.people:hover .tip, .people:focus-visible .tip { display: block; }
+.dots { flex: none; color: var(--ink); font-size: 20px; line-height: 1; }
+/* The whole title, wrapped, under the bar while its title is pressed. */
+.fullpanel { position: absolute; top: 100%; left: var(--col-pad, 16px); right: var(--col-pad, 16px); margin: 0; padding: 12px 16px; background: var(--sheet); border-radius: 0 0 10px 10px; box-shadow: 0 8px 16px rgba(0, 0, 0, .12); font-size: 18px; font-weight: 700; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
+.fullpanel[hidden] { display: none; }
+.peoplelist { list-style: none; margin: 0; padding: 0; }
+.peoplelist li { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.sheetplace { margin-top: 0; }
+/* The thread's first block: the ticket and the continuation lines. It scrolls away with the posts. */
+.intro { margin: 0 0 22px; }
+.swipe, .rowmenu { display: none; }   /* phone only: the actions a swipe uncovers on a row */
 .back { display: none; background: none; border: 0; padding: 0 8px 0 0; font-size: 16px; color: var(--owner); font-weight: 700; }
 .sum { background: none; border: 1px solid var(--ink); border-radius: 8px; padding: 6px 12px; font-size: 14px; white-space: nowrap; }
 .posts { flex: 1; overflow: auto; padding: 22px 28px 8px; overflow-wrap: anywhere; }
@@ -98,15 +169,30 @@ a { color: var(--owner); }
 .summary p { margin: 0 0 6px; } .summary p:last-child { margin: 0; }
 .summary .by { color: var(--quiet); font-size: 13px; }
 .placeholder { margin: auto; color: var(--quiet); padding: 28px; }
+/* Every post, the owner's and a role's: mark, name, time and tick, then the text at full width (Amendment 2026-12-05 (7)). */
 .post { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 12px; margin: 0 0 20px; }
-.post:target, .mine:target { background: var(--ballast); border-radius: 10px; box-shadow: 0 0 0 8px var(--ballast); }
+.post.cont { margin-top: -14px; }   /* the same writer within five minutes: no mark or name again */
+.post .who time { color: var(--quiet); font-size: 13px; margin-left: 4px; }
+.post .text { margin-top: 3px; font-size: 16px; line-height: 1.45; }
+.day { text-align: center; color: var(--quiet); font-size: 13px; margin: 4px 0 16px; }
+.post:target { background: var(--ballast); border-radius: 10px; box-shadow: 0 0 0 8px var(--ballast); }
 .mark { width: 30px; height: 30px; border-radius: 7px; color: #fff; background: var(--role); font-weight: 700; font-size: 15px; display: grid; place-items: center; margin-top: 2px; }
+.mark.glyph { background: none; color: var(--role); }
+.mark.glyph.fixed { color: var(--ink); }
+.mark.glyph svg { width: 100%; height: 100%; fill: currentColor; }
 .mark.sm { width: 24px; height: 24px; font-size: 13px; border-radius: 6px; margin: 0; flex: none; }
+/* A picture covers the mark in a circle, cropped from the centre; the mark shows while it loads and when it fails. */
+.mark { position: relative; }
+.mark .pic { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; border-radius: 50%; }
+.mark.pic-on { color: transparent; background: none; }
+.mark.pic-on svg { visibility: hidden; }
+.picrow { display: flex; gap: 10px; align-items: center; }
 .who { font-size: 14px; color: var(--quiet); }
 .who b { color: var(--ink); }
 .head { margin: 1px 0 0; font-size: 18px; line-height: 1.38; }
 .quote { margin: 4px 0 2px; padding: 2px 0 2px 10px; border-left: 3px solid var(--rule); color: var(--quiet); font-size: 14px; }
-.mine .quote { max-width: 52ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0 0 6px; }
+.post .quote { max-width: 52ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.quote { display: block; width: 100%; min-height: 44px; background: none; border-top: 0; border-right: 0; border-bottom: 0; border-radius: 0; text-align: left; }
 .quoting { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 8px; }
 .x { background: none; border: 0; color: var(--quiet); font-size: 18px; min-width: 34px; min-height: 34px; }
 details { margin-top: 4px; }
@@ -114,32 +200,106 @@ summary { list-style: none; cursor: pointer; color: var(--owner); font-size: 14p
 summary::-webkit-details-marker { display: none; }
 details[open] summary .more { display: none; }
 details:not([open]) summary .less { display: none; }
+/* Text cut short (a long post, a code excerpt): "Show more" after the first part; open, "Show less" at the foot of the rest. */
+.fold { margin-top: 4px; }
+.foldbtn { display: block; background: none; border: 0; padding: 4px 0; min-height: 44px; cursor: pointer; color: var(--owner); font: inherit; font-size: 14px; font-weight: 700; text-align: left; }
 .body { margin-top: 8px; font-size: 15px; color: #33423B; border-left: 3px solid var(--rule); padding-left: 12px; }
-.body p, .bubble p { margin: 0 0 8px; white-space: pre-wrap; }
-.bubble p:last-child { margin: 0; }
 .body a { font-weight: 700; }
-.reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
-.reply[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
-.mine { display: flex; flex-direction: column; align-items: flex-end; margin: 0 0 20px 0; max-width: none; }
-.mine .bubble { background: var(--owner); color: var(--owner-ink); border-radius: 14px 14px 3px 14px; padding: 10px 14px; font-size: 17px; line-height: 1.4; max-width: 52ch; }
-.mine .bubble a { color: var(--owner-ink); }
-.mine .meta { font-size: 13px; color: var(--quiet); margin-top: 4px; }
-.event { color: var(--quiet); font-size: 14px; margin: 0 0 20px 42px; }
-.event.first { margin-left: 0; }
-.question { background: var(--lamp-soft); border-radius: 12px; padding: 16px 18px 6px; margin: 6px 0 20px; box-shadow: inset 5px 0 0 var(--lamp); }
-.question .who { color: #5E5320; }
-.question .head { font-size: 20px; font-weight: 700; margin-bottom: 12px; }
+/* A post's actions (Amendment 2026-12-07 (20)). From 900px a bar at the post's top right, over its top edge by 14px, shows
+   while the post is hovered or has focus, and the post takes a faint tint; under 900px there is none (a long press, the
+   menu key). The bar is hidden, not transparent, so Tab passes it until the post has focus. */
+.post { position: relative; border-radius: 8px; scroll-margin-top: 24px; }   /* opened at its top, its bar and tint still show */
+.post:hover, .post:focus-within, .post.menu-on { background: var(--tint); box-shadow: 0 0 0 8px var(--tint); }
+.pbar { position: absolute; top: -14px; right: 0; z-index: 3; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet); box-shadow: 0 1px 4px rgba(28, 42, 36, .12); visibility: hidden; }
+.post:hover > .pbar, .post:focus-within > .pbar, .post.menu-on > .pbar { visibility: visible; }
+.pb { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--quiet); cursor: pointer; }
+.pb:hover, .pb:focus-visible, .pb[aria-expanded="true"] { color: var(--ink); background: var(--ballast); }
+.pb svg, .mrow svg, .srow svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.pb svg circle, .mrow svg circle, .srow svg circle { fill: currentColor; stroke: none; }
+/* A post's menu: at the pointer or under ⋯, placed by the page inside the window. */
+.pmenu { position: fixed; z-index: 30; min-width: 200px; padding: 4px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); box-shadow: 0 8px 24px rgba(28, 42, 36, .22); }
+.pmenu[hidden] { display: none; }
+.mrow { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.mrow:hover, .mrow:focus { background: var(--ballast); }
+.mrow:focus-visible { outline: 2px solid var(--owner); outline-offset: -2px; }
+.mrow .ml { flex: 1; }
+.mrow kbd { color: var(--quiet); border: 0; padding: 0; font-size: 12px; }
+/* Under 900px the same rows as a sheet: compact rows, each with its icon, not full-width buttons. */
+.acts.rows { gap: 0; }
+.srow { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 4px; border: 0; border-top: 1px solid var(--rule); background: none; color: var(--ink); font: inherit; font-size: 16px; text-align: left; }
+.srow:first-child { border-top: 0; }
+.acts.rows .new[data-sheet] { margin-top: 12px; align-self: flex-end; }
+/* A post a post's address opened: marked for 2 seconds. */
+.post.marked, .question.marked { background: var(--lamp-soft); box-shadow: 0 0 0 8px var(--lamp-soft); }
+.post:focus-visible { outline-offset: 6px; border-radius: 6px; }
+/* Quote, beside text selected in a post: placed by the page, below the selection under 900px and above it from 900px. */
+.quotebtn { position: fixed; z-index: 5; min-height: 44px; padding: 0 16px; border: 1px solid var(--rule); border-radius: 22px; background: var(--sheet); color: var(--ink); font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .18); }
+.quotebtn[hidden] { display: none; }
+/* The owner's tick: a grey ring once stored, a filled blue disc once every owing role has picked the post up. */
+.tick { display: inline-flex; vertical-align: -3px; margin-left: 4px; }   /* beside the time */
+.tick svg { fill: none; stroke: var(--quiet); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.tick.read svg circle { fill: var(--tick); stroke: var(--tick); }
+.tick.read svg path { stroke: #fff; stroke-width: 2; }
+/* Whether anything is being done: the indicator moves while a role works, and is a still ring while roles only hold the post. */
+.activity { display: inline-flex; align-items: center; gap: 7px; color: var(--quiet); }
+.activity .ind { flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid currentColor; }
+.activity.moving .ind { background: var(--owner); border-color: var(--owner); }
+p.act { margin: 0 0 16px; font-size: 14px; }
+@media (prefers-reduced-motion: no-preference) { .activity.moving .ind { animation: act-pulse 1.4s ease-in-out infinite; } }
+@keyframes act-pulse { 50% { opacity: .35; transform: scale(.7); } }
+/* An event line is small, grey and centred. */
+.event { color: var(--quiet); font-size: 13px; margin: 0 auto 20px; text-align: center; white-space: pre-line; overflow-wrap: anywhere; }
+/* A question's card, under the asking post's text. Yellow edges it only while the owner owes it. */
+.question { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px 4px; margin: 6px 0 4px; }
+.question.owed { border-color: var(--lamp); box-shadow: 0 0 0 1px var(--lamp), inset 5px 0 0 var(--lamp); }
+.qlabel { color: var(--quiet); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.question .head { font-size: 18px; font-weight: 700; margin-bottom: 10px; }
 .question .ctx { margin: 0 0 12px; padding-left: 20px; font-size: 15px; }
-.opt { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 8px; margin: 0 0 12px; }
-.opt .k { font-weight: 700; }
-.opt p { margin: 0; }
-.opt .pro, .opt .con { font-size: 15px; color: #4A4424; }
-.opt .rec, .recw { font-size: 14px; font-weight: 700; }
-.recw { margin: 0 0 8px; }
+/* Prose in a card keeps 68 characters at most (Amendment 2026-12-07 (20)). */
+.question .head, .question .ctx, .opt .ob, .recw, .qnote { max-width: 68ch; }
+/* An option: its key in a small filled square and its label as a heading, its prose inset 28px; a hairline between options. */
+.opt { margin: 0; padding: 10px 0 12px; }
+.opt + .opt { border-top: 1px solid var(--rule); }
+.opt .oh { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+.opt .k { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; background: var(--ink); color: var(--card); font-size: 12px; font-weight: 700; }
+.opt .ob { padding-left: 28px; font-size: 15px; }
+.opt .ob .md p { margin: 0 0 6px; }
+/* The recommendation, on the recommended option: one line in the accent colour. */
+.opt .rec { color: var(--owner); margin: 0 0 6px; }
+.recw { font-size: 14px; margin: 0 0 8px; }
+.mergepast { font-size: 14px; margin: 0 0 8px; max-width: 68ch; }
+.question .qshow { margin-left: auto; background: none; border: 1px solid var(--rule); border-radius: 6px; padding: 2px 10px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
+/* Answered, folded to one row: a tick, the question, the option chosen in a green chip, and Show. */
+.question.folded { padding: 8px 14px; }
+.qrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.qrow .head { font-size: 15px; margin: 0; flex: 1 1 12em; min-width: 0; }
+.qtick svg { display: block; fill: none; stroke: var(--owner); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.qchip { font-size: 13px; font-weight: 700; color: var(--owner-ink); background: var(--owner); border-radius: 6px; padding: 1px 8px; }
+.qnote { font-size: 15px; margin: 6px 0 2px 26px; }
+.question .picks { margin: 4px 0 6px; }
+.question .answered { margin: 4px 0 8px; font-size: 15px; }
+/* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
+/* A word wider than its post wraps inside it; a code block and a table keep their own scroll (t-361). */
+.md { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 8px; }
+.md ul, .md ol { padding-left: 22px; }
+.md li > ul, .md li > ol { margin: 2px 0 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-size: 1em; font-weight: 700; margin: 12px 0 6px; }
+.md blockquote { border-left: 3px solid var(--rule); padding-left: 10px; margin-left: 0; margin-right: 0; }
+.md code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .88em; background: rgba(0, 0, 0, .06); border-radius: 4px; padding: 0 3px; }
+.md pre { max-width: 100%; overflow-x: auto; white-space: pre; overflow-wrap: normal; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
+.md pre code { background: none; padding: 0; border-radius: 0; }
+pre.detail { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width: 100%; overflow-x: auto; white-space: pre; margin: 8px 0 0; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
+.md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; overflow-wrap: normal; }
+.md th, .md td { border: 1px solid var(--rule); padding: 4px 8px; text-align: left; vertical-align: top; }
+.md hr { border: 0; border-top: 1px solid var(--rule); margin: 12px 0; }
+.said { margin: 0 0 6px; padding-left: 10px; border-left: 3px solid var(--rule); }
+.sysgrid li .said p { color: var(--ink); margin: 0 0 6px; }
 .opt .chose { display: inline-block; font-size: 13px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 6px; padding: 0 6px; margin-left: 6px; background: var(--sheet); }
-.question.quiet { background: var(--ballast); box-shadow: inset 5px 0 0 var(--rule); }
-.question.quiet .who, .question.quiet .opt:not(.chosen), .question.quiet .opt:not(.chosen) .pro, .question.quiet .opt:not(.chosen) .con { color: var(--quiet); }
-.question.quiet .opt .pro, .question.quiet .opt .con { color: #4D5A53; }
+/* Answered: the options not chosen are dimmed. */
+.question.done .opt:not(.chosen) .oh, .question.done .opt:not(.chosen) .ob { color: var(--quiet); }
 
 .composer { border-top: 1px solid var(--rule); padding: 14px 28px 18px; background: var(--sheet); position: relative; }
 .picks { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; align-items: center; }
@@ -147,25 +307,68 @@ details:not([open]) summary .less { display: none; }
 .pick { background: var(--sheet); border: 1.5px solid var(--ink); border-radius: 8px; padding: 6px 14px; font-size: 15px; }
 .pick[aria-pressed="true"], .pick.set { background: var(--ink); color: var(--sheet); }
 .composer .row { display: flex; gap: 10px; align-items: flex-end; }
-.composer textarea { flex: 1; min-width: 0; resize: none; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: #fff; min-height: 46px; max-height: 9.5em; line-height: 1.4; }
+.composer textarea { flex: 1; min-width: 0; resize: none; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: var(--card); line-height: 1.4; overflow-y: auto;
+  min-height: calc(2 * 1.4em + 23px); max-height: calc(8 * 1.4em + 23px); }   /* two lines to eight, then it scrolls: 1.4em a line, 20px of padding, 3px of border */
 textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus { border-color: var(--owner); outline: none; }   /* a switch, checkbox or radio has no border to change, so it keeps the global outline */
 .send { background: var(--owner); color: var(--owner-ink); border: 0; border-radius: 10px; padding: 11px 18px; font-weight: 700; }
+/* Files in the box (Amendment 2026-12-06 (12)): the attach control beside the text, each file a line above it with its
+   remove control; a refused or gone file says why. */
+.attach { background: var(--sheet); border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; display: inline-flex; gap: 6px; align-items: center; }
+.attach::before { content: "+" / ""; font-weight: 700; }   /* a glyph a screen reader skips: the name is "Attach" */
+.cfiles { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cfiles li { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
+.cfiles .fname { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfiles .fsize { color: var(--quiet); flex: none; }
+.cfiles .fwhy { color: var(--red); min-width: 0; }
+.cfiles .x { margin-left: auto; flex: none; }
+.cfoot .unsure { color: var(--red); margin: 0 0 4px; }
+/* Files in a post: images in a row that wraps, each at most 360px tall and the post's width, its box sized from its width
+   and height before it loads; any other file a row with its kind, name and size. */
+.files { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; max-width: 100%; }
+.imgs { display: flex; flex-wrap: wrap; gap: 8px; align-self: stretch; }   /* the post's width, which each image's 100% is of */
+.files .img { display: block; aspect-ratio: var(--w) / var(--h); width: min(100%, calc(360px * var(--w) / var(--h)), calc(var(--w) * 1px)); border-radius: 8px; overflow: hidden; background: var(--ballast); border: 1px solid var(--rule); }
+.files .img img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.files .file { display: flex; gap: 10px; align-items: center; max-width: 100%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--card); color: inherit; text-decoration: none; }
+.files a.file:hover { border-color: var(--owner); }
+.files .kind { font-size: 12px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 4px; padding: 0 5px; flex: none; }
+.files .fname { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files .fsize { color: var(--quiet); font-size: 13px; flex: none; }
+.files .gone { margin: 0; color: var(--quiet); font-style: normal; border-style: dashed; }
 .hint { margin: 8px 0 0; font-size: 13px; color: var(--quiet); }
 .starts { margin: 8px 0 0; font-size: 14px; }
 .notice { margin: 0 0 10px; font-size: 14px; color: var(--quiet); }
-.archbar { border-top: 1px solid var(--rule); padding: 14px 28px 18px; display: flex; gap: 12px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.archbar { border-top: 1px solid var(--rule); padding: 14px 28px 18px; display: flex; gap: 12px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; position: relative; }
 .archbar p { margin: 0; color: var(--quiet); }
-.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
-.chips:empty { display: none; }
-.chip { display: inline-flex; align-items: center; gap: 2px; border: 1.5px solid var(--ink); border-radius: 8px; padding: 1px 2px 1px 10px; font-size: 14px; }
-.chip.cc { border-style: dashed; }
-.chip button { background: none; border: 0; border-radius: 6px; padding: 2px 8px; color: var(--quiet); font-size: 15px; line-height: 1; }
+/* "New messages": shown when a post arrives while the owner is scrolled up; it floats just above the composer, at the foot. */
+.newmsg { position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); z-index: 3; background: var(--ink); color: var(--sheet); border: 0; border-radius: 999px; padding: 8px 16px; min-height: 44px; font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); white-space: nowrap; }
+.newmsg[hidden] { display: none; }
 .picker { position: absolute; left: 28px; bottom: calc(100% - 8px); width: min(380px, calc(100% - 56px)); margin: 0; padding: 6px 0; list-style: none; background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 10px 30px rgba(28, 42, 36, .18); z-index: 5; }
 .picker .ph { padding: 4px 14px 8px; font-size: 13px; color: var(--quiet); border-bottom: 1px solid var(--rule); margin-bottom: 4px; }
+.picker .note { padding: 8px 14px 4px; font-size: 13px; color: var(--quiet); }
+.picker li + .note { border-top: 1px solid var(--rule); margin-top: 4px; }
 .picker li { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .picker .tagit { flex: 1; display: flex; align-items: center; gap: 10px; background: none; border: 0; border-radius: 8px; padding: 6px 8px; text-align: left; }
-.picker .tagit:hover, .picker .ccit:hover { background: var(--ballast); }
+.picker .tagit:hover, .picker .ccit:hover, .picker .tagit.marked { background: var(--ballast); }
+.picker .tagit .lbl { color: var(--quiet); font-size: 14px; }
 .picker .ccit { background: none; border: 1px solid var(--rule); border-radius: 8px; padding: 4px 10px; font-size: 14px; color: var(--quiet); }
+
+.post > .question { grid-column: 2; }
+.post > .after { grid-column: 2; }
+/* An open thread, from 900px: one column at most 1,000px wide, centred in the pane, 28px from its sides when narrower
+   (Amendment 2026-12-07 (18)). The header's row, the posts, the stop bar and the box share its edges through their
+   padding, so their rules and scrollbars still run the pane's width; a percentage here is of the thread's width. */
+@media (min-width: 900px) {
+  .thread:has(> header.one) { --col-pad: max(28px, calc((100% - 1000px) / 2)); }
+  .thread:has(> header.one) > :is(header, .posts, .composer), .thread:has(> header.one) > #parkbar > .archbar, .thread:has(> header.one) > .archbar { padding-left: var(--col-pad); padding-right: var(--col-pad); }
+  /* app.js sets --sb, the posts' scrollbar; the gutter is kept whether or not the posts overflow, so --sb stays true when a post opens its detail. */
+  .thread:has(> header.one) > .posts { padding-right: max(0px, calc(var(--col-pad) - var(--sb, 0px))); scrollbar-gutter: stable; }
+  .thread:has(> header.one) .picker { left: var(--col-pad); }
+  .thread:has(> header.one) .posts > * { max-width: none; }
+  /* An event line starts where the posts' text does: after the 30px mark and its 12px gap. */
+  .thread:has(> header.one) .posts > .event { margin: 0 0 20px 42px; text-align: left; }
+  /* A question's card spans the column, under its post's mark and name. */
+  .post > .question { grid-column: 1 / -1; }
+}
 
 /* forms */
 .formbody { flex: 1; overflow: auto; padding: 22px 28px; }
@@ -199,6 +402,10 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .sysgrid ul { list-style: none; margin: 10px 0 0; padding: 0; }
 .sysgrid li { padding: 8px 0; border-top: 1px solid var(--rule); }
 .sysgrid li p { color: var(--quiet); margin: 2px 0 6px; }
+/* The confirm card (console-api.md Amendment (8)): yellow at its edge while it waits on the owner; facts read left to right. */
+.sysgrid li.confirm { padding-left: 12px; box-shadow: inset 4px 0 0 var(--lamp); }
+.sysgrid li.confirm .asked { color: var(--ink); font-weight: 700; margin: 0 0 6px; }
+.sysgrid li.confirm dl.kv { margin: 0 0 8px; } .sysgrid li.confirm dl.kv dd { font-weight: 400; text-align: left; }
 .screen .lede { color: var(--quiet); margin: 0 0 26px; max-width: 60ch; }
 .banner { background: var(--ballast); border-radius: 10px; padding: 14px 16px; margin: 0 0 14px; max-width: 980px; display: flex; gap: 12px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .banner p { margin: 0; } .banner .q { color: var(--quiet); }
@@ -215,7 +422,6 @@ h3.sec { font-size: 14px; color: var(--quiet); font-weight: 400; margin: 18px 0 
 .tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--rule); color: var(--quiet); }
 .id { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--quiet); }
 .id.small { font-size: 11px; margin-top: 2px; }
-.row.decision .dtext { white-space: pre-wrap; }
 details.replaced > summary { color: var(--quiet); margin-top: 8px; min-height: 44px; display: flex; align-items: center; }
 .pos.red { color: var(--red); } .pos.amber { color: #7A4F00; } .pos.green { color: #17702F; }
 dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 4px 0; }
@@ -244,6 +450,7 @@ dialog.sheet::backdrop { background: rgba(28, 42, 36, .35); }
 .choice input { width: 18px; height: 18px; accent-color: var(--owner); }
 .acts { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 16px; }
 .acts .new { padding: 10px 16px; font-size: 15px; border-radius: 10px; }
+.acts.list-acts { flex-direction: column; align-items: stretch; }
 .pk { background: var(--lamp-soft); padding: 8px 10px; border-radius: 8px; margin-top: 10px; font-weight: 700; font-size: 14px; }
 .note { font-size: 13px; color: var(--quiet); }
 kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; }
@@ -270,20 +477,71 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .back { display: inline-flex; align-items: center; min-height: 44px; vertical-align: middle; }
   .thread > header { padding: 14px 16px 12px; position: sticky; top: 0; background: var(--sheet); z-index: 2; gap: 8px; }
   .thread h2 { font-size: 19px; }
-  .thread > header > div { flex-basis: 100%; }
+  .thread > header { flex-wrap: nowrap; align-items: center; }
+  .thread > header > div { flex: 1 1 0; }
+  .thread > header.one { position: sticky; }   /* pinned over the page, which scrolls under 900px */
+  .thread > header.one > div { min-width: 0; }
+  .thread > header .place, .thread > header .sep, .thread > header .people { display: none; }   /* in ⋯'s sheet */
+  .thread > header.one h2 { font-size: 17px; }
+  .pbar { display: none; }
+  .posts .post { scroll-margin-top: 84px; }   /* clear of the pinned bar over the page */
+  .post:hover, .post:focus-within { background: none; box-shadow: none; }
+  .posts .post { -webkit-touch-callout: none; }
+  /* Every post reads at one size, the phone's reading size; code keeps the size it had (.88 of 15px). */
+  .post .text, .post .head, .post .body { font-size: 17px; }
+  .post .body .md code { font-size: 13.2px; }
   .posts { padding: 18px 16px 4px; overflow: visible; }
   .composer { padding: 12px 16px 16px; position: sticky; bottom: 0; }
   .picker { left: 16px; width: calc(100% - 32px); }
   .formbody, .screen { padding: 18px 16px; }
   .archbar { padding: 12px 16px 16px; position: sticky; bottom: 0; background: var(--sheet); }
-  .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice, .reply { min-height: 44px; }
-  .chip button, .x { min-width: 44px; min-height: 44px; }
-  .rowacts { opacity: 1; bottom: 2px; right: 6px; }
+  .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice { min-height: 44px; }
+  .x { min-width: 44px; min-height: 44px; }
+  .attach { min-height: 44px; padding: 10px; }
+  .attach .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* the glyph alone on a phone; the name stays for a screen reader */
   .ico { min-width: 44px; height: 44px; }
-  .t .in { padding-right: 100px; }
+  /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left. */
+  .rowacts { display: none; }
+  /* The way in for a keyboard or a screen reader: clipped away until it has focus. */
+  .rowmenu { display: block; position: absolute; z-index: 2; right: 8px; top: 8px; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; }
+  .rowmenu:focus { width: auto; height: auto; clip-path: none; padding: 6px 10px; min-height: 44px; background: var(--sheet); border: 1px solid var(--ink); border-radius: 8px; }
+  .t .in { padding-right: 0; }
+  .trow { overflow: hidden; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  .trow .t { background: #F2F4EF; z-index: 1; touch-action: pan-y; }
+  .chat .trow.entry .ew { position: relative; z-index: 1; touch-action: pan-y; background: var(--sheet); }
+  /* Show more stands above the swipe layer, opaque and full width so no action shows through, and slides with its entry. */
+  .showmore { position: relative; z-index: 1; width: 100%; margin: -4px 0 0; padding: 4px 0 4px 52px; text-align: left; background: var(--sheet); }
+  .chattools .new { min-height: 44px; }
+  .trow.is-muted .t { opacity: 1; }
+  .trow.is-muted .t > * { opacity: .78; }   /* the row stays opaque over the swipe actions */
+  .swipe { display: flex; justify-content: space-between; position: absolute; inset: 0; }
+  .sw { border: 0; min-width: 96px; font-weight: 700; font-size: 15px; }
+  .sw.mute { background: var(--quiet); color: #fff; }
 }
 @media (prefers-reduced-motion: no-preference) { .t, .work button, .pick { transition: background-color .12s; } }
 
 .btn.danger, .new.danger { color: var(--red); border-color: var(--red); }
 /* Over the columns, not in them: .app is a grid of exactly three. */
 #origin-notice { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 30; margin: 0; max-width: 92%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
+/* Sessions (Amendment 26): a run's events as plain text, and search's box, chip and hits. */
+.t .meta, .t .snip { display: block; color: var(--quiet); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere; }
+.t .snip b { color: var(--ink); }
+.ev { margin: 0 0 14px; padding: 4px 6px; border-radius: 6px; }
+.ev.hit { box-shadow: inset 4px 0 0 var(--lamp); }
+.ev .evh { margin: 0 0 4px; }
+.ev .evh time { color: var(--quiet); font-size: 13px; margin-left: 6px; }
+.ev.usage, .ev.compacted { color: var(--quiet); font-size: 13px; }
+pre.evt { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0 0 6px; }
+pre.evt.code, pre.evt.result { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
+.threads .field { padding: 0 18px; margin: 0 0 10px; }
+#sq { width: 100%; }
+.kchips { display: flex; gap: 6px; margin: 0 0 12px; padding: 0 18px; }
+.kchip { border: 1px solid var(--rule); border-radius: 99px; padding: 3px 12px; background: var(--sheet); color: var(--ink); font-size: 14px; }
+/* Dark overrides of rules above, last so they win at equal specificity. */
+@media (prefers-color-scheme: dark) {
+  .threads, .trow .t { background: var(--ballast); }
+  .t:hover, .work button:hover { background: var(--card); }
+  .md code, .md pre { background: rgba(255, 255, 255, .08); }
+  .body { color: var(--ink); }
+}

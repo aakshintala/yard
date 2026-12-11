@@ -11,7 +11,7 @@ use crate::ports::git::Worktree;
 use crate::store::{NewPost, PostKind, ReviewKind};
 use crate::types::{FindingId, JobId, PrNumber, ReviewId, TicketId};
 
-pub(super) const Q1: &str = r#"{"topic": "fiber", "keep_list": false, "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?", "context": ["t-49 makes a renamed pane's tab title follow the new name. Today the tab keeps the command name.", "No doc, ADR or decision says what the tab shows after a rename. docs/tabs.md covers unnamed panes only.", "The lane is parked on this answer. It holds no slot while it waits."], "options": [{"key": "A", "label": "New name only", "recommended": true, "for": ["The name is what you chose; showing it alone respects that.", "Short titles fit: with 6 tabs open, a 'name · command' title truncates at about 9 characters on a laptop screen.", "The running command is one hover away in the tab tooltip, which t-49 keeps."], "against": ["You lose at-a-glance sight of which renamed pane is running a build."]}, {"key": "B", "label": "Name plus running command", "recommended": false, "for": ["You see both who the pane is and what it is doing without hovering.", "Matches how unnamed panes look today, so renamed and unnamed tabs read the same way."], "against": ["Titles truncate early with many tabs; the name you chose may be cut.", "Adds a setting question later: people will ask to hide the command."]}], "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."}"#;
+pub(super) const Q1: &str = r#"{"topic": "fiber", "keep_list": false, "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?", "context": ["t-49 makes a renamed pane's tab title follow the new name. Today the tab keeps the command name.", "No doc, ADR or decision says what the tab shows after a rename. docs/tabs.md covers unnamed panes only.", "The lane is parked on this answer. It holds no slot while it waits."], "options": [{"key": "A", "label": "New name only", "recommended": true, "body": ["The tab shows the name you gave the pane and nothing else. The name is what you chose, and showing it alone respects that.", "Short titles fit. With 6 tabs open, a 'name · command' title is cut at about 9 characters on a laptop screen; a name alone rarely is.", "You lose sight, at a glance, of which renamed pane is running a build. The command stays one hover away in the tab's tooltip, which t-49 keeps."]}, {"key": "B", "label": "Name plus running command", "recommended": false, "body": ["The tab shows the name, a dot, then the command running in the pane, the way an unnamed pane shows its command today.", "You see who the pane is and what it is doing without hovering, and renamed and unnamed tabs read the same way.", "Titles are cut early with many tabs, so the name you chose may be the part that is lost. People are likely to ask for a setting to hide the command."]}, {"key": "C", "label": "Name, with the command only while it runs", "recommended": false, "body": ["The tab shows the name alone at a prompt, and the name plus the command while a command runs.", "A long build is visible at a glance, and an idle pane keeps its short title.", "The title changes width as commands start and stop, so the tabs shift under the pointer. t-49 would need to watch the pane's foreground process, which it does not do today."]}], "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."}"#;
 pub(super) const Q2: &str = r#"{"topic": "Install yardd as a boot service on the box", "keep_list": true, "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?", "context": ["Keep list: anything that keeps running after a session ends is yours to approve.", "The unit starts yardd at boot under its own user, restarts it on crash, and puts lanes in a slice with a memory ceiling.", "Without it, a reboot stops every lane until someone logs in and starts yardd by hand. Spec 4.9 requirement 2."], "options": [{"key": "A", "label": "Install it now", "recommended": true, "for": ["Meets the boot requirement today; the next reboot will not stop lanes.", "Removal is one command and leaves no data behind.", "Lets the first slice test the open item: do the roles come back with nobody logged in."], "against": ["A unit with a wrong memory ceiling could starve lanes until it is tuned."]}, {"key": "B", "label": "Wait until the slice test passes on a spare user", "recommended": false, "for": ["Tests the unit file without touching the live service.", "No change to the box until the result is known."], "against": ["Takes about a day longer, and a reboot meanwhile stops all lanes.", "The spare user does not have the real lane permissions, so the test proves less."]}], "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."}"#;
 pub(super) const Q95: &str = r#"{"topic": "Mac lanes on battery", "keep_list": false, "title": "Should lanes on the Mac pause while it runs on battery?", "context": ["Two Mac lanes ran down the battery to 9% on 1 December.", "The worker can read the power source each time it takes a launch order."], "options": [{"key": "A", "label": "Pause on battery", "recommended": true, "for": ["The Mac stays usable away from power."], "against": ["Lanes wait while the Mac is unplugged."]}, {"key": "B", "label": "Keep launching", "recommended": false, "for": ["No lane waits."], "against": ["The battery can run out mid-build."]}], "recommendation": "A. A flat battery costs more than a wait."}"#;
 pub(super) const N100: &str = "Can t-55 go before t-56? It is the smaller change.";
@@ -114,6 +114,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             Event::Checked {
                 job: JobId(2),
                 commit: sha(commit),
+                receipt: None,
             },
             Event::Pushed {
                 commit: sha(commit),
@@ -124,6 +125,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         ]
     };
     let review = |kind, findings: &[i64]| Event::Reviewed {
+        node: None,
         job: JobId(3),
         review: ReviewId(1),
         commit: sha("c"),
@@ -163,10 +165,14 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(checked(&commit));
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -269,9 +275,10 @@ fn topic_reads_rebuild_the_fixtures() {
 
     let needs = json_of(&world, "/api/needs-you");
     rebuilt("needs-you.json", &needs);
-    // Oldest first by the last post: 2 (asked), 100 (flywheel replied), 1
-    // (surveyor replied), 215 (the alert to the owner, a topic root).
-    assert_eq!(ids(&needs["topics"]), [2, 100, 1, 215]);
+    // Oldest first by the last post: 2 (asked), 1 (surveyor replied, its
+    // question still open), 215 (the alert to the owner, a topic root). 100,
+    // where flywheel only replied to the owner's note, asks the owner nothing.
+    assert_eq!(ids(&needs["topics"]), [2, 1, 215]);
     let alerts: Vec<(&str, &Value, &Value)> = needs["alerts"]
         .as_array()
         .unwrap()
@@ -334,6 +341,18 @@ fn topic_reads_rebuild_the_fixtures() {
     assert_eq!(one["replies"], 2);
     assert_eq!(one["last"], R214);
     assert_eq!(one["question"]["options"][0]["key"], "A");
+    // An option written in prose returns its body; one written with for and
+    // against returns those and no body (console-api.md Amendment 20).
+    let options = one["question"]["options"].as_array().unwrap();
+    assert_eq!(options.len(), 3);
+    for option in options {
+        assert_eq!(option["body"].as_array().map(Vec::len), Some(3), "{option}");
+    }
+    let argued = json_of(&world, "/api/topics/2");
+    let option = &argued["question"]["options"][0];
+    assert!(option.get("body").is_none(), "{option}");
+    assert!(!option["for"].as_array().unwrap().is_empty());
+    assert!(!option["against"].as_array().unwrap().is_empty());
     let note = json_of(&world, "/api/topics/102");
     assert_eq!(note["label"], "fiber");
     assert_eq!(note["question"], Value::Null);
@@ -530,6 +549,7 @@ fn a_round_alert_follows_the_round_that_is_starting() {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         }],
     );

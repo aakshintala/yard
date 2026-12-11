@@ -22,6 +22,8 @@
     "owner",
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 77,
   "last_from": "owner",
@@ -33,13 +35,19 @@
       "sender": "owner",
       "kind": "note",
       "text": "If I answer in two places, which counts?",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 76,
@@ -47,13 +55,19 @@
       "sender": "coordinator",
       "kind": "reply",
       "text": "Merged.",
+      "detail": null,
+      "card": false,
       "headline": "Merged. Your latest answer holds, wherever you gave it.",
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 77,
@@ -61,13 +75,23 @@
       "sender": "owner",
       "kind": "reply",
       "text": "Good.",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
-      "reply_to": null,
+      "reply_to": 75,
+      "quote": {
+        "id": 75,
+        "sender": "owner",
+        "line": "If I answer in two places, which counts?"
+      },
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": {
@@ -78,6 +102,14 @@
     "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "If I answer in two places, which counts?",
+  "root_more": false,
+  "repliers": [
+    "coordinator"
+  ],
+  "unread": false,
+  "activity": []
 }

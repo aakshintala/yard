@@ -1,0 +1,20 @@
+channel "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 79 14 295 21 bg=#e0e0e0 ink=#202020
+channel-list "" 0 49 390 745 bg=#e0e0e0 ink=#202020
+- "2 Dec" 180 62 30 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 16 86 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 94 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 86 24 20 bg=#e0e0e0 ink=#202020
+- "12:20" 86 90 28 12 bg=#e0e0e0 ink=#808080
+- "How long until the Touch ID prompt is gone?" 54 110 320 20 bg=#e0e0e0 ink=#202020
+- "1 reply" 66 136 34 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:23" 128 136 83 12 bg=#e0e0e0 ink=#808080
+compose "" 12 798 366 34 bg=#e0e0e0 ink=#202020
+- "Photo" 24 805 36 20 bg=#e0e0e0 ink=#202020
+- "File" 88 805 22 20 bg=#e0e0e0 ink=#202020
+compose-text "" 168 798 146 34 bg=#e0e0e0 ink=#202020
+- "@coordinator " 176 806 130 18 bg=#e0e0e0 ink=#202020 label="New thread"
+compose-send "" 322 803 56 24 bg=#e0e0e0 ink=#a0a0a0 label="Send"
+- "Send" 334 805 32 20 bg=#e0e0e0 ink=#a0a0a0

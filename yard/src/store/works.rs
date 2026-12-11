@@ -7,9 +7,10 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::commitments::YARDD;
-use super::posts::{CLOSES, OWNER, Post, PostKind, Topic, check_name};
+use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
+use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::types::{TicketId, Timestamp};
 
 /// How long a piece of work with no open thread stays current after a
 /// thread was last started in or placed into it.
@@ -125,7 +126,7 @@ fn check_line(field: &str, text: &str) -> Result<(), StoreError> {
 }
 
 impl Store {
-    fn is_role(&self, name: &str) -> bool {
+    pub(super) fn is_role(&self, name: &str) -> bool {
         self.routing.roles.iter().any(|role| role == name)
     }
 
@@ -289,6 +290,48 @@ impl Store {
         Ok(())
     }
 
+    /// Put `ticket` in the piece of work `slug` (console-api.md, Amendment
+    /// 13): `yard ticket new --work` and `yard ticket edit --work`. Refused,
+    /// writing nothing, for a slug no piece of work has, for a stream, and
+    /// for a ticket the store does not hold.
+    pub fn set_ticket_work(&self, ticket: TicketId, slug: &str) -> Result<Work, StoreError> {
+        self.ticket(ticket)?;
+        let work = self.work_for_ticket(slug)?;
+        self.conn.execute(
+            "UPDATE tickets SET work = ?1 WHERE id = ?2",
+            params![work.id, ticket.0],
+        )?;
+        Ok(work)
+    }
+
+    /// The piece of work `slug` names, for a ticket to go in; refused for
+    /// a slug no piece of work has and for a stream.
+    pub fn work_for_ticket(&self, slug: &str) -> Result<Work, StoreError> {
+        let work = self.work(slug).map_err(|_| {
+            StoreError::Board(format!("--work {slug}: no piece of work has that slug"))
+        })?;
+        if work.kind == WorkKind::Stream {
+            return Err(StoreError::Board(format!(
+                "--work {slug} is a stream: a ticket goes in a piece of work"
+            )));
+        }
+        Ok(work)
+    }
+
+    /// The piece of work `ticket` is in, if any.
+    pub fn ticket_work(&self, ticket: TicketId) -> Result<Option<Work>, StoreError> {
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT work FROM tickets WHERE id = ?1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        id.map(|id| self.work_by_id(id)).transpose()
+    }
+
     /// The piece of work or stream the topic of root `root` is in.
     pub fn work_of(&self, root: i64) -> Result<Option<Work>, StoreError> {
         let id: Option<i64> =
@@ -296,6 +339,37 @@ impl Store {
                 .query_row("SELECT work FROM posts WHERE id = ?1", [root], |row| {
                     row.get(0)
                 })?;
+        id.map(|id| self.work_by_id(id)).transpose()
+    }
+
+    /// The channel an alert `yardd` raises to the owner about a ticket goes
+    /// in (console-api.md, amendment 2026-12-05, "Alerts"): that of the
+    /// newest thread on the ticket, closed ones counted and newest by its
+    /// root's time, whose root is in a piece of work of kind `work`. None,
+    /// so General, for any other post, for an alert about no ticket, and
+    /// when no thread on the ticket is in such a channel: a stream never
+    /// takes one.
+    pub(super) fn alert_work(&self, new: &NewPost) -> Result<Option<Work>, StoreError> {
+        let Some(ticket) = new.ticket else {
+            return Ok(None);
+        };
+        if new.sender != YARDD
+            || new.kind != PostKind::Alert
+            || new.addressee.as_deref() != Some(OWNER)
+            || new.reply_to.is_some()
+        {
+            return Ok(None);
+        }
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT r.work FROM posts r JOIN works w ON w.id = r.work
+                 WHERE r.topic IS NULL AND r.ticket = ?1 AND w.kind = 'work'
+                 ORDER BY r.at DESC, r.id DESC LIMIT 1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?;
         id.map(|id| self.work_by_id(id)).transpose()
     }
 
@@ -310,7 +384,8 @@ impl Store {
 
     /// Place the open topic `id` is in into the piece of work or stream
     /// `work` names, or with none into General, and write an `event` in the
-    /// topic naming who placed it. The triage role and the owner place any
+    /// topic naming who placed it; a thread never placed may be placed in
+    /// General. The triage role and the owner place any
     /// thread; any configured role places a thread out of a stream. Fails,
     /// writing nothing, for anyone else, on a closed topic, on a thread
     /// already there, and on a keyed thread whose key the target stream
@@ -338,7 +413,10 @@ impl Store {
                 root.id
             )));
         }
-        if from.as_ref().map(|work| work.id) == to.as_ref().map(|work| work.id) {
+        // A thread never placed is in no place yet, so `--general` places it
+        // (console-api.md ticket 16, D-125-1).
+        let placed = from.is_some() || self.is_placed(root.id)?;
+        if placed && from.as_ref().map(|work| work.id) == to.as_ref().map(|work| work.id) {
             let place = to.as_ref().map_or("General", |work| work.slug.as_str());
             return Err(StoreError::Board(format!(
                 "thread {} is in {place} already",
@@ -366,9 +444,9 @@ impl Store {
             work.as_ref()
                 .map_or("General".to_string(), |work| work.name.clone())
         };
-        let body = match &from {
-            None => format!("Placed in {} by {by}", name(&to)),
-            Some(_) => format!("Moved from {} to {} by {by}", name(&from), name(&to)),
+        let body = match placed {
+            false => format!("{PLACED_PREFIX}{} by {by}", name(&to)),
+            true => format!("{MOVED_PREFIX}{} to {} by {by}", name(&from), name(&to)),
         };
         let event = self.insert_post(Post {
             id: 0,
@@ -385,6 +463,7 @@ impl Store {
             tags: Vec::new(),
             cc: Vec::new(),
             quiet: false,
+            detail: None,
         })?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -520,6 +599,82 @@ mod tests {
         );
         let slugs: Vec<String> = store.works().unwrap().into_iter().map(|w| w.slug).collect();
         assert_eq!(slugs, ["design", "other", "flakes", "findings"]);
+    }
+
+    #[test]
+    fn yardds_alert_about_a_ticket_goes_in_the_channel_of_its_newest_thread_in_one() {
+        use crate::store::testing::ticket;
+        let (store, _) = store();
+        store.open_work(&work("design", "flywheel")).unwrap();
+        store.open_work(&work("other", "flywheel")).unwrap();
+        store
+            .open_work(&stream("flakes", "flywheel", "surveyor"))
+            .unwrap();
+        let about = |id| NewPost {
+            ticket: Some(id),
+            ..note("flywheel", "owner")
+        };
+        let thread_in = |id, slug: &str| {
+            store
+                .new_post_placed(&about(id), &[], &[], Some(slug), None)
+                .unwrap()
+        };
+        let alert = |id: Option<crate::types::TicketId>| {
+            let post = store
+                .new_post(&NewPost {
+                    sender: YARDD.to_string(),
+                    kind: PostKind::Alert,
+                    ticket: id,
+                    body: "Main is red.".to_string(),
+                    ..note("yardd", "owner")
+                })
+                .unwrap();
+            store.work_of(post.id).unwrap().map(|work| work.slug)
+        };
+        let placed = ticket(&store, "placed", &[]).id;
+        let streamed = ticket(&store, "streamed", &[]).id;
+        let bare = ticket(&store, "bare", &[]).id;
+
+        // The newest thread in a channel decides, closed or not; a newer one
+        // in a stream does not count.
+        thread_in(placed, "design");
+        let newest = thread_in(placed, "other");
+        store.close_topic(newest.id, "flywheel", None).unwrap();
+        thread_in(placed, "flakes");
+        store.new_post(&about(placed)).unwrap();
+        assert_eq!(alert(Some(placed)).as_deref(), Some("other"));
+        assert!(
+            store
+                .alert_owner_once(Some(placed), "key-1", "Red head key-1")
+                .unwrap()
+        );
+        let once = store
+            .read_posts(&crate::store::PostFilter {
+                addressee: OWNER,
+                after: 0,
+                kind: Some(PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .find(|post| post.body.contains("key-1"))
+            .unwrap();
+        assert_eq!(store.work_of(once.id).unwrap().unwrap().slug, "other");
+
+        // Only a stream's thread, no thread, or no ticket: General.
+        thread_in(streamed, "flakes");
+        assert_eq!(alert(Some(streamed)), None);
+        assert_eq!(alert(Some(bare)), None);
+        assert_eq!(alert(None), None);
+
+        // A role's alert goes where the role puts it.
+        let role = store
+            .new_post(&NewPost {
+                kind: PostKind::Alert,
+                ..about(placed)
+            })
+            .unwrap();
+        assert_eq!(store.work_of(role.id).unwrap(), None);
     }
 
     #[test]

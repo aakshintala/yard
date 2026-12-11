@@ -28,6 +28,9 @@ pub struct Token {
     /// The token this one replaces: set by a rotate, and live until this one
     /// is first used.
     pub replaces: Option<i64>,
+    /// The activation the token was issued for, while it runs (section 7
+    /// of `docs/design/roles.md`); `None` for every other token.
+    pub activation_id: Option<i64>,
 }
 
 impl Token {
@@ -59,7 +62,7 @@ pub enum Revoke<'a> {
 }
 
 const COLUMNS: &str = "id, identity, scope, bind_uid, ticket_id, claim_gen, created_at, \
-     expires_at, revoked_at, revoked_by, last_used_at, last_used_from, replaces";
+     expires_at, revoked_at, revoked_by, last_used_at, last_used_from, replaces, activation_id";
 
 fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
     let scope: String = row.get(2)?;
@@ -83,7 +86,18 @@ fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
         last_used_at: time(10)?,
         last_used_from: row.get(11)?,
         replaces: row.get(12)?,
+        activation_id: row.get(13)?,
     })
+}
+
+/// Whether two digests are equal, in time that depends on their length only.
+fn same_digest(stored: &str, presented: &str) -> bool {
+    let (a, b) = (stored.as_bytes(), presented.as_bytes());
+    let mut differ = u8::from(a.len() != b.len());
+    for (x, y) in a.iter().zip(b) {
+        differ |= std::hint::black_box(x ^ y);
+    }
+    differ == 0
 }
 
 fn audit(
@@ -158,6 +172,35 @@ impl Store {
         Ok(token)
     }
 
+    /// Insert a lane token for `new.ticket` under claim generation
+    /// `new.claim_gen`, with its audit row, only if in the same transaction
+    /// that claim is still live and the ticket is not parked `stopped`.
+    /// `None` otherwise, with nothing written. A stop parks the ticket and
+    /// revokes its tokens in one transaction (D-159-1), so an issue either
+    /// sees the park and is refused, or commits first and is revoked by it:
+    /// no token is valid after a stop.
+    pub fn issue_lane_token_unless_stopped(
+        &self,
+        new: &NewToken,
+        actor: &str,
+    ) -> Result<Option<Token>, StoreError> {
+        let (Some(ticket), Some(generation)) = (new.ticket, new.claim_gen) else {
+            return Ok(None);
+        };
+        let tx = self.transaction()?;
+        let stopped = self
+            .parks()?
+            .iter()
+            .any(|park| park.ticket == ticket && park.reason == "stopped");
+        if stopped || self.live_claim_gen(ticket)? != Some(generation) {
+            return Ok(None);
+        }
+        let token = self.insert_token(&tx, new, None)?;
+        audit(&tx, actor, "token.issue", &subject(&token), self.now())?;
+        tx.commit()?;
+        Ok(Some(token))
+    }
+
     /// Insert the token of a running activation: identity `role:<role>`,
     /// bound to the activation by `tokens.activation_id`. It is valid only
     /// while that activation is `running` ([`Store::token_used`]) and is
@@ -208,16 +251,21 @@ impl Store {
         Ok(())
     }
 
-    /// The token whose hash is `hash`, live or not.
+    /// The token whose hash is `hash`, live or not. The index finds the
+    /// row; the stored digest is then compared with `hash` in constant time,
+    /// so the answer does not depend on how much of the digest matched.
     pub fn token_by_hash(&self, hash: &str) -> Result<Option<Token>, StoreError> {
-        Ok(self
+        let found = self
             .conn
             .query_row(
-                &format!("SELECT {COLUMNS} FROM tokens WHERE hash = ?1"),
+                &format!("SELECT {COLUMNS}, hash FROM tokens WHERE hash = ?1"),
                 [hash],
-                token_from,
+                |row| Ok((token_from(row)?, row.get::<_, String>(14)?)),
             )
-            .optional()?)
+            .optional()?;
+        Ok(found
+            .filter(|(_, stored)| same_digest(stored, hash))
+            .map(|(token, _)| token))
     }
 
     /// Record that token `id` was just used, from `from`, if it is still
@@ -278,6 +326,16 @@ impl Store {
     /// claim lives.
     pub fn live_tokens(&self) -> Result<Vec<Token>, StoreError> {
         self.live_tokens_in(&self.conn)
+    }
+
+    /// Whether `role` has a live token bound to a uid other than `own`, so
+    /// its sessions reach the socket as the role and not as `admin`.
+    pub fn role_has_own_uid(&self, role: &str, own: u32) -> Result<bool, StoreError> {
+        let identity = format!("role:{role}");
+        Ok(self.live_tokens()?.iter().any(|token| {
+            (token.identity == identity || token.identity == role)
+                && token.bind_uid.is_some_and(|uid| uid != own)
+        }))
     }
 
     /// [`Store::live_tokens`], with a `token.list` audit row in the same
@@ -354,6 +412,58 @@ impl Store {
         holder: &str,
         hash: &str,
     ) -> Result<Token, StoreError> {
+        self.issue_lane_token_scoped(ticket, holder, hash, Value::Object(Default::default()))
+    }
+
+    /// [`Store::issue_lane_token`] for the job started under `job`: the
+    /// token's scope names it, and `yard job end` takes no other job's key
+    /// from it.
+    pub fn issue_job_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        job: &str,
+    ) -> Result<Token, StoreError> {
+        self.issue_lane_token_scoped(ticket, holder, hash, serde_json::json!({ "job": job }))
+    }
+
+    /// A reviewer job's token, minted as its launch goes out
+    /// (`docs/design/pipeline.md`, section 2): identity `reviewer:<ticket>`,
+    /// bound to the claim as a lane token is, its scope naming the job
+    /// started under `job`. It permits `yard job end` on that one job and
+    /// nothing else, and dies when the job ends.
+    pub fn issue_reviewer_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        job: &str,
+    ) -> Result<Token, StoreError> {
+        let scope = serde_json::json!({ "job": job });
+        self.issue_claim_token(ticket, holder, hash, scope, &format!("reviewer:{ticket}"))
+    }
+
+    fn issue_lane_token_scoped(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        scope: Value,
+    ) -> Result<Token, StoreError> {
+        self.issue_claim_token(ticket, holder, hash, scope, &format!("lane:{ticket}"))
+    }
+
+    /// A token for `identity`, bound to the `gen` of `holder`'s live claim
+    /// on `ticket`.
+    fn issue_claim_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        scope: Value,
+        identity: &str,
+    ) -> Result<Token, StoreError> {
         let tx = self.join()?;
         let now = self.now();
         let generation: Option<i64> = self
@@ -371,9 +481,9 @@ impl Store {
             });
         };
         let new = NewToken {
-            identity: format!("lane:{ticket}"),
+            identity: identity.to_string(),
             hash: hash.to_string(),
-            scope: Value::Object(Default::default()),
+            scope,
             bind_uid: None,
             ticket: Some(ticket),
             claim_gen: Some(generation),
@@ -449,7 +559,19 @@ impl Store {
         for token in &unused {
             audit(&tx, actor, "token.revoke", &subject(token), now)?;
         }
-        let token = self.insert_token(&tx, new, Some(old))?;
+        let mut token = self.insert_token(&tx, new, Some(old))?;
+        // The replacement belongs to the same activation, so its posts are
+        // stamped and it ends with it (D-170-1, 1).
+        tx.execute(
+            "UPDATE tokens SET activation_id =
+                 (SELECT activation_id FROM tokens WHERE id = ?1) WHERE id = ?2",
+            params![old, token.id],
+        )?;
+        token.activation_id = tx.query_row(
+            "SELECT activation_id FROM tokens WHERE id = ?1",
+            [token.id],
+            |row| row.get(0),
+        )?;
         let what = format!("token {old} to {}", subject(&token));
         audit(&tx, actor, "token.rotate", &what, now)?;
         tx.commit()?;
@@ -484,6 +606,21 @@ mod tests {
             claim_gen: None,
             expires_at: None,
         }
+    }
+
+    #[test]
+    fn a_token_is_found_only_by_its_whole_digest() {
+        let (store, _) = store();
+        let issued = store
+            .issue_token(&new("worker:mac", "abcdef"), "admin")
+            .unwrap();
+        assert_eq!(store.token_by_hash("abcdef").unwrap(), Some(issued));
+        for other in ["abcdeg", "abcde", "abcdef0", "ABCDEF", ""] {
+            assert_eq!(store.token_by_hash(other).unwrap(), None, "{other}");
+        }
+        assert!(same_digest("abcdef", "abcdef"));
+        assert!(!same_digest("abcdef", "abcdeg"));
+        assert!(!same_digest("abcdef", "abcde"));
     }
 
     #[test]
@@ -605,6 +742,27 @@ mod tests {
         );
     }
 
+    /// A rotated activation token keeps its activation, so the posts it
+    /// writes are stamped and it is revoked when the activation ends.
+    #[test]
+    fn a_rotated_activation_token_keeps_its_activation() {
+        let (store, _) = store();
+        let activation =
+            crate::store::testing::ended_activation(&store, "surveyor", (0, 1), [None; 5], "h");
+        let old = store
+            .issue_activation_token(activation, "surveyor", "h1", Timestamp(i64::MAX))
+            .unwrap();
+        let new = store
+            .rotate_token(old.id, &new("role:surveyor", "h2"), "role:surveyor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.activation_id, Some(activation));
+        assert_eq!(
+            store.token_by_hash("h2").unwrap().unwrap().activation_id,
+            Some(activation)
+        );
+    }
+
     #[test]
     fn a_replacement_revoked_after_its_lookup_is_not_used_and_keeps_the_old_token() {
         let (store, _) = store();
@@ -640,6 +798,20 @@ mod tests {
 
     fn works(store: &Store, id: i64) -> bool {
         store.token_used(id, "socket:1").unwrap()
+    }
+
+    #[test]
+    fn a_job_token_names_its_job_in_its_scope() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        let job = store
+            .issue_job_token(t, "run@box", "h1", "t-1-build-1")
+            .unwrap();
+        let plain = store.issue_lane_token(t, "run@box", "h2").unwrap();
+        assert_eq!(job.scope, serde_json::json!({"job": "t-1-build-1"}));
+        assert_eq!(plain.scope, serde_json::json!({}));
+        assert_eq!(job.ticket, Some(t));
     }
 
     #[test]
@@ -771,6 +943,48 @@ mod tests {
         // The lane started after the unpark runs with a fresh token.
         let fresh = lane(&store, t, "run@box", "h3");
         assert!(works(&store, fresh));
+    }
+
+    #[test]
+    fn a_lane_token_is_not_issued_to_a_stopped_lane_or_a_claim_that_moved_on() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        let generation = store.live_claim_gen(t).unwrap().unwrap();
+        let mut issue = new("lane:t-1", "h1");
+        issue.ticket = Some(t);
+        issue.claim_gen = Some(generation);
+        assert!(
+            store
+                .issue_lane_token_unless_stopped(&issue, "yardd")
+                .unwrap()
+                .is_some()
+        );
+        crate::dispatcher::park_stopped(&store, t, "flywheel", "stuck".to_string()).unwrap();
+        assert!(!works(&store, 1));
+        // A git call that read the claim before the stop and issues after it:
+        // the claim is kept, the stop is not.
+        issue.hash = "h2".to_string();
+        assert!(
+            store
+                .issue_lane_token_unless_stopped(&issue, "yardd")
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.token_by_hash("h2").unwrap().is_none());
+        assert!(store.live_tokens().unwrap().is_empty());
+        // Another generation of the claim is not the one the token is for.
+        let other = crate::store::testing::ticket(&store, "b", &[]).id;
+        store.claim(other, "run@box", LEASE).unwrap();
+        let mut stale = new("lane:t-2", "h3");
+        stale.ticket = Some(other);
+        stale.claim_gen = Some(generation);
+        assert!(
+            store
+                .issue_lane_token_unless_stopped(&stale, "yardd")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

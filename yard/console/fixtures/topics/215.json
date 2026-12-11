@@ -1,7 +1,9 @@
 {
+  "activity": [],
   "at": 1796219700000,
   "closed_at": null,
   "closed_by": null,
+  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "flywheel",
@@ -26,11 +28,17 @@
     {
       "answered": null,
       "at": 1796219700000,
+      "card": false,
       "cc": [],
+      "detail": null,
+      "files": [],
       "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "id": 215,
       "kind": "alert",
+      "picked_up": [],
+      "picked_up_by_all": false,
       "question": null,
+      "quote": null,
       "reply_to": null,
       "sender": "flywheel",
       "tags": [],
@@ -40,7 +48,12 @@
   ],
   "question": null,
   "reading": [],
+  "repliers": [],
   "replies": 0,
+  "root_more": false,
+  "root_tags": [],
+  "triage_note": false,
+  "root_text": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "sightings_7d": null,
   "state": "open",
   "summary": {
@@ -53,5 +66,6 @@
   "ticket": "t-38",
   "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "to": "owner",
+  "unread": true,
   "work": null
 }

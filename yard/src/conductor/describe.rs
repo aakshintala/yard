@@ -12,12 +12,17 @@ pub const BLOCK_LINES: usize = 5;
 /// What a PR body is made of.
 #[derive(Debug, Default)]
 pub struct Parts<'a> {
-    /// `Closes #N`, or nothing for a ticket with no issue to close.
+    /// `Closes #N`; `Refs #N` for a capture ticket, which closes its
+    /// parent's issue never; or nothing for a ticket with no issue.
     pub link: Option<String>,
     pub ticket_body: &'a str,
     /// The `CHANGED:` and `CHECK:` blocks, each from the latest job that gave one.
     pub changed: Option<Vec<String>>,
     pub check: Option<Vec<String>>,
+    /// The newest author handoff's `left_out` and `weakened`: `None` when
+    /// it left nothing out or weakened no test (`none`).
+    pub left_out: Option<Vec<String>>,
+    pub weakened: Option<Vec<String>>,
     /// Each role decision as its list line.
     pub decisions: Vec<String>,
     /// Each finding's latest `EVIDENCE` block: the finding, the fix job
@@ -53,6 +58,12 @@ pub fn render(parts: &Parts<'_>) -> String {
     if let Some(lines) = &parts.check {
         sections.push(format!("## How to check\n\n{}", list(lines)));
     }
+    if let Some(lines) = &parts.left_out {
+        sections.push(format!("## Left out\n\n{}", list(lines)));
+    }
+    if let Some(lines) = &parts.weakened {
+        sections.push(format!("## Weakened tests\n\n{}", list(lines)));
+    }
     if let Some(done) = section(parts.ticket_body, "Done when") {
         sections.push(format!("## Done when\n\n{done}"));
     }
@@ -84,35 +95,6 @@ pub fn render(parts: &Parts<'_>) -> String {
         Some(link) => format!("{link}\n\n{body}"),
         None => body,
     }
-}
-
-/// The lines of the last `<name>:` block in a job's report: the lines after
-/// a line that is `<name>:` alone, up to a blank line or the next block's
-/// line (`CHECK:`, `STATUS:`, `F-1:` and the like). `None` when the report
-/// has no such block, or it holds no line.
-pub fn block(report: &str, name: &str) -> Option<Vec<String>> {
-    let lines: Vec<&str> = report.lines().collect();
-    let marker = format!("{name}:");
-    let start = lines.iter().rposition(|line| line.trim() == marker)?;
-    let found: Vec<String> = lines[start + 1..]
-        .iter()
-        .map(|line| line.trim_end())
-        .take_while(|line| !line.trim().is_empty() && !starts_block(line))
-        .map(str::to_string)
-        .collect();
-    (!found.is_empty()).then_some(found)
-}
-
-/// A line such as `STATUS: DONE`, `CHECK:` or `F-3: FIXED`.
-pub(super) fn starts_block(line: &str) -> bool {
-    let Some((label, _)) = line.split_once(':') else {
-        return false;
-    };
-    !label.is_empty()
-        && label.starts_with(|c: char| c.is_ascii_uppercase())
-        && label
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
 /// `text` as a Markdown quote, each line after `indent`.
@@ -273,6 +255,8 @@ mod tests {
             ticket_body: TICKET,
             changed: Some(vec!["The widget holds three.".to_string()]),
             check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
+            left_out: Some(vec!["The four-item case.".to_string()]),
+            weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
             decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
             evidence: vec![(
                 FindingId(454),
@@ -288,6 +272,8 @@ mod tests {
             "## After this\n\nIt works.",
             "## What changed\n\n- The widget holds three.",
             "## How to check\n\n- `cargo test widget`: 3 pass",
+            "## Left out\n\n- The four-item case.",
+            "## Weakened tests\n\n- `widget_full` asserts less.",
             "## Done when\n\n- [ ] a test",
             "## Decisions\n\n- D-1-1 (surveyor): keep it",
             "## Evidence\n\n",
@@ -337,18 +323,6 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains("Preamble"), "{rendered}");
-    }
-
-    #[test]
-    fn a_block_ends_at_a_blank_line_or_the_next_block() {
-        let report = "Done.\n\nCHANGED:\n- one\n- two\nCHECK:\n- `make`: ok\n\nSTATUS: DONE\n";
-        assert_eq!(
-            block(report, "CHANGED"),
-            Some(vec!["- one".into(), "- two".into()])
-        );
-        assert_eq!(block(report, "CHECK"), Some(vec!["- `make`: ok".into()]));
-        assert_eq!(block("STATUS: DONE", "CHANGED"), None);
-        assert_eq!(block("CHANGED:\n\nSTATUS: DONE", "CHANGED"), None);
     }
 
     #[test]

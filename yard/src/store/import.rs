@@ -7,13 +7,40 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::decisions::DecisionKind;
-use super::tickets::{Hold, Moved, NewTicket, Ticket, TicketKind};
+use super::tickets::{Hold, Moved, NewTicket, PRIORITY_WHY_MAX, Ticket, TicketKind};
 use super::{Store, StoreError};
-use crate::types::{IssueNumber, TicketId, Tier, Timestamp};
+use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 /// The body of a gate ticket the import makes.
 pub const GATE_BODY: &str =
     "Made by the import. Close this when it is true; every ticket behind it is then free.";
+
+/// The `by` of a priority or `fixes_main` mark set from an issue's label
+/// (D-137-1). Not a role: it holds no authority and names no one.
+pub const IMPORT_BY: &str = "import";
+
+/// What an issue's labels set when its ticket is made (order.md section 5):
+/// each the label it came from, `None` when no configured label matched.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FromLabels {
+    /// A `low_labels` label: the ticket is `low`.
+    pub low: Option<String>,
+    /// A `fixes_main_labels` label: the ticket is marked `fixes_main`.
+    pub fixes_main: Option<String>,
+}
+
+/// `label <name>`, the `why` of a priority or mark set from a label, cut on
+/// a character boundary to the longest `why` a priority takes: a long label
+/// must not make the store refuse the ticket.
+fn label_why(label: &str) -> String {
+    let mut why = format!("label {label}");
+    let mut end = why.len().min(PRIORITY_WHY_MAX);
+    while !why.is_char_boundary(end) {
+        end -= 1;
+    }
+    why.truncate(end);
+    why
+}
 
 /// Text the import carries from one comment: a ruling, or the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +82,8 @@ pub struct ImportedTicket {
     pub rulings: Vec<ImportedText>,
     /// The newest plan comment, written as a note and not as a decision.
     pub plan: Option<ImportedText>,
+    /// The priority and mark the issue's labels set.
+    pub from_labels: FromLabels,
 }
 
 impl Store {
@@ -178,9 +207,38 @@ impl Store {
         if let Some((taker, seen)) = &imported.park {
             self.park_imported(id, taker, seen)?;
         }
+        self.set_from_labels(id, &imported.from_labels)?;
         let ticket = self.ticket(id)?;
+        // The issue holds this text now: later, a difference between the
+        // issue and what yard last published is an edit on GitHub, however
+        // the ticket changed in yard before the next sync.
+        if ticket.github_issue.is_some() {
+            self.set_published(
+                id,
+                &super::Published {
+                    title: ticket.title.clone(),
+                    body: ticket.body.clone(),
+                    labels: ticket.labels.clone(),
+                    milestone: ticket.milestone.clone(),
+                },
+            )?;
+        }
         tx.commit()?;
         Ok(Some(ticket))
+    }
+
+    /// Set what `from` gives on a ticket just made from an issue, each by
+    /// its normal event with `by` [`IMPORT_BY`] and `why` naming the label
+    /// (D-137-1). Labels are read once, when the ticket is made: nothing
+    /// calls this on a ticket that already exists.
+    pub fn set_from_labels(&self, id: TicketId, from: &FromLabels) -> Result<(), StoreError> {
+        if let Some(label) = &from.low {
+            self.set_priority(id, Priority::Low, IMPORT_BY, Some(&label_why(label)))?;
+        }
+        if let Some(label) = &from.fixes_main {
+            self.set_fixes_main(id, true, IMPORT_BY, Some(&label_why(label)))?;
+        }
+        Ok(())
     }
 
     /// The note the import made from the ticket's plan comment, if any. It
@@ -280,6 +338,7 @@ mod tests {
                 reference: Some(reference.to_string()),
             }],
             plan: None,
+            from_labels: FromLabels::default(),
         }
     }
 
@@ -301,14 +360,16 @@ mod tests {
             .unwrap();
         let error = store.decision_named("D-7-1").unwrap_err().to_string();
         assert!(
-            error.contains("more than one") && error.contains("D-1-1, D-2-1"),
+            error.contains("more than one")
+                && error
+                    .contains("D-1-1 on t-1 in example/widgets; D-2-1 on t-2 in example/widgets"),
             "{error}"
         );
         assert!(store.decision_named("D-9-9").is_err());
     }
 
     #[test]
-    fn a_ref_that_is_another_decisions_native_name_is_refused_not_guessed() {
+    fn a_native_name_wins_over_another_decisions_ref() {
         let (store, _) = store();
         // t-1's decision D-1-1 has the ref D-2-1; t-2 has its own D-2-1.
         let one = store
@@ -319,19 +380,29 @@ mod tests {
             .import_ticket(&imported(2, "D-9-9"), "surveyor")
             .unwrap()
             .unwrap();
-        let (one, two) = (one.id, two.id);
-        let error = store.decision_named("D-2-1").unwrap_err().to_string();
-        assert!(
-            error.contains("D-1-1") && error.contains("D-2-1") && error.contains("more than one"),
-            "{error}"
-        );
-        // The native names are always unique.
-        assert_eq!(store.decision_named("D-1-1").unwrap().ticket, Some(one));
-        assert_eq!(
-            store.decisions(two).unwrap()[0].name(),
-            "D-2-1",
-            "t-2's own decision is still named D-2-1"
-        );
+        // Ruling D-70-8: the D- name always wins.
+        let found = store.decision_named("D-2-1").unwrap();
+        assert_eq!(found.ticket, Some(two.id));
+        assert_eq!(found.reference.as_deref(), Some("D-9-9"));
+        assert_eq!(store.decision_named("D-1-1").unwrap().ticket, Some(one.id));
+        // t-2's ref still finds it, as no native name matches.
+        assert_eq!(store.decision_named("D-9-9").unwrap(), found);
+    }
+
+    #[test]
+    fn a_non_canonical_spelling_of_a_native_name_is_not_a_native_name() {
+        let (store, _) = store();
+        // t-1's decision has the ref D-02-1; t-2 has the native name D-2-1.
+        let one = store
+            .import_ticket(&imported(1, "D-02-1"), "surveyor")
+            .unwrap()
+            .unwrap();
+        store
+            .import_ticket(&imported(2, "D-9-9"), "surveyor")
+            .unwrap()
+            .unwrap();
+        // D-02-1 is not the text D-2-1, so it finds its own ref.
+        assert_eq!(store.decision_named("D-02-1").unwrap().ticket, Some(one.id));
     }
 
     #[test]

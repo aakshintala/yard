@@ -22,6 +22,8 @@
     "owner",
     "design"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 82,
   "last_from": "owner",
@@ -33,13 +35,19 @@
       "sender": "owner",
       "kind": "note",
       "text": "The sign-in page reads like a legal notice.",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 81,
@@ -47,13 +55,19 @@
       "sender": "design",
       "kind": "reply",
       "text": "Rewritten.",
+      "detail": null,
+      "card": false,
       "headline": "Rewritten in plain words: one line on what a passkey is.",
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 82,
@@ -61,13 +75,19 @@
       "sender": "owner",
       "kind": "closed",
       "text": "",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": {
@@ -78,11 +98,19 @@
     "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [
     {
       "id": 85,
       "title": "Sign-in page, second pass"
     }
   ],
-  "reading": []
+  "reading": [],
+  "root_text": "The sign-in page reads like a legal notice.",
+  "root_more": false,
+  "repliers": [
+    "design"
+  ],
+  "unread": false,
+  "activity": []
 }

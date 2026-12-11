@@ -27,6 +27,18 @@ pub struct Spend {
     pub estimated_usd: f64,
 }
 
+/// The ended jobs of one step and runner that recorded no cost: all of
+/// them, and how many of those ended before `cost_source` was kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct Costless {
+    pub count: i64,
+    pub before_source: i64,
+}
+
+/// [`Costless`] jobs by step, then runner.
+pub type CostlessJobs =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, Costless>>;
+
 /// What a ticket's model jobs cost, as the spend brake counts it
 /// (`docs/design/models.md`, section 3): each job's recorded cost, and a
 /// started job with none at [`JobCostMedians::of`] its step and tier.
@@ -91,7 +103,15 @@ impl JobCostMedians {
 #[derive(Debug, Clone, Default)]
 pub struct RepoSpends {
     pub medians: JobCostMedians,
-    pub merged: Vec<BrakeSpend>,
+    pub merged: Vec<MergedSpend>,
+}
+
+/// What one merged ticket spent, and the model its latest build job ran on
+/// (`None` when no build job recorded one).
+#[derive(Debug, Clone, Default)]
+pub struct MergedSpend {
+    pub build_model: Option<String>,
+    pub spend: BrakeSpend,
 }
 
 /// One model job as the brake reads it.
@@ -155,6 +175,8 @@ pub struct UnfinishedJob {
     pub key: String,
     pub kind: JobKind,
     pub handle: Option<String>,
+    /// Sent to the review worker, which holds the job, not this host.
+    pub review_sent: bool,
 }
 
 const SPEND: &str = "
@@ -242,21 +264,30 @@ impl Store {
     }
 
     /// The upper median cost of `repo`'s jobs by step and tier, and what
-    /// each of its merged tickets spent by [`BrakeSpend`].
+    /// each of its merged tickets spent by [`BrakeSpend`], with the model of
+    /// its latest build job ([`Store::build_model`]).
     pub fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
         let rows = self.cost_rows("tickets.repo = ?1", &repo)?;
         let medians = JobCostMedians::from_rows(&rows);
         let mut merged = self.conn.prepare(
-            "SELECT id FROM tickets WHERE repo = ?1 AND EXISTS (
+            "SELECT id, (SELECT jobs.model FROM jobs JOIN runs ON runs.id = jobs.run_id
+                         WHERE runs.ticket_id = tickets.id AND jobs.kind = ?2
+                           AND jobs.model IS NOT NULL
+                         ORDER BY jobs.id DESC LIMIT 1)
+             FROM tickets WHERE repo = ?1 AND EXISTS (
                  SELECT 1 FROM events
                  WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')",
         )?;
-        let merged: Vec<i64> = merged
-            .query_map([repo], |row| row.get(0))?
+        let build = super::text(&JobKind::Build)?;
+        let merged: Vec<(i64, Option<String>)> = merged
+            .query_map(params![repo, build], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let merged = merged
             .into_iter()
-            .map(|id| brake_spend(rows.iter().filter(|row| row.ticket == id), &medians))
+            .map(|(id, build_model)| MergedSpend {
+                build_model,
+                spend: brake_spend(rows.iter().filter(|row| row.ticket == id), &medians),
+            })
             .collect();
         Ok(RepoSpends { medians, merged })
     }
@@ -273,21 +304,38 @@ impl Store {
     }
 
     /// How many ended jobs that started recorded no cost, by step (job
-    /// kind). The spend brake counts such a job at a median, and as $0 when
-    /// its step has no job with a cost, so this is the blind spot made
-    /// visible. A check is not a model job, and a job never started (no
-    /// handle) is left out.
-    pub fn jobs_without_cost(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+    /// kind), then by runner: the harness on the job's row, `unknown` when
+    /// it has none. The spend brake counts such a job at a median, and as $0
+    /// when its step has no job with a cost, so this is the blind spot made
+    /// visible. A job ended before `cost_source` existed is counted too, and
+    /// apart in `before_source`. A check is not a model job; every other
+    /// ended job with no cost is counted, whether or not it got a handle or
+    /// a harness (one stopped before its handle was stored has neither).
+    pub fn jobs_without_cost(&self) -> Result<CostlessJobs, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT jobs.kind, COUNT(*) FROM jobs
+            "SELECT jobs.kind, COALESCE(jobs.harness, 'unknown'), COUNT(*),
+                    SUM(jobs.cost_source IS NULL)
+             FROM jobs
              WHERE jobs.kind != ?1 AND jobs.state IS NOT NULL
-               AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL
-             GROUP BY jobs.kind",
+               AND jobs.cost_usd IS NULL
+             GROUP BY 1, 2",
         )?;
         let check = super::text(&JobKind::Check)?;
-        let counts = statement
-            .query_map([check], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
+        let mut counts = CostlessJobs::new();
+        let rows = statement.query_map([check], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                Costless {
+                    count: row.get(2)?,
+                    before_source: row.get(3)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (step, runner, costless) = row?;
+            counts.entry(step).or_default().insert(runner, costless);
+        }
         Ok(counts)
     }
 
@@ -335,24 +383,45 @@ impl Store {
 
     /// The jobs started by runs on `host` that have not ended, oldest first.
     pub fn unfinished_jobs_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle FROM jobs
+        self.unfinished_where("runs.host = ?1", [host])
+    }
+
+    /// The jobs sent to the review worker that have not ended, whichever
+    /// host's run started them, oldest first.
+    pub fn unfinished_review_jobs(&self) -> Result<Vec<UnfinishedJob>, StoreError> {
+        self.unfinished_where("jobs.review_sent = 1", [])
+    }
+
+    fn unfinished_where(
+        &self,
+        filter: &str,
+        bound: impl rusqlite::Params,
+    ) -> Result<Vec<UnfinishedJob>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle, jobs.review_sent FROM jobs
              JOIN runs ON runs.id = jobs.run_id
-             WHERE runs.host = ?1 AND jobs.state IS NULL ORDER BY jobs.id",
-        )?;
-        let rows: Vec<(i64, String, String, Option<String>)> = statement
-            .query_map([host], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+             WHERE {filter} AND jobs.state IS NULL ORDER BY jobs.id"
+        ))?;
+        let rows: Vec<(i64, String, String, Option<String>, bool)> = statement
+            .query_map(bound, |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })?
             .collect::<Result<_, _>>()?;
         let mut jobs = Vec::new();
-        for (ticket, key, kind, handle) in rows {
+        for (ticket, key, kind, handle, review_sent) in rows {
             let kind = serde_json::from_value(serde_json::Value::String(kind))?;
             jobs.push(UnfinishedJob {
                 ticket: TicketId(ticket),
                 key,
                 kind,
                 handle,
+                review_sent,
             });
         }
         Ok(jobs)
@@ -519,7 +588,7 @@ mod tests {
 
     #[test]
     fn main_changes_are_recorded_once_each_and_survive_a_reopen() {
-        let dir = std::env::temp_dir().join(format!("yard-mains-{}", std::process::id()));
+        let dir = crate::testing::temp_path("mains");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
@@ -706,7 +775,7 @@ mod tests {
 
     #[test]
     fn backup_into_writes_a_database_that_opens() {
-        let dir = std::env::temp_dir().join(format!("yard-backup-{}", std::process::id()));
+        let dir = crate::testing::temp_path("backup");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (store, _) = store();

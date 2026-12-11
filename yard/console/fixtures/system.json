@@ -6,7 +6,9 @@
       "lanes_busy": 3,
       "lanes_held_parked": 2,
       "builds": 2,
-      "builds_busy": 1
+      "builds_busy": 1,
+      "gauges": null,
+      "past": []
     },
     {
       "name": "mac",
@@ -14,14 +16,63 @@
       "lanes_busy": 1,
       "lanes_held_parked": 0,
       "builds": 1,
-      "builds_busy": 0
+      "builds_busy": 0,
+      "gauges": {
+        "disks": [
+          {
+            "path": "/srv/worktrees",
+            "free_gb": 12,
+            "min_free_gb": 20,
+            "lanes": true
+          }
+        ],
+        "memory": {
+          "total_mb": 30000,
+          "avail_mb": 6000
+        },
+        "mem_pressure": null,
+        "min_avail_mem_pct": 10,
+        "max_mem_pressure": null
+      },
+      "past": [
+        "disk"
+      ]
     }
   ],
   "launching": {
     "on": true,
     "paused_by": null,
-    "reason": null
+    "reason": null,
+    "since": null
   },
+  "merging": {
+    "now": 1,
+    "waiting": 2
+  },
+  "stuck": 1,
+  "waiting": [
+    {
+      "ticket": "t-52",
+      "title": "Pick the backup disk",
+      "kind": "owner",
+      "on": "owner",
+      "since": 1796201000000
+    },
+    {
+      "ticket": "t-47",
+      "title": "Lane cap per host",
+      "kind": "role",
+      "on": "surveyor",
+      "since": 1796203000000
+    },
+    {
+      "ticket": "t-55",
+      "title": "Fonts from the box",
+      "kind": "blocker",
+      "on": "t-41, t-49",
+      "since": 1796204000000
+    }
+  ],
   "mains": [
     {
       "repo": "fiber",
@@ -39,7 +90,10 @@
       "name": "github",
       "role": "switchyard",
       "since": 1796216400000,
-      "tickets": ["t-41", "t-49"],
+      "tickets": [
+        "t-41",
+        "t-49"
+      ],
       "alerted": true,
       "detail": null
     },
@@ -47,7 +101,9 @@
       "name": "main:example/yard",
       "role": "flywheel",
       "since": 1796218200000,
-      "tickets": ["t-39"],
+      "tickets": [
+        "t-39"
+      ],
       "alerted": false,
       "detail": "Failed: test (run 7 on ubuntu-latest)."
     }
@@ -96,13 +152,44 @@
   ],
   "recorded_answers": [
     {
+      "decision": "D-131-1",
+      "text": "Yes, rotate the deploy key.",
+      "role": "coordinator",
+      "said_at": 1796211000000,
+      "recorded_at": 1796211060000,
+      "topic": null,
+      "retracted": false,
+      "holds": false,
+      "asked": "May I rotate the deploy key for the docs repo?",
+      "covers": "rotating the docs repo's deploy key, once",
+      "life": "once",
+      "until": null,
+      "ends_when": null,
+      "keep_list": "credentials",
+      "state": "pending",
+      "for": [
+        "coordinator"
+      ]
+    },
+    {
       "decision": "D-118-2",
       "text": "Yes, ship it without the flag.",
       "role": "surveyor",
       "said_at": 1796210000000,
       "recorded_at": 1796210300000,
       "topic": null,
-      "retracted": false
+      "retracted": false,
+      "holds": true,
+      "asked": "Ship t-118 with the flag, or without it?",
+      "covers": "merging t-118 without the feature flag, for t-118 only",
+      "life": "once",
+      "until": null,
+      "ends_when": null,
+      "keep_list": null,
+      "state": "holds",
+      "for": [
+        "coordinator"
+      ]
     },
     {
       "decision": "D-P412-1",
@@ -111,14 +198,111 @@
       "said_at": 1795900000000,
       "recorded_at": 1795900120000,
       "topic": 412,
-      "retracted": true
+      "retracted": true,
+      "holds": false,
+      "asked": "Which disk should nightly backups go to?",
+      "covers": "pointing nightly backups at the second disk",
+      "life": "once",
+      "until": null,
+      "ends_when": null,
+      "keep_list": null,
+      "state": "retracted",
+      "for": []
+    },
+    {
+      "decision": "D-P301-1",
+      "text": "From now on, docs-only tickets merge on green without asking me.",
+      "role": "surveyor",
+      "said_at": 1789000000000,
+      "recorded_at": 1789000090000,
+      "topic": 301,
+      "retracted": false,
+      "holds": true,
+      "asked": "Do docs-only tickets need your look before merging?",
+      "covers": "merging docs-only tickets once their checks are green",
+      "life": "standing",
+      "until": null,
+      "ends_when": "the docs move to their own repo",
+      "keep_list": null,
+      "state": "holds",
+      "for": [
+        "coordinator",
+        "surveyor"
+      ]
     }
   ],
   "trouble": [
     {
+      "kind": "unstarted",
       "role": "design",
       "count": 3,
-      "since": 1796205000000
+      "since": 1796205000000,
+      "topic": null
+    },
+    {
+      "kind": "untriaged",
+      "role": "surveyor",
+      "count": 1,
+      "since": 1796206000000,
+      "topic": 430
     }
-  ]
+  ],
+  "running": [
+    {
+      "ticket": "t-41",
+      "title": "Console 45: System: what is running",
+      "group": "Console",
+      "step": "building",
+      "host": "box",
+      "since": 1796218500000
+    },
+    {
+      "ticket": "t-49",
+      "title": "Console 46: System: the page",
+      "group": "Console",
+      "step": "in review",
+      "host": "box",
+      "since": 1796217000000
+    },
+    {
+      "ticket": "t-39",
+      "title": "Retry the flaky upload test",
+      "group": "Release notes",
+      "step": "waiting on CI",
+      "host": "box",
+      "since": 1796219280000
+    },
+    {
+      "ticket": "t-44",
+      "title": "Lane cap per host",
+      "group": "yard",
+      "step": "fixing 2 review findings",
+      "host": "mac",
+      "since": 1796219520000
+    }
+  ],
+  "roles_running": [
+    {
+      "role": "design",
+      "topic": 430,
+      "title": "Where the pause button goes",
+      "since": 1796219640000
+    },
+    {
+      "role": "flywheel",
+      "topic": null,
+      "title": null,
+      "since": 1796219820000
+    }
+  ],
+  "merged_today": {
+    "count": 3,
+    "latest": {
+      "ticket": "t-38",
+      "title": "Console 44: files in the page",
+      "at": 1796217600000
+    }
+  },
+  "quota_warn_pct": 20,
+  "version": "0.1.0"
 }

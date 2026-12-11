@@ -15,7 +15,8 @@
 //! `localhost` on its port, or the host of `[console] origin`; anything else
 //! gets 421, so a page that rebinds its DNS name to this address reads
 //! nothing. Any other method also needs `Origin` to be one of those, over
-//! `http` or, for the configured origin, as given; else 403. A client has
+//! `http` or, for the configured origin, as given; else 403, unless the
+//! request carries its session as `Authorization: Bearer`. A client has
 //! [`Console::timeout`] to send its whole request, then as long again to
 //! read the whole answer, however it spaces its bytes.
 
@@ -30,13 +31,17 @@ use serde_json::{Value, json};
 
 use super::{Lanes, Shared};
 use crate::config::Config;
-use crate::dispatcher::{held_and_running, lanes_in_use};
+use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
 use crate::store::Store;
 use crate::types::{TicketId, Timestamp};
 
 /// Connections served at once.
 pub const MAX_CONNECTIONS: usize = 16;
+/// Of those, the `wait` commands of `POST /v1/command` served at once. A wait
+/// holds its connection for minutes, so the rest stay free for the console
+/// and for every other command; a wait over this cap is told to retry.
+pub const MAX_WAITS: usize = MAX_CONNECTIONS / 2;
 /// The request line and headers together.
 pub const MAX_HEAD: usize = 8 * 1024;
 /// A request body.
@@ -52,9 +57,49 @@ const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
 const APP_CSS: &str = include_str!("../../console/app.css");
 /// How far back `recorded_answers` on `GET /api/system` reaches, by when
-/// each answer was recorded, and how many it lists at most.
+/// each answer was recorded.
 const RECORDED_ANSWERS_DAYS: i64 = 30;
-const RECORDED_ANSWERS_MAX: i64 = 200;
+
+/// A running job that started longer ago than this counts as `stuck` on
+/// `GET /api/system`.
+const STUCK_MS: i64 = 60 * 60 * 1000;
+
+/// The network API: one `Request` per `POST`, with a bearer token
+/// (identities.md, section 2).
+pub const COMMAND: &str = "/v1/command";
+
+/// The file a device reads to let the Yard app use the console's passkey.
+const APP_SITE_ASSOCIATION: &str = "/.well-known/apple-app-site-association";
+
+/// The owner's picture: `POST` sets it from the body's bytes, `DELETE`
+/// clears it (console-api.md, Amendment 2026-12-05 (6)).
+const PICTURE: &str = "/api/picture";
+/// The most of a picture write's body that is taken: twice the limit. A
+/// body over it is refused with the picture's size refusal (400 `size`)
+/// from its declared length, unread, not as a request too large.
+const PICTURE_READ_MAX: usize = 2 * crate::store::PICTURE_MAX_BYTES;
+/// A name's picture, read by a signed-in session.
+const PICTURES: &str = "/api/pictures/";
+/// `POST /api/files`: an upload, its bytes the body, taken to
+/// `[console] file_max_bytes`.
+const FILES: &str = "/api/files";
+/// `GET` and `DELETE /api/files/{id}`.
+const FILES_ONE: &str = "/api/files/";
+/// `POST /api/files/blocked`: a browser's report of a load a file's policy
+/// blocked. No session, outside the `Origin` rule, at most
+/// [`BLOCKED_MAX`] bytes.
+const FILES_BLOCKED: &str = "/api/files/blocked";
+const BLOCKED_MAX: usize = 4 * 1024;
+/// `GET /files/{id}`: the viewer.
+const VIEWER: &str = "/files/";
+/// The viewer page's policy: it frames only its own origin.
+const VIEWER_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'";
+/// The viewer's sign-in page: its own script, which signs in with the passkey
+/// and reloads. It frames nothing.
+const VIEWER_SIGN_IN_CSP: &str =
+    "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'";
+/// An image's and a PDF's policy: nothing loads, and it runs sealed.
+const SEALED_CSP: &str = "default-src 'none'; sandbox";
 
 /// A write route only the tests have: it answers with the passkey's label.
 #[cfg(test)]
@@ -62,10 +107,17 @@ const TEST_WRITE: &str = "/api/test/write";
 
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
+const VIEWER_JS: &str = include_str!("../../console/viewer.js");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
+/// The Markdown parser, vendored: `check.sh` pins its SHA-256.
+const MARKDOWN_JS: &str = include_str!("../../console/vendor/markdown-it.min.js");
 /// The typeface, served from here so the page loads nothing from another origin.
 const FONT_REGULAR: &[u8] =
     include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
+const FONT_MEDIUM: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Medium.woff2");
+const FONT_SEMIBOLD: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2");
 const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
@@ -94,6 +146,18 @@ struct Answer {
     cookie: Option<String>,
     /// A page or script the browser must revalidate (`Cache-Control: no-cache`).
     revalidate: bool,
+    /// A `Cache-Control` value in place of the default.
+    cache: Option<&'static str>,
+    /// `Content-Disposition: inline`.
+    inline: bool,
+    /// A `Content-Disposition` in place of `inline`'s.
+    disposition: Option<String>,
+    /// A `Content-Security-Policy` in place of the console's.
+    csp: Option<String>,
+    /// An `X-Frame-Options` in place of `DENY`.
+    frame: Option<&'static str>,
+    /// A `Location`, for a 303.
+    location: Option<String>,
 }
 
 /// A request read whole, as the routes see it.
@@ -109,8 +173,20 @@ struct Request<'a> {
     /// The `X-Yard-Challenge` header: the one-use challenge of a write made
     /// with `[console] signed_writes` off.
     challenge: Option<&'a str>,
-    /// The value of the session cookie.
+    /// The session's value: the `Authorization: Bearer` token when the
+    /// request carries one, else the session cookie's.
     session: Option<&'a str>,
+    /// `Sec-Fetch-Dest` and `Sec-Fetch-Site`: where the browser puts the
+    /// answer, and whose page asked.
+    fetch: (Option<&'a str>, Option<&'a str>),
+    /// `X-Yard-File-Name`: an upload's name, percent-encoded UTF-8.
+    file_name: Option<&'a str>,
+    /// `X-Yard-Visible`: the push subscription whose console polls while
+    /// in view (console-api.md, Amendment 2026-12-05 (9)).
+    visible: Option<&'a str>,
+    /// Whether the session came as a bearer token. Its request was not
+    /// held to the `Origin` rule, and no answer to it sets a cookie.
+    bearer: bool,
     body: &'a [u8],
 }
 
@@ -123,6 +199,12 @@ impl Answer {
             allow: None,
             cookie: None,
             revalidate: false,
+            cache: None,
+            inline: false,
+            disposition: None,
+            csp: None,
+            frame: None,
+            location: None,
         }
     }
 
@@ -151,6 +233,7 @@ impl Answer {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        303 => "See Other",
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
@@ -181,6 +264,16 @@ enum Incoming {
         challenge: Option<String>,
         /// The value of the session cookie.
         session: Option<String>,
+        /// The `Authorization` header.
+        authorization: Option<String>,
+        /// `Sec-Fetch-Dest`, `Sec-Fetch-Site`, `X-Yard-File-Name` and
+        /// `X-Yard-Visible`.
+        fetch: (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
         /// The body's bytes that came with the head.
         start: Vec<u8>,
         /// The body's bytes still to read.
@@ -191,6 +284,15 @@ enum Incoming {
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
     Refuse(u16, bool),
+    /// A picture or file write over its body cap: the coded size refusal,
+    /// its status and reason, with `rest` bytes of the body still unread;
+    /// the flag is as for `Refuse`.
+    TooLarge {
+        status: u16,
+        reason: String,
+        rest: usize,
+        head_only: bool,
+    },
     /// The client sent nothing in time, or went away: close unanswered.
     Drop,
 }
@@ -206,9 +308,11 @@ impl Console {
             }
         };
         let origin = self.config.console.as_ref().and_then(|c| c.origin.clone());
-        let names = Arc::new(Names::new(listen, origin.as_deref()));
+        let rp_id = self.config.console.as_ref().and_then(|c| c.rp_id.clone());
+        let names = Arc::new(Names::new(listen, origin.as_deref(), rp_id.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
+        let waits = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
@@ -222,9 +326,10 @@ impl Console {
                 continue;
             }
             let (console, ours, names) = (console.clone(), open.clone(), names.clone());
+            let waits = waits.clone();
             // No thread for it: the connection drops, the loop goes on.
             let spawned = std::thread::Builder::new().spawn(move || {
-                console.connection(&stream, &names);
+                console.connection(&stream, &names, &waits);
                 ours.fetch_sub(1, Ordering::SeqCst);
             });
             if let Err(error) = spawned {
@@ -234,19 +339,20 @@ impl Console {
         }
     }
 
-    fn connection(&self, stream: &TcpStream, names: &Names) {
+    fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize) {
         let mut request = Timed::new(stream, self.timeout);
         let (
             method,
             target,
             content_type,
             (assertion, challenge),
-            session,
+            (session, authorization),
             mut body,
             rest,
             host,
             origin,
-        ) = match read_request(&mut request) {
+            (fetch_dest, fetch_site, file_name, visible),
+        ) = match read_request(&mut request, self.config.file_limits().max_bytes) {
             Incoming::Request {
                 method,
                 target,
@@ -254,6 +360,8 @@ impl Console {
                 assertion,
                 challenge,
                 session,
+                authorization,
+                fetch,
                 start,
                 rest,
                 host,
@@ -263,16 +371,32 @@ impl Console {
                 target,
                 content_type,
                 (assertion, challenge),
-                session,
+                (session, authorization),
                 start,
                 rest,
                 host,
                 origin,
+                fetch,
             ),
             Incoming::Refuse(status, head_only) => {
                 // The path may not be known, so every refusal is `no-store`.
                 let mut answer = Timed::new(stream, self.timeout);
                 let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
+                return;
+            }
+            Incoming::TooLarge {
+                status,
+                reason,
+                rest,
+                head_only,
+            } => {
+                let answer = writes::Refusal::coded(status, "size", &reason).answer();
+                let mut out = Timed::new(stream, self.timeout);
+                let _ = write(&mut out, &answer, head_only, true);
+                // The body is neither kept nor measured, but its bytes are
+                // read away until the deadline: closing on unread bytes
+                // resets the connection and the client never sees the answer.
+                let _ = std::io::copy(&mut (&mut request).take(rest as u64), &mut std::io::sink());
                 return;
             }
             Incoming::Drop => return,
@@ -299,11 +423,63 @@ impl Console {
             return;
         }
         let path = target.split(['?', '#']).next().unwrap_or("");
+        // The network API takes a bearer token, never the session: the
+        // console's Host, Origin and session checks guard cookies, so they
+        // do not apply to it.
+        if path == COMMAND {
+            let from = stream
+                .peer_addr()
+                .map_or_else(|_| "unknown".to_string(), |addr| addr.to_string());
+            let answer = self.command(
+                &method,
+                content_type.as_deref(),
+                authorization.as_deref(),
+                &body,
+                &from,
+                waits,
+                &mut || peer_closed(stream),
+            );
+            let mut out = Timed::new(stream, self.timeout);
+            let _ = write(&mut out, &answer, method == "HEAD", true);
+            return;
+        }
         let api = path.starts_with("/api/") || path.starts_with("/auth/");
-        let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
+        // A request with a bearer token is that token's alone: the cookie
+        // is not read, and a token that is no live session is 401 whatever
+        // cookie came with it. A live one is not held to the `Origin` rule,
+        // which guards a browser's cookie: a page on another site cannot
+        // add this header without a preflight, which yardd never grants.
+        let bearer = bearer(authorization.as_deref());
+        // The app association file is public and read-only, and a device
+        // fetches it from the `rp_id` host on port 443, where the owner may
+        // forward it from (app.md, Server): that host is also taken for it.
+        let association = path == APP_SITE_ASSOCIATION
+            && (method == "GET" || method == "HEAD")
+            && host
+                .as_ref()
+                .is_some_and(|host| names.association.contains(host));
+        let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
-        } else if method != "GET"
+        } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
+        {
+            // A write to a path with no route is 404 before any session,
+            // bearer or challenge check: refused as wanting a sign-in or a
+            // challenge, it reads as a broken sign-in.
+            writes::Refusal::new(404, "not_found").answer()
+        } else if let Some(Err(refusal)) = bearer
+            // The session log's routes take a job's token too, and resolve
+            // the bearer themselves (harness.md section 3).
+            .filter(|_| sessions::Route::of(path).is_none())
+            .map(|token| self.live(token))
+        {
+            refusal.answer()
+        } else if bearer.is_none()
+            && method != "GET"
             && method != "HEAD"
+            // A browser's report from a sealed file carries no console
+            // `Origin`: it is taken without one, and changes nothing but
+            // the record of what was blocked.
+            && path != FILES_BLOCKED
             && !origin.is_some_and(|origin| names.origins.contains(&origin))
         {
             Answer::error(403, api)
@@ -315,7 +491,11 @@ impl Console {
                 content_type: content_type.as_deref(),
                 assertion: assertion.as_deref(),
                 challenge: challenge.as_deref(),
-                session: session.as_deref(),
+                session: bearer.or(session.as_deref()),
+                bearer: bearer.is_some(),
+                fetch: (fetch_dest.as_deref(), fetch_site.as_deref()),
+                file_name: file_name.as_deref(),
+                visible: visible.as_deref(),
                 body: &body,
             })
         };
@@ -334,8 +514,15 @@ impl Console {
         } = *request;
         let api = path.starts_with("/api/");
         let read = method == "GET" || method == "HEAD";
-        // Every write passes here before anything else about it is looked
-        // at, but its tier: its target, its route, its content type.
+        if api && read {
+            self.in_view(request);
+        }
+        // A report needs no session: the sealed page that sends it has none.
+        if path == FILES_BLOCKED {
+            return self.file_blocked(method, body);
+        }
+        // Every write passes here before anything else about it is
+        // looked at, but its tier: its target, its route, its content type.
         let by = match api && !read {
             true => match self.admit(request) {
                 Ok(by) => Some(by),
@@ -374,6 +561,22 @@ impl Console {
                 }
             };
         }
+        if path == PICTURE {
+            return match (&by, method) {
+                (Some(by), "POST" | "DELETE") => self.picture_write(by, method, content_type, body),
+                _ => {
+                    let mut answer = Answer::error(405, true);
+                    answer.allow = Some("POST, DELETE");
+                    answer
+                }
+            };
+        }
+        if path == FILES || path.starts_with(FILES_ONE) {
+            return self.files(request, by.as_ref());
+        }
+        if push::routed(path) {
+            return self.push(request, by.as_ref());
+        }
         // `GET /api/topics` reads; `POST` to the same path starts a thread.
         if let Some(write) = writes::Target::of(path)
             && !(read && write == writes::Target::Open)
@@ -398,11 +601,25 @@ impl Console {
             "/" => Answer::asset("text/html; charset=utf-8", INDEX),
             "/app.js" => Answer::asset("text/javascript; charset=utf-8", APP_JS),
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
+            APP_SITE_ASSOCIATION => self.app_site_association(),
+            "/marks.json" => {
+                Answer::asset("application/json; charset=utf-8", crate::store::MARKS_JSON)
+            }
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
+            "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
+            "/vendor/markdown-it.min.js" => {
+                Answer::asset("text/javascript; charset=utf-8", MARKDOWN_JS)
+            }
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
                 Answer::asset("font/woff2", FONT_REGULAR)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-Medium.woff2" => {
+                Answer::asset("font/woff2", FONT_MEDIUM)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2" => {
+                Answer::asset("font/woff2", FONT_SEMIBOLD)
             }
             "/fonts/AtkinsonHyperlegibleNext-Bold.woff2" => Answer::asset("font/woff2", FONT_BOLD),
             "/api/system" => match self.system() {
@@ -456,13 +673,26 @@ impl Console {
                 })
             }
             _ => {
-                if let Some(id) = path.strip_prefix("/api/tickets/") {
+                if let Some(route) = sessions::Route::of(path) {
+                    self.sessions(request, &route, query_of(target))
+                } else if let Some(id) = path.strip_prefix("/api/tickets/") {
                     match id.parse::<TicketId>() {
                         Ok(id) => {
                             let models = &self.config.models;
                             self.read("/api/tickets/{id}", |store| tickets::one(store, models, id))
                         }
                         Err(_) => Answer::error(404, true),
+                    }
+                } else if let Some(name) = path
+                    .strip_prefix("/api/roles/")
+                    .and_then(|rest| rest.strip_suffix("/activations"))
+                {
+                    let names = self.config.role_names();
+                    match rounds::days(query_of(target)) {
+                        Some(days) => self.read("/api/roles/{name}/activations", |store| {
+                            roles::activations(store, &names, name, days)
+                        }),
+                        None => Answer::error(400, true),
                     }
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
                     let names = self.config.role_names();
@@ -479,9 +709,16 @@ impl Console {
                         }),
                         Err(_) => Answer::error(400, true),
                     }
+                } else if let Some(name) = path.strip_prefix(PICTURES) {
+                    self.picture(request, name)
+                } else if let Some(id) = path.strip_prefix(VIEWER) {
+                    self.viewer(request, id)
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
+                    let roles = self.config.role_names();
                     match id.parse::<i64>() {
-                        Ok(id) => self.read("/api/topics/{id}", |store| topics::one(store, id)),
+                        Ok(id) => {
+                            self.read("/api/topics/{id}", |store| topics::one(store, &roles, id))
+                        }
                         Err(_) => Answer::error(404, true),
                     }
                 } else {
@@ -489,6 +726,98 @@ impl Console {
                 }
             }
         }
+    }
+
+    /// `GET /.well-known/apple-app-site-association`: the app identifiers
+    /// of `[console] app_ids` under `webcredentials`; 404 while it is unset.
+    fn app_site_association(&self) -> Answer {
+        match self.config.console.as_ref().map(|c| &c.app_ids) {
+            Some(apps) if !apps.is_empty() => {
+                Answer::json(200, &json!({ "webcredentials": { "apps": apps } }))
+            }
+            _ => Answer::error(404, false),
+        }
+    }
+
+    /// Answer `POST /v1/command`: the socket's `Request`, without `token`,
+    /// as JSON, and `Authorization: Bearer <token>`. The answer is the
+    /// socket's `Response`: 200 once the token is accepted, whatever the
+    /// command came to, and 401 when it is not. A request with a session
+    /// cookie and no bearer is refused like any other with no bearer.
+    #[allow(clippy::too_many_arguments)]
+    fn command(
+        &self,
+        method: &str,
+        content_type: Option<&str>,
+        authorization: Option<&str>,
+        body: &[u8],
+        from: &str,
+        waits: &AtomicUsize,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> Answer {
+        use super::server::{Request as Command, Response};
+        // Every answer is a `Response`, so the client reads one shape.
+        let error = |status: u16, message: &str| {
+            let response = Response::Error(message.to_string());
+            Answer::new(
+                status,
+                "application/json",
+                serde_json::to_vec(&response).unwrap_or_default(),
+            )
+        };
+        if method != "POST" {
+            let mut answer = error(405, "send the command with POST");
+            answer.allow = Some("POST");
+            return answer;
+        }
+        let bearer = bearer(authorization).filter(|token| !token.is_empty());
+        let Some(bearer) = bearer else {
+            return error(401, "unauthorized");
+        };
+        let json = content_type
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
+        if !json {
+            return error(415, "send the body as Content-Type: application/json");
+        }
+        let request: Command = match serde_json::from_slice(body) {
+            Ok(request) => request,
+            Err(problem) => return error(400, &format!("bad request: {problem}")),
+        };
+        if request.token.is_some() {
+            return error(
+                400,
+                "send the token as Authorization: Bearer, not in the body",
+            );
+        }
+        let server = super::server::Server {
+            config: self.config.clone(),
+            clock: self.clock.clone(),
+            lanes: self.lanes.clone(),
+            shared: self.shared.clone(),
+            request_timeout: self.timeout,
+            response_timeout: self.timeout,
+        };
+        // A wait holds its connection and a thread for as long as it lasts, so
+        // only so many at once: the rest of the slots stay for everything else.
+        let waiting = matches!(request.command, crate::cli::Command::Wait { .. });
+        if waiting && waits.fetch_add(1, Ordering::SeqCst) >= MAX_WAITS {
+            waits.fetch_sub(1, Ordering::SeqCst);
+            return error(503, "busy: too many waits at once, retry");
+        }
+        let (accepted, response) = server.answer_bearer(&request, bearer, from, gone);
+        if waiting {
+            waits.fetch_sub(1, Ordering::SeqCst);
+        }
+        let status = match accepted {
+            true => 200,
+            false => 401,
+        };
+        Answer::new(
+            status,
+            "application/json",
+            serde_json::to_vec(&response).unwrap_or_default(),
+        )
     }
 
     /// Answer a topic write: every topic write comes through here, and
@@ -527,6 +856,88 @@ impl Console {
         match done {
             Ok(value) => Answer::json(200, &value),
             Err(refusal) => refusal.answer(),
+        }
+    }
+
+    /// `POST /api/picture` with the picture's bytes, or `DELETE`: the
+    /// owner's own picture, set or cleared. The body is the file as it is,
+    /// sent as `application/octet-stream`; its type is read from its bytes.
+    fn picture_write(
+        &self,
+        by: &passkey::Admitted,
+        method: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Answer {
+        let bytes = content_type
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/octet-stream"));
+        if method == "POST" && !bytes {
+            return writes::Refusal::new(
+                415,
+                "send the picture's bytes as Content-Type: application/octet-stream",
+            )
+            .answer();
+        }
+        let done = Store::open_configured(&self.config, self.clock.clone())
+            .map_err(writes::Refusal::from)
+            .and_then(|store| {
+                by.run(&store, || {
+                    let owner = crate::store::OWNER;
+                    let value = match method {
+                        "POST" => {
+                            let set = store.set_picture(owner, body, owner)?;
+                            json!({ "ok": true, "text": "Your picture is set", "picture": set.hash })
+                        }
+                        _ => {
+                            let text = match store.clear_picture(owner, owner)? {
+                                true => "Your picture is cleared",
+                                false => "You had no picture",
+                            };
+                            json!({ "ok": true, "text": text, "picture": null })
+                        }
+                    };
+                    Ok((value, None))
+                })
+            });
+        match done {
+            Ok(value) => Answer::json(200, &value),
+            Err(refusal) => refusal.answer(),
+        }
+    }
+
+    /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
+    /// to a signed-in session only; 404 without one. Cached a year when
+    /// `v` is its hash, so a new picture is a new address.
+    fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
+        let found = Store::open_configured(&self.config, self.clock.clone()).and_then(|store| {
+            let hash = request
+                .session
+                .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
+            match hash {
+                Some(hash) if store.session(&hash)?.is_some() => store.picture(name).map(Ok),
+                _ => Ok(Err(())),
+            }
+        });
+        match found {
+            Ok(Ok(Some(picture))) => {
+                let current = query_of(request.target)
+                    .split('&')
+                    .any(|pair| pair.strip_prefix("v=") == Some(picture.hash.as_str()));
+                let mut answer = Answer::new(200, picture.kind.mime(), picture.bytes);
+                answer.inline = true;
+                answer.cache = Some(match current {
+                    true => "private, max-age=31536000, immutable",
+                    false => "no-store",
+                });
+                answer
+            }
+            Ok(Ok(None)) => Answer::error(404, true),
+            Ok(Err(())) => passkey::sign_in("sign in with your passkey").answer(),
+            Err(error) => {
+                eprintln!("yardd: console /api/pictures/{{name}}: {error}");
+                Answer::error(500, true)
+            }
         }
     }
 
@@ -577,11 +988,17 @@ impl Console {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
         let mut hosts = Vec::new();
+        let mut running = Vec::new();
         for name in self.config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
-            let builds_busy = self.shared.slots(name).in_use();
-            let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
-            let lanes = lanes_in_use(&store, &held, &running, None)?;
+            let slots = self.shared.slots(name);
+            let builds_busy = slots.in_use();
+            let guards = slots.gauges_json();
+            let lanes = host_lanes(&store, &self.config, &self.shared, name)?;
+            // What runs: each ticket taking a lane here, parked ones left out.
+            for ticket in &lanes.taking {
+                running.push(tickets::running(&store, *ticket, name)?);
+            }
             hosts.push(json!({
                 "name": name,
                 "lanes": caps.lanes,
@@ -589,6 +1006,8 @@ impl Console {
                 "lanes_held_parked": lanes.held_parked.len(),
                 "builds": caps.builds,
                 "builds_busy": builds_busy,
+                "gauges": guards["gauges"],
+                "past": guards["past"],
             }));
         }
         let mains: Vec<Value> = self
@@ -621,17 +1040,27 @@ impl Console {
             .collect();
         let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
         let recorded_answers: Vec<Value> = store
-            .recorded_answers(since, RECORDED_ANSWERS_MAX)?
+            .recorded_answers(since)?
             .into_iter()
-            .map(|(decision, recorded_at)| {
+            .map(|answer| {
+                let (decision, record) = (&answer.decision, &answer.record);
                 json!({
                     "decision": decision.name(),
                     "text": decision.text,
                     "role": decision.recorded_by,
                     "said_at": decision.said_at.map(|at| at.0),
-                    "recorded_at": recorded_at.0,
+                    "recorded_at": decision.at.0,
                     "topic": decision.topic,
                     "retracted": decision.retracted_at.is_some(),
+                    "holds": answer.state == crate::store::LifeState::Holds,
+                    "asked": record.asked,
+                    "covers": record.covers,
+                    "life": record.life.word(),
+                    "until": record.until.map(|at| at.0),
+                    "ends_when": record.ends_when,
+                    "keep_list": record.keep_list.map(|item| item.word()),
+                    "state": answer.state.word(),
+                    "for": record.for_roles,
                 })
             })
             .collect();
@@ -649,24 +1078,58 @@ impl Console {
                 })
             })
             .collect();
-        let trouble: Vec<Value> = store
+        let mut trouble: Vec<Value> = store
             .unstarted()?
             .into_iter()
             .map(|unstarted| {
                 json!({
+                    "kind": "unstarted",
                     "role": unstarted.role,
                     "count": unstarted.count,
                     "since": unstarted.since.0,
+                    "topic": null,
                 })
             })
             .collect();
+        // A thread the owner started for triage, still unplaced and untagged
+        // an hour on: one entry per thread, derived, so it opens nothing and
+        // leaves once the thread is placed or a role is tagged (D-125-1).
+        trouble.extend(store.untriaged()?.into_iter().map(|untriaged| {
+            json!({
+                "kind": "untriaged",
+                "role": self.config.triage(),
+                "count": 1,
+                "since": untriaged.since.0,
+                "topic": untriaged.topic,
+            })
+        }));
+        // Devices whose notifications are failing: one line while any is
+        // (console-api.md, Amendment 2026-12-05 (9)).
+        let failing: Vec<_> = store
+            .push_devices()?
+            .into_iter()
+            .filter_map(|device| device.failing_since)
+            .collect();
+        if let Some(since) = failing.iter().min() {
+            trouble.push(json!({
+                "kind": "push",
+                "role": null,
+                "count": failing.len(),
+                "since": since.0,
+                "topic": null,
+            }));
+        }
         Ok(json!({
             "hosts": hosts,
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
                 "reason": state.pause_reason,
+                "since": state.paused_since.map(|at| at.0),
             },
+            "merging": tickets::merging(&store)?,
+            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - STUCK_MS))?,
+            "waiting": tickets::waiting(&store)?,
             "mains": mains,
             "conditions": conditions,
             "quota": [],
@@ -679,8 +1142,68 @@ impl Console {
             "passkeys": passkeys,
             "recorded_answers": recorded_answers,
             "trouble": trouble,
+            "running": running,
+            "roles_running": topics::roles_running(&store)?,
+            "merged_today": tickets::merged_today(&store)?,
+            "quota_warn_pct": self.config.quota_warn_pct(),
+            "version": crate::worker::protocol::VERSION,
         }))
     }
+}
+
+/// The token of an `Authorization: Bearer` header, blank when it names
+/// none; `None` for no header or another scheme.
+fn bearer(authorization: Option<&str>) -> Option<&str> {
+    let value = authorization?;
+    let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then_some(token.trim())
+}
+
+/// Whether [`Console::route`] answers anything at `/api/` path `path`, by
+/// its shape alone: a write, or a read a write to which is 405.
+fn routed(path: &str) -> bool {
+    const READS: [&str; 9] = [
+        "/api/system",
+        "/api/status",
+        "/api/activity",
+        "/api/tickets",
+        "/api/roles",
+        "/api/rounds",
+        "/api/needs-you",
+        "/api/topics",
+        "/api/nav",
+    ];
+    #[cfg(test)]
+    if path == TEST_WRITE {
+        return true;
+    }
+    writes::Target::of(path).is_some()
+        || sessions::Route::of(path).is_some()
+        || path == PICTURE
+        || push::routed(path)
+        || READS.contains(&path)
+        || path
+            .strip_prefix("/api/actions/")
+            .is_some_and(|action| actions::ACTIONS.contains(&action))
+        || path
+            .strip_prefix("/api/tickets/")
+            .is_some_and(|id| id.parse::<TicketId>().is_ok())
+        || path
+            .strip_prefix("/api/topics/")
+            .is_some_and(|id| id.parse::<i64>().is_ok())
+        || path.strip_prefix("/api/roles/").is_some_and(|rest| {
+            let name = rest.strip_suffix("/activations").unwrap_or(rest);
+            one_segment(name)
+        })
+        || path.strip_prefix("/api/direct/").is_some_and(one_segment)
+        || path.strip_prefix(PICTURES).is_some_and(one_segment)
+}
+
+/// Whether `name` is one non-empty path segment.
+fn one_segment(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/')
 }
 
 /// The query string of a request target: what follows `?`, before `#`.
@@ -706,22 +1229,52 @@ fn newest_backup(dir: &Path) -> Option<Timestamp> {
 }
 
 /// The names a request may give the console: `host[:port]` for `Host`, and
-/// `scheme://host[:port]` for `Origin`, all lower case.
+/// `scheme://host[:port]` for `Origin`, all lower case. `association` are
+/// the further `Host` values taken for the app association file alone: the
+/// `rp_id` host bare and on port 443.
 struct Names {
     hosts: Vec<String>,
     origins: Vec<String>,
+    association: Vec<String>,
 }
 
 impl Names {
-    fn new(listen: SocketAddr, origin: Option<&str>) -> Names {
+    fn new(listen: SocketAddr, origin: Option<&str>, rp_id: Option<&str>) -> Names {
         let mut hosts = vec![listen.to_string(), format!("localhost:{}", listen.port())];
         let mut origins: Vec<String> = hosts.iter().map(|host| format!("http://{host}")).collect();
         if let Some((origin, host)) = origin.and_then(crate::config::canonical_origin) {
             hosts.push(host);
             origins.push(origin);
         }
-        Names { hosts, origins }
+        let association = rp_id
+            .map(str::to_ascii_lowercase)
+            .map(|rp_id| vec![format!("{rp_id}:443"), rp_id])
+            .unwrap_or_default();
+        Names {
+            hosts,
+            origins,
+            association,
+        }
     }
+}
+
+/// Whether the client has closed its end: the request is read, so any
+/// further read that returns nothing, or fails, means it left.
+fn peer_closed(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut byte = [0_u8; 1];
+    let closed = match (&*stream).read(&mut byte) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        ),
+    };
+    let _ = stream.set_nonblocking(false);
+    closed
 }
 
 /// A connection's stream that fails with `TimedOut` once its deadline
@@ -770,7 +1323,7 @@ impl Write for Timed<'_> {
 }
 
 /// Read the request line and headers, and the body's length.
-fn read_request(stream: &mut impl Read) -> Incoming {
+fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
     let mut head = Vec::new();
     let mut byte = [0u8; 1024];
     let end = loop {
@@ -809,6 +1362,9 @@ fn read_request(stream: &mut impl Read) -> Incoming {
     let mut assertion = None;
     let mut challenge = None;
     let mut session = None;
+    let mut authorization = None;
+    let (mut fetch_dest, mut fetch_site, mut file_name) = (None, None, None);
+    let mut visible = None;
     let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -832,6 +1388,18 @@ fn read_request(stream: &mut impl Read) -> Incoming {
                 (key.trim() == passkey::SESSION_COOKIE).then(|| value.trim().to_string())
             });
             session = session.or(named);
+        } else if name.eq_ignore_ascii_case("authorization") {
+            if authorization.replace(value.to_string()).is_some() {
+                return refuse(400, &head);
+            }
+        } else if name.eq_ignore_ascii_case("sec-fetch-dest") {
+            fetch_dest = Some(value.to_ascii_lowercase());
+        } else if name.eq_ignore_ascii_case("sec-fetch-site") {
+            fetch_site = Some(value.to_ascii_lowercase());
+        } else if name.eq_ignore_ascii_case("x-yard-file-name") {
+            file_name = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case(push::VISIBLE_HEADER) {
+            visible = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
@@ -846,8 +1414,44 @@ fn read_request(stream: &mut impl Read) -> Incoming {
             }
         }
     }
-    if body > MAX_BODY {
-        return refuse(413, &head);
+    // A command carries a ticket body, as large as the socket takes.
+    // A picture write is taken to `PICTURE_READ_MAX`; over that it gets the
+    // size refusal a picture over 512 KB gets, the rest of the body unread.
+    let route = target.split(['?', '#']).next();
+    // An upload is taken to `[console] file_max_bytes`, and over it gets
+    // 413 `size`; a blocked-load report to 4 KB.
+    let file_max = usize::try_from(file_max).unwrap_or(usize::MAX);
+    let max = match route {
+        Some(COMMAND) => super::server::MAX_REQUEST as usize,
+        Some(PICTURE) => PICTURE_READ_MAX,
+        Some(FILES) => file_max,
+        Some(FILES_BLOCKED) => BLOCKED_MAX,
+        _ => MAX_BODY,
+    };
+    if body > max {
+        let too_large = |status: u16, reason: String| Incoming::TooLarge {
+            status,
+            reason,
+            rest: body.saturating_sub(already),
+            head_only: head.starts_with(b"HEAD "),
+        };
+        match route {
+            Some(PICTURE) => return too_large(400, crate::store::picture_too_large(body)),
+            Some(FILES) => {
+                return too_large(
+                    413,
+                    format!(
+                        "the file is {} KB; the most is {} KB",
+                        body.div_ceil(1000),
+                        file_max / 1000
+                    ),
+                );
+            }
+            Some(FILES_BLOCKED) => {
+                return too_large(413, format!("a report is at most {BLOCKED_MAX} bytes"));
+            }
+            _ => return refuse(413, &head),
+        }
     }
     let mut start = head[end + 4..].to_vec();
     start.truncate(body);
@@ -858,6 +1462,8 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         assertion,
         challenge,
         session,
+        authorization,
+        fetch: (fetch_dest, fetch_site, file_name, visible),
         start,
         rest: body.saturating_sub(already),
         host,
@@ -883,20 +1489,32 @@ fn write(
 ) -> std::io::Result<()> {
     let mut out = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
-         Content-Security-Policy: {CSP}\r\nX-Content-Type-Options: nosniff\r\n\
-         X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
+         Content-Security-Policy: {}\r\nX-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: {}\r\nReferrer-Policy: no-referrer\r\n",
         answer.status,
         reason(answer.status),
         answer.content_type,
         answer.body.len(),
+        answer.csp.as_deref().unwrap_or(CSP),
+        answer.frame.unwrap_or("DENY"),
     );
-    if api {
+    if let Some(cache) = answer.cache {
+        out += &format!("Cache-Control: {cache}\r\n");
+    } else if api {
         out += "Cache-Control: no-store\r\n";
     } else if answer.revalidate {
         out += "Cache-Control: no-cache\r\n";
     }
     if let Some(allow) = answer.allow {
         out += &format!("Allow: {allow}\r\n");
+    }
+    if let Some(disposition) = &answer.disposition {
+        out += &format!("Content-Disposition: {disposition}\r\n");
+    } else if answer.inline {
+        out += "Content-Disposition: inline\r\n";
+    }
+    if let Some(location) = &answer.location {
+        out += &format!("Location: {location}\r\n");
     }
     if let Some(cookie) = &answer.cookie {
         out += &format!("Set-Cookie: {cookie}\r\n");
@@ -911,9 +1529,12 @@ fn write(
 
 mod actions;
 mod activity;
+mod files;
 mod passkey;
+mod push;
 mod roles;
 mod rounds;
+mod sessions;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;

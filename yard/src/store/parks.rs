@@ -17,10 +17,26 @@ use crate::types::{TicketId, Timestamp};
 /// The event a role appends to hand a park to another taker.
 pub const PARK_MOVED: &str = "park.moved";
 
+/// The event `yard park bundle` appends: `commit` (the commit the bundle
+/// holds), `ref` (where the taker pushes it) and `by` (the caller).
+pub const PARK_BUNDLED: &str = "park.bundled";
+
 /// The events the conductor appends after each job's wip save
 /// (parks.md section 3): `{commit, after_job}` or `{error, after_job}`.
 pub const WIP_SAVED: &str = "wip.saved";
 pub const WIP_FAILED: &str = "wip.failed";
+
+/// Appended by `yardd` when it deleted a worktree's build output
+/// (repos.md section 3): `{bytes, why}`.
+pub const BUILD_CLEARED: &str = "build.cleared";
+
+/// Whether the record shows the ticket's branch pushed: a push step's
+/// success, or a head pushed by hand that a role adopted.
+fn pushed(events: &[EventRow]) -> bool {
+    events
+        .iter()
+        .any(|event| event.name == "push.done" || event.name == "head.adopted")
+}
 
 /// Whether `name` is a wip save's event.
 pub fn is_wip(name: &str) -> bool {
@@ -55,25 +71,42 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 }
 
 /// Whether a record only annotates what the ticket last did: a move changes
-/// who takes a park, a retraction (`decision.retracted`) withdraws an owner
+/// who takes a park, a bundle (`park.bundled`) hands its commit to the
+/// taker, a retraction (`decision.retracted`) withdraws an owner
 /// answer, an edit (`ticket.edited`) changes the ticket's text, a mark
-/// (`ticket.fixes_main`) says it fixes a red main, and a wip save records
-/// where a job's work is kept; none is the ticket doing anything.
+/// (`ticket.fixes_main`) says it fixes a red main, a host mark
+/// (`ticket.marked`) names where it runs, a placement move
+/// (`placement.moved`) moves it there, a harness mark
+/// (`ticket.not_harness`) names where it does not, a run mark
+/// (`ticket.run_marked`) says roles work it by hand, a wip save records
+/// where a job's work is kept, and a clear (`build.cleared`) deleted its
+/// build output; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
     [
         PARK_MOVED,
+        PARK_BUNDLED,
         super::DECISION_RETRACTED,
+        super::DECISION_USED,
+        super::DECISION_ENDED,
+        super::DECISION_CONFIRMED,
         super::TICKET_EDITED,
         super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
+        super::TICKET_MERGE_HOLD,
+        super::TICKET_MARKED,
+        crate::dispatcher::PLACEMENT_MOVED,
+        super::TICKET_NOT_HARNESS,
+        super::TICKET_RUN_MARKED,
         WIP_SAVED,
         WIP_FAILED,
+        BUILD_CLEARED,
     ]
     .contains(&name)
 }
 
 /// The last record of a ticket that is not `park.moved`,
-/// `decision.retracted`, `ticket.edited` or `ticket.fixes_main`, so a check
+/// `decision.retracted`, `ticket.edited`, `ticket.fixes_main` or
+/// `ticket.marked`, so a check
 /// that the last record is a given park
 /// looks past them.
 pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
@@ -92,6 +125,16 @@ pub struct ParkRouting {
     /// note of a ticket whose filer is not a configured role
     /// (`docs/design/descriptions.md`, section 3).
     pub unknown_filer: String,
+    /// The role that reads the owner's reply to a post from `yardd` when no
+    /// role takes the ticket's open park: `[console] yardd_replies_to`, and
+    /// when that is not set `unknown_filer` (console-api.md Amendment 14).
+    pub yardd_replies_to: Option<String>,
+    /// `[alerts]`: the role each alert a role acts on goes to, and when the
+    /// owner gets it instead (console-api.md Amendment 15).
+    pub alerts: crate::config::Alerts,
+    /// `[console] workflow_diff_max_lines`: the lines of a workflow file's
+    /// diff a permissions question draws first.
+    pub workflow_diff_max_lines: usize,
     /// Roles with `activations` on and no `max_tokens_per_day`: a role's
     /// tag of one is refused (console-api.md, "Changes to the board"), and
     /// a role's post to one starts no activation (console-api.md, ticket 21).
@@ -110,6 +153,12 @@ pub struct ParkRouting {
     pub activating: BTreeMap<String, super::Activating>,
     /// Each configured role's `attach_stale_secs` (section 8).
     pub attach_stale_secs: BTreeMap<String, u64>,
+    /// Each role's charter file, as `[roles.<name>] charter` resolves it: a
+    /// decision whose body is a diff of one is a charter edit (section 2b).
+    pub charters: BTreeMap<String, std::path::PathBuf>,
+    /// `[roles] standup_chair` and `standup_wait_minutes` (roles.md
+    /// section 4).
+    pub standup: crate::config::Standup,
 }
 
 impl Default for ParkRouting {
@@ -120,25 +169,32 @@ impl Default for ParkRouting {
             parks: BTreeMap::new(),
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
+            yardd_replies_to: None,
+            alerts: crate::config::Alerts::default(),
+            workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
             starting: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
             activating: BTreeMap::new(),
             attach_stale_secs: BTreeMap::new(),
+            charters: BTreeMap::new(),
+            standup: crate::config::Standup::default(),
         }
     }
 }
 
 impl ParkRouting {
     /// The taker of a park with `reason` on a ticket `filed_by` filed: the
-    /// role whose `parks` list holds the reason, else section 2's table.
+    /// role whose `parks` list holds the reason, else section 2's table. A
+    /// `host_fit` park is `[alerts] host`'s whatever a `parks` list holds
+    /// (models.md M6), as its alert is.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
-        // A stop by hand is flywheel's whatever a config routes: the report
-        // that comes with it goes there too (identities.md ticket 17). A
-        // `spec_gap` park goes to the filer whatever a `parks` list holds
+        // A `spec_gap` park goes to the filer whatever a `parks` list holds
         // (review-rounds.md, section 1d): the filer is the role that can rule.
-        if !matches!(reason, "stopped" | "spec_gap")
+        // A stop by hand follows a `parks` list like any other reason, and
+        // the stop's report goes to the same role (identities.md ticket 17).
+        if !matches!(reason, "spec_gap" | "host_fit")
             && let Some(role) = self.parks.get(reason)
         {
             return role.clone();
@@ -151,7 +207,10 @@ impl ParkRouting {
                 "surveyor"
             }
             "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
-            "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
+            // models.md M6: the host's harness refusals are the host
+            // role's to cure.
+            "host_fit" => self.alerts.host.as_str(),
+            "workflow_edit" => self.workflows.first().map_or(super::OWNER, String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
             // spend.stopped, stopped, and a reason this build does not know:
@@ -193,10 +252,19 @@ pub(super) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
 /// When the run of stops with `reason` that `last` ends began: the ticket
 /// has been parked since then, and the same reason again is an update.
 pub(super) fn run_since(events: &[EventRow], last: &EventRow, reason: &str) -> Timestamp {
-    let mut since = last.at;
+    run_start(events, last, reason).at
+}
+
+/// The stop that began the run of stops with `reason` that `last` ends.
+pub(super) fn run_start<'a>(
+    events: &'a [EventRow],
+    last: &'a EventRow,
+    reason: &str,
+) -> &'a EventRow {
+    let mut since = last;
     for event in events.iter().rev().filter(|event| event.seq < last.seq) {
         match stop_reason(&event.name, &event.payload) {
-            Some(earlier) if earlier == reason => since = event.at,
+            Some(earlier) if earlier == reason => since = event,
             None if matches!(
                 event.name.as_str(),
                 crate::dispatcher::UNPARKED | "close.requested"
@@ -276,9 +344,37 @@ impl Store {
     /// Who takes a park with `reason` on `ticket`, as a park would be
     /// routed now.
     pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
+        // A job's question goes to the role its kind names
+        // (`docs/design/pipeline.md`, section 2), unless a role's `parks`
+        // list takes every question.
+        if reason == "question"
+            && !self.routing.parks.contains_key(reason)
+            && let Some(role) = self
+                .newest_question(ticket)?
+                .and_then(|asked| super::handoffs::question_role(asked.text("kind")))
+        {
+            return Ok(role.to_string());
+        }
         Ok(self
             .routing
             .taker(reason, self.filed_by(ticket)?.as_deref()))
+    }
+
+    /// Who a `stopped` park of `ticket` would go to if parked now: the
+    /// addressee of its open `stopped` park, which a repeat keeps (see
+    /// `before_append`), else the routed taker.
+    pub fn stopped_taker(&self, ticket: TicketId) -> Result<String, StoreError> {
+        if let Some(root) = self.open_park(ticket)? {
+            let last = self
+                .events(ticket)?
+                .iter()
+                .rev()
+                .find_map(|event| stop_reason(&event.name, &event.payload));
+            if last.as_deref() == Some("stopped") {
+                return Ok(root.addressee.clone());
+            }
+        }
+        self.park_taker("stopped", ticket)
     }
 
     /// The ticket's filer, when one was recorded.
@@ -319,9 +415,7 @@ impl Store {
                 .rev()
                 .find_map(|event| stop_reason(&event.name, &event.payload));
             let taker = match reason {
-                Some(reason) => self
-                    .routing
-                    .taker(&reason, self.filed_by(ticket)?.as_deref()),
+                Some(reason) => self.park_taker(&reason, ticket)?,
                 None => root.addressee.clone(),
             };
             let body = format!(
@@ -445,9 +539,7 @@ impl Store {
         let taker = match (&kept, named) {
             (Some((root, _)), _) => root.addressee.clone(),
             (None, Some(named)) => named,
-            (None, None) => self
-                .routing
-                .taker(&reason, self.filed_by(ticket)?.as_deref()),
+            (None, None) => self.park_taker(&reason, ticket)?,
         };
         if let Value::Object(map) = payload {
             map.insert("for".to_string(), Value::String(taker.clone()));
@@ -473,10 +565,29 @@ impl Store {
         row: &EventRow,
         after: AfterAppend,
     ) -> Result<(), StoreError> {
+        // A parked ticket waits on no limit: its stretch ends with the park
+        // (worker.md section 6b).
+        if stop_reason(&row.name, &row.payload).is_some() {
+            self.end_open_wait(row.ticket)?;
+        }
         match after {
-            AfterAppend::Nothing => {}
+            AfterAppend::Nothing => {
+                // A new head ends the failing-check card of the old one.
+                let head = match row.name.as_str() {
+                    "push.done" | "head.adopted" => row.payload["commit"].as_str(),
+                    _ => None,
+                };
+                if let Some(head) = head {
+                    self.close_red_checks(
+                        row.ticket,
+                        Some(head),
+                        "A new commit was pushed: the failing check was on the one before",
+                    )?;
+                }
+            }
             AfterAppend::Close(text) => {
                 self.close_park(row.ticket, &text)?;
+                self.close_red_checks(row.ticket, None, "The stop on the failing check ended")?;
             }
             AfterAppend::Keep { root, seen } => {
                 let now = &row.payload["seen"];
@@ -493,7 +604,7 @@ impl Store {
                         &root.addressee,
                         PostKind::Reply,
                         Some(root.id),
-                        body,
+                        (PARK_SEEN_HEADLINE, Some(format!("seen: {body}"))),
                         PARK_SEEN_HEADLINE,
                     )?;
                 }
@@ -508,31 +619,41 @@ impl Store {
                     let text = format!("closed: the ticket parked again with {reason}");
                     self.close_topic(old.id, YARDD, Some(&text))?;
                 }
-                let body = self.park_body(row, &reason, count, None)?;
+                if reason != "ci_failed" {
+                    self.close_red_checks(
+                        row.ticket,
+                        None,
+                        "The stop on the failing check ended: the ticket stopped for another reason",
+                    )?;
+                }
+                let detail = self.park_body(row, &reason, count, None)?;
+                let card = self.park_card(row.ticket, &reason, &taker, None, detail)?;
                 self.yardd_post(
                     Some(row.ticket),
                     &taker,
                     PostKind::Park,
                     None,
-                    &body,
-                    park_headline(&reason),
+                    (&card.body(), card.detail),
+                    &card.first,
                 )?;
             }
         }
         Ok(())
     }
 
-    /// Write a post from `yardd` with its template headline: a `park`
-    /// root, or a reply in one.
+    /// Write a post from `yardd` with its headline, its text and its
+    /// detail: a `park` root, or a reply in one.
     fn yardd_post(
         &self,
         ticket: Option<TicketId>,
         to: &str,
         kind: PostKind,
         topic: Option<i64>,
-        body: &str,
+        (body, detail): (&str, Option<String>),
         headline: &str,
     ) -> Result<Post, StoreError> {
+        // `body` and `detail` together keep the post size limit.
+        let detail = detail.map(|detail| super::cards::fit_detail(body, &detail, None));
         let post = self.insert_post(Post {
             id: 0,
             at: self.now(),
@@ -548,12 +669,35 @@ impl Store {
             decision: None,
             headline: Some(super::posts::fit_headline(headline)),
             quiet: false,
+            detail,
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
     }
 
-    /// The body of a park topic: the ticket and its title, the reason, the
+    /// The card of a park topic to `taker` (console-api.md Amendment 14),
+    /// with `detail` under "Show the detail".
+    fn park_card(
+        &self,
+        ticket: TicketId,
+        reason: &str,
+        taker: &str,
+        moved: Option<&super::cards::Moved>,
+        detail: String,
+    ) -> Result<super::cards::Card, StoreError> {
+        let title = self.ticket(ticket)?.title;
+        Ok(super::cards::park_card(
+            &title,
+            ticket,
+            park_headline(reason),
+            taker,
+            moved,
+            self.now(),
+            detail,
+        ))
+    }
+
+    /// The detail of a park topic: the ticket and its title, the reason, the
     /// step, `seen`, the logs, how often it parked with this reason, and
     /// the commands that end it.
     fn park_body(
@@ -653,7 +797,7 @@ impl Store {
         if why.trim().is_empty() {
             return Err(StoreError::BlankWhy);
         }
-        if to != "owner" && !self.routing.roles.iter().any(|role| role == to) {
+        if to != super::OWNER && !self.routing.roles.iter().any(|role| role == to) {
             return Err(StoreError::Refused {
                 ticket,
                 reason: format!(
@@ -687,16 +831,179 @@ impl Store {
             .iter()
             .filter(|event| stop_reason(&event.name, &event.payload).as_deref() == Some(&reason))
             .count();
-        let body = self.park_body(&stop, &reason, count, Some(root.id))?;
-        let body = format!("{body}\nmoved by {by}: {why}");
+        let detail = self.park_body(&stop, &reason, count, Some(root.id))?;
+        let detail = format!("{detail}\nmoved by {by}: {why}");
+        let moved = super::cards::Moved {
+            by: by.to_string(),
+            why: why.to_string(),
+            at: self.now(),
+        };
+        let card = self.park_card(ticket, &reason, to, Some(&moved), detail)?;
         self.yardd_post(
             Some(ticket),
             to,
             PostKind::Park,
             None,
-            &body,
-            park_headline(&reason),
+            (&card.body(), card.detail),
+            &card.first,
         )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
+    /// `yard ticket mark <ticket> host:<to>` on a ticket placed on `from`
+    /// (parks.md section 3, "Moving a placed ticket"; D-199-1). In one
+    /// transaction: set the mark, release every claim on the ticket, append
+    /// `placement.moved` {`from`, `to`, `by`, `saved`}, and when the ticket
+    /// is parked post "Moved from <from> to <to> by <by>" in its park topic,
+    /// which stays open with its taker.
+    ///
+    /// Refused while a job of the ticket has not ended, for a park that
+    /// holds a commit on the old host (`workflow_edit`), and unless a
+    /// `wip.saved` follows the last job's end or `from_branch` gives the
+    /// unsaved work up. `saved` is the saved commit, `none` when no job has
+    /// ended, or, with `from_branch`, what the record shows saved: `branch`
+    /// when the branch was pushed, else the newest `wip.saved` commit, else
+    /// `none` (D-396-1). A move that gave work up carries `after_job`.
+    pub fn move_placement(
+        &self,
+        ticket: TicketId,
+        from: &str,
+        to: &str,
+        by: &str,
+        from_branch: bool,
+    ) -> Result<EventRow, StoreError> {
+        let refuse = |why: String| StoreError::Refused {
+            ticket,
+            reason: format!("{ticket} not moved from {from} to {to}: {why}"),
+        };
+        let tx = self.join()?;
+        if let Some(job) = self.unfinished_jobs(ticket)?.first() {
+            return Err(refuse(format!(
+                "job {} has not ended; cancel it first with `yard job cancel`",
+                job.id.0
+            )));
+        }
+        let events = self.events(ticket)?;
+        // The caller read `from` before this transaction began: a move that
+        // committed since has changed it, and this one is decided on stale
+        // state (and would delete the claim the new host took).
+        if let Some(now) = crate::dispatcher::placed(&events).filter(|now| *now != from) {
+            return Err(refuse(format!(
+                "it is placed on {now} now, not {from}; read it again and mark it once more"
+            )));
+        }
+        if let Some(stop) = open_stop(&events)
+            && stop_reason(&events[stop].name, &events[stop].payload).as_deref()
+                == Some("workflow_edit")
+        {
+            return Err(refuse(format!(
+                "it is parked workflow_edit, and the commit the park holds is on {from}; \
+                 get it with `yard park bundle {ticket} --out <file>`"
+            )));
+        }
+        let last_job = self
+            .jobs(ticket)?
+            .into_iter()
+            .filter(|job| job.state.is_some() && !job.never_started())
+            .map(|job| job.id.0)
+            .max();
+        // An earlier move gave the saved work up and no save has followed:
+        // the old `wip.saved` stays void across this move too.
+        // It is void only for the jobs that had ended by then: a job that
+        // ended since was never given up, so it needs its own save.
+        let given_up = crate::dispatcher::saved_given_up(&events)
+            && events
+                .iter()
+                .rev()
+                .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+                .and_then(|event| event.payload["after_job"].as_i64())
+                .is_none_or(|after| last_job.is_some_and(|job| job <= after));
+        let saved = match last_job {
+            None => "none".to_string(),
+            Some(_) if given_up => "branch".to_string(),
+            Some(job) => {
+                // The newest record of where the work stands: a wip save's
+                // event, or a move that gave the unsaved work up and named
+                // its own start point (a stale save, or `none`).
+                let last_wip = events.iter().rev().find(|event| {
+                    is_wip(&event.name)
+                        || (event.name == crate::dispatcher::PLACEMENT_MOVED
+                            && event.payload["after_job"].is_i64()
+                            && event.payload["saved"] != "branch")
+                });
+                let current = last_wip
+                    .filter(|event| event.payload["after_job"].as_i64() == Some(job))
+                    .and_then(|event| match event.name.as_str() {
+                        WIP_SAVED => event.payload["commit"].as_str(),
+                        WIP_FAILED => None,
+                        _ => event.payload["saved"].as_str(),
+                    });
+                match (current, from_branch) {
+                    (Some(saved), false) => saved.to_string(),
+                    // `--from-branch` gives up the unsaved work, not work the
+                    // record shows saved: the pushed branch, else the newest
+                    // save, else nothing.
+                    (_, true) if self.ticket(ticket)?.branch.is_some() || pushed(&events) => {
+                        "branch".to_string()
+                    }
+                    (_, true) => events
+                        .iter()
+                        .rev()
+                        .find(|event| event.name == WIP_SAVED)
+                        .and_then(|event| event.payload["commit"].as_str())
+                        .unwrap_or("none")
+                        .to_string(),
+                    (None, false) => {
+                        let why = match last_wip {
+                            Some(event) if event.name == WIP_FAILED => format!(
+                                "the save after job {job} failed ({})",
+                                event.payload["error"].as_str().unwrap_or("no reason given")
+                            ),
+                            Some(_) => format!("the last save is older than job {job}"),
+                            None => format!("job {job} ended and nothing saved its work"),
+                        };
+                        return Err(refuse(format!(
+                            "{why}, so the saved work may be stale; give --from-branch to \
+                             give it up and start from the branch's head, or from the newest \
+                             save when nothing is pushed"
+                        )));
+                    }
+                }
+            }
+        };
+        self.set_host_mark(ticket, Some(to), by)?;
+        self.conn
+            .execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
+        let mut payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
+        let saved_after_last = events
+            .iter()
+            .rev()
+            .find(|event| event.name == WIP_SAVED)
+            .is_some_and(|event| {
+                event.payload["commit"].as_str() == Some(saved.as_str())
+                    && event.payload["after_job"].as_i64() == last_job
+            });
+        if last_job.is_some() && !saved_after_last {
+            // The last job whose work this move gave up: a later move needs
+            // a save after a job that ends after it, or `--from-branch`.
+            payload["after_job"] = serde_json::json!(last_job);
+        }
+        let row = self.append_event(ticket, crate::dispatcher::PLACEMENT_MOVED, &payload)?;
+        if open_stop(&events).is_some()
+            && let Some(root) = self.open_park(ticket)?
+        {
+            self.yardd_post(
+                Some(ticket),
+                &root.addressee,
+                PostKind::Reply,
+                Some(root.id),
+                (&format!("Moved from {from} to {to} by {by}"), None),
+                PARK_SEEN_HEADLINE,
+            )?;
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -778,6 +1085,7 @@ pub const PARK_SEEN_HEADLINE: &str = "There is news on why this stopped";
 pub fn park_headline(reason: &str) -> &'static str {
     match reason {
         "questions" | "spec_gap" | "surveyor" => "The builder has questions before it can go on",
+        "question" => "A job asks a question before it can go on",
         "no_ci_job" => "No check proves this change, so it needs a ruling",
         "pr_closed" => "The pull request was closed without merging",
         "nothing_built" => "The builder made no change",
@@ -795,6 +1103,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "denied" => "A permission guard refused a command the job needed",
         "pass_failed" => "Yard itself failed three times on this",
         "host_lost" => "A host failed, not the change",
+        "host_fit" => "Its host can run no model entry of the next step",
         "workflow_edit" => "The change edits a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
         _ => "Work stopped and needs a decision",
@@ -806,12 +1115,175 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::store::NewPost;
+    use crate::store::cards::Card;
     use crate::store::testing::{store, ticket};
+    use crate::store::{NewPost, OWNER};
 
     fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
         let payload = json!({"step": "build", "reason": reason, "seen": seen, "logs": []});
         store.append_event(id, "parked", &payload).unwrap()
+    }
+
+    #[test]
+    fn a_park_moved_to_the_owner_says_who_moved_it_and_why_with_both_controls() {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix the socket path", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        store
+            .move_park(id, OWNER, "flywheel", "only you can merge past it", || {
+                Ok(())
+            })
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        assert_eq!(root.addressee, OWNER);
+        let first = root.body.lines().next().unwrap();
+        assert!(
+            first.starts_with(&format!("Fix the socket path ({id}) is stopped: ")),
+            "{first}"
+        );
+        assert_eq!(root.headline.as_deref(), Some(first));
+        assert!(
+            root.body.contains("Flywheel handed it to you at ")
+                && root.body.contains(": only you can merge past it"),
+            "{}",
+            root.body
+        );
+        for control in crate::store::cards::park_controls() {
+            assert!(root.body.contains(&control), "{}", root.body);
+        }
+        let detail = root.detail.as_deref().unwrap();
+        assert!(
+            detail.contains("ci red") && detail.contains("moved by flywheel"),
+            "{detail}"
+        );
+        assert!(!root.body.contains("ci red"), "seen stays in the detail");
+    }
+
+    #[test]
+    fn a_park_moved_with_a_huge_reason_keeps_the_post_size_limit() {
+        use crate::store::cards::POST_MAX_BYTES;
+
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, "ci_failed", &"s".repeat(POST_MAX_BYTES * 2));
+        store
+            .move_park(
+                id,
+                OWNER,
+                "flywheel",
+                &"r".repeat(POST_MAX_BYTES * 2),
+                || Ok(()),
+            )
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        let detail = root.detail.as_deref().unwrap_or("");
+        assert!(
+            root.body.len() + detail.len() <= POST_MAX_BYTES,
+            "{} + {}",
+            root.body.len(),
+            detail.len()
+        );
+        for control in crate::store::cards::park_controls() {
+            assert!(root.body.contains(&control), "the controls stay whole");
+        }
+    }
+
+    #[test]
+    fn the_failing_check_card_closes_when_the_park_ends_or_the_head_changes() {
+        use crate::store::cards::red_check_key;
+
+        // A card written before a `ci_failed` park stopped sending one.
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        let card = |head: &str| {
+            let card = Card {
+                first: "Fix it (t-1) can merge only past a failing check".into(),
+                detail: Some(head.into()),
+                ..Card::default()
+            };
+            store
+                .card_once(
+                    PostKind::Alert,
+                    OWNER,
+                    Some(id),
+                    &red_check_key(id, head),
+                    card,
+                )
+                .unwrap()
+                .expect("a new card")
+        };
+        let closed_with = |root: i64| {
+            let topic = store.topic(root).unwrap();
+            assert!(!topic.open);
+            topic.replies.last().unwrap().body.clone()
+        };
+
+        // The park ends: the card closes, saying so.
+        park(&store, id, "ci_failed", "red");
+        let first = card("aaa");
+        assert_eq!(
+            store.open_card(&red_check_key(id, "aaa")).unwrap(),
+            Some(first.id)
+        );
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert_eq!(closed_with(first.id), "The stop on the failing check ended");
+
+        // A new head: the old head's card closes; the new head's would stay.
+        park(&store, id, "ci_failed", "red again");
+        let second = card("bbb");
+        store
+            .append_event(id, "push.done", &json!({"commit": "bbb"}))
+            .unwrap();
+        assert!(
+            store.topic(second.id).unwrap().open,
+            "the card of the pushed head stays"
+        );
+        store
+            .append_event(id, "push.done", &json!({"commit": "ccc"}))
+            .unwrap();
+        assert_eq!(
+            closed_with(second.id),
+            "A new commit was pushed: the failing check was on the one before"
+        );
+        // Written once per head.
+        assert!(
+            store
+                .card_once(
+                    PostKind::Alert,
+                    OWNER,
+                    Some(id),
+                    &red_check_key(id, "bbb"),
+                    Card::default()
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn another_card_once_caller_stays_suppressed_after_its_card_closes() {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        let write = || {
+            store
+                .card_once(
+                    PostKind::Alert,
+                    OWNER,
+                    Some(id),
+                    "other key",
+                    Card {
+                        first: "Something else needs you".into(),
+                        ..Card::default()
+                    },
+                )
+                .unwrap()
+        };
+        let first = write().expect("the first card");
+        store.close_card("other key", None, "it ended").unwrap();
+        assert!(!store.topic(first.id).unwrap().open);
+        assert!(write().is_none(), "card_once still writes a key once ever");
     }
 
     /// The taker of the ticket's open park topic, and that the event's
@@ -828,6 +1300,9 @@ mod tests {
         let (store, _) = store();
         let table = [
             ("questions", "surveyor"),
+            // A `question` with no job's question recorded: the filer's
+            // table has no row, so flywheel, as any reason it does not know.
+            ("question", "flywheel"),
             ("spec_gap", "surveyor"),
             ("surveyor", "surveyor"),
             ("no_ci_job", "surveyor"),
@@ -848,6 +1323,8 @@ mod tests {
             ("pass_failed", "switchyard"),
             ("host_lost", "switchyard"),
             ("workflow_edit", "switchyard"),
+            // `[alerts] host`, whose default is switchyard (models.md M6).
+            ("host_fit", "switchyard"),
         ];
         for (reason, expected) in table {
             let id = ticket(&store, reason, &[]).id;
@@ -863,6 +1340,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(taker(&store, id, &row), "flywheel");
+
+        // A `stopped` park goes to the role whose `parks` list holds it, and
+        // to flywheel when no list does.
+        let roles = ["surveyor", "flywheel", "switchyard"];
+        for (parks, expected) in [
+            (&[("stopped", "switchyard")][..], "switchyard"),
+            (&[("job_failed", "switchyard")][..], "flywheel"),
+        ] {
+            let (routed, _) = crate::store::testing::store();
+            let routed = routed.with_routing(routing(&roles, &[], parks));
+            let id = ticket(&routed, "stop", &[]).id;
+            let row = park(&routed, id, "stopped", "by hand");
+            assert_eq!(taker(&routed, id, &row), expected, "{parks:?}");
+        }
     }
 
     fn routing(roles: &[&str], workflows: &[&str], parks: &[(&str, &str)]) -> ParkRouting {
@@ -900,6 +1391,19 @@ mod tests {
             "touches .github/workflows/ci.yml",
         );
         assert_eq!(taker(&none, id, &row), "owner");
+    }
+
+    /// models.md M6: a `host_fit` park goes to `[alerts] host` whatever a
+    /// role's `parks` list holds.
+    #[test]
+    fn a_host_fit_park_goes_to_the_alerts_host_whatever_a_parks_list_holds() {
+        let routing = ParkRouting {
+            parks: [("host_fit".to_string(), "surveyor".to_string())].into(),
+            ..Default::default()
+        };
+        assert_eq!(routing.alerts.host, "switchyard");
+        assert_eq!(routing.taker("host_fit", None), "switchyard");
+        assert_eq!(routing.taker("job_failed", None), "flywheel");
     }
 
     /// Review-rounds section 1d: the filer is asked whatever a `parks` list
@@ -1007,7 +1511,8 @@ mod tests {
         park(&store, id, "job_failed", "  ");
         let replies = store.topic(root.id).unwrap().replies;
         assert_eq!(replies.len(), 1);
-        assert!(replies[0].body.contains("seen"), "{}", replies[0].body);
+        let detail = replies[0].detail.as_deref().unwrap_or_default();
+        assert!(detail.starts_with("seen"), "{detail}");
         // Blank again: unchanged, nothing new.
         park(&store, id, "job_failed", "  ");
         assert_eq!(store.topic(root.id).unwrap().replies.len(), 1);
@@ -1031,13 +1536,13 @@ mod tests {
         let replies = store.topic(root.id).unwrap().replies;
         assert_eq!(replies.len(), 1);
         assert_eq!(
-            (replies[0].sender.as_str(), replies[0].body.as_str()),
-            ("yardd", "second")
+            (replies[0].sender.as_str(), replies[0].detail.as_deref()),
+            ("yardd", Some("seen: second"))
         );
         assert_eq!(replies[0].headline.as_deref(), Some(PARK_SEEN_HEADLINE));
         assert_eq!(
             store.post(root.id).unwrap().headline.as_deref(),
-            Some("The build job failed")
+            Some("one (t-1) is stopped: The build job failed")
         );
         // The same `seen` again posts nothing.
         park(&store, id, "job_failed", "second");
@@ -1052,7 +1557,7 @@ mod tests {
         );
         assert_eq!(
             store.open_park(id).unwrap().unwrap().headline.as_deref(),
-            Some("Yard itself failed three times on this")
+            Some("one (t-1) is stopped: Yard itself failed three times on this")
         );
         assert_eq!(taker(&store, id, &row), "switchyard");
         let parks = store.parks().unwrap();
@@ -1088,7 +1593,11 @@ mod tests {
         assert!(closed.replies[0].body.contains("moved to surveyor"));
         let new = store.open_park(id).unwrap().unwrap();
         assert_eq!(new.addressee, "surveyor");
-        assert!(new.body.contains(&format!("moved from topic {}", old.id)));
+        let detail = new.detail.as_deref().unwrap_or_default();
+        assert!(
+            detail.contains(&format!("moved from topic {}", old.id)),
+            "{detail}"
+        );
         assert_eq!(store.parks().unwrap()[0].taker, "surveyor");
 
         // Not a role: refused. Not parked: refused, and nothing written.
@@ -1138,6 +1647,51 @@ mod tests {
             .append_event(id, "unparked", &json!({"by": "flywheel"}))
             .unwrap();
         assert!(store.topic(root.id).unwrap().owes.is_none());
+    }
+
+    #[test]
+    fn the_owner_reopens_a_closed_park_topic_and_it_owes_no_one() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        let root = store.open_park(id).unwrap().unwrap();
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert!(!store.topic(root.id).unwrap().open);
+        store.reopen_topic(root.id, "owner", None).unwrap();
+        let topic = store.topic(root.id).unwrap();
+        assert!(topic.open);
+        assert_eq!(topic.owes, None);
+    }
+
+    #[test]
+    fn a_reopened_park_is_owed_to_the_owner_from_the_post_that_tags_it_not_the_root() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        let root = store.open_park(id).unwrap().unwrap();
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        store.reopen_topic(root.id, "owner", None).unwrap();
+        let tag = store
+            .new_post_tagged(
+                &NewPost {
+                    sender: "flywheel".to_string(),
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    ticket: Some(id),
+                    reply_to: Some(root.id),
+                    body: "Your call.".to_string(),
+                },
+                &["owner".to_string()],
+                &[],
+            )
+            .unwrap();
+        let topic = store.topic(root.id).unwrap();
+        assert!(topic.owed_by("owner"));
+        assert_eq!(topic.owed_since("owner").map(|post| post.id), Some(tag.id));
     }
 
     #[test]
@@ -1241,11 +1795,19 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1340,11 +1902,19 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1385,5 +1955,303 @@ mod tests {
         let store = store.with_routing(routing(&["switchyard"], &["switchyard"], &[]));
         store.route_backfilled().unwrap();
         assert_eq!(takers(&store), ["owner", "surveyor"]);
+    }
+
+    #[test]
+    fn a_failing_check_card_with_a_long_detail_keeps_its_key_and_the_size_limit() {
+        use crate::store::cards::{POST_MAX_BYTES, red_check_key};
+
+        // A card written before a `ci_failed` park stopped sending one.
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, "ci_failed", "red");
+        let key = red_check_key(id, "aaa");
+        let seen = "x".repeat(POST_MAX_BYTES * 2);
+        let make = || Card {
+            first: "Fix it (t-1) can merge only past a failing check".into(),
+            detail: Some(seen.clone()),
+            ..Card::default()
+        };
+        let post = store
+            .card_once(PostKind::Alert, OWNER, Some(id), &key, make())
+            .unwrap()
+            .expect("a new card");
+        let detail = post.detail.as_deref().unwrap();
+        assert!(
+            detail.ends_with(&format!("\ncard: {key}")),
+            "the key ends it"
+        );
+        assert!(post.body.len() + detail.len() <= POST_MAX_BYTES);
+        assert_eq!(store.open_card(&key).unwrap(), Some(post.id));
+        // Found again: not written twice, and closed when the head changes.
+        assert!(
+            store
+                .card_once(PostKind::Alert, OWNER, Some(id), &key, make())
+                .unwrap()
+                .is_none()
+        );
+        store
+            .append_event(id, "push.done", &json!({"commit": "bbb"}))
+            .unwrap();
+        assert!(!store.topic(post.id).unwrap().open);
+    }
+
+    #[test]
+    fn a_park_with_long_seen_text_keeps_the_post_size_limit() {
+        use crate::store::cards::POST_MAX_BYTES;
+
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, "ci_failed", &"y".repeat(POST_MAX_BYTES * 2));
+        let root = store.open_park(id).unwrap().unwrap();
+        let detail = root.detail.as_deref().unwrap();
+        assert!(
+            root.body.len() + detail.len() <= POST_MAX_BYTES,
+            "{} + {}",
+            root.body.len(),
+            detail.len()
+        );
+    }
+
+    #[test]
+    fn a_card_the_owner_closed_and_reopened_closes_itself_when_its_cause_ends() {
+        let (store, _) = store();
+        let key = "host lane-host";
+        let post = store
+            .card_once(
+                PostKind::Alert,
+                OWNER,
+                None,
+                key,
+                Card {
+                    first: "Lane-host is unreachable".into(),
+                    ..Card::default()
+                },
+            )
+            .unwrap()
+            .expect("a new card");
+        store.close_topic(post.id, OWNER, Some("done")).unwrap();
+        assert_eq!(store.open_card(key).unwrap(), None, "closed by the owner");
+        store.reopen_topic(post.id, OWNER, None).unwrap();
+        assert_eq!(store.open_card(key).unwrap(), Some(post.id), "reopened");
+        let closed = store.close_card(key, None, "It is back").unwrap();
+        assert!(closed.is_some());
+        assert!(!store.topic(post.id).unwrap().open);
+    }
+
+    #[test]
+    fn a_host_alert_from_before_cards_had_a_detail_is_found_and_closed() {
+        use crate::store::cards::host_legacy_prefix;
+
+        let (store, _) = store();
+        let old = store
+            .new_post(&NewPost {
+                sender: "yardd".into(),
+                addressee: Some(OWNER.into()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "Host lane-host has had no worker for over 600 s (down since 5 ms since \
+                       the epoch). If it will not return, `yard host forget lane-host` parks \
+                       its tickets."
+                    .into(),
+            })
+            .unwrap();
+        let key = "host lane-host";
+        assert_eq!(store.open_card(key).unwrap(), None, "only by its words");
+        let legacy = host_legacy_prefix("lane-host", false);
+        assert_eq!(
+            store.open_card_or_legacy(key, Some(&legacy)).unwrap(),
+            Some(old.id)
+        );
+        assert_eq!(
+            store
+                .open_card_or_legacy(key, Some(&host_legacy_prefix("other", false)))
+                .unwrap(),
+            None
+        );
+        store
+            .close_card(key, Some(&legacy), "Lane-host is reachable again")
+            .unwrap()
+            .expect("the old alert closes");
+        assert!(!store.topic(old.id).unwrap().open);
+    }
+
+    /// `yard park bundle` (section 3b): only a `workflow_edit` park's
+    /// taker gets its commit, which is the held head or what a close saves.
+    #[test]
+    fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
+        use crate::ports::git::live::bundle::Outgoing;
+        let (store, _) = store();
+        let store = store.with_routing(routing(&["switchyard", "flywheel"], &["switchyard"], &[]));
+        let refused =
+            |result: Result<crate::store::ParkCommit, StoreError>| result.unwrap_err().to_string();
+
+        let id = ticket(&store, "Edit the workflow", &[]).id;
+        let error = refused(store.park_commit(id, "switchyard", false));
+        assert!(error.contains("it is not parked"), "{error}");
+
+        // Another reason, even for its own taker.
+        park(&store, id, "ci_failed", "ci red");
+        let error = refused(store.park_commit(id, "flywheel", false));
+        assert!(error.contains("it is parked ci_failed"), "{error}");
+        assert!(error.contains("only a workflow_edit park"), "{error}");
+        store
+            .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+            .unwrap();
+
+        // A held push: its head, to the branch it was going to.
+        let held = json!({"commit": "c1", "branch": "yard/t-1", "paths": [], "permissions": [], "question": null});
+        store
+            .append_event(id, crate::store::PUSH_HELD, &held)
+            .unwrap();
+        let payload = json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        let got = store.park_commit(id, "switchyard", false).unwrap();
+        assert_eq!(got.outgoing, Outgoing::Head);
+        assert_eq!(got.held, Some(crate::types::CommitSha("c1".to_string())));
+        assert_eq!(got.reference, "refs/heads/yard/t-1");
+        for caller in ["flywheel", "owner"] {
+            let error = refused(store.park_commit(id, caller, false));
+            assert!(
+                error.contains("the park's taker is switchyard, not"),
+                "{error}"
+            );
+        }
+        // Admin gets any workflow_edit park while roles share yardd's user
+        // (D-419-1), and the bundle records admin with the taker beside it.
+        let by_admin = store.park_commit(id, "admin", true).unwrap();
+        assert_eq!(by_admin.taker, "switchyard");
+        let c1 = crate::types::CommitSha("c1".to_string());
+        let row = store
+            .record_park_bundle(id, &by_admin, &c1, "admin", true)
+            .unwrap();
+        assert_eq!(row.payload["by"], "admin");
+        assert_eq!(row.payload["taker"], "switchyard");
+
+        // It ends for a role once the role has a live token bound to a uid
+        // of its own: its sessions are then the role, not admin.
+        let bound = |uid| crate::store::NewToken {
+            identity: "role:switchyard".to_string(),
+            hash: format!("h{uid}"),
+            scope: json!({}),
+            bind_uid: Some(uid),
+            ticket: None,
+            claim_gen: None,
+            expires_at: None,
+        };
+        store
+            .issue_token(&bound(crate::service::actor::own_uid()), "admin")
+            .unwrap();
+        assert!(store.park_commit(id, "admin", true).is_ok());
+        let own = store
+            .issue_token(&bound(crate::service::actor::own_uid() + 1), "admin")
+            .unwrap();
+        let error = refused(store.park_commit(id, "admin", true));
+        assert!(
+            error.contains("the park's taker is switchyard, not admin"),
+            "{error}"
+        );
+        assert!(store.park_commit(id, "switchyard", false).is_ok());
+        store
+            .revoke_tokens(&crate::store::Revoke::Id(own.id), "admin")
+            .unwrap();
+        assert!(store.park_commit(id, "admin", true).is_ok());
+
+        // A moved park is its new taker's.
+        store
+            .move_park(
+                id,
+                "flywheel",
+                "switchyard",
+                "flywheel holds it now",
+                || Ok(()),
+            )
+            .unwrap();
+        let moved = store.park_commit(id, "flywheel", false).unwrap();
+        assert!(store.park_commit(id, "switchyard", false).is_err());
+        let row = store
+            .record_park_bundle(id, &moved, &c1, "flywheel", false)
+            .unwrap();
+        assert_eq!(row.name, PARK_BUNDLED);
+        // An annotation: the park stays the last record.
+        assert!(store.parked(id).unwrap());
+        assert_eq!(
+            last_record(&store.events(id).unwrap()).unwrap().name,
+            "parked"
+        );
+
+        // Once released, there is nothing to bundle or record.
+        store
+            .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+            .unwrap();
+        let error = refused(store.park_commit(id, "flywheel", false));
+        assert!(error.contains("it is not parked"), "{error}");
+        let error = store
+            .record_park_bundle(id, &moved, &c1, "flywheel", false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("it is not parked"), "{error}");
+
+        // A park moved to another taker, or released and parked again,
+        // while the bundle was made: the caller gets nothing recorded.
+        let held = json!({"commit": "c1", "branch": "yard/t-1", "paths": [], "permissions": [], "question": null});
+        store
+            .append_event(id, crate::store::PUSH_HELD, &held)
+            .unwrap();
+        let payload = json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        let read = store.park_commit(id, "switchyard", false).unwrap();
+        store
+            .move_park(id, "flywheel", "switchyard", "to flywheel", || Ok(()))
+            .unwrap();
+        let error = store
+            .record_park_bundle(id, &read, &c1, "switchyard", false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the park's taker is flywheel"), "{error}");
+        store
+            .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+            .unwrap();
+        store
+            .append_event(id, crate::store::PUSH_HELD, &held)
+            .unwrap();
+        store.append_event(id, "parked", &payload).unwrap();
+        let again = store.park_commit(id, "switchyard", false).unwrap();
+        assert_ne!(again.park_seq, read.park_seq);
+        let error = store
+            .record_park_bundle(id, &read, &c1, "switchyard", false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("its park changed"), "{error}");
+        store
+            .record_park_bundle(id, &again, &c1, "switchyard", false)
+            .unwrap();
+        store
+            .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+            .unwrap();
+
+        // A close's park: what the close saves, for its ref. With no grant
+        // holder the owner takes it, and admin is the owner over SSH.
+        let store = store.with_routing(routing(&["flywheel"], &[], &[]));
+        let closing = ticket(&store, "Close it", &[]).id;
+        let payload =
+            json!({"step": "after_merge", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store
+            .append_event(
+                closing,
+                crate::store::CLOSE_HELD,
+                &json!({"commit": "abc123", "reference": "r", "paths": []}),
+            )
+            .unwrap();
+        store.append_event(closing, "parked", &payload).unwrap();
+        let got = store.park_commit(closing, "admin", true).unwrap();
+        assert_eq!(got.taker, "owner");
+        // The commit the close recorded, not a new snapshot.
+        let held = crate::types::CommitSha("abc123".to_string());
+        assert_eq!(got.outgoing, Outgoing::Commit(held.clone()));
+        assert_eq!(got.held, Some(held));
+        assert_eq!(got.reference, format!("refs/yard/closed/{closing}"));
+        assert!(store.park_commit(closing, "flywheel", false).is_err());
     }
 }

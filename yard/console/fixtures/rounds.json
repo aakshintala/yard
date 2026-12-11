@@ -1,0 +1,119 @@
+{
+  "blocked": [
+    {
+      "sole_secs": 1800,
+      "state": "open",
+      "ticket": "t-5",
+      "tickets": 1,
+      "title": "Stuck",
+      "total_secs": 1800
+    }
+  ],
+  "blocked_from": 90400000,
+  "by_cause": [
+    {
+      "cause": "spec_gap",
+      "rounds": 2.0,
+      "share": 50
+    },
+    {
+      "cause": "regression",
+      "rounds": 1.0,
+      "share": 25
+    },
+    {
+      "cause": "implementation",
+      "rounds": 0.7,
+      "share": 17
+    },
+    {
+      "cause": "test_gap",
+      "rounds": 0.3,
+      "share": 8
+    }
+  ],
+  "description_notes": [],
+  "held": [
+    {
+      "host": "box",
+      "lane_secs": 0,
+      "median_secs": 602400,
+      "p90_secs": 602400,
+      "peak_tickets": 1,
+      "reason": "lane_cap",
+      "tickets": 1,
+      "total_secs": 602400
+    },
+    {
+      "host": "box",
+      "lane_secs": 900,
+      "median_secs": 900,
+      "p90_secs": 900,
+      "peak_tickets": 1,
+      "reason": "job_cap",
+      "tickets": 1,
+      "total_secs": 900
+    }
+  ],
+  "held_from": 90400000,
+  "park_moves": [],
+  "parks": [
+    {
+      "count": 1,
+      "median_secs": 1200,
+      "p90_secs": 1200,
+      "reason": "ci_failed",
+      "repeat_share": 0
+    },
+    {
+      "count": 1,
+      "median_secs": 1800,
+      "p90_secs": 1800,
+      "reason": "questions",
+      "repeat_share": 0
+    }
+  ],
+  "per_ticket": [
+    {
+      "rounds": "0",
+      "tickets": 1
+    },
+    {
+      "rounds": "1",
+      "tickets": 1
+    },
+    {
+      "rounds": "2",
+      "tickets": 0
+    },
+    {
+      "rounds": "3",
+      "tickets": 1
+    },
+    {
+      "rounds": "4+",
+      "tickets": 0
+    }
+  ],
+  "tickets": 3,
+  "unassisted": {
+    "count": 2,
+    "total": 3
+  },
+  "unseen_secs": 0,
+  "waits": [
+    {
+      "condition": "github",
+      "open_secs": 900,
+      "opened": 1,
+      "peak_tickets": 1
+    },
+    {
+      "condition": "host:box",
+      "open_secs": 900,
+      "opened": 1,
+      "peak_tickets": 2
+    }
+  ],
+  "waits_from": 90400000
+}

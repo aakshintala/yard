@@ -24,6 +24,8 @@
     "owner",
     "design"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 85,
   "last_from": "owner",
@@ -34,14 +36,25 @@
       "at": 1796215200000,
       "sender": "owner",
       "kind": "note",
-      "text": "The page on localhost still talks about passkeys that can't work there.",
+      "text": "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nWhen this is done, the two pages should read the same way, with the same words for the same thing, and nothing on either page should name a part of yard the owner has never heard of.",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
       "reply_to": 80,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "design",
+          "at": 1796215260000
+        }
+      ],
+      "picked_up_by_all": true,
+      "files": []
     }
   ],
   "summary": {
@@ -55,6 +68,18 @@
     "id": 80,
     "title": "Sign-in page wording"
   },
+  "ci_failed": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW",
+  "root_more": true,
+  "repliers": [],
+  "unread": false,
+  "activity": [
+    {
+      "role": "design",
+      "state": "has_it",
+      "since": 1796215260000
+    }
+  ]
 }

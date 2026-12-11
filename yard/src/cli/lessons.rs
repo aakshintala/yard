@@ -8,8 +8,11 @@ use serde_json::json;
 
 use super::{CliError, Output, escape, word};
 use crate::config::Config;
-use crate::store::{Lesson, LessonKind, NewLesson, SessionDay, Store, Subject};
-use crate::types::Timestamp;
+use crate::store::{
+    Lesson, LessonKind, NewLesson, ProposedLesson, RunFilter, SessionDay, SessionEvent, SessionRun,
+    Store, Subject,
+};
+use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,11 +25,13 @@ pub enum LessonCommand {
         /// command, quirk or fact. A command lesson holds a code span.
         #[arg(long, value_parser = parse_lesson_kind)]
         kind: LessonKind,
-        /// always, repo:<owner/name>, tool:<name>, kind:<subject kind> or
-        /// ticket:<id>; repeat for each. always stands alone.
+        /// always, repo:<owner/name>, tool:<name>, kind:<subject kind>,
+        /// park:<reason> or ticket:<id>; repeat for each. always stands
+        /// alone.
         #[arg(long, required = true)]
         scope: Vec<String>,
-        /// What it was learned from: P-<post>, E-<event seq> or M-<miss>.
+        /// What it was learned from: P-<post>, E-<event seq>, M-<miss>,
+        /// A-<activation>, J-<journal line> or R-<refusal>.
         #[arg(long)]
         evidence: String,
         /// The lesson: one line, at most 400 bytes.
@@ -44,7 +49,8 @@ pub enum LessonCommand {
         /// The new scopes; repeat for each.
         #[arg(long, required = true)]
         scope: Vec<String>,
-        /// What shows the need: P-<post>, E-<event seq> or M-<miss>.
+        /// What shows the need: P-<post>, E-<event seq>, M-<miss>,
+        /// A-<activation>, J-<journal line> or R-<refusal>.
         #[arg(long)]
         evidence: String,
     },
@@ -56,7 +62,8 @@ pub enum LessonCommand {
         /// Why it is retired.
         #[arg(long)]
         why: String,
-        /// What shows it: P-<post>, E-<event seq> or M-<miss>.
+        /// What shows it: P-<post>, E-<event seq>, M-<miss>,
+        /// A-<activation>, J-<journal line> or R-<refusal>.
         #[arg(long)]
         evidence: Option<String>,
     },
@@ -100,10 +107,217 @@ pub enum SessionCommand {
         wall_ms: i64,
         #[arg(long)]
         turns: i64,
+        /// The day's cost in USD as the transcript reports it.
+        #[arg(long = "cost", alias = "cost-usd")]
+        cost_usd: Option<f64>,
         /// Who records it. Default: the caller.
         #[arg(long)]
         by: Option<String>,
     },
+    /// The session log's runs, newest first, one line each: its id,
+    /// session_id, ticket, role, kind, side, harness, model, started and
+    /// ended (harness.md section 3). A job lists only its own ticket's
+    /// author-side runs; a review, verify or helper job lists nothing.
+    List {
+        #[arg(long, value_parser = super::parse_ticket)]
+        ticket: Option<TicketId>,
+        /// The run's role.
+        #[arg(long)]
+        role: Option<String>,
+        /// Only runs started within `<n>h` or `<n>d`.
+        #[arg(long, value_parser = super::parse_since)]
+        since: Option<i64>,
+    },
+    /// One run of the session log and its events, in order. A job sees a
+    /// tool's name and input and never its result.
+    Show {
+        /// The run's id, as `session list` prints it.
+        #[arg(value_parser = parse_run)]
+        run: i64,
+        /// The first event's number.
+        #[arg(long, default_value_t = 0)]
+        from: i64,
+        #[arg(long, value_parser = ["told", "said", "tool"])]
+        kind: Option<String>,
+    },
+    /// Full-text search over the session log, newest first: the run, the
+    /// event's number and a snippet of each event that holds every word.
+    /// A job's search does not read a tool's result.
+    Search {
+        #[arg(required = true)]
+        words: Vec<String>,
+        #[arg(long, value_parser = super::parse_ticket)]
+        ticket: Option<TicketId>,
+        /// The run's role.
+        #[arg(long)]
+        role: Option<String>,
+        /// Only events written within `<n>h` or `<n>d`.
+        #[arg(long, value_parser = super::parse_since)]
+        since: Option<i64>,
+        /// At most this many. Default 50.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Start the session's next activation in a new conversation from a
+    /// full brief.
+    Reset {
+        #[arg(value_parser = parse_session)]
+        id: i64,
+        /// The session's role or the owner. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why it starts over.
+        #[arg(long)]
+        why: String,
+    },
+}
+
+/// A session id: `S-<n>` or `<n>`.
+fn parse_session(text: &str) -> Result<i64, String> {
+    text.strip_prefix("S-")
+        .unwrap_or(text)
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("`{text}` is not a session: write S-<n>"))
+}
+
+/// A run id: `<n>`.
+fn parse_run(text: &str) -> Result<i64, String> {
+    text.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| {
+            format!("`{text}` is not a run: write its number, as `session list` prints it")
+        })
+}
+
+/// One line of `yard session list`: id, session_id, ticket, role, kind,
+/// side, harness, model, started, ended.
+fn run_line(run: &SessionRun) -> String {
+    let or = |value: Option<&str>| value.unwrap_or("-").to_string();
+    [
+        run.id.to_string(),
+        or(run.session_id.as_deref()),
+        run.ticket.map_or("-".to_string(), |t| t.to_string()),
+        or(run.role.as_deref()),
+        run.kind.clone(),
+        or(run.side.as_deref()),
+        or(run.harness.as_deref()),
+        or(run.model.as_deref()),
+        crate::store::format_at(run.started_at),
+        run.ended_at
+            .map_or("-".to_string(), crate::store::format_at),
+    ]
+    .join("\t")
+}
+
+/// One line of `yard session show`: number, time, kind, a tool's name,
+/// the text; then what the reader may see of a tool's result.
+fn event_line(event: &SessionEvent) -> String {
+    let name = event
+        .meta
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("-");
+    let mut line = format!(
+        "#{}\t{}\t{}\t{name}\t{}",
+        event.n,
+        crate::store::format_at(event.at),
+        event.kind,
+        escape(&event.text)
+    );
+    if event.meta.get("failed").and_then(|v| v.as_bool()) == Some(true) {
+        line += "\tfailed";
+    }
+    if let Some(result) = event.meta.get("result").and_then(|v| v.as_str()) {
+        line += &format!("\tresult: {}", escape(result));
+    }
+    if let Some(left) = event.meta.get("left_out").and_then(|v| v.as_i64())
+        && left > 0
+    {
+        line += &format!("\t{left} bytes left out");
+    }
+    if matches!(event.kind.as_str(), "usage" | "compacted" | "end") {
+        line += &format!("\t{}", event.meta);
+    }
+    line
+}
+
+fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output, CliError> {
+    let since = |span: &Option<i64>| span.map(|span| Timestamp(store.now().0.saturating_sub(span)));
+    match command {
+        SessionCommand::List {
+            ticket,
+            role,
+            since: span,
+        } => {
+            let runs = store.list_session_runs(&RunFilter {
+                ticket: *ticket,
+                role: role.clone(),
+                since: since(span),
+                limit: None,
+            })?;
+            let text = match runs.is_empty() {
+                true => "no runs".to_string(),
+                false => runs.iter().map(run_line).collect::<Vec<_>>().join("\n"),
+            };
+            Output::new(runs, text)
+        }
+        SessionCommand::Show { run, from, kind } => {
+            let Some((row, events)) = store.show_session_run(*run, *from, kind.as_deref())? else {
+                return Err(CliError::Usage(format!("run {run} does not exist")));
+            };
+            let mut lines = vec![run_line(&row)];
+            if let Some(at) = row.pruned_at {
+                lines.push(format!(
+                    "its events were deleted by age at {}",
+                    crate::store::format_at(at)
+                ));
+            }
+            lines.extend(events.iter().map(event_line));
+            Output::new(json!({"run": row, "events": events}), lines.join("\n"))
+        }
+        SessionCommand::Search {
+            words,
+            ticket,
+            role,
+            since: span,
+            limit,
+        } => {
+            let now = store.now();
+            let hits = store.search_session_log(
+                &words.join(" "),
+                &RunFilter {
+                    ticket: *ticket,
+                    role: role.clone(),
+                    since: since(span),
+                    limit: *limit,
+                },
+            )?;
+            let text = match hits.is_empty() {
+                true => "nothing found".to_string(),
+                false => hits
+                    .iter()
+                    .map(|hit| {
+                        format!(
+                            "run {} #{} {} {} {} {} ago: {}",
+                            hit.run,
+                            hit.n,
+                            hit.kind,
+                            hit.ticket.map_or("-".to_string(), |t| t.to_string()),
+                            hit.role.as_deref().unwrap_or("-"),
+                            crate::store::age_words(now.0 - hit.at.0),
+                            escape(&hit.snippet)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            Output::new(hits, text)
+        }
+        _ => unreachable!("only the session log's reads come here"),
+    }
 }
 
 fn parse_lesson_kind(text: &str) -> Result<LessonKind, String> {
@@ -136,6 +350,56 @@ pub(super) fn lesson_command(
     store: &Store,
     config: &Config,
 ) -> Result<Output, CliError> {
+    // From an `improve` run a lesson command is a proposal: it changes no
+    // lesson until the stand-up closes, or the run ends when no stand-up
+    // runs (roles.md section 4).
+    if let Some(activation) = store.improve_proposer()? {
+        let proposed = match command {
+            LessonCommand::Add {
+                role,
+                kind,
+                scope,
+                evidence,
+                text,
+                replaces,
+            } => Some(ProposedLesson::Add(NewLesson {
+                role: role.clone(),
+                kind: *kind,
+                scopes: scope.clone(),
+                evidence: evidence.clone(),
+                text: text.clone(),
+                replaces: *replaces,
+            })),
+            LessonCommand::Rescope {
+                id,
+                scope,
+                evidence,
+            } => Some(ProposedLesson::Rescope {
+                id: *id,
+                scopes: scope.clone(),
+                evidence: evidence.clone(),
+            }),
+            LessonCommand::Retire { id, why, evidence } => Some(ProposedLesson::Retire {
+                id: *id,
+                why: why.clone(),
+                evidence: evidence.clone(),
+            }),
+            LessonCommand::List { .. } => None,
+        };
+        if let Some(proposed) = proposed {
+            let change = store.propose_lesson_change(activation, &proposed)?;
+            let when = match store.standups_on() {
+                true => "applies at the stand-up's close unless an objection stands",
+                false => "applies when this run ends",
+            };
+            let text = format!(
+                "{} proposed: {}; it {when}",
+                change.name(),
+                change.describe()
+            );
+            return Output::new(change, text);
+        }
+    }
     let lesson = match command {
         LessonCommand::Add {
             role,
@@ -262,17 +526,44 @@ pub(super) fn miss(
 }
 
 pub(super) fn session_command(command: &SessionCommand, store: &Store) -> Result<Output, CliError> {
-    let SessionCommand::Record {
-        role,
-        day,
-        tokens_in,
-        cache_read,
-        cache_write,
-        tokens_out,
-        wall_ms,
-        turns,
-        by,
-    } = command;
+    let (role, day, tokens_in, cache_read, cache_write, tokens_out, wall_ms, turns, cost_usd, by) =
+        match command {
+            SessionCommand::List { .. }
+            | SessionCommand::Show { .. }
+            | SessionCommand::Search { .. } => return session_log_command(command, store),
+            SessionCommand::Reset { id, by, why } => {
+                let session = store.reset_session(*id, super::named(by)?, why)?;
+                let text = format!(
+                    "S-{} starts its next activation from a full brief",
+                    session.id
+                );
+                return Output::new(session, text);
+            }
+            SessionCommand::Record {
+                role,
+                day,
+                tokens_in,
+                cache_read,
+                cache_write,
+                tokens_out,
+                wall_ms,
+                turns,
+                cost_usd,
+                by,
+            } => (
+                role,
+                day,
+                tokens_in,
+                cache_read,
+                cache_write,
+                tokens_out,
+                wall_ms,
+                turns,
+                cost_usd,
+                by,
+            ),
+        };
+
     let recorded = store.record_session_day(&SessionDay {
         role: role.clone(),
         day: day.clone(),
@@ -282,11 +573,16 @@ pub(super) fn session_command(command: &SessionCommand, store: &Store) -> Result
         tokens_out: *tokens_out,
         wall_ms: *wall_ms,
         turns: *turns,
+        cost_usd: *cost_usd,
         recorded_by: super::named(by)?.to_string(),
         recorded_at: Timestamp(0),
     })?;
+    let cost = match recorded.cost_usd {
+        Some(cost) => format!("\t${cost:.2}"),
+        None => String::new(),
+    };
     let text = format!(
-        "{}\t{}\tin {}\tcache read {}\tcache write {}\tout {}\twall {} ms\t{} turns",
+        "{}\t{}\tin {}\tcache read {}\tcache write {}\tout {}\twall {} ms\t{} turns{cost}",
         recorded.role,
         recorded.day,
         recorded.tokens_in,

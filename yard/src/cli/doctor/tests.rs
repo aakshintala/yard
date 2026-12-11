@@ -4,14 +4,14 @@ use super::*;
 use crate::config::testing;
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("yard-doctor-{}-{name}", std::process::id()));
+    let dir = crate::testing::temp_path(&format!("doctor-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = crate::testing::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -26,14 +26,17 @@ fn crate_briefs() -> PathBuf {
 }
 
 /// An install in `dir` that passes every check: the example config with
-/// its paths under `dir`, the crate's briefs, key files, a `delegate` on
-/// `[jobs] path`, and a clone with an origin and a commit identity.
+/// its paths under `dir`, the crate's briefs, key files, each harness's
+/// program on `[jobs] path`, and a clone with an origin and a commit
+/// identity.
 fn install(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let delegate = bin.join("delegate");
-    fs::write(&delegate, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&delegate, fs::Permissions::from_mode(0o755)).unwrap();
+    for (program, version) in [("claude", "2.1.337 (Claude Code)"), ("fiber", "0.0.0")] {
+        let file = bin.join(program);
+        fs::write(&file, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     fs::create_dir_all(dir.join("keys")).unwrap();
     // Not keys: the doctor only opens them.
     fs::write(dir.join("keys/agents.pem"), "agents").unwrap();
@@ -67,15 +70,19 @@ fn install(dir: &Path) -> PathBuf {
             "check_tests = \"cd . && LANG=C true --\"",
             1,
         )
+        .replacen(EXAMPLE_PATH, &format!("path = {path:?}"), 1)
         .replacen(
-            "check_env = []",
-            &format!("check_env = []\npath = {path:?}"),
+            "# [console]\n# listen = \"127.0.0.1:7878\"\n",
+            "[console]\nlisten = \"127.0.0.1:7878\"\n",
             1,
         );
     let config = dir.join("yard.toml");
     fs::write(&config, text).unwrap();
     config
 }
+
+/// The example's `[jobs] path` line, which [`install`] replaces.
+const EXAMPLE_PATH: &str = "path = \"/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin\"";
 
 fn problems(checks: &[Check]) -> Vec<&str> {
     checks
@@ -97,12 +104,14 @@ fn a_complete_install_passes_every_check() {
         "[jobs] state",
         "[jobs] briefs questions.md",
         "[github.agents] key_path",
-        "[jobs] delegate",
+        "[harness.claude] claude",
+        "[harness.fiber] fiber",
         "clone example/widgets",
         "example/widgets check: test",
         "example/widgets check_tests: cd",
         "example/widgets check_tests: true",
         "[console] signed_writes = false",
+        "network API address for jobs in process",
     ] {
         assert!(names.contains(&name), "{name} not checked: {names:?}");
     }
@@ -115,7 +124,7 @@ fn the_doctor_names_each_missing_piece_and_exits_one() {
     let dir = temp_dir("broken");
     let path = install(&dir);
     fs::remove_file(dir.join("keys/reviewer.pem")).unwrap();
-    fs::remove_file(dir.join("bin/delegate")).unwrap();
+    fs::remove_file(dir.join("bin/claude")).unwrap();
     git(
         &dir.join("clones/example/widgets"),
         &["config", "user.email", ""],
@@ -126,7 +135,7 @@ fn the_doctor_names_each_missing_piece_and_exits_one() {
         problems(&checks),
         [
             "[github.reviewer] key_path",
-            "[jobs] delegate",
+            "[harness.claude] claude",
             "clone example/widgets"
         ]
     );
@@ -164,6 +173,38 @@ fn a_check_whose_program_is_not_on_the_jobs_path_fails() {
     assert_eq!(
         problems(&checks),
         ["example/widgets check: yard-no-such-program"]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The doctor looks a check's program up on `[jobs] path`, not on its own
+/// `PATH`: `sh` is on this process's, and not on a `[jobs] path` that
+/// names only the install's own `bin` (settings.md, "What a check runs
+/// with").
+#[test]
+fn a_check_program_on_the_doctors_own_path_but_not_on_the_jobs_path_is_named() {
+    let dir = temp_dir("own-path");
+    let path = install(&dir);
+    let bin = dir.join("bin");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replacen(":/usr/bin:/bin", "", 1)
+        .replacen(
+            "check = \"test -f widget.txt\"",
+            "check = \"sh -c true\"",
+            1,
+        );
+    fs::write(&path, text).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.jobs.path, bin.to_str().unwrap());
+    assert!(
+        crate::testing::find_tool("sh").is_some(),
+        "the test's own PATH holds sh"
+    );
+    let checks = all_checks(&config);
+    assert!(
+        problems(&checks).contains(&"example/widgets check: sh"),
+        "{checks:?}"
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -209,7 +250,7 @@ fn the_example_config_in_a_directory_yardd_cannot_write_fails_naming_each_path()
     fs::write(etc.join("yard.toml"), testing::text("yard.db")).unwrap();
     fs::set_permissions(&etc, fs::Permissions::from_mode(0o555)).unwrap();
     if fs::write(etc.join("probe"), "").is_ok() {
-        // Root writes anywhere: nothing to see here.
+        eprintln!("skipped: root writes a mode 555 directory");
         let _ = fs::set_permissions(&etc, fs::Permissions::from_mode(0o755));
         let _ = fs::remove_dir_all(&dir);
         return;
@@ -323,19 +364,19 @@ fn a_check_with_shell_keywords_passes() {
 }
 
 #[test]
-fn a_delegate_this_user_cannot_execute_fails() {
+fn a_harness_program_this_user_cannot_execute_fails() {
     let dir = temp_dir("noexec");
     let path = install(&dir);
     // Group may execute it, its owner (this user) may not.
-    let delegate = dir.join("bin/delegate");
-    fs::set_permissions(&delegate, fs::Permissions::from_mode(0o670)).unwrap();
+    let claude = dir.join("bin/claude");
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o670)).unwrap();
     if unsafe { libc::geteuid() } == 0 {
-        // Root executes anything with an execute bit: nothing to see here.
+        eprintln!("skipped: root executes anything with an execute bit");
         let _ = fs::remove_dir_all(&dir);
         return;
     }
     let config = Config::load(&path).unwrap();
-    assert_eq!(problems(&all_checks(&config)), ["[jobs] delegate"]);
+    assert_eq!(problems(&all_checks(&config)), ["[harness.claude] claude"]);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -370,7 +411,7 @@ fn an_existing_database_yardd_cannot_write_fails_the_start_checks() {
     fs::write(&database, "").unwrap();
     fs::set_permissions(&database, fs::Permissions::from_mode(0o444)).unwrap();
     if OpenOptions::new().write(true).open(&database).is_ok() {
-        // Root writes anyway: nothing to see here.
+        eprintln!("skipped: root writes a mode 444 file");
         let _ = fs::remove_dir_all(&dir);
         return;
     }
@@ -382,19 +423,22 @@ fn an_existing_database_yardd_cannot_write_fails_the_start_checks() {
 }
 
 #[test]
-fn a_builtin_is_not_a_delegate() {
+fn a_shell_builtin_is_not_a_harness_program() {
     let dir = temp_dir("builtin");
     let path = install(&dir);
     let bin = dir.join("bin");
     let text = fs::read_to_string(&path)
         .unwrap()
-        .replacen("delegate = \"delegate\"", "delegate = \"true\"", 1)
+        .replacen("program = \"claude\"", "program = \"true\"", 1)
         .replacen(":/usr/bin:/bin", "", 1);
     fs::write(&path, text).unwrap();
     let config = Config::load(&path).unwrap();
-    assert_eq!(config.jobs.path.as_deref(), Some(bin.to_str().unwrap()));
+    assert_eq!(config.jobs.path, bin.to_str().unwrap());
     let checks = all_checks(&config);
-    assert!(problems(&checks).contains(&"[jobs] delegate"), "{checks:?}");
+    assert!(
+        problems(&checks).contains(&"[harness.claude] true"),
+        "{checks:?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -403,16 +447,10 @@ fn jobs_path_is_read_and_reaches_the_job_runner() {
     let dir = temp_dir("path");
     let config = Config::load(&install(&dir)).unwrap();
     let expected = format!("{}:/usr/bin:/bin", dir.join("bin").display());
-    assert_eq!(config.jobs.path.as_deref(), Some(expected.as_str()));
+    assert_eq!(config.jobs.path, expected);
     let yard = Path::new("yard");
     let live = crate::cli::live_ports(&config, yard, None, &Default::default()).unwrap();
-    assert_eq!(live.jobs.path(), Some(std::ffi::OsStr::new(&expected)));
-
-    let text = testing::text("yard.db");
-    let unset = Config::parse(&text, &dir).unwrap();
-    assert_eq!(unset.jobs.path, None);
-    let live = crate::cli::live_ports(&unset, yard, None, &Default::default()).unwrap();
-    assert_eq!(live.jobs.path(), None);
+    assert_eq!(live.jobs.path(), std::ffi::OsStr::new(&expected));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -439,4 +477,147 @@ fn a_key_credential_is_checked_by_asking_yardd() {
     let note = down.note.unwrap();
     assert!(note.contains("cannot check"), "{note}");
     assert!(note.contains("systemd loads the key"), "{note}");
+}
+
+/// Each harness is listed with its program and the version it reports, and
+/// its program must be on the jobs' `PATH`: `yard supervise` starts it.
+#[test]
+fn each_harness_is_listed_with_its_program_and_version() {
+    let dir = temp_dir("harness");
+    let path = install(&dir);
+    let claude = dir.join("bin/claude");
+    let config = Config::load(&path).unwrap();
+    let checks = all_checks(&config);
+    assert_eq!(failures(&checks), None);
+    let found = checks
+        .iter()
+        .find(|check| check.name == "[harness.claude] claude")
+        .unwrap();
+    assert_eq!(
+        found.note.as_deref(),
+        Some(format!("{}: version 2.1.337 (Claude Code)", claude.display()).as_str())
+    );
+    assert!(!checks.iter().any(|check| check.name.contains("delegate")));
+
+    fs::remove_file(&claude).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(problems(&all_checks(&config)), ["[harness.claude] claude"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Doctor lists the hashes whose bytes are gone as a failure, and the
+/// stored hashes no file uses as a note.
+#[test]
+fn the_doctor_lists_missing_and_unused_file_hashes() {
+    use std::sync::Arc;
+    let dir = temp_dir("files");
+    let path = install(&dir);
+    let mut config = Config::load(&path).unwrap();
+    for host in config.hosts.values_mut() {
+        host.disks.push(crate::gauges::DiskFloor {
+            path: dir.clone(),
+            min_free_gb: 0,
+        });
+    }
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(1_000),
+    ));
+    let store = crate::store::Store::open(&config.database, clock).unwrap();
+    let limits = config.file_limits();
+    let files = |checks: &[Check]| {
+        let check = checks.iter().find(|check| check.name == "files").unwrap();
+        (check.problem.clone(), check.note.clone())
+    };
+    assert_eq!(files(&all_checks(&config)), (None, None));
+
+    store
+        .add_file("kept.txt", b"kept", "surveyor", &limits)
+        .unwrap();
+    let gone = store
+        .add_file("gone.txt", b"gone", "surveyor", &limits)
+        .unwrap();
+    let stray = crate::service::owner::sha256_hex(b"stray");
+    fs::write(store.files_dir().unwrap().join(&stray), b"stray").unwrap();
+    let gone_hash = crate::service::owner::sha256_hex(b"gone");
+    fs::remove_file(store.files_dir().unwrap().join(&gone_hash)).unwrap();
+    assert_eq!(gone.size, 4);
+
+    // Both are found at once: the missing one fails and the stray one is
+    // still listed.
+    let (problem, note) = files(&all_checks(&config));
+    let problem = problem.unwrap();
+    assert!(problem.contains(&gone_hash), "{problem}");
+    let note = note.unwrap();
+    assert!(note.contains(&stray), "{note}");
+    fs::write(store.files_dir().unwrap().join(&gone_hash), b"gone").unwrap();
+    let (problem, note) = files(&all_checks(&config));
+    assert_eq!(problem, None);
+    let note = note.unwrap();
+    assert!(note.contains(&stray) && note.contains("1 hashes"), "{note}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A config whose jobs run in process needs an address for its network
+/// API, which those jobs reach `yardd` at: with neither `[client] url` nor
+/// `[console] listen`, the doctor fails naming both. With every host on a
+/// worker, the check does not apply and passes.
+#[test]
+fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
+    let dir = temp_dir("no-api");
+    let path = install(&dir);
+    let name = "network API address for jobs in process";
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\n[console]\nlisten = "), "{text}");
+    let check = |config: &Config| {
+        all_checks(config)
+            .into_iter()
+            .find(|check| check.name == name)
+            .unwrap()
+    };
+
+    let listen = check(&Config::load(&path).unwrap());
+    assert_eq!(listen.problem, None);
+    assert_eq!(listen.note.as_deref(), Some("http://127.0.0.1:7878"));
+
+    let client = text.replacen(
+        "# url = \"https://box.example.ts.net\"",
+        "url = \"https://box.example.ts.net\"",
+        1,
+    );
+    fs::write(&path, &client).unwrap();
+    let url = check(&Config::load(&path).unwrap());
+    assert_eq!(url.note.as_deref(), Some("https://box.example.ts.net"));
+
+    let none = text.replacen("[console]\nlisten = \"127.0.0.1:7878\"\n", "", 1);
+    fs::write(&path, &none).unwrap();
+    let config = Config::load(&path).unwrap();
+    let missing = check(&config);
+    let problem = missing.problem.unwrap();
+    assert!(problem.contains("[client] url"), "{problem}");
+    assert!(problem.contains("[console] listen"), "{problem}");
+    assert_eq!(problems(&all_checks(&config)), [name]);
+    assert_eq!(
+        cli(["doctor".into(), "--config".into(), path.clone().into()]),
+        1
+    );
+
+    // Every host on a worker: no job runs in process.
+    let remote = none
+        .replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"worker.token\"\n",
+            1,
+        )
+        .replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    fs::write(&path, &remote).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert!(!config.runs_in_process());
+    let skipped = check(&config);
+    assert_eq!(skipped.problem, None);
+    assert!(skipped.note.unwrap().starts_with("not applicable"));
+    let _ = fs::remove_dir_all(&dir);
 }

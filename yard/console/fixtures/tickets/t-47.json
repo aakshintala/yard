@@ -11,6 +11,7 @@
   "intro": null,
   "issue": 5281,
   "issue_url": "https://github.com/example/fiber/issues/5281",
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "building",
@@ -77,5 +78,10 @@
     }
   ],
   "title": "Scrollback search keeps the current match in view",
-  "tone": "normal"
+  "tone": "normal",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": [],
+  "waiting": null
 }

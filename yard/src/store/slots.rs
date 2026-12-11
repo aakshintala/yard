@@ -12,7 +12,104 @@ pub struct Caps {
     pub builds: u32,
 }
 
+/// A build slot a host holds, as kept for a restart (repos.md section 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotHold {
+    pub key: String,
+    pub host: String,
+    pub ticket: Option<i64>,
+    pub repo: String,
+    pub slot: u32,
+    pub builds: Option<u32>,
+    pub mem_mb: u64,
+    pub disk_gb: u64,
+    /// When the guard has killed the command at the latest, in ms since the
+    /// epoch; `None` for a check.
+    pub until_ms: Option<i64>,
+    /// When the hold is given back if its guard has not claimed it, in ms
+    /// since the epoch; `None` once claimed, and for a check.
+    pub claim_by_ms: Option<i64>,
+    /// The process id of the guard that claimed the hold.
+    pub guard_pid: Option<i64>,
+}
+
 impl Store {
+    /// Keep a hold, as the slot is taken. A key already kept stays as it was.
+    pub fn keep_slot_hold(&self, hold: &SlotHold) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO slot_holds
+                 (key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms, claim_by_ms,
+                  guard_pid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                hold.key,
+                hold.host,
+                hold.ticket,
+                hold.repo,
+                hold.slot,
+                hold.builds,
+                i64::try_from(hold.mem_mb).unwrap_or(i64::MAX),
+                i64::try_from(hold.disk_gb).unwrap_or(i64::MAX),
+                hold.until_ms,
+                hold.claim_by_ms,
+                hold.guard_pid
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Record that a hold's guard claimed it, running as `pid`.
+    pub fn claim_slot_hold(&self, key: &str, pid: Option<i64>) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE slot_holds SET claim_by_ms = NULL, guard_pid = ?2 WHERE key = ?1",
+            params![key, pid],
+        )?;
+        Ok(())
+    }
+
+    /// Move a hold's end to `until_ms`.
+    pub fn extend_slot_hold(&self, key: &str, until_ms: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE slot_holds SET until_ms = ?2 WHERE key = ?1",
+            params![key, until_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Drop a hold, as the slot is freed.
+    pub fn drop_slot_hold(&self, key: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM slot_holds WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// The holds kept for `host`, in the order they were taken.
+    pub fn slot_holds(&self, host: &str) -> Result<Vec<SlotHold>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms, claim_by_ms,
+                    guard_pid
+             FROM slot_holds WHERE host = ?1 ORDER BY rowid",
+        )?;
+        let holds = statement
+            .query_map([host], |row| {
+                Ok(SlotHold {
+                    key: row.get(0)?,
+                    host: row.get(1)?,
+                    ticket: row.get(2)?,
+                    repo: row.get(3)?,
+                    slot: row.get(4)?,
+                    builds: row.get(5)?,
+                    mem_mb: row.get::<_, i64>(6)?.try_into().unwrap_or(0),
+                    disk_gb: row.get::<_, i64>(7)?.try_into().unwrap_or(0),
+                    until_ms: row.get(8)?,
+                    claim_by_ms: row.get(9)?,
+                    guard_pid: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(holds)
+    }
+
     pub fn set_caps(&self, host: &str, caps: Caps) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO slots (host, lane_cap, build_cap) VALUES (?1, ?2, ?3)
@@ -20,6 +117,28 @@ impl Store {
             params![host, caps.lanes, caps.builds],
         )?;
         Ok(())
+    }
+
+    /// Set the job cap a role asked for on `host` (worker.md section 6a).
+    /// It writes only the job cap: a host with no lane or build caps set by
+    /// a role keeps its configured ones.
+    pub fn set_job_cap(&self, host: &str, jobs: u32) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO job_caps (host, jobs) VALUES (?1, ?2)
+             ON CONFLICT (host) DO UPDATE SET jobs = ?2",
+            params![host, jobs],
+        )?;
+        Ok(())
+    }
+
+    /// The job cap a role set on `host`, or `None` when none was.
+    pub fn job_cap(&self, host: &str) -> Result<Option<u32>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT jobs FROM job_caps WHERE host = ?1", [host], |row| {
+                row.get(0)
+            })
+            .optional()?)
     }
 
     /// A host's caps, or `None` when none were set.
@@ -86,5 +205,33 @@ mod tests {
                 builds: 2
             })
         );
+    }
+
+    #[test]
+    fn a_job_cap_is_kept_beside_the_lane_and_build_caps() {
+        let (store, _) = store();
+        let caps = Caps {
+            lanes: 4,
+            builds: 2,
+        };
+        assert_eq!(store.job_cap("test-host").unwrap(), None);
+        store.set_job_cap("test-host", 2).unwrap();
+        assert_eq!(store.job_cap("test-host").unwrap(), Some(2));
+        // Setting the job cap sets no lane or build cap.
+        assert_eq!(store.caps("test-host").unwrap(), None);
+        // Setting the lanes keeps the job cap; setting the job cap keeps the
+        // lanes.
+        let raised = Caps {
+            lanes: 6,
+            builds: 2,
+        };
+        store.set_caps("test-host", raised).unwrap();
+        assert_eq!(store.job_cap("test-host").unwrap(), Some(2));
+        store.set_job_cap("test-host", 3).unwrap();
+        assert_eq!(store.job_cap("test-host").unwrap(), Some(3));
+        assert_eq!(store.caps("test-host").unwrap(), Some(raised));
+        // A host with lanes set and no job cap has none.
+        store.set_caps("other-host", caps).unwrap();
+        assert_eq!(store.job_cap("other-host").unwrap(), None);
     }
 }

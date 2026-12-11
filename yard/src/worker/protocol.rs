@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ports::PortError;
 use crate::ports::git::Worktree;
+use crate::ports::git::live::bundle::Outgoing;
 use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
@@ -19,6 +20,36 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct JobEntry {
     pub key: String,
     pub state: JobDirState,
+    /// The tools version the job's link names; none for an unpinned job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<String>,
+}
+
+/// A tools version a host holds: its name and the deploy number `n` it was
+/// installed for (`docs/design/worker.md`, section 9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolsAt {
+    pub version: String,
+    pub n: u64,
+}
+
+/// The tools a job started with: its version, and the harnesses on its host
+/// that offer no per-job skills dir, whose skills the job does not pin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobTools {
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpinned: Vec<String>,
+}
+
+/// One file of a tools tree, as the runner reads it from the clone: its
+/// path, its git mode (`100644`, `100755` or `120000` for a link) and its
+/// bytes in base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeEntry {
+    pub path: String,
+    pub mode: String,
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +64,7 @@ pub enum JobDirState {
 /// How a call failed, as `PortError` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
-    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost` or `branch_missing`.
+    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost`, `branch_missing` or `no_tools`.
     pub kind: String,
     /// The error's message without its port, which the receiving side adds.
     pub message: String,
@@ -53,6 +84,8 @@ impl CallError {
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
+            // The host's name alone, so the receiver says it as its own.
+            PortError::NoTools { host } => ("no_tools", host.clone(), None),
             PortError::NotImplemented { .. } | PortError::HostDown { .. } => {
                 ("failed", error.to_string(), None)
             }
@@ -71,14 +104,28 @@ impl CallError {
             "not_mergeable" => PortError::NotMergeable { port, message },
             "claim_lost" => PortError::ClaimLost { port, message },
             "branch_missing" => PortError::BranchMissing { port, message },
+            "no_tools" => PortError::NoTools { host: message },
             "rate_limited" => PortError::RateLimited {
                 port,
                 wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),
                 message,
+                held_by: crate::ports::HeldBy::Port,
             },
             _ => PortError::Failed { port, message },
         }
     }
+}
+
+/// One call on a lane host's repo caches (repos.md section 3), answered by
+/// the runner, which owns them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum CacheCall {
+    /// Remove `repo`'s whole `{cache}`; the reply is whether there was one.
+    Clear { repo: String },
+    /// Each slot directory and its size; the reply is a
+    /// `[SlotDirSize]`.
+    SlotDirs,
 }
 
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
@@ -89,6 +136,12 @@ pub enum GitCall {
     Worktree {
         repo: String,
     },
+    /// [`crate::ports::git::Git::fresh_worktree`]: as `worktree`, never
+    /// restoring the wip ref. A yardd before it refuses the call rather
+    /// than restore work given up.
+    FreshWorktree {
+        repo: String,
+    },
     /// [`crate::ports::git::Git::locate`]: whether the worktree the record
     /// names is usable here, else one made from what the remote holds.
     Locate {
@@ -96,6 +149,14 @@ pub enum GitCall {
         recorded: Worktree,
         #[serde(default)]
         branch: Option<String>,
+        /// A move gave the saved work up (`--from-branch`): start from the
+        /// branch's head, not the wip ref. Absent from a yardd before it.
+        #[serde(default)]
+        given_up: bool,
+        /// Where to start from, which `given_up` only approximates. Absent
+        /// from a yardd before it.
+        #[serde(default)]
+        start: Option<crate::ports::git::Start>,
     },
     WorktreeOn {
         repo: String,
@@ -128,6 +189,10 @@ pub enum GitCall {
         to: CommitSha,
     },
     Parents {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    Tree {
         worktree: Worktree,
         commit: CommitSha,
     },
@@ -169,9 +234,21 @@ pub enum GitCall {
     DiffStat {
         worktree: Worktree,
     },
+    Uncommitted {
+        worktree: Worktree,
+    },
+    WorktreeDiff {
+        worktree: Worktree,
+    },
     OnMain {
         worktree: Worktree,
         paths: Vec<String>,
+    },
+    HasLine {
+        worktree: Worktree,
+        commit: CommitSha,
+        path: String,
+        line: String,
     },
     AheadOfMain {
         worktree: Worktree,
@@ -182,6 +259,11 @@ pub enum GitCall {
         descendant: CommitSha,
     },
     RemoveWorktree {
+        repo: String,
+    },
+    /// Delete the build output in the ticket's worktree; the reply is the
+    /// bytes freed ([`crate::ports::git::Git::clear_build`]).
+    ClearBuild {
         repo: String,
     },
     DeleteBranch {
@@ -198,6 +280,22 @@ pub enum GitCall {
     DeleteClosed {
         repo: String,
     },
+    /// What a close would save, and its workflow files (parks.md 3b).
+    ClosedWorkflows {
+        repo: String,
+    },
+    /// Between the worker and its runner alone: write the commit a push or a
+    /// save sends as a bundle, for the worker to push from its own
+    /// repository (identities.md, ticket 16). The runner answers
+    /// `Option<Bundled>` and pushes nothing.
+    Bundle {
+        repo: String,
+        outgoing: Outgoing,
+        /// Carry the commit whole even when the base branch holds it: a
+        /// `yard park bundle` hands it to a clone that may lack it.
+        #[serde(default)]
+        whole: bool,
+    },
 }
 
 impl GitCall {
@@ -213,6 +311,7 @@ impl GitCall {
             | GitCall::AbortMerge { worktree }
             | GitCall::Reset { worktree, .. }
             | GitCall::Parents { worktree, .. }
+            | GitCall::Tree { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
@@ -223,22 +322,43 @@ impl GitCall {
             | GitCall::Workflows { worktree }
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
+            | GitCall::Uncommitted { worktree }
+            | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
+            | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
+            | GitCall::FreshWorktree { .. }
             | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
+            | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
             | GitCall::SaveClosed { .. }
-            | GitCall::DeleteClosed { .. } => None,
+            | GitCall::DeleteClosed { .. }
+            | GitCall::ClosedWorkflows { .. }
+            | GitCall::Bundle { .. } => None,
         }
     }
 
+    /// Whether the call writes to the remote: the worker makes these from
+    /// its own repository, never the runner.
+    pub fn writes(&self) -> bool {
+        matches!(
+            self,
+            GitCall::Push { .. }
+                | GitCall::SaveWip { .. }
+                | GitCall::DeleteBranch { .. }
+                | GitCall::SaveClosed { .. }
+                | GitCall::DeleteClosed { .. }
+        )
+    }
+
     /// Whether the call is one of those a closed ticket still takes: the
-    /// removals, deleting its saved ref 30 days on, and the save a close
+    /// removals, clearing its build output, deleting its saved ref 30 days
+    /// on, and the save a close
     /// retries. A close that died after the worktree went but before it
     /// recorded that retries the save, which finds no worktree and does
     /// nothing; it never makes one.
@@ -246,9 +366,15 @@ impl GitCall {
         matches!(
             self,
             GitCall::RemoveWorktree { .. }
+                | GitCall::ClearBuild { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
+                | GitCall::ClosedWorkflows { .. }
                 | GitCall::DeleteClosed { .. }
+                | GitCall::Bundle {
+                    outgoing: Outgoing::Closed | Outgoing::Commit(_),
+                    ..
+                }
         )
     }
 }
@@ -257,6 +383,14 @@ impl GitCall {
 /// dir. `base/stdout` is the worker's `<key>-base/stdout`, the check's base
 /// run. A name outside this list is refused on both sides.
 pub const FILES: [&str; 4] = ["text", "stdout", "stderr", "base/stdout"];
+
+/// The reply to `events`: the lines read, each a JSON object, and whether
+/// the file had none after them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventLines {
+    pub lines: Vec<serde_json::Value>,
+    pub eof: bool,
+}
 
 /// A job file and its size when the job ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +427,17 @@ pub struct Fetched {
     pub eof: bool,
 }
 
+/// A worker's scope, as its `register` says it: the review worker's has
+/// `review` (identities.md ticket 6). A lane host's worker sends none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    #[serde(default)]
+    pub review: bool,
+}
+
+/// One lives per line read or written, briefly, so the size of `Launch`
+/// costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
@@ -305,6 +450,16 @@ pub enum Message {
         clones: PathBuf,
         worktrees: PathBuf,
         jobs: Vec<JobEntry>,
+        /// Whether the host keeps tools versions (`tools` in worker.toml),
+        /// and the one its `current` names, if any.
+        #[serde(default)]
+        pinned: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tools: Option<ToolsAt>,
+        /// What the worker is for: `review` for the review worker, which
+        /// runs review, behaviour and verify jobs and no lane's work.
+        #[serde(default)]
+        scope: Scope,
     },
     /// yardd: the worker is accepted.
     Registered {
@@ -313,11 +468,30 @@ pub enum Message {
     },
     /// worker: this host's own ceiling, after `registered` and again after
     /// the worker rereads its config (`SIGHUP`). `None` is no ceiling;
-    /// `repos` are the `owner/name` clones present.
+    /// `repos` are the `owner/name` clones present. `only_marked`: the host
+    /// takes only tickets marked for it (identities.md section 3).
     Capacity {
         lanes: Option<u32>,
         builds: Option<u32>,
+        /// The most model jobs at once (worker.md section 6a); absent from
+        /// an older worker or one that sets none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jobs: Option<u32>,
         repos: Vec<String>,
+        #[serde(default)]
+        only_marked: bool,
+        /// The harnesses the host runs no job on; empty from an older
+        /// worker.
+        #[serde(default)]
+        refuse_harness: Vec<String>,
+        /// The host's `check_env`, as `worker.toml` gives it: part of each
+        /// check receipt's command (pipeline.md section 5).
+        #[serde(default)]
+        check_env: Vec<String>,
+        /// The `RUST_TEST_THREADS` each model job on the host gets
+        /// (worker.md section 6c), 0 for none; absent from an older worker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_threads: Option<u32>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -327,16 +501,32 @@ pub enum Message {
     Launch {
         id: u64,
         key: String,
-        order: Order,
+        order: Box<Order>,
+        /// The lane's token, which the job gets as `YARD_TOKEN` and the
+        /// worker never writes to disk. Absent until yardd issues lane
+        /// tokens (identities.md, ticket 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     /// Worker: the reply to `launch`; the job runs.
     Started {
         id: u64,
         key: String,
         handle: String,
+        /// The tools the job runs with; none when it is unpinned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tools: Option<JobTools>,
     },
     /// yardd: the job started under `key`, if there is one.
     Find {
+        id: u64,
+        key: String,
+    },
+    /// yardd: the tools the job under `key` runs with, as its link names
+    /// them. The reply carries a [`JobTools`], or null for an unpinned job
+    /// or none. What `yardd` asks for a job it finds but never recorded the
+    /// version of, since it stopped between the start and the record.
+    ToolsOf {
         id: u64,
         key: String,
     },
@@ -350,6 +540,18 @@ pub enum Message {
     Tokens {
         id: u64,
         key: String,
+    },
+    /// yardd: give the running session of the job under `key` the message
+    /// `text` (`docs/design/harness.md` section 2). The worker writes it to
+    /// the job's supervisor itself, on its `ctl` socket, and never through
+    /// the runner: the supervisor takes a message only from a user other
+    /// than the jobs'. The reply is `"sent"`, `"held"` or `"ended"`, once
+    /// the supervisor answers; a job with no supervisor listening has
+    /// ended.
+    Send {
+        id: u64,
+        key: String,
+        text: String,
     },
     /// yardd: up to `max` bytes of the job file `file`, one of [`FILES`],
     /// from `offset`. The reply carries a [`Fetched`].
@@ -374,6 +576,16 @@ pub enum Message {
         base_branch: String,
         #[serde(flatten)]
         call: GitCall,
+        /// The lane's token, which the git command gets as `YARD_TOKEN`;
+        /// never the worker's own. Absent as for `launch`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
+    /// yardd: one call on the host's repo caches.
+    Cache {
+        id: u64,
+        #[serde(flatten)]
+        call: CacheCall,
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
@@ -394,9 +606,13 @@ pub enum Message {
         #[serde(flatten)]
         ended: Ended,
     },
+    /// Worker: still here, with `running` jobs, and what the host read of
+    /// its disks and memory (`docs/design/repos.md`, section 5).
     Heartbeat {
         seq: u64,
         running: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gauges: Option<crate::gauges::Gauges>,
     },
     HeartbeatAck {
         seq: u64,
@@ -421,6 +637,87 @@ pub enum Message {
         #[serde(flatten)]
         ended: Ended,
     },
+    /// yardd: install the tools repo `repo` at `sha` as deploy `n`, and move
+    /// `current` to it if `n` is the highest yet. No file under `bin/` may
+    /// hold a `forbid` string. Answered with `tools_ok` or `tools_failed`.
+    Tools {
+        sha: String,
+        n: u64,
+        repo: String,
+        #[serde(default)]
+        forbid: Vec<String>,
+    },
+    /// Worker: deploy `n` is installed as `version`.
+    ToolsOk {
+        n: u64,
+        version: String,
+    },
+    /// Worker: deploy `n` of `sha` could not be installed.
+    ToolsFailed {
+        n: u64,
+        sha: String,
+        reason: String,
+    },
+    /// Worker to its runner, where the runner is another user: the tree of
+    /// `repo` at `sha`, read from the runner's clone. The reply carries a
+    /// `[TreeEntry]`. A commit the clone lacks is fetched by the runner's
+    /// git with `github_token`, a 1-hour GitHub token for `repo` that the
+    /// worker got from `yardd` itself, as `YARD_GIT_TOKEN` in that one git
+    /// process's environment (the helper every yard git command runs
+    /// answers git with it): never the worker's own token, never written to
+    /// disk or sent on, and never in the `tools` message of `yardd`.
+    ToolsTree {
+        id: u64,
+        repo: String,
+        sha: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github_token: Option<crate::ports::job_runner::LaneToken>,
+    },
+    /// Worker to its runner: end the job under `key` as failed, with `note`
+    /// in its log. The worker sends it for a job whose tools version is gone
+    /// and cannot be installed again, so the ticket parks `job_failed` with
+    /// the version named, not a job that runs on a dangling link.
+    Fail {
+        id: u64,
+        key: String,
+        note: String,
+    },
+    /// yardd: move the job under `key` to the tools version `to`, or to the
+    /// host's `current` when none. The reply carries `{from, to}`.
+    Retool {
+        id: u64,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+    },
+    /// Worker: events `from` on of the session log of the job under `job`,
+    /// lines of its `events.jsonl` with their secrets already removed
+    /// (`docs/design/harness.md`, section 3). `yardd` stores them only when
+    /// `from` is the number it expects next, and answers `log.next` either
+    /// way. A batch with no events asks for that number alone.
+    #[serde(rename = "log.append")]
+    LogAppend {
+        job: String,
+        from: u64,
+        #[serde(default)]
+        events: Vec<serde_json::Value>,
+    },
+    /// yardd: the number the next event of `job`'s log must have. The
+    /// worker sends again from it.
+    #[serde(rename = "log.next")]
+    LogNext {
+        job: String,
+        next: u64,
+    },
+    /// Worker to its runner: the whole lines of the job's `events.jsonl`
+    /// from line `from` on, at most about `max` bytes of them and at least
+    /// one. The reply carries an [`EventLines`].
+    Events {
+        id: u64,
+        key: String,
+        from: u64,
+        max: u64,
+    },
     /// yardd: re-exec yourself, with your own binary and argv, once every
     /// call in flight has written what it writes. Carries nothing the worker
     /// executes. Not answered: the connection drops and the new process
@@ -436,14 +733,21 @@ impl Message {
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }
+            | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
             | Message::Jobs { id }
-            | Message::Repos { id } => Some(*id),
+            | Message::Repos { id }
+            | Message::ToolsTree { id, .. }
+            | Message::Fail { id, .. }
+            | Message::Retool { id, .. }
+            | Message::Events { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -455,14 +759,21 @@ impl Message {
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }
+            | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
             | Message::Jobs { id }
-            | Message::Repos { id } => *id = to,
+            | Message::Repos { id }
+            | Message::ToolsTree { id, .. }
+            | Message::Fail { id, .. }
+            | Message::Retool { id, .. }
+            | Message::Events { id, .. } => *id = to,
             _ => {}
         }
         self
@@ -501,6 +812,9 @@ mod tests {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
                 exit: "exit 1".to_string(),
+                flaky: Vec::new(),
+                running: Vec::new(),
+                base_timed_out: false,
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),
@@ -514,6 +828,7 @@ mod tests {
         let jobs = vec![JobEntry {
             key: "t-1-build-1-1".to_string(),
             state: JobDirState::Running,
+            tools: Some("abc-def".to_string()),
         }];
         let message = Message::Register {
             host: "box".to_string(),
@@ -522,8 +837,68 @@ mod tests {
             clones: PathBuf::from("/c"),
             worktrees: PathBuf::from("/w"),
             jobs,
+            pinned: true,
+            tools: Some(ToolsAt {
+                version: "abc-def".to_string(),
+                n: 3,
+            }),
+            scope: Default::default(),
         };
         round_trip(message, "register");
+    }
+
+    #[test]
+    fn tools_messages_round_trip() {
+        let sha = "a".repeat(40);
+        let repo = "o/tools".to_string();
+        let forbid = vec!["/home/".to_string()];
+        round_trip(
+            Message::Tools {
+                sha: sha.clone(),
+                n: 2,
+                repo: repo.clone(),
+                forbid,
+            },
+            "tools",
+        );
+        let version = "aaa-bbb".to_string();
+        round_trip(Message::ToolsOk { n: 2, version }, "tools_ok");
+        let reason = "no such commit".to_string();
+        round_trip(
+            Message::ToolsFailed {
+                n: 2,
+                sha: sha.clone(),
+                reason,
+            },
+            "tools_failed",
+        );
+        let github_token = Some(crate::ports::job_runner::LaneToken(
+            "worker-secret".to_string(),
+        ));
+        let tree = Message::ToolsTree {
+            id: 4,
+            repo,
+            sha,
+            github_token,
+        };
+        assert!(!format!("{tree:?}").contains("worker-secret"));
+        assert_eq!(tree.id(), Some(4));
+        round_trip(tree, "tools_tree");
+        let key = "t-1-build-1-1".to_string();
+        let fail = Message::Fail {
+            id: 7,
+            key: key.clone(),
+            note: "tools version x is gone".to_string(),
+        };
+        assert_eq!(fail.id(), Some(7));
+        round_trip(fail, "fail");
+        let retool = Message::Retool {
+            id: 5,
+            key,
+            to: None,
+        };
+        assert_eq!(retool.clone().with_id(6).id(), Some(6));
+        round_trip(retool, "retool");
     }
 
     #[test]
@@ -554,28 +929,93 @@ mod tests {
             prompt: None,
             model: None,
             check: Some(CheckOrder {
+                builds: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),
                 check_timeout_ms: 1000,
                 check_env: vec!["CI".to_string()],
+                base_timeout_ms: None,
+                failed_test_pattern: None,
+                cache_max_gb: None,
+                running_test_pattern: None,
             }),
             job_timeout_ms: None,
             resume: None,
             env: Vec::new(),
             start_within_secs: Some(60),
+            harness: None,
+            permission: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
+            tools: Some(crate::ports::job_runner::live::OrderTools {
+                dir: PathBuf::from("/tools/abc-def"),
+                skills: vec!["SKILLS".to_string()],
+            }),
+            pin_tools: true,
+            review: None,
+            slot: None,
+            head: None,
         };
         let key = "t-1-check-1-1".to_string();
-        round_trip(Message::Launch { id: 1, key, order }, "launch");
+        let token = Some("yard_lane_x".to_string());
+        round_trip(
+            Message::Launch {
+                id: 1,
+                key,
+                order: Box::new(order),
+                token,
+            },
+            "launch",
+        );
     }
 
     #[test]
     fn started_round_trips() {
         let (key, handle) = ("t-1-build-1-1".to_string(), "t-1-build-1-1".to_string());
-        round_trip(Message::Started { id: 2, key, handle }, "started");
+        let tools = Some(JobTools {
+            version: "abc-def".to_string(),
+            unpinned: vec!["plain".to_string()],
+        });
+        round_trip(
+            Message::Started {
+                id: 2,
+                key,
+                handle,
+                tools,
+            },
+            "started",
+        );
+    }
+
+    #[test]
+    fn session_log_messages_round_trip() {
+        let events = vec![serde_json::json!({"kind": "said", "at": 1, "text": "hi"})];
+        round_trip(
+            Message::LogAppend {
+                job: "t-1-build-1-1".to_string(),
+                from: 3,
+                events,
+            },
+            "log.append",
+        );
+        round_trip(
+            Message::LogNext {
+                job: "t-1-build-1-1".to_string(),
+                next: 4,
+            },
+            "log.next",
+        );
+        round_trip(
+            Message::Events {
+                id: 2,
+                key: "t-1-build-1-1".to_string(),
+                from: 0,
+                max: 10,
+            },
+            "events",
+        );
     }
 
     #[test]
@@ -590,6 +1030,18 @@ mod tests {
         round_trip(Message::Result { id: 4, key }, "result");
         let ok = serde_json::to_value(ended()).unwrap();
         round_trip(Message::Reply { id: 4, ok }, "reply");
+    }
+
+    #[test]
+    fn send_round_trips() {
+        round_trip(
+            Message::Send {
+                id: 9,
+                key: "t-1-build-1-1".to_string(),
+                text: "[yard] decision".to_string(),
+            },
+            "send",
+        );
     }
 
     #[test]
@@ -647,6 +1099,22 @@ mod tests {
     fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
         round_trip(Message::Jobs { id: 3 }, "jobs");
         round_trip(Message::Repos { id: 4 }, "repos");
+        round_trip(
+            Message::Cache {
+                id: 5,
+                call: CacheCall::Clear {
+                    repo: "o/r".to_string(),
+                },
+            },
+            "cache",
+        );
+        round_trip(
+            Message::Cache {
+                id: 6,
+                call: CacheCall::SlotDirs,
+            },
+            "cache",
+        );
         let key = "t-1-check-1-1".to_string();
         let message = Message::Ended {
             key,
@@ -673,12 +1141,15 @@ mod tests {
             repo: "example/widgets".to_string(),
             recorded,
             branch: None,
+            given_up: false,
+            start: Some(crate::ports::git::Start::Commit(CommitSha("abc".into()))),
         };
         let message = Message::Git {
             id: 5,
             ticket: TicketId(1),
             base_branch: "main".to_string(),
             call,
+            token: None,
         };
         assert_eq!(serde_json::to_value(&message).unwrap()["op"], "locate");
         round_trip(message, "git");
@@ -686,7 +1157,39 @@ mod tests {
 
     #[test]
     fn heartbeat_round_trips() {
-        round_trip(Message::Heartbeat { seq: 7, running: 2 }, "heartbeat");
+        round_trip(
+            Message::Heartbeat {
+                seq: 7,
+                running: 2,
+                gauges: None,
+            },
+            "heartbeat",
+        );
+        let gauges = crate::gauges::Gauges {
+            disks: vec![crate::gauges::DiskGauge {
+                path: "/w".to_string(),
+                free_gb: 40,
+                min_free_gb: 20,
+                lanes: true,
+                unreadable: false,
+            }],
+            memory: Some(crate::gauges::Memory {
+                total_mb: 30_000,
+                avail_mb: 6_000,
+            }),
+            mem_pressure: Some(3),
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+            clear_below_gb: 0,
+        };
+        round_trip(
+            Message::Heartbeat {
+                seq: 8,
+                running: 0,
+                gauges: Some(gauges),
+            },
+            "heartbeat",
+        );
     }
 
     #[test]
@@ -694,7 +1197,12 @@ mod tests {
         let message = Message::Capacity {
             lanes: Some(2),
             builds: None,
+            jobs: Some(1),
             repos: vec!["owner/name".to_string()],
+            only_marked: true,
+            refuse_harness: vec!["claude".to_string()],
+            check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
+            test_threads: Some(4),
         };
         round_trip(message, "capacity");
     }
@@ -719,6 +1227,7 @@ mod tests {
                 ancestor: CommitSha("a".to_string()),
                 descendant: CommitSha("b".to_string()),
             },
+            token: None,
         };
         let value = serde_json::to_value(&message).unwrap();
         assert_eq!(value["op"], "is_ancestor", "{value}");
@@ -733,6 +1242,7 @@ mod tests {
             ticket: TicketId(1),
             base_branch: "main".to_string(),
             call,
+            token: Some("yard_lane_x".to_string()),
         };
         round_trip(message, "git");
     }
@@ -758,6 +1268,7 @@ mod tests {
                 port,
                 wait: std::time::Duration::from_secs(30),
                 message: message.clone(),
+                held_by: crate::ports::HeldBy::Port,
             },
             PortError::BranchMissing {
                 port,

@@ -100,8 +100,11 @@ fn question_text(question: &QuestionBody) -> String {
             "\n\nOption {}: {}{mark}",
             option.key, option.label
         ));
+        for paragraph in &option.body {
+            text.push_str(&format!("\n{paragraph}"));
+        }
         for (label, points) in [("For", &option.for_), ("Against", &option.against)] {
-            for point in points {
+            for point in points.iter().flatten() {
                 text.push_str(&format!("\n- {label}: {point}"));
             }
         }
@@ -150,7 +153,13 @@ fn start(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        not_harness: Vec::new(),
         token: None,
+        quota: Default::default(),
+        head: None,
+        slot: None,
+        command: None,
+        builds: None,
     };
     match jobs.start(&key, &spec) {
         Ok(handle) => store

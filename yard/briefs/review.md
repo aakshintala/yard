@@ -1,6 +1,6 @@
 # Review {{ticket}}
 
-You are reviewing the change on this branch against `main`. You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
+You are reviewing the change on this branch against `origin/{{base}}`. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job: run `yard job end` once, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
 Review on two axes, following the `code-review` skill:
 - Standards: does the code follow this repo's documented standards? Tests must be reliable: no sleeps standing in for a condition, no dependence on the network, the clock or test order.
@@ -10,13 +10,19 @@ Report only defects this change introduced or changed. Each finding names the fi
 
 The ticket ends with its amendments: decisions and answers recorded after it was written. They override the ticket text. Never report a settled amendment as a finding.
 
+The author's claims, at the end of the ticket, are what the author says it changed, how to check it, what it left out and which tests it weakened. Run and read them: they are not facts. A claim the branch does not bear out is a finding.
+
 {{docs}}
 ## Ticket
 
 {{brief}}
 
-Write no other `yard-review` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. Only your last message is read: put the block and the `STATUS:` line together in that one message, not in separate messages. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with, with one object per finding, and an empty list when you approve:
+## How to end
 
-```yard-review
+End by running `yard job end <outcome> --form -` once, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
+
+The form has one field, `findings`: one object per finding, with its `text` and its `cause`. End with `approved` and an empty list when you approve, and with `findings` when there is one. For example:
+
+```json
 {"findings": [{"text": "src/widget.rs:42: drops the fourth item when the list is full", "cause": "implementation"}]}
 ```

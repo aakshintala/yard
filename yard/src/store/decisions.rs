@@ -45,6 +45,11 @@ pub fn round_limit_acknowledgement(
 /// The reason of the park an unpark would release: the last `parked` after
 /// the last release.
 fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
+    open_park_report(rows).map(|report| report.reason)
+}
+
+/// The park an unpark would release, as [`open_park`] finds it.
+fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
     let open = rows
         .iter()
         .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
@@ -56,9 +61,31 @@ fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
         .find(|row| row.name == "parked")
         .map(Event::from_row)
     {
-        Some(Ok(Event::Parked(report))) => Some(report.reason),
+        Some(Ok(Event::Parked(report))) => Some(report),
         _ => None,
     }
+}
+
+/// Refuse `--recheck` on any park but `job_failed` at the check step: it
+/// says the host, not the change, failed the check, so it answers only a
+/// park the check made (parks.md section 3a).
+fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
+    let reason = match open_park_report(rows) {
+        Some(report)
+            if report.reason == ParkReason::JobFailed
+                && report.step == crate::conductor::Step::Check =>
+        {
+            return Ok(());
+        }
+        Some(report) => format!(
+            "--recheck runs a failed check again, and {ticket} is parked {} at step {}, \
+             not job_failed at step check",
+            text(&report.reason)?,
+            text(&report.step)?
+        ),
+        None => format!("--recheck runs a failed check again, and {ticket} has no park open"),
+    };
+    Err(StoreError::Refused { ticket, reason })
 }
 
 /// Refuse a bare unpark of a park that only a ruling releases.
@@ -99,6 +126,18 @@ fn refuse_spent_retry(ticket: TicketId, by: &str, rows: &[EventRow]) -> Result<(
 pub enum Proof<'a> {
     CiJob(&'a str),
     Waived,
+}
+
+/// What a ruling's unpark records besides the ticket and who unparks it:
+/// the arguments of [`Store::unpark_with_ruling`], as one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ruled<'a> {
+    pub kind: DecisionKind,
+    pub ruling: &'a str,
+    pub doc: Option<&'a str>,
+    pub body: Option<&'a str>,
+    pub not_a_gap: bool,
+    pub proof: Option<Proof<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -201,7 +240,9 @@ impl Store {
         let mut before = before(&rows).map_err(refused)?;
         // A release of a `workflow_edit` park records the role's push
         // first, or refuses.
-        let pushed = self.release_workflow_edit(ticket, &rows).map_err(refused)?;
+        let pushed = self
+            .release_workflow_edit(ticket, &rows, false)
+            .map_err(refused)?;
         before.splice(0..0, pushed);
         let decision = self.insert_decision(ticket, kind, sentence, None, Some(by), None)?;
         for (name, payload) in before.into_iter().chain(events(&decision)) {
@@ -229,13 +270,29 @@ impl Store {
         by: &str,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
+        self.unpark_rechecking(ticket, by, false, check)
+    }
+
+    /// [`Store::unpark`], with `recheck` for `yard unpark --recheck`: the
+    /// `unparked` carries `recheck`, so the failed check runs again before
+    /// any repair. Refused on any park but `job_failed` at the check step.
+    pub fn unpark_rechecking(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        recheck: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
         refuse_spent_retry(ticket, by, &rows)?;
+        if recheck {
+            recheck_refusal(ticket, &rows)?;
+        }
         ruling_needed(ticket, &rows)?;
         let pushed = self
-            .release_workflow_edit(ticket, &rows)
+            .release_workflow_edit(ticket, &rows, false)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
@@ -275,6 +332,9 @@ impl Store {
         if let Some(ruling) = ruling {
             payload["ruling"] = Value::String(ruling);
         }
+        if recheck {
+            payload["recheck"] = Value::Bool(true);
+        }
         for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;
         }
@@ -304,6 +364,10 @@ impl Store {
     /// finding takes cause `implementation`, `unparked` carries `not_a_gap`
     /// and `causes`, and the one miss per finding is against `review`.
     ///
+    /// On a `surveyor` park `unparked` names, as `findings`, the findings
+    /// held for surveyor: they leave the hold and one fix round runs with
+    /// the ruling in its brief (D-239-4).
+    ///
     /// On a `no_ci_job` park `proof` is required, and `unparked` carries
     /// its `ci_job` or `waive_proof`; on any other park it is refused
     /// (review-rounds.md, section 2c).
@@ -320,11 +384,46 @@ impl Store {
         proof: Option<Proof<'_>>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<Decision, StoreError> {
+        let ruled = Ruled {
+            kind,
+            ruling,
+            doc,
+            body,
+            not_a_gap,
+            proof,
+        };
+        self.unpark_with_ruling_rechecking(ticket, by, ruled, false, check)
+    }
+
+    /// [`Store::unpark_with_ruling`], with `recheck` for `yard unpark
+    /// --recheck --ruling`: the failed check runs again first; a pass goes
+    /// on and leaves the ruling unused, and a failure starts the repair with
+    /// the ruling in its brief. Refused on any park but `job_failed` at the
+    /// check step.
+    pub fn unpark_with_ruling_rechecking(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        ruled: Ruled<'_>,
+        recheck: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Decision, StoreError> {
+        let Ruled {
+            kind,
+            ruling,
+            doc,
+            body,
+            not_a_gap,
+            proof,
+        } = ruled;
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        if recheck {
+            recheck_refusal(ticket, &rows)?;
+        }
         let pushed = self
-            .release_workflow_edit(ticket, &rows)
+            .release_workflow_edit(ticket, &rows, true)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
         refuse_spent_retry(ticket, by, &rows)?;
         let spec_gap = open_park(&rows) == Some(ParkReason::SpecGap);
@@ -373,9 +472,12 @@ impl Store {
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its
         // taker then (review-rounds.md, section 1d).
-        let findings = match facts.environment_findings().is_empty() {
-            true => facts.spec_gaps(),
-            false => Vec::new(),
+        // A ruling on a `surveyor` park names the findings held for surveyor:
+        // they leave the hold and one fix round runs (D-239-4).
+        let findings = match open_park(&rows) {
+            Some(ParkReason::Surveyor) => facts.surveyor.clone(),
+            _ if facts.environment_findings().is_empty() => facts.spec_gaps(),
+            _ => Vec::new(),
         };
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
         if let Some(body) = body {
@@ -435,6 +537,7 @@ impl Store {
                 _ => None,
             },
             waive_proof: proof == Some(Proof::Waived),
+            recheck,
         };
         let (name, payload) = unparked.to_row()?;
         self.append_event(ticket, &name, &payload)?;
@@ -488,14 +591,24 @@ impl Store {
         ratified_by: Option<&str>,
     ) -> Result<Decision, StoreError> {
         self.ticket(ticket)?;
-        let now = self.now();
+        // From an activation, refused while another session recorded a
+        // decision on the ticket it has not read (roles.md section 5).
+        if let Some(by) = decided_by {
+            self.guard_decision(by, Some(ticket), None)?;
+        }
+        let activation = self
+            .activation
+            .as_ref()
+            .filter(|(_, role)| Some(role.as_str()) == decided_by)
+            .map(|(id, _)| *id);
+        let now = self.decision_at()?;
         let ratified_at = ratified_by.map(|_| now);
         let n: i64 = self.conn.query_row(
             "INSERT INTO decisions
                  (ticket_id, n, kind, text, doc, decided_by, ratified_by, ratified_at, at,
-                  after_seq)
+                  after_seq, activation)
              SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1)
+                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1), ?9
              FROM decisions WHERE ticket_id = ?1
              RETURNING n",
             params![
@@ -506,11 +619,12 @@ impl Store {
                 decided_by,
                 ratified_by,
                 ratified_at.map(|at| at.0),
-                now.0
+                now.0,
+                activation
             ],
             |row| row.get(0),
         )?;
-        Ok(Decision {
+        let decision = Decision {
             ticket: Some(ticket),
             topic: None,
             n,
@@ -526,19 +640,194 @@ impl Store {
             retracted_at: None,
             reference: None,
             url: None,
-        })
+        };
+        self.send_decision_row(&decision)?;
+        Ok(decision)
     }
 
     /// A ticket's decisions, in the order they were made.
     pub fn decisions(&self, ticket: TicketId) -> Result<Vec<Decision>, StoreError> {
         self.select_decisions("WHERE ticket_id = ?1 ORDER BY n", params![ticket.0])
     }
+
+    /// Every decision `role` recorded at or after `since`, newest first
+    /// (`yard read --decisions --by`): its decision posts, and the rulings
+    /// and team decisions it made on tickets. An owner answer it recorded
+    /// in session is the owner's, not listed (that is `--for`).
+    pub fn decisions_by(
+        &self,
+        role: &str,
+        since: Timestamp,
+    ) -> Result<Vec<RoleDecision>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {}, EXISTS (SELECT 1 FROM posts n WHERE n.replaces = p.id)
+             FROM posts p
+             WHERE p.kind = 'decision' AND p.sender = ?1 AND p.at >= ?2",
+            super::posts::COLUMNS
+                .split(", ")
+                .map(|column| format!("p.{column}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))?;
+        let posts = statement.query_map(params![role, since.0], |row| {
+            let post = super::posts::row_post(row)?;
+            let replaced: bool = row.get(super::posts::COLUMN_COUNT)?;
+            Ok(RoleDecision {
+                name: format!("P-{}", post.id),
+                ticket: post.ticket,
+                at: post.at,
+                standing: if replaced {
+                    Standing::Replaced
+                } else {
+                    Standing::Holds
+                },
+                text: post.body,
+                rank: (0, post.id),
+            })
+        })?;
+        let mut listed = posts.collect::<Result<Vec<_>, _>>()?;
+        let rows = self.select_decisions(
+            "WHERE decided_by = ?1 AND kind IN ('role', 'team') AND at >= ?2 ORDER BY id",
+            params![role, since.0],
+        )?;
+        // The rows come in the order written across every ticket, so the
+        // position breaks a tie in time (`n` restarts on each ticket).
+        listed.extend(
+            rows.into_iter()
+                .zip(0..)
+                .map(|(decision, order)| RoleDecision {
+                    name: decision.name(),
+                    ticket: decision.ticket,
+                    at: decision.at,
+                    standing: match decision {
+                        Decision {
+                            retracted_at: Some(_),
+                            ..
+                        } => Standing::Replaced,
+                        Decision {
+                            kind: DecisionKind::Team,
+                            ratified_by: None,
+                            ..
+                        } => Standing::Awaiting,
+                        _ => Standing::Holds,
+                    },
+                    text: decision.text,
+                    rank: (1, order),
+                }),
+        );
+        listed.sort_by_key(|decision| std::cmp::Reverse((decision.at, decision.rank)));
+        Ok(listed)
+    }
+}
+
+/// Whether a role's decision stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    /// It is in force.
+    Holds,
+    /// A later decision replaced it, or it was withdrawn.
+    Replaced,
+    /// A team decision no second role has ratified yet.
+    Awaiting,
+}
+
+impl Standing {
+    pub fn word(self) -> &'static str {
+        match self {
+            Standing::Holds => "holds",
+            Standing::Replaced => "replaced",
+            Standing::Awaiting => "awaiting its ratifier",
+        }
+    }
+}
+
+/// One decision a role recorded, as `yard read --decisions --by` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleDecision {
+    /// `P-<id>` for a decision post, `D-<ticket>-<n>` for a ruling.
+    pub name: String,
+    pub ticket: Option<TicketId>,
+    pub at: Timestamp,
+    pub standing: Standing,
+    pub text: String,
+    /// Orders decisions recorded in one millisecond.
+    #[serde(skip)]
+    rank: (u8, i64),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    /// `--recheck` says the host failed the check: it answers a `job_failed`
+    /// park at the check step and is refused, naming the park, on any
+    /// other, with or without a ruling (parks.md section 3a).
+    #[test]
+    fn a_recheck_answers_only_a_job_failed_park_at_the_check_step() {
+        use crate::conductor::{ParkReport, Step};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = |reason, step| {
+            let report = ParkReport {
+                step,
+                reason,
+                seen: "the check job failed".to_string(),
+                logs: Vec::new(),
+            };
+            let (name, payload) = Event::Parked(report).to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        };
+        fn refusal<T: std::fmt::Debug>(result: Result<T, StoreError>) -> String {
+            match result {
+                Err(StoreError::Refused { reason, .. }) => reason,
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        }
+        let bare = |store: &Store| store.unpark_rechecking(id, "flywheel", true, || Ok(()));
+        let ruled = |store: &Store| {
+            let ruled = Ruled {
+                kind: DecisionKind::Role,
+                ruling: "the host is fixed",
+                doc: None,
+                body: None,
+                not_a_gap: false,
+                proof: None,
+            };
+            store.unpark_with_ruling_rechecking(id, "flywheel", ruled, true, || Ok(()))
+        };
+
+        let none = refusal(bare(&store));
+        assert!(none.contains("has no park open"), "{none}");
+        park(ParkReason::JobFailed, Step::Build);
+        let build = refusal(bare(&store));
+        assert!(build.contains("parked job_failed at step build"), "{build}");
+        park(ParkReason::MergeConflict, Step::Check);
+        let conflict = refusal(ruled(&store));
+        assert!(
+            conflict.contains("parked merge_conflict at step check"),
+            "{conflict}"
+        );
+        assert!(
+            store.decisions(id).unwrap().is_empty(),
+            "a refusal records no ruling"
+        );
+
+        park(ParkReason::JobFailed, Step::Check);
+        let row = bare(&store).unwrap();
+        assert_eq!(row.payload["recheck"], true);
+        park(ParkReason::JobFailed, Step::Check);
+        let decision = ruled(&store).unwrap();
+        let events = store.events(id).unwrap();
+        let unparked = events.last().unwrap();
+        assert_eq!(unparked.payload["recheck"], true);
+        assert_eq!(unparked.payload["ruling"], decision.name());
+        // A plain unpark carries no `recheck`.
+        park(ParkReason::JobFailed, Step::Check);
+        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
+        assert!(row.payload.get("recheck").is_none());
+    }
 
     #[test]
     fn decisions_are_numbered_per_ticket_and_read_back_in_order() {
@@ -664,6 +953,7 @@ mod tests {
                 &bodies,
                 |review, ids| {
                     Event::Reviewed {
+                        node: None,
                         job,
                         review,
                         commit: commit.clone(),

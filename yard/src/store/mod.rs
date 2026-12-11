@@ -4,37 +4,87 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod activations;
+pub mod alerts;
 mod archive;
+mod blocks;
 mod brief_facts;
+pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
+mod decision_life;
+pub use decision_life::{
+    AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
+    KeepItem, Life, LifeEvent, LifeState, OLD_RECORDS_HEADLINE, ONCE_DAYS, SessionRecord, Terms,
+};
 mod decisions;
 mod descriptions;
 mod events;
 mod experiment;
+mod files;
 mod filings;
+pub use filings::{FLAKY_TITLE, FlakeLine};
+mod flakes;
 mod github_calls;
+mod guard;
+mod handoffs;
+mod helpers;
 mod import;
+mod improve;
+pub mod reviewer_forms;
+pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
+mod issue_sync;
+mod journal;
 mod lessons;
+mod major;
+mod marks;
+mod merge_holds;
+pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
 mod owner;
 mod owner_said;
 mod parks;
+mod pause;
+mod permissions;
+pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
+mod pickups;
+mod pictures;
 mod posts;
+mod push;
+mod quota;
 mod reach;
+mod receipts;
+mod review_trust;
 mod reviews;
 mod roles;
 mod rounds;
 mod runs;
+mod search;
+mod sends;
 mod service;
+mod session_log;
+mod session_read;
+pub use session_log::{SessionEvent, SessionRun};
+pub use session_read::{RunFilter, SessionHit, SessionReader};
+mod sessions;
+pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
+mod standup;
 mod summaries;
+pub use standup::{
+    ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
+    ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
+};
 mod tickets;
 mod tokens;
+mod tools;
+pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
+mod triage;
+mod waits;
 mod workflow_edits;
+mod workflow_question;
 mod works;
 
 use std::path::Path;
@@ -55,22 +105,44 @@ pub use activations::{
     WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
+pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
-    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
-    parse_day,
+    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
+    days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
-pub use conditions::{OpenCondition, condition_roles};
-pub use decisions::{Decision, DecisionKind, Proof, round_limit_acknowledgement};
+pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
+pub use decisions::{
+    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
+};
 pub use events::EventRow;
-pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
+pub use experiment::{
+    CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
+};
+pub use files::{
+    BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,
+    FILES_PER_POST, FileKind, FileLimits, FilePart, FileRow, Purge, PurgeHash, UPLOAD_WAIT_MS,
+    clean_name, files_report, kind_of, sync_files,
+};
+pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
-pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
+pub use handoffs::{
+    AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, reviewer_claims,
+    validate,
+};
+pub use helpers::{CANCELLED, Delegated, Helper};
+pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
+pub use issue_sync::Published;
+#[cfg(test)]
+pub(crate) use journal::tests as journal_tests;
+pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
 };
+pub use major::{DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line};
+pub use marks::{MARK_CHANGED, MARKS_JSON, Mark, MarkChange, MarkSet, RoleMark, mark_set};
 pub use overrides::{
     OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
     pushed_source, ran_allowed, refused_twice,
@@ -80,30 +152,56 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
-    is_wip, last_record, open_stop,
+    BUILD_CLEARED, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED,
+    is_annotation, is_stop_event, is_wip, last_record, open_stop,
+};
+pub use pause::Pause;
+pub use pickups::Pickup;
+#[cfg(test)]
+pub use pictures::samples as picture_samples;
+pub use pictures::{
+    PICTURE_CLEARED, PICTURE_MAX_BYTES, PICTURE_SET, Picture, PictureSet, PictureType,
+    check_picture, too_large as picture_too_large,
 };
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
-    PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
-    closed_headline, fit_headline, post_activations, post_headline, red_main_title,
+    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Topic, Unstarted,
+    check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
+    post_activations, post_headline, red_main_title, replaced_text_headline,
 };
+pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
+pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use receipts::{ReceiptKey, command_hash};
+pub use review_trust::{
+    REVIEW_WORKER, Trust, counting, is_review_record, may_write_review_record, record_actor,
+};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
-pub use rounds::RoundsReport;
-pub use runs::{Job, Run, Spent, TokenSum};
-pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
-pub use slots::Caps;
-pub use summaries::{
-    Pressed, SUMMARY_MAX_BYTES, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut,
+pub use rounds::{ParkStat, RoundsReport};
+pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use search::{
+    IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
+    SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
 };
+pub use sends::{
+    LANE, MESSAGE_DELIVERED, QueuedSend, RunningJob, author_side, frame, takes_decisions,
+};
+pub use service::{
+    BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
+};
+pub use slots::{Caps, SlotHold};
+pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
-    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
-    TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
+    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED,
+    TICKET_RUN_MARKED, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
+    run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
-pub use workflow_edits::{BranchHeads, PUSH_HELD};
+pub use triage::{TriageFacts, Untriaged, WorkFacts};
+pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting};
+pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -169,7 +267,7 @@ pub enum StoreError {
     ReservedSender,
     #[error("the body is blank")]
     BlankPost,
-    #[error("--reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
+    #[error("--major, --reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
     ReachNotDecision,
     #[error("{0}")]
     ReachRefused(String),
@@ -187,6 +285,8 @@ pub enum StoreError {
     NotInTopic(i64),
     #[error("topic {0} is closed")]
     TopicClosed(i64),
+    #[error("topic {0} is open: only a closed topic is reopened")]
+    TopicOpen(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]
     NotAParty { name: String, topic: i64 },
     #[error(
@@ -211,9 +311,25 @@ pub enum StoreError {
     ParkByPost,
     #[error("only the console writes a post of kind action, when the owner presses a button")]
     ActionByPost,
+    #[error("only yardd writes a post of kind permission, when a role's session asks the owner")]
+    PermissionByPost,
+    #[error("permission request {0} does not exist")]
+    NoPermission(i64),
+    /// The request was answered or expired already (D-283-1, 3).
+    #[error("permission request {0} is answered or expired already")]
+    PermissionAnswered(i64),
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),
+    /// A picture was refused: `code` is `type`, `size` or `dimensions`.
+    #[error("{reason}")]
+    Picture { code: &'static str, reason: String },
+    /// A file was refused: `code` is `kind`, `size`, `files` or `missing`.
+    #[error("{reason}")]
+    File { code: &'static str, reason: String },
+    /// `files/` beside the database could not be read or written.
+    #[error("files: {0}")]
+    Files(String),
     #[error(
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]
@@ -224,6 +340,9 @@ pub enum StoreError {
     PastTime(String),
     #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]
     CommitmentCap { role: String, cap: u32 },
+    /// A limit on repeating commitments (roles.md section 2a) refused it.
+    #[error("{0}")]
+    Repeat(String),
     #[error("the text is blank")]
     BlankCommitmentText,
     #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
@@ -236,11 +355,19 @@ pub enum StoreError {
     CommitmentNotLive { id: i64, state: String },
     #[error("\"{0}\" is not a scope; the forms are: {forms}", forms = lessons::SCOPE_FORMS)]
     BadScope(String),
+    #[error(
+        "\"park:{0}\" names no park reason; the reasons are: {reasons}",
+        reasons = lessons::park_reasons().join(", ")
+    )]
+    BadParkReason(String),
     #[error("name at least one scope with --scope")]
     NoScope,
     #[error("the scope always cannot be combined with another scope")]
     AlwaysWithOthers,
-    #[error("\"{0}\" is not evidence: name a post P-<id>, an event E-<seq> or a miss M-<id>")]
+    #[error(
+        "\"{0}\" is not evidence: name a post P-<id>, an event E-<seq>, a miss M-<id>, an \
+         activation A-<id>, a journal line J-<id> or a refusal R-<id>"
+    )]
     BadEvidence(String),
     #[error("evidence {0} does not exist")]
     NoEvidence(String),
@@ -279,9 +406,26 @@ pub enum StoreError {
     NoParkEvent(i64),
     #[error("no activation A-{0}")]
     NoActivation(i64),
+    #[error("no session S-{0}")]
+    NoSession(i64),
+    #[error("journal line J-{0} does not exist")]
+    NoJournalLine(i64),
+    /// A journal rule refused the call (roles.md, section 10).
+    #[error("{0}")]
+    Journal(String),
+    /// `yard search` or `yard query` refused or stopped the call
+    /// (roles.md, section 10, Looking things up).
+    #[error("{0}")]
+    Lookup(String),
+    /// The session log's readers (harness.md section 3) refused the call.
+    #[error("{0}")]
+    SessionRefused(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
+    /// The decision guard refused a decision (roles.md section 5).
+    #[error("{0}")]
+    UnreadDecisions(String),
     #[error("\"{0}\" is not a kind of miss: context or commitment")]
     BadMissKind(String),
     #[error("say why, with --why")]
@@ -308,6 +452,13 @@ pub struct Store {
     /// A job end, and events, waiting for the next write fenced by its
     /// ticket's claim.
     ending: std::cell::RefCell<runs::Pending>,
+    /// Whether the job runner that starts activations is up, as the
+    /// dispatcher last said: an alert to a role it cannot start is not
+    /// reachable through an activation ([`Store::set_runner_up`]).
+    runner_up: std::cell::Cell<bool>,
+    /// Whether the post being written keeps configured host names: set
+    /// around an alert whose subject is the hosts.
+    keep_hosts: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -320,9 +471,31 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::ports::github::live::TokenCache>,
+    /// The hosts whose claims (`run@<host>`) take only tickets marked for
+    /// them whose text came from inside the team (identities.md section 3).
+    /// [`Store::claim`] holds a claim to it inside its transaction. Empty
+    /// for a store that claims for no host.
+    only_marked: std::collections::BTreeSet<String>,
     /// How yardd reads a remote branch's head with its own token, to
     /// release a `workflow_edit` park: none in a store opened elsewhere.
     branch_heads: Option<workflow_edits::BranchHeads>,
+    /// The tools repo (`[tools] repo`): a merge into it asks for a deploy.
+    tools_repo: Option<String>,
+    /// The activation whose token this request carries, and its role: the
+    /// posts that role writes are stamped with it (D-170-1, 1).
+    activation: Option<(i64, String)>,
+    /// The name the request's actor resolves to (`flywheel`, `owner`,
+    /// `admin`, `lane:t-1`), set where yardd serves a call; `None` in a
+    /// store opened by the CLI itself, whose caller is not known. Pick-ups
+    /// by the caller are recorded for it (console-api.md, ticket 23).
+    caller: Option<String>,
+    /// The job key the caller's token was minted for, when it names one:
+    /// what a lane's reads of the session log are held to (harness.md
+    /// section 3).
+    caller_job: Option<String>,
+    /// `[owner] once_days`: how long a topic's `once` record, or a pending
+    /// one, holds from when it was written.
+    once_days: i64,
 }
 
 impl Store {
@@ -372,12 +545,39 @@ impl Store {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
             .try_with_routing(config.park_routing())?
             .with_environment_hints(config)
-            .with_redactor(crate::ports::github::redact::Known::from_config(config));
+            .with_redactor(crate::ports::github::redact::Known::from_config(config))
+            .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
+            .with_once_days(config.owner.once_days)
+            // Until a caller that hears the workers says otherwise, a host
+            // that runs through a worker is taken to take only marked
+            // tickets, as `dispatcher::only_marked` takes one not heard from.
+            .with_only_marked(
+                config
+                    .hosts
+                    .keys()
+                    .filter(|host| config.remote(host))
+                    .cloned()
+                    .collect(),
+            );
         store.route_backfilled()?;
+        store.alert_old_records()?;
         Ok(store)
     }
 
     fn connect(path: &Path) -> Result<Connection, StoreError> {
+        // A new store is made 0600, which its `-wal` and `-shm` files copy,
+        // so it is `yard`'s alone even outside its 0700 directory
+        // (deploy/INSTALL.md, paths and modes). One that exists keeps its
+        // mode, and a directory that is missing or closed is left to SQLite
+        // to report.
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path);
+        }
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
@@ -399,11 +599,19 @@ impl Store {
             conn,
             clock,
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: ParkRouting::default(),
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
+            caller_job: None,
+            once_days: i64::from(decision_life::ONCE_DAYS),
         };
         store.migrate()?;
         Ok(store)
@@ -437,6 +645,9 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
+                if *name == blocks::MIGRATION {
+                    self.backfill_blocks()?;
+                }
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],
@@ -559,6 +770,11 @@ impl Store {
     /// The store's clock: the one time source a pass reads, so tests control it.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    /// Milliseconds the store's clock's time zone is ahead of UTC at `at`.
+    pub fn utc_offset_ms(&self, at: Timestamp) -> i64 {
+        self.clock.utc_offset_ms(at)
     }
 }
 
@@ -753,6 +969,87 @@ pub(crate) mod testing {
         out
     }
 
+    /// An ended, settled activation of `role` on a ticketless post subject,
+    /// started at `started` and ended at `ended` (ms), with `figures` as
+    /// its tokens in, cache read, cache write, tokens out and wall time,
+    /// and `hash` as its stable part's hash. Returns its id.
+    pub(crate) fn ended_activation(
+        store: &Store,
+        role: &str,
+        (started, ended): (i64, i64),
+        figures: [Option<i64>; 5],
+        hash: &str,
+    ) -> i64 {
+        let [tokens_in, cache_read, cache_write, tokens_out, wall_ms] = figures;
+        store
+            .conn
+            .query_row(
+                "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason,
+                     queued_at, started_at, ended_at, tokens_in, cache_read, cache_write,
+                     tokens_out, wall_ms, stable_hash)
+                 VALUES (?1, 'improve', NULL, 'ended', 'settled', ?2, ?2, ?3, ?4, ?5, ?6, ?7,
+                     ?8, ?9)
+                 RETURNING id",
+                rusqlite::params![
+                    role,
+                    started,
+                    ended,
+                    tokens_in,
+                    cache_read,
+                    cache_write,
+                    tokens_out,
+                    wall_ms,
+                    hash
+                ],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// A running activation of `role` on a ticketless post subject.
+    /// Returns its id.
+    pub(crate) fn running_activation(store: &Store, role: &str) -> i64 {
+        let id = ended_activation(store, role, (0, 1), [None; 5], "h");
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET state = 'running', end_reason = NULL, ended_at = NULL
+                 WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .unwrap();
+        id
+    }
+
+    /// Mark activation `id` as resuming `resumes`'s harness session, as a
+    /// resume (`docs/design/roles.md`, section 10) will.
+    pub(crate) fn set_resumed(store: &Store, id: i64, resumes: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET resumes = ?2, resumed = 1 WHERE id = ?1",
+                rusqlite::params![id, resumes],
+            )
+            .unwrap();
+    }
+
+    /// Mark activation `id` as following `earlier` without resuming its
+    /// harness session: a fresh conversation.
+    pub(crate) fn set_follows(store: &Store, id: i64, earlier: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET resumes = ?2, resumed = 0 WHERE id = ?1",
+                rusqlite::params![id, earlier],
+            )
+            .unwrap();
+    }
+
+    /// Run `sql` on the store's connection: a fixture no command writes.
+    pub(crate) fn execute(store: &Store, sql: &str, params: impl rusqlite::Params) {
+        store.conn.execute(sql, params).unwrap();
+    }
+
     /// Mark lesson `id` as last loaded into a brief at `at`, as an
     /// activation's start will.
     pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {
@@ -775,7 +1072,7 @@ mod tests {
 
     #[test]
     fn open_uses_wal_and_reopening_keeps_the_data() {
-        let path = std::env::temp_dir().join(format!("yard-store-test-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("store-test.db");
         let _ = std::fs::remove_file(&path);
         {
             let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -796,7 +1093,7 @@ mod tests {
 
     #[test]
     fn opening_a_migrated_store_takes_no_write_lock() {
-        let path = std::env::temp_dir().join(format!("yard-store-busy-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("store-busy.db");
         let _ = std::fs::remove_file(&path);
         drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
         // Another connection holds the write lock for the whole open.
@@ -871,7 +1168,7 @@ mod tests {
 
     #[test]
     fn a_store_from_before_is_adopted_and_nothing_runs_twice() {
-        let dir = std::env::temp_dir().join(format!("yard-adopt-{}", std::process::id()));
+        let dir = crate::testing::temp_path("adopt");
         let path = store_from_before(&dir);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&store), known());
@@ -899,11 +1196,19 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         store
             .conn
@@ -919,7 +1224,7 @@ mod tests {
 
     #[test]
     fn a_backup_of_an_adopted_store_opens_and_keeps_its_records() {
-        let dir = std::env::temp_dir().join(format!("yard-adopt-backup-{}", std::process::id()));
+        let dir = crate::testing::temp_path("adopt-backup");
         let path = store_from_before(&dir);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let copy = dir.join("copy.db");
@@ -950,7 +1255,7 @@ mod tests {
 
     #[test]
     fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
-        let dir = std::env::temp_dir().join(format!("yard-pre-migration-{}", std::process::id()));
+        let dir = crate::testing::temp_path("pre-migration");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("yard.db");
         let backup_dir = dir.join("backups");
@@ -978,7 +1283,7 @@ mod tests {
 
     #[test]
     fn a_crash_between_two_pending_migrations_keeps_the_copy_from_before_both() {
-        let dir = std::env::temp_dir().join(format!("yard-crash-between-{}", std::process::id()));
+        let dir = crate::testing::temp_path("crash-between");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("yard.db");
         let backup_dir = dir.join("backups");
@@ -1025,7 +1330,7 @@ mod tests {
 
     #[test]
     fn a_wall_clock_stepped_back_still_sorts_the_later_copy_last() {
-        let dir = std::env::temp_dir().join(format!("yard-step-back-{}", std::process::id()));
+        let dir = crate::testing::temp_path("step-back");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("yard.db");
         let backup_dir = dir.join("backups");
@@ -1050,7 +1355,7 @@ mod tests {
 
     #[test]
     fn a_copy_cut_short_is_removed_and_never_counted_as_a_backup() {
-        let dir = std::env::temp_dir().join(format!("yard-cut-short-{}", std::process::id()));
+        let dir = crate::testing::temp_path("cut-short");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("yard.db");
         let backup_dir = dir.join("backups");
@@ -1080,7 +1385,7 @@ mod tests {
 
     #[test]
     fn an_up_to_date_or_fresh_store_makes_no_copy() {
-        let dir = std::env::temp_dir().join(format!("yard-no-copy-{}", std::process::id()));
+        let dir = crate::testing::temp_path("no-copy");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
@@ -1093,7 +1398,7 @@ mod tests {
 
     #[test]
     fn a_store_from_before_is_copied_before_it_is_adopted() {
-        let dir = std::env::temp_dir().join(format!("yard-adopt-copy-{}", std::process::id()));
+        let dir = crate::testing::temp_path("adopt-copy");
         let path = store_from_before(&dir);
         let backup_dir = dir.join("backups");
         drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
@@ -1112,8 +1417,7 @@ mod tests {
     #[test]
     fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
         for round in 0..20 {
-            let dir =
-                std::env::temp_dir().join(format!("yard-race-{}-{round}", std::process::id()));
+            let dir = crate::testing::temp_path(&format!("race-{round}"));
             let path = store_from_before(&dir);
             // A real store is in WAL mode already; switching modes is a
             // separate race that the fixture would otherwise hit.
@@ -1153,7 +1457,7 @@ mod tests {
 
     #[test]
     fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
-        let dir = std::env::temp_dir().join(format!("yard-copy-fails-{}", std::process::id()));
+        let dir = crate::testing::temp_path("copy-fails");
         let path = store_from_before(&dir);
         // A file where the backup directory should be.
         let backup_dir = dir.join("backups");
@@ -1221,11 +1525,19 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

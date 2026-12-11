@@ -8,7 +8,7 @@ pub mod redact;
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
+use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +29,16 @@ pub enum BaseCi {
     Green,
     Red,
     Pending,
+}
+
+/// The checks that decide whether main is red (`docs/design/repos.md`,
+/// section 4): the repo's `main_checks`, or its `required_checks` when that
+/// is empty. Empty: every check counts.
+pub fn main_counted<'a>(main_checks: &'a [String], required_checks: &'a [String]) -> &'a [String] {
+    match main_checks.is_empty() {
+        true => required_checks,
+        false => main_checks,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +269,8 @@ pub struct IssueComment {
     pub author: String,
     pub body: String,
     pub url: String,
+    /// When it was posted.
+    pub created_at: Timestamp,
 }
 
 /// Whether an issue is open. A deleted issue (410) reads as closed: there is
@@ -271,11 +283,77 @@ pub enum IssueState {
     Closed,
 }
 
+/// An issue as the poll reads it (move.md section 5): what the import
+/// reads, whether it is open, and when it last changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolledIssue {
+    pub issue: Issue,
+    pub state: IssueState,
+    /// The login that closed it, when GitHub names one.
+    pub closed_by: Option<String>,
+    /// GitHub's `updated_at`. Yard keeps the newest one read as the repo's
+    /// cursor and compares it with nothing else.
+    pub updated_at: String,
+}
+
+/// An issue yard files for a ticket made in yard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewIssue {
+    pub repo: String,
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub milestone: Option<String>,
+}
+
+/// What yard changes on an issue. A field left `None` and an empty label
+/// list change nothing: a label yard does not name is left as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IssueWrite {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub add_labels: Vec<String>,
+    pub remove_labels: Vec<String>,
+    /// `Some(None)` takes the milestone off.
+    pub milestone: Option<Option<String>>,
+}
+
+impl IssueWrite {
+    /// Whether the write changes nothing.
+    pub fn is_empty(&self) -> bool {
+        *self == IssueWrite::default()
+    }
+}
+
+/// What [`GitHub::upsert_comment`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentWrite {
+    Posted,
+    Edited,
+    /// The comment was there with the same text.
+    Unchanged,
+}
+
+fn writes_no_issues() -> PortError {
+    PortError::Failed {
+        port: "github",
+        message: "this GitHub adapter writes no issue comments or labels".to_string(),
+    }
+}
+
 fn reads_no_issues() -> PortError {
     PortError::Failed {
         port: "github",
         message: "this GitHub adapter reads no issues".to_string(),
     }
+}
+
+/// A pull request's title and body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrText {
+    pub title: String,
+    pub body: String,
 }
 
 pub trait GitHub {
@@ -346,7 +424,9 @@ pub trait GitHub {
     /// so a caller that crashed after asking can ask again and nothing is
     /// rerun twice. Asks for nothing while a failed run has not completed.
     /// The tests named are those [`failed_tests`] reads in the first
-    /// attempt's failed jobs' logs; empty when no log names one.
+    /// attempt's failed jobs' logs (with the repo's `failed_test_pattern`
+    /// when it has one), and `job:<workflow>/<job>` for a failed job whose
+    /// log names none or could not be had.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError>;
 
     /// The reruns already made on `commit`, whoever asked for them. Asks for
@@ -388,11 +468,113 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// The labels the issue carries now.
+    fn issue_labels(&self, _repo: &str, _issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// Open a closed issue again. Opening an open one succeeds.
+    fn reopen_issue(&self, _repo: &str, _issue: IssueNumber) -> Result<(), PortError> {
+        Err(writes_no_issues())
+    }
+
+    /// How many different commits of the base branch have at least one
+    /// workflow run on that branch, created at or after `since`, that
+    /// finished `success` or `failure`: what a quiet close counts
+    /// (`docs/design/move.md`, section 4a).
+    fn base_runs_since(&self, _repo: &str, _since: Timestamp) -> Result<u32, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// The repo's issues, open and closed, pull requests left out, that
+    /// changed at or after `since` (all of them with `None`), the least
+    /// recently changed first, every page.
+    fn issues_since(
+        &self,
+        _repo: &str,
+        _since: Option<&str>,
+    ) -> Result<Vec<PolledIssue>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// The login the agents App's own issues and comments carry
+    /// (`<slug>[bot]`) on `repo`.
+    fn own_login(&self, _repo: &str) -> Result<String, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// One issue as the poll reads it, now.
+    fn polled_issue(&self, _repo: &str, _issue: IssueNumber) -> Result<PolledIssue, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// File an issue; returns its number. The milestone is made when the
+    /// repo has none of that title.
+    fn create_issue(&self, _issue: &NewIssue) -> Result<IssueNumber, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// Change the issue as `write` says. Adding a label it has, or removing
+    /// one it lacks, succeeds.
+    fn write_issue(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+        _write: &IssueWrite,
+    ) -> Result<(), PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// Make the agents App's comment on the issue whose first line is
+    /// `marker` read `marker`, a blank line, then `body`: posted when there
+    /// is none, edited in place when its text differs, left alone when it
+    /// is the same. Only the App's own comment counts, as for
+    /// [`GitHub::post_resolution`]. One comment per marker, however many
+    /// calls (move.md section 8).
+    fn upsert_comment(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+        _marker: &str,
+        _body: &str,
+    ) -> Result<CommentWrite, PortError> {
+        Err(writes_no_issues())
+    }
+
+    /// Put `label` on the issue. One it carries already stays.
+    fn add_label(&self, _repo: &str, _issue: IssueNumber, _label: &str) -> Result<(), PortError> {
+        Err(writes_no_issues())
+    }
+
+    /// Take `label` off the issue. One it does not carry is removed with
+    /// success.
+    fn remove_label(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+        _label: &str,
+    ) -> Result<(), PortError> {
+        Err(writes_no_issues())
+    }
+
     /// The failed checks on the head of the base branch, each with its run,
     /// for the alert a red main sends. An adapter that cannot say lists
     /// none.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
         Ok(Vec::new())
+    }
+
+    /// The title and body of the merged PR that made `commit` on the base
+    /// branch: PR `pr` when the caller knows it, else the one GitHub lists
+    /// for the commit. `None` when there is none. What a tools deploy's note
+    /// quotes (`docs/design/worker.md`, section 9).
+    fn merged_pr(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _pr: Option<PrNumber>,
+    ) -> Result<Option<PrText>, PortError> {
+        Ok(None)
     }
 
     /// The commit at the head of the base branch, for a brief to name main's
@@ -545,12 +727,72 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.issue_state(repo, issue))
     }
 
+    fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        self.scoped(|github| github.issue_labels(repo, issue))
+    }
+
+    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        self.scoped(|github| github.reopen_issue(repo, issue))
+    }
+
+    fn base_runs_since(&self, repo: &str, since: Timestamp) -> Result<u32, PortError> {
+        self.scoped(|github| github.base_runs_since(repo, since))
+    }
+
+    fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {
+        self.scoped(|github| github.issues_since(repo, since))
+    }
+
+    fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
+        self.scoped(|github| github.polled_issue(repo, issue))
+    }
+
+    fn create_issue(&self, issue: &NewIssue) -> Result<IssueNumber, PortError> {
+        self.scoped(|github| github.create_issue(issue))
+    }
+
+    fn write_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        write: &IssueWrite,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.write_issue(repo, issue, write))
+    }
+
+    fn upsert_comment(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<CommentWrite, PortError> {
+        self.scoped(|github| github.upsert_comment(repo, issue, marker, body))
+    }
+
+    fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.scoped(|github| github.add_label(repo, issue, label))
+    }
+
+    fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.scoped(|github| github.remove_label(repo, issue, label))
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.scoped(|github| github.base_failed(repo))
     }
 
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
         self.scoped(|github| github.base_head(repo))
+    }
+
+    fn merged_pr(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        pr: Option<PrNumber>,
+    ) -> Result<Option<PrText>, PortError> {
+        self.scoped(|github| github.merged_pr(repo, commit, pr))
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
@@ -570,12 +812,105 @@ pub fn failed_tests(log: &str) -> Vec<String> {
         let Some(name) = line[start + 5..].trim_end().strip_suffix(" ... FAILED") else {
             continue;
         };
-        let name = name.trim();
-        if !name.is_empty() && !name.contains(' ') && !names.iter().any(|known| known == name) {
-            names.push(name.to_string());
+        // libtest names have no space; a line that has one is not a test.
+        if !name.trim().contains(' ') {
+            push_name(&mut names, name);
         }
     }
     names
+}
+
+fn push_name(names: &mut Vec<String>, name: &str) {
+    let name = name.trim();
+    if !name.is_empty() && !names.iter().any(|known| known == name) {
+        names.push(name.to_string());
+    }
+}
+
+/// A repo's `failed_test_pattern`: one regex, or a list of them, whose
+/// first group is a failed test's name, as the config gives it. One is kept
+/// as a string on the wire, so a worker that predates lists still reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TestPatterns {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl TestPatterns {
+    /// The regexes, in the order given.
+    pub fn list(&self) -> &[String] {
+        match self {
+            TestPatterns::One(one) => std::slice::from_ref(one),
+            TestPatterns::Many(many) => many,
+        }
+    }
+
+    /// The patterns compiled, refused as [`FailedTestPattern::new`] refuses
+    /// one, and refused when the list is empty.
+    pub fn compile(&self) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::all(self.list())
+    }
+}
+
+/// A repo's `failed_test_pattern` or `running_test_pattern`: regexes whose
+/// first group is a test's name, each matched against each line of a check's
+/// log.
+#[derive(Debug, Clone)]
+pub struct FailedTestPattern(Vec<regex::Regex>);
+
+/// The default `running_test_pattern`: libtest's line for a test still
+/// running after 60 seconds.
+pub const RUNNING_TEST_PATTERN: &str = r"test (\S+) has been running for over 60 seconds";
+
+impl FailedTestPattern {
+    /// The pattern, refused when it does not compile or has no group.
+    pub fn new(pattern: &str) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::for_key("failed_test_pattern", pattern)
+    }
+
+    /// The pattern of config key `key`, refused as [`FailedTestPattern::new`]
+    /// refuses one, with `key` named in the error.
+    pub fn for_key(key: &str, pattern: &str) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::keyed(key, std::slice::from_ref(&pattern.to_string()))
+    }
+
+    /// Every pattern of `patterns`, each refused as [`FailedTestPattern::new`]
+    /// refuses one; an empty list is refused too.
+    pub fn all(patterns: &[String]) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::keyed("failed_test_pattern", patterns)
+    }
+
+    fn keyed(key: &str, patterns: &[String]) -> Result<FailedTestPattern, String> {
+        if patterns.is_empty() {
+            return Err(format!("{key} is an empty list"));
+        }
+        let mut compiled = Vec::new();
+        for pattern in patterns {
+            let regex = regex::Regex::new(pattern).map_err(|error| format!("{key}: {error}"))?;
+            if regex.captures_len() < 2 {
+                return Err(format!("{key} {pattern:?} has no group"));
+            }
+            compiled.push(regex);
+        }
+        Ok(FailedTestPattern(compiled))
+    }
+
+    /// The tests `log` names as failed, in order, each once. A line is read
+    /// by the first pattern that matches it.
+    pub fn failed_tests(&self, log: &str) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for line in log.lines() {
+            let found = self
+                .0
+                .iter()
+                .find_map(|regex| regex.captures(line).and_then(|found| found.get(1)));
+            if let Some(name) = found {
+                push_name(&mut names, name.as_str());
+            }
+        }
+        names
+    }
 }
 
 #[cfg(test)]
@@ -613,6 +948,74 @@ mod tests {
                    test store::b ... FAILED\n";
         assert_eq!(failed_tests(log), ["store::b", "conductor::c"]);
         assert!(failed_tests("error: could not compile").is_empty());
+    }
+
+    #[test]
+    fn a_pattern_for_another_runner_names_its_failed_tests() {
+        // nextest's line: `        FAIL [   0.004s] crate::module::test`.
+        let pattern = FailedTestPattern::new(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$").unwrap();
+        let log = "        PASS [   0.003s] widgets store::a\n\
+                   \x20       FAIL [   0.004s] widgets store::b\n\
+                   test store::c ... FAILED\n";
+        assert_eq!(pattern.failed_tests(log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_pattern_keeps_a_test_name_with_spaces() {
+        let pattern = FailedTestPattern::new(r"^FAIL (.+)$").unwrap();
+        let log = "FAIL tests/test_widget.py::test_label[hello world]\nFAIL adds two numbers\n";
+        assert_eq!(
+            pattern.failed_tests(log),
+            [
+                "tests/test_widget.py::test_label[hello world]",
+                "adds two numbers"
+            ]
+        );
+    }
+
+    /// One repo can read several runners: each line is read by the first
+    /// pattern that matches it. Yard's own console check is one.
+    #[test]
+    fn a_list_of_patterns_reads_each_runner() {
+        let patterns: TestPatterns = serde_json::from_value(serde_json::json!([
+            r"^test (\S+) \.\.\. FAILED$",
+            r"^app\.test\.js: FAIL (.+)$",
+            r"^FAIL (headless Chrome):",
+        ]))
+        .unwrap();
+        let log = "test store::a ... FAILED\n\
+                   app.test.js: FAIL the role sheet shows a day\n\
+                   \x20 expected 1\n\
+                   FAIL headless Chrome: timed out waiting for the bar\n";
+        assert_eq!(
+            patterns.compile().unwrap().failed_tests(log),
+            ["store::a", "the role sheet shows a day", "headless Chrome"]
+        );
+        let one: TestPatterns = serde_json::from_value(serde_json::json!("^FAIL (.+)$")).unwrap();
+        assert_eq!(serde_json::to_value(&one).unwrap(), "^FAIL (.+)$");
+        let empty = TestPatterns::Many(Vec::new());
+        assert!(empty.compile().is_err());
+        let bad = TestPatterns::Many(vec!["^ok (.+)$".to_string(), "FAIL .*".to_string()]);
+        assert!(bad.compile().unwrap_err().contains("no group"));
+    }
+
+    #[test]
+    fn the_default_running_pattern_names_libtests_slow_tests() {
+        let pattern =
+            FailedTestPattern::for_key("running_test_pattern", RUNNING_TEST_PATTERN).unwrap();
+        let log = "test worker::a has been running for over 60 seconds\n\
+                   test worker::b ... FAILED\n\
+                   test worker::c has been running for over 60 seconds\n";
+        assert_eq!(pattern.failed_tests(log), ["worker::a", "worker::c"]);
+        let error = FailedTestPattern::for_key("running_test_pattern", "x").unwrap_err();
+        assert!(error.starts_with("running_test_pattern"), "{error}");
+    }
+
+    #[test]
+    fn a_pattern_that_does_not_compile_or_has_no_group_is_refused() {
+        assert!(FailedTestPattern::new("(").is_err());
+        let error = FailedTestPattern::new("FAIL .*").unwrap_err();
+        assert!(error.contains("no group"), "{error}");
     }
 
     #[test]

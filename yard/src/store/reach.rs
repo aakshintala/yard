@@ -44,6 +44,11 @@ pub struct Reach {
     /// The decision post this one supersedes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaces: Option<i64>,
+    /// A major decision: it takes effect when the role it is addressed to
+    /// ratifies it (section 2b). False on a minor one and on a decision
+    /// from before the column, which stands from the moment it is recorded.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub major: bool,
 }
 
 /// What `yard post --kind decision` asks for, before the checks of section
@@ -55,6 +60,9 @@ pub struct NewReach {
     pub doc: Option<String>,
     pub doc_ticket: Option<TicketId>,
     pub replaces: Option<i64>,
+    /// `--major`: the writer says the decision is major. `yardd` makes a
+    /// `repo` decision and a charter diff major itself.
+    pub major: bool,
     pub repos: Vec<String>,
 }
 
@@ -68,13 +76,32 @@ pub enum RepoDecisionState {
     Lapsed,
     /// Its document ticket has `merge.done`: the document carries it.
     Recorded,
-    /// A later decision names it in `replaces`.
+    /// A later decision that stands names it in `replaces`: a minor one,
+    /// or a major one once ratified.
     Replaced,
+    /// Not ratified yet by the role it is addressed to: a proposal, shown
+    /// in part 7 as awaiting that role and in no lane's Amendments. Not
+    /// live: it displaces nothing yet.
+    Awaiting,
+    /// Objected to before it was ratified: in no brief until a decision
+    /// replaces it.
+    Objected,
 }
 
 impl RepoDecisionState {
     pub fn live(self) -> bool {
         matches!(self, RepoDecisionState::Pending | RepoDecisionState::Lapsed)
+    }
+
+    /// Whether brief part 7 shows it: a live decision, or one awaiting its
+    /// ratifier.
+    pub fn shown(self) -> bool {
+        self.live() || self == RepoDecisionState::Awaiting
+    }
+
+    /// Whether `--replaces` may name it: any but one recorded or replaced.
+    fn replaceable(self) -> bool {
+        self.shown() || self == RepoDecisionState::Objected
     }
 }
 
@@ -84,6 +111,9 @@ pub struct RepoDecision {
     pub post: Post,
     pub state: RepoDecisionState,
 }
+
+/// Where `major` sits in [`COLUMNS`]: last, after the reach columns.
+const MAJOR_COLUMN: usize = super::posts::COLUMN_COUNT - 1;
 
 /// The reach columns from `start` on. A decision from before reach, with
 /// `reach` NULL, reads as `ticket`; a post of another kind has none.
@@ -105,13 +135,27 @@ pub(super) fn row_reach(
         doc: row.get(start + 2)?,
         doc_ticket: row.get::<_, Option<i64>>(start + 3)?.map(TicketId),
         replaces: row.get(start + 4)?,
+        major: row.get::<_, Option<bool>>(MAJOR_COLUMN)?.unwrap_or(false),
     }))
 }
 
 /// The state of the `repo` decision `p`, as SQL over `posts p`.
-const STATE: &str = "CASE
-     WHEN EXISTS (SELECT 1 FROM posts n WHERE n.replaces = p.id) THEN 'replaced'
-     WHEN EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = p.doc_ticket AND e.name = 'merge.done')
+fn state_sql() -> String {
+    format!(
+        "CASE
+     WHEN {} THEN 'replaced'
+     WHEN {} THEN 'objected'
+     WHEN {} THEN 'awaiting'
+     {STATE_REST}",
+        super::major::replaced("p"),
+        super::major::objected("p"),
+        super::major::unratified("p"),
+    )
+}
+
+/// The states of a standing `repo` decision, after `replaced`, `objected`
+/// and `awaiting`.
+const STATE_REST: &str = "WHEN EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = p.doc_ticket AND e.name = 'merge.done')
          THEN 'recorded'
      WHEN (SELECT t.state FROM tickets t WHERE t.id = p.doc_ticket) = 'closed' THEN 'lapsed'
      ELSE 'pending' END";
@@ -170,6 +214,7 @@ impl Store {
                     doc: None,
                     doc_ticket: None,
                     replaces: asked.replaces,
+                    major: asked.major,
                 })
             }
             ReachKind::Repo => self.check_repo_reach(new, asked),
@@ -215,15 +260,18 @@ impl Store {
             }
         }
         if let Some(id) = asked.replaces {
+            // A decision awaiting its ratifier, or objected to, may be
+            // replaced too: an objected one goes forward only so.
             let live = self
                 .repo_decisions(Some(&repo), None)?
                 .into_iter()
-                .any(|decision| decision.post.id == id && decision.state.live());
+                .any(|decision| decision.post.id == id && decision.state.replaceable());
             if !live {
                 return Err(refused(format!(
                     "--replaces P-{id}: not a live repo decision in {repo}"
                 )));
             }
+            self.refuse_replaced(id)?;
         }
         Ok(Reach {
             reach: ReachKind::Repo,
@@ -231,6 +279,7 @@ impl Store {
             doc: Some(doc),
             doc_ticket: asked.doc_ticket,
             replaces: asked.replaces,
+            major: true,
         })
     }
 
@@ -245,17 +294,41 @@ impl Store {
     }
 
     fn refuse_replaced(&self, id: i64) -> Result<(), StoreError> {
+        // Only a replacement that stands counts: one awaiting its
+        // ratifier, or objected to, leaves the old decision live.
         let by: Option<i64> = self
             .conn
             .query_row(
-                "SELECT id FROM posts WHERE replaces = ?1 LIMIT 1",
+                &format!(
+                    "SELECT n.id FROM posts n WHERE n.replaces = ?1 AND {} LIMIT 1",
+                    super::major::stands("n")
+                ),
                 [id],
                 |row| row.get(0),
             )
             .optional()?;
-        match by {
-            Some(by) => Err(refused(format!(
+        if let Some(by) = by {
+            return Err(refused(format!(
                 "--replaces P-{id}: P-{by} already replaced it"
+            )));
+        }
+        // A replacement still awaiting its ratifier also holds the place: two
+        // could otherwise both be ratified and both stand.
+        let pending: Option<i64> = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT m.id FROM posts m WHERE m.replaces = ?1 AND NOT {} AND NOT {} LIMIT 1",
+                    super::major::stands("m"),
+                    super::major::objected("m")
+                ),
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match pending {
+            Some(by) => Err(refused(format!(
+                "--replaces P-{id}: P-{by} already replaces it and awaits its ratifier"
             ))),
             None => Ok(()),
         }
@@ -310,10 +383,11 @@ impl Store {
             .collect::<Vec<_>>()
             .join(", ");
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {columns}, {STATE} FROM posts p
+            "SELECT {columns}, {state} FROM posts p
              WHERE p.kind = 'decision' AND p.reach = 'repo'
                AND (?1 IS NULL OR p.repo = ?1) AND (?2 IS NULL OR p.sender = ?2)
-             ORDER BY p.id"
+             ORDER BY p.id",
+            state = state_sql()
         ))?;
         let rows = statement.query_map(params![repo, sender], |row| {
             Ok(RepoDecision {
@@ -324,25 +398,52 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The live `repo` decisions of `repo`, newest first.
+    /// The live `repo` decisions of `repo`, and those awaiting their
+    /// ratifier, newest first: what brief part 7 shows.
     pub fn live_repo_decisions(&self, repo: &str) -> Result<Vec<RepoDecision>, StoreError> {
         let mut live: Vec<RepoDecision> = self
             .repo_decisions(Some(repo), None)?
             .into_iter()
-            .filter(|decision| decision.state.live())
+            .filter(|decision| decision.state.shown())
             .collect();
         live.reverse();
         Ok(live)
     }
 
-    /// The `ticket` decision posts on `ticket` that no later decision
-    /// replaced, newest first.
+    /// The decision posts on `ticket` in force now, oldest first: what a
+    /// lane's Amendments carry. A `ticket` decision that stands and was not
+    /// replaced, and a live `repo` decision recorded on the ticket. A major
+    /// decision is among them only once its ratifier ratified it, and the
+    /// decision it replaces stays until then (roles.md section 2b).
+    pub fn amending_decision_posts(&self, ticket: TicketId) -> Result<Vec<Post>, StoreError> {
+        let mut posts = Vec::new();
+        for post in self.ticket_decision_posts(ticket)? {
+            if self.decision_standing(&post)? == super::DecisionStanding::Stands {
+                posts.push(post);
+            }
+        }
+        posts.extend(
+            self.repo_decisions(None, None)?
+                .into_iter()
+                .filter(|decision| decision.post.ticket == Some(ticket) && decision.state.live())
+                .map(|decision| decision.post),
+        );
+        posts.sort_by_key(|post| post.id);
+        Ok(posts)
+    }
+
+    /// The `ticket` decision posts on `ticket` that no later decision that
+    /// stands replaced and no objection stopped before ratification, newest
+    /// first. A major one awaiting its ratifier is among them: read
+    /// [`Store::decision_standing`] to tell.
     pub fn ticket_decision_posts(&self, ticket: TicketId) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM posts p
              WHERE kind = 'decision' AND ticket = ?1 AND (reach IS NULL OR reach = 'ticket')
-               AND NOT EXISTS (SELECT 1 FROM posts n WHERE n.replaces = p.id)
-             ORDER BY id DESC"
+               AND NOT {} AND NOT {}
+             ORDER BY id DESC",
+            super::major::replaced("p"),
+            super::major::objected("p"),
         ))?;
         let rows = statement.query_map([ticket.0], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -377,6 +478,20 @@ pub(crate) mod tests {
             repos: vec![REPO.to_string(), "example/other".to_string()],
             ..NewReach::default()
         }
+    }
+
+    /// Flywheel's ratification of decision `id`.
+    pub(crate) fn ratify(store: &Store, id: i64) {
+        store
+            .new_post(&NewPost {
+                sender: "flywheel".to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(id),
+                body: format!("RATIFIED {id}"),
+            })
+            .unwrap();
     }
 
     fn tickets(store: &Store) -> usize {
@@ -508,18 +623,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_document_ticket_of_a_repo_decision_wants_an_issue() {
+        let (store, _) = store();
+        let subject = ticket(&store, "subject", &[]);
+        let post = store
+            .new_post_reaching(
+                &decision(Some(subject.id), "Rule."),
+                Some(&repo_reach("docs/a.md")),
+            )
+            .unwrap();
+        let doc = post.decision.unwrap().doc_ticket.unwrap();
+        assert!(store.issues_wanted(&subject.repo).unwrap().contains(&doc));
+    }
+
+    #[test]
     fn a_repo_decision_is_pending_then_recorded_lapsed_or_replaced() {
         let (store, _) = store();
         let subject = ticket(&store, "subject", &[]).id;
+        // A repo decision is major: flywheel, to whom it is addressed,
+        // ratifies it, so it stands (roles.md section 2b).
         let write = |doc_ticket: Option<TicketId>, replaces: Option<i64>| {
             let asked = NewReach {
                 doc_ticket,
                 replaces,
                 ..repo_reach("docs/a.md")
             };
-            store
+            let post = store
                 .new_post_reaching(&decision(Some(subject), "Rule."), Some(&asked))
-                .unwrap()
+                .unwrap();
+            ratify(&store, post.id);
+            post
         };
         let merged = write(None, None);
         let lapsed = write(None, None);

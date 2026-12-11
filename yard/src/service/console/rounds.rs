@@ -3,7 +3,12 @@
 //! the window, and `description_notes`, the missing-part notes sent over the
 //! window, counted per filer as the ticket stores it
 //! (`docs/design/descriptions.md`, section 3), and `park_moves[]`
-//! (`docs/design/parks.md`, section 5).
+//! (`docs/design/parks.md`, section 5), with `parks[]`, `waits[]`,
+//! `waits_from` and `unassisted` from the same section (D-158-1), and
+//! `held[]`, `unseen_secs` and `held_from`, where waiting went
+//! (`docs/design/worker.md`, section 6b), and `blocked[]` and
+//! `blocked_from`, blocked time by the ticket that blocks
+//! (`docs/design/parks.md`, section 5a).
 
 use serde_json::{Value, json};
 
@@ -32,7 +37,17 @@ pub fn days(query: &str) -> Option<i64> {
 /// (`{rounds, tickets}`, buckets `0` to `4+`), `by_cause[]` (`{cause, rounds,
 /// share}`, most rounds first) and `description_notes[]`, each `{filer,
 /// notes}`, most notes first, and `park_moves[]`, each `{reason, from, to,
-/// moves}`, most moves first.
+/// moves}`, most moves first; `parks[]` (`{reason, count, median_secs,
+/// p90_secs, repeat_share}`, most parks first), `waits[]` (`{condition,
+/// opened, open_secs, peak_tickets}`, longest open first), `waits_from` (ms:
+/// where the wait record starts for this window) and `unassisted`
+/// (`{count, total}`); `held[]` (`{reason, host, tickets, total_secs,
+/// median_secs, p90_secs, peak_tickets, lane_secs}`, largest total first,
+/// an open row counted to now), `unseen_secs` (the window's time no run of
+/// `yardd` recorded) and `held_from` (ms: where the record of `held[]`
+/// starts for this window); `blocked[]` (`{ticket, title, state, tickets,
+/// total_secs, sole_secs}`, most sole time first) and `blocked_from` (ms:
+/// where the record of `blocked[]` starts for this window).
 pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
     let since = Timestamp(store.now().0.saturating_sub(days * DAY_MS));
     let notes: Vec<Value> = store
@@ -45,6 +60,34 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
         .into_iter()
         .map(|m| json!({"reason": m.reason, "from": m.from, "to": m.to, "moves": m.moves}))
         .collect();
+    let parks: Vec<Value> = store
+        .park_report(since)?
+        .into_iter()
+        .map(|p| {
+            json!({
+                "reason": p.reason,
+                "count": p.count,
+                "median_secs": p.median_secs,
+                "p90_secs": p.p90_secs,
+                "repeat_share": p.repeat_share,
+            })
+        })
+        .collect();
+    let (waits, waits_from) = store.wait_report(since)?;
+    let waits: Vec<Value> = waits
+        .into_iter()
+        .map(|w| {
+            json!({
+                "condition": w.condition,
+                "opened": w.opened,
+                "open_secs": w.open_secs,
+                "peak_tickets": w.peak_tickets,
+            })
+        })
+        .collect();
+    let held_report = store.held_report(since)?;
+    let blocked_report = store.blocked_report(since)?;
+    let (unassisted, merged) = store.unassisted(since)?;
     let rounds = store.rounds_report(since)?;
     let per_ticket: Vec<Value> = ["0", "1", "2", "3", "4+"]
         .iter()
@@ -74,5 +117,14 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
         "by_cause": by_cause,
         "description_notes": notes,
         "park_moves": park_moves,
+        "parks": parks,
+        "waits": waits,
+        "waits_from": waits_from.0,
+        "unassisted": { "count": unassisted, "total": merged },
+        "held": held_report.held,
+        "unseen_secs": held_report.unseen_secs,
+        "held_from": held_report.held_from.0,
+        "blocked": blocked_report.blocked,
+        "blocked_from": blocked_report.blocked_from.0,
     }))
 }

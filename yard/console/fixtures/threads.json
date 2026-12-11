@@ -26,10 +26,17 @@
         "coordinator",
         "owner"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 1,
       "last_from": "coordinator",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "Create the 22 eval repos now?",
+      "root_more": false,
+      "repliers": [],
+      "unread": true,
+      "activity": []
     },
     {
       "id": 10,
@@ -61,10 +68,21 @@
         "flywheel",
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 18,
       "last_from": "design",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
+      "root_more": false,
+      "repliers": [
+        "design",
+        "switchyard",
+        "flywheel"
+      ],
+      "unread": true,
+      "activity": []
     },
     {
       "id": 30,
@@ -79,7 +97,8 @@
       "title": "Moving the merge queue to the box",
       "state": "open",
       "owes": [
-        "flywheel"
+        "flywheel",
+        "coordinator"
       ],
       "replies": 8,
       "last": "A third slower is fine for a week. Go ahead, @flywheel.",
@@ -96,10 +115,32 @@
         "coordinator",
         "design"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 38,
       "last_from": "owner",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "Can the merge queue run on the box now, or is the box still too small?",
+      "root_more": false,
+      "repliers": [
+        "coordinator",
+        "switchyard",
+        "flywheel"
+      ],
+      "unread": false,
+      "activity": [
+        {
+          "role": "flywheel",
+          "state": "working",
+          "since": 1796208800000
+        },
+        {
+          "role": "surveyor",
+          "state": "has_it",
+          "since": 1796208900000
+        }
+      ]
     },
     {
       "id": 50,
@@ -125,10 +166,20 @@
         "switchyard",
         "flywheel"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": 2,
       "last_id": 52,
       "last_from": "switchyard",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
+      "root_more": false,
+      "repliers": [
+        "switchyard",
+        "flywheel"
+      ],
+      "unread": false,
+      "activity": []
     },
     {
       "id": 55,
@@ -153,10 +204,17 @@
       "members": [
         "flywheel"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": 1,
       "last_id": 55,
       "last_from": "flywheel",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "One sighting so far. Watching it.",
+      "root_more": false,
+      "repliers": [],
+      "unread": false,
+      "activity": []
     },
     {
       "id": 58,
@@ -181,10 +239,17 @@
       "members": [
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": 2,
       "last_id": 58,
       "last_from": "coordinator",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "Fixed by pinning the time zone.",
+      "root_more": false,
+      "repliers": [],
+      "unread": false,
+      "activity": []
     },
     {
       "id": 60,
@@ -214,10 +279,19 @@
         "surveyor",
         "flywheel"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 62,
       "last_from": "flywheel",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
+      "root_more": false,
+      "repliers": [
+        "flywheel"
+      ],
+      "unread": false,
+      "activity": []
     },
     {
       "id": 70,
@@ -244,10 +318,21 @@
         "flywheel",
         "surveyor"
       ],
+      "root_tags": [
+        "flywheel"
+      ],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 71,
       "last_from": "flywheel",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "Nothing has merged since noon. What's stuck?",
+      "root_more": false,
+      "repliers": [
+        "flywheel"
+      ],
+      "unread": true,
+      "activity": []
     },
     {
       "id": 75,
@@ -273,10 +358,19 @@
         "owner",
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 77,
       "last_from": "owner",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "If I answer in two places, which counts?",
+      "root_more": false,
+      "repliers": [
+        "coordinator"
+      ],
+      "unread": false,
+      "activity": []
     },
     {
       "id": 80,
@@ -302,10 +396,19 @@
         "owner",
         "design"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 82,
       "last_from": "owner",
-      "closed_post": 82
+      "closed_post": 82,
+      "root_text": "The sign-in page reads like a legal notice.",
+      "root_more": false,
+      "repliers": [
+        "design"
+      ],
+      "unread": false,
+      "activity": []
     },
     {
       "id": 85,
@@ -333,10 +436,23 @@
         "owner",
         "design"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 85,
       "last_from": "owner",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW",
+      "root_more": true,
+      "repliers": [],
+      "unread": false,
+      "activity": [
+        {
+          "role": "design",
+          "state": "has_it",
+          "since": 1796215260000
+        }
+      ]
     },
     {
       "id": 90,
@@ -350,9 +466,7 @@
       "keep_list": false,
       "title": "How long until the Touch ID prompt is gone?",
       "state": "open",
-      "owes": [
-        "owner"
-      ],
+      "owes": [],
       "replies": 1,
       "last": "About two hours. The ticket is ready and ninth in line.",
       "closed_at": null,
@@ -364,10 +478,25 @@
         "owner",
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 91,
       "last_from": "coordinator",
-      "closed_post": null
+      "closed_post": null,
+      "root_text": "How long until the Touch ID prompt is gone?",
+      "root_more": false,
+      "repliers": [
+        "coordinator"
+      ],
+      "unread": true,
+      "activity": [
+        {
+          "role": "coordinator",
+          "state": "working",
+          "since": 1796214240000
+        }
+      ]
     }
   ],
   "next_before": null

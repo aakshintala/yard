@@ -1,5 +1,7 @@
 {
   "role": "flywheel",
-  "posts": [],
-  "next_before": null
+  "standing": null,
+  "topics": [],
+  "next_before": null,
+  "activity": []
 }

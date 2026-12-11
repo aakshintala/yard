@@ -62,11 +62,15 @@ pub enum Wait {
     RateLimited(std::time::Duration),
     /// `yardd` held the call and asked for this wait: every build slot is
     /// taken, or merges into the repo wait while its main is red. Not a
-    /// GitHub outage.
-    Held(std::time::Duration),
+    /// GitHub outage. Names the limit that held it.
+    Held(std::time::Duration, crate::ports::HeldBy),
     /// The worker of the named host is not connected. Like a rate limit, it
     /// does not count toward `pass_failed`.
     HostDown(String),
+    /// `[tools]` is set and the named host has no tools version yet: a job
+    /// would start unpinned. Like `HostDown`, not a failure; a
+    /// `yard tools deploy` ends it.
+    NoTools(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
     /// CI was asked to rerun the failed jobs, and the PR still shows the
@@ -77,11 +81,23 @@ pub enum Wait {
     FailedRunNotDone,
     /// No entry of the step's model list may run, for the reasons given.
     NoModel(String),
+    /// No entry of the `kind` list may run, and quota keeps at least one
+    /// out: each provider out, with when it resets. The ticket holds
+    /// `quota:<kind>` (`docs/design/models.md`, section 4).
+    Quota(crate::ports::job_runner::JobKind, Vec<String>),
     /// Main of the ticket's repo is red and what failed is main's: the
     /// head's failed checks all fail on main, or a check repair ended
     /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket
     /// goes on once main is green (`docs/design/order.md`, section 4).
     MainRed(String),
+    /// The ticket carries a merge hold: every step before the merge ran,
+    /// and the merge waits until the hold is cleared. Holds who set it and
+    /// why (`docs/design/move.md`, section 3).
+    MergeHeld(String),
+    /// A ruling's merge of main found main already in the branch and the
+    /// check passed on it, yet GitHub still reports the PR as conflicting:
+    /// its read is stale, so the PR is read again, not parked on.
+    StaleConflict,
 }
 
 /// Why the conductor left the common path.
@@ -165,9 +181,51 @@ pub enum ParkReason {
     /// `--waive-proof`, or closes the ticket
     /// (`docs/design/review-rounds.md`, section 2c).
     NoCiJob,
+    /// An author job ended `question`: it cannot go on without an answer no
+    /// doc gives. The role its `kind` names answers with `yard answer`
+    /// (`docs/design/pipeline.md`, section 2).
+    Question,
+    /// No entry of a step's list is left on the ticket's host: every one
+    /// was passed over for a harness the host refuses or the ticket's
+    /// `not-harness` marks. Time does not cure it, so the pass parks
+    /// instead of waiting (`docs/design/models.md`, M6). A `host:` mark to
+    /// a host that fits, or a config change after which the host fits,
+    /// ends it at the dispatcher's next tick.
+    HostFit,
 }
 
 impl ParkReason {
+    /// Every reason, in declaration order. The test
+    /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
+    pub const ALL: [ParkReason; 26] = [
+        ParkReason::JobFailed,
+        ParkReason::MergeConflict,
+        ParkReason::CiFailed,
+        ParkReason::CiMissing,
+        ParkReason::PrClosed,
+        ParkReason::RoundLimit,
+        ParkReason::Questions,
+        ParkReason::Surveyor,
+        ParkReason::HeadMoved,
+        ParkReason::PassFailed,
+        ParkReason::MergeRefused,
+        ParkReason::NoProgress,
+        ParkReason::NothingBuilt,
+        ParkReason::FindingStuck,
+        ParkReason::BranchMissing,
+        ParkReason::Stopped,
+        ParkReason::Imported,
+        ParkReason::Environment,
+        ParkReason::Denied,
+        ParkReason::HostLost,
+        ParkReason::WorkflowEdit,
+        ParkReason::SpecGap,
+        ParkReason::CauseNotFound,
+        ParkReason::NoCiJob,
+        ParkReason::Question,
+        ParkReason::HostFit,
+    ];
+
     /// Unparking it means a role ruled: `yard unpark` refuses to release it
     /// without `--ruling` (review-rounds.md, section 1g). `yard diagnose
     /// again` releases a `cause_not_found` park with no ruling, once.

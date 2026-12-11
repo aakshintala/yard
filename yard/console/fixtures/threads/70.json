@@ -23,6 +23,10 @@
     "flywheel",
     "surveyor"
   ],
+  "root_tags": [
+    "flywheel"
+  ],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 71,
   "last_from": "flywheel",
@@ -34,13 +38,26 @@
       "sender": "owner",
       "kind": "note",
       "text": "Nothing has merged since noon. What's stuck?",
+      "detail": null,
+      "card": false,
       "headline": null,
-      "tags": [],
+      "tags": [
+        "flywheel"
+      ],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "flywheel",
+          "at": 1796214700000
+        }
+      ],
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 71,
@@ -48,13 +65,19 @@
       "sender": "flywheel",
       "kind": "reply",
       "text": "A flaky test held main red.",
+      "detail": null,
+      "card": false,
       "headline": "Main was red on a flaky test. It's green again and four are merging.",
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": {
@@ -65,6 +88,14 @@
     "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "Nothing has merged since noon. What's stuck?",
+  "root_more": false,
+  "repliers": [
+    "flywheel"
+  ],
+  "unread": true,
+  "activity": []
 }

@@ -2,13 +2,14 @@
   "after": null,
   "decisions": [],
   "done_when": [],
+  "findings": [],
   "group": "parked",
   "host": null,
   "id": "t-49",
   "intro": null,
   "issue": 5290,
   "issue_url": "https://github.com/example/fiber/issues/5290",
-  "revision": 1,
+  "merge_hold": null,
   "note": null,
   "park": {
     "reason": "Waiting on answers to its questions",
@@ -23,6 +24,9 @@
   "question": 2,
   "repo": "fiber",
   "review": null,
+  "revision": 1,
+  "round_causes": [],
+  "rounds": 0,
   "spend": {
     "cost_jobs": 0,
     "cost_usd": 0.0,
@@ -69,5 +73,7 @@
     }
   ],
   "title": "Renamed panes",
-  "tone": "warn"
+  "tone": "warn",
+  "labels": [],
+  "waiting": null
 }

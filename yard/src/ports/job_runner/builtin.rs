@@ -1,0 +1,773 @@
+//! A model job (`docs/design/harness.md`, section 1): `yard supervise
+//! --builtin` starts and holds its harness through the `harness` crate.
+//!
+//! In the job dir, beside what every supervisor writes:
+//! - `session`: the harness's session id, written when the stream first
+//!   shows it. A resume reads it from the job it continues.
+//! - `events.jsonl`: one line per event of the session log
+//!   (`docs/design/harness.md`, section 3): `told`, `said`, `tool`,
+//!   `compacted`, `usage` (what each turn of the model added: its first
+//!   count, then the growth of a repeat of its message, so the lines sum to
+//!   the run's usage) and `end`, with the outcome and the harness's own
+//!   message. Each line's secrets are removed before it is written
+//!   ([`crate::session_log`]); a line that removed any says how many in
+//!   `removed`. The worker sends the lines to `yardd`.
+//! - `record.json`: the result (`status`, and `result` with the text,
+//!   usage and cost), with the run's harness facts under `/yard`.
+//! - `ctl`: a Unix socket the supervisor listens on while the harness runs,
+//!   mode 0660 so the worker's group reaches it. A line `stop` stops the
+//!   run. A line `send <text>` gives the session a message (the text is a
+//!   JSON string) and answers `sent`, `held` or `ended` once it can
+//!   (`docs/design/harness.md` section 2). The supervisor
+//!   listens on a second socket, `--send-socket`, in a directory the worker
+//!   enters when it cannot enter the job's own (`docs/design/worker.md`). A `send` is taken only from a
+//!   user other than the supervisor's own, the worker's, unless the
+//!   supervisor was started with `--own-uid-sends`, as on a host where the
+//!   worker and the jobs are one user; a refused one is closed unanswered
+//!   and counted in the record's `/yard/sendsRefused`.
+//!
+//! The harness's own error or limit message goes to `stderr` as it is, and
+//! to the `end` event with its secrets removed: unredacted text is never
+//! written to the other files.
+//!
+//! - `token`: on a harness that does not carry the job's environment
+//!   (`carries_env = false`), the lane's token, mode 0600, from the start
+//!   of the run to its end. The session is told its path, never its value
+//!   ([`ending`]).
+//!
+//! The harness gets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN`, set to the
+//! job's key: the older ticket tools refuse to run where they are set, while
+//! they are installed on a lane host.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use harness::{Ended, Event, Finished, Handle};
+use serde_json::{Value, json};
+
+use super::live::{ORDER, Order};
+use super::permission;
+use super::supervise::{self, LEASE_CHECK, LOST, STOPPED, TIMED_OUT};
+use crate::session_log;
+
+/// The file the result is kept in.
+pub const RECORD: &str = "record.json";
+/// The file the harness's session id is kept in.
+pub const SESSION: &str = "session";
+/// The file the run's events are appended to.
+pub const EVENTS: &str = "events.jsonl";
+/// The socket the supervisor listens on.
+pub const CTL: &str = "ctl";
+/// The file the lane's token is kept in while a job runs on a harness that
+/// does not carry its environment.
+pub const TOKEN_FILE: &str = "token";
+/// Between the stop signal and the kill.
+const GRACE: Duration = Duration::from_secs(10);
+
+fn invalid(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+/// Run the job in `dir` on its builtin harness and return how it ended, as
+/// `exit` records it: `0` when the harness ran to its end (the record
+/// says how it went), [`TIMED_OUT`], [`LOST`] or [`STOPPED`].
+/// With `own_uid_sends` a `send` on `ctl` is taken from the supervisor's
+/// own user too. With `send_socket` the supervisor listens there as well,
+/// for a worker that cannot enter the job's directory.
+pub fn run(
+    dir: &Path,
+    lease: Option<&Path>,
+    job_timeout: Option<Duration>,
+    own_uid_sends: bool,
+    send_socket: Option<&Path>,
+) -> io::Result<String> {
+    let text = fs::read_to_string(dir.join(ORDER))?;
+    let order: Order = serde_json::from_str(&text).map_err(|e| invalid(format!("{ORDER}: {e}")))?;
+    let picked = order
+        .harness
+        .as_ref()
+        .ok_or_else(|| invalid("the order names no harness".into()))?;
+    let driver = harness::Driver::named(&picked.name)
+        .ok_or_else(|| invalid(format!("yard has no driver for harness {:?}", picked.name)))?;
+    let resume = match &order.resume {
+        Some(from) => {
+            let path = dir.with_file_name(from).join(SESSION);
+            let id = fs::read_to_string(&path)
+                .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+            Some(id.trim().to_string())
+        }
+        None => None,
+    };
+    let key = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut spec = harness::Spec {
+        driver,
+        program: picked.program.clone(),
+        cwd: order.worktree.clone(),
+        model: picked.model.clone(),
+        effort: picked.effort.clone(),
+        prompt: fs::read_to_string(dir.join("prompt.md"))?,
+        env: {
+            let mut env = vec![
+                ("DELEGATE_JOB_ID".into(), key.clone()),
+                ("DELEGATE_JOB_CHAIN".into(), key),
+            ];
+            // The host's limit (worker.md section 6c) is in the
+            // supervisor's environment. A Fiber session does not get that
+            // environment, so the driver reads it here.
+            if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
+                env.push(("RUST_TEST_THREADS".into(), threads));
+            }
+            env
+        },
+        resume,
+        idle: Duration::from_secs(picked.idle_secs),
+        tool_idle: Duration::from_secs(picked.tool_idle_secs),
+        deadline: job_timeout.map(|limit| Instant::now() + limit),
+        grace: GRACE,
+        prompt_tool: None,
+    };
+    File::create(dir.join("stdout"))?;
+    File::create(dir.join("stderr"))?;
+    let mut events = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dir.join(EVENTS))?;
+
+    let mut log = writer(&order, picked)?;
+
+    let handle = Handle::default();
+    // An activation on Claude Code puts its permission prompts to the owner
+    // (harness.md, H12); a lane job gets no prompt tool.
+    let reason = Arc::new(Mutex::new(String::new()));
+    if let Some(permission) = &order.permission
+        && driver == harness::Driver::Claude
+    {
+        let asker = permission::Asker {
+            dir: dir.to_path_buf(),
+            order: (**permission).clone(),
+            redactor: redactor(&order, picked)?,
+            handle: handle.clone(),
+            reason: Arc::clone(&reason),
+            cutoff: permission::CUTOFF,
+        };
+        let socket = permission::listen(asker)?;
+        let exe = std::env::current_exe()?;
+        spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
+    }
+    let lost = Arc::new(AtomicBool::new(false));
+    if let Some(lease) = lease {
+        let (lease, handle, lost) = (lease.to_path_buf(), handle.clone(), Arc::clone(&lost));
+        thread::spawn(move || {
+            loop {
+                if supervise::lease_past(&lease) {
+                    lost.store(true, Ordering::SeqCst);
+                    handle.stop();
+                    return;
+                }
+                thread::sleep(LEASE_CHECK);
+            }
+        });
+    }
+    let refused = Arc::new(AtomicU32::new(0));
+    listen(dir, &dir.join(CTL), &handle, own_uid_sends, &refused);
+    if let Some(path) = send_socket {
+        if let Some(parent) = path.parent() {
+            let _ = make_dir(parent);
+        }
+        listen(dir, path, &handle, own_uid_sends, &refused);
+    }
+
+    let session = dir.join(SESSION);
+    // The first write that failed, such as for a full disk: the run goes on
+    // so its usage is kept, but it does not end as a success, since a
+    // resume would find no session or an account short of turns.
+    let mut unwritten: Option<io::Error> = None;
+    // A session that does not get the job's environment is told in its
+    // prompt how to end the job; the token stays in a file it is pointed at.
+    let token = dir.join(TOKEN_FILE);
+    if !picked.carries_env {
+        // The supervisor runs as `yardd supervise` when yardd launched it,
+        // and `job end` is a command of the `yard` CLI beside it.
+        let yard = crate::ports::git::live::cli_binary(&std::env::current_exe()?);
+        let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        if let Some(lines) = ending(dir, &var, &yard)? {
+            spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
+        }
+    }
+    let finished = harness::run(&spec, &handle, &mut |event| {
+        if let Event::Said(text) = event {
+            *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone();
+        }
+        if let Event::Session(id) = event
+            && let Err(error) = supervise::write_atomic(&session, id)
+        {
+            unwritten.get_or_insert(error);
+        }
+        if let Some(line) = log.line(event, now_ms())
+            && let Err(error) = writeln!(events, "{line}")
+        {
+            unwritten.get_or_insert(error);
+        }
+    });
+    let _ = fs::remove_file(dir.join(CTL));
+    let _ = fs::remove_file(dir.join(permission::ASK));
+    // A token left on disk is noted in stderr. A job dir with an `exit` and
+    // a token file has not ended: the runner's wait, the worker's listing,
+    // its `fail` and its restart each retry the removal before taking the
+    // job as ended.
+    let kept = remove_token(dir).err();
+    if let Some(path) = send_socket {
+        let _ = fs::remove_file(path);
+    }
+
+    let lost = lost.load(Ordering::SeqCst);
+    let mut errors = finished.last.stderr.clone();
+    if let Some(error) = &finished.last.error {
+        errors.push_str(&format!("\n{error}\n"));
+    }
+    let limit = job_timeout.unwrap_or_default();
+    let note = match finished.last.ended {
+        Ended::Exited => None,
+        Ended::Stopped if lost => {
+            Some("\nyard: the host's lease with yardd ended, so the job was stopped\n".to_string())
+        }
+        Ended::Stopped => Some("\nyard: the job was stopped\n".to_string()),
+        Ended::Idle => Some(format!(
+            "\nyard: the harness gave no output for {} s and was stopped\n",
+            picked.idle_secs
+        )),
+        Ended::ToolIdle => Some(format!(
+            "\nyard: a tool gave no output for {} s and the harness was stopped\n",
+            picked.tool_idle_secs
+        )),
+        Ended::TimedOut => Some(format!("\n{}", supervise::timeout_note(limit))),
+    };
+    if let Some(note) = &note {
+        errors.push_str(note);
+    }
+    if let Some(error) = &kept {
+        errors.push_str(&format!(
+            "\nyard: could not remove {}: {error}\n",
+            token.display()
+        ));
+    }
+    supervise::append(&dir.join("stderr"), &errors)?;
+    supervise::write_atomic(
+        &dir.join(RECORD),
+        &record(&finished, &picked.name, refused.load(Ordering::SeqCst)).to_string(),
+    )?;
+    let outcome = json!({"status": finished.status, "ended": ended_name(finished.last.ended),
+        "limit": finished.last.limit, "retries": finished.retries});
+    let end = log.end(now_ms(), outcome, finished.last.error.as_deref());
+    if let Err(error) = writeln!(events, "{end}") {
+        unwritten.get_or_insert(error);
+    }
+    let ended = match finished.last.ended {
+        Ended::Stopped if lost => LOST.to_string(),
+        Ended::Stopped => STOPPED.to_string(),
+        Ended::TimedOut => {
+            let note = supervise::timeout_note(limit);
+            supervise::write_atomic(&dir.join(TIMED_OUT), &note)?;
+            TIMED_OUT.to_string()
+        }
+        _ => "0".to_string(),
+    };
+    match unwritten {
+        Some(error) if ended == "0" => Err(io::Error::new(
+            error.kind(),
+            format!("the job's own files could not be written: {error}"),
+        )),
+        _ => Ok(ended),
+    }
+}
+
+/// What a session that does not get the job's environment is told so it
+/// can end its job (`docs/design/harness.md`, section 1): the `yard`
+/// program, the job's key (`YARD_JOB`), how to reach `yardd` (`YARD_URL`,
+/// else `YARD_CONFIG`) and the file the lane's token (`YARD_TOKEN`) is
+/// written to here, mode 0600, with the one command that ends the job.
+/// `var` reads the supervisor's environment. The token's value is never in
+/// the text. `None` for a job with no key, such as an activation.
+fn ending(
+    dir: &Path,
+    var: &dyn Fn(&str) -> Option<String>,
+    yard: &Path,
+) -> io::Result<Option<String>> {
+    let Some(key) = var("YARD_JOB") else {
+        return Ok(None);
+    };
+    let mut facts = vec![
+        format!("- the `yard` program: `{}`", yard.display()),
+        format!("- this job's key: `{key}`"),
+    ];
+    let mut set = Vec::new();
+    if let Some(url) = var("YARD_URL") {
+        facts.push(format!("- yardd's address: `{url}`"));
+        set.push(format!("YARD_URL={}", quote(&url)));
+    } else if let Some(config) = var("YARD_CONFIG") {
+        facts.push(format!("- yard's config, which names yardd: `{config}`"));
+        set.push(format!("YARD_CONFIG={}", quote(&config)));
+    }
+    if let Some(token) = var("YARD_TOKEN") {
+        let path = dir.join(TOKEN_FILE);
+        write_private(&path, &token)?;
+        let shown = path.display().to_string();
+        facts.push(format!("- the file that holds this job's token: `{shown}`"));
+        set.push(format!("YARD_TOKEN_FILE={}", quote(&shown)));
+    }
+    let command = format!(
+        "env -u YARD_CONFIG -u YARD_TOKEN {} {} job end <outcome> --job {} --form - <<'EOF'",
+        set.join(" "),
+        quote(&yard.display().to_string()),
+        quote(&key),
+    );
+    Ok(Some(format!(
+        "## Ending this job\n\n\
+         This session does not get the job's environment, so `yard job end` cannot find the \
+         job or its token by itself. These are what it needs:\n\n{}\n\n\
+         End the job with this command, with the outcome and the form \"How to end\" gives: \
+         the form goes on the lines after it, then a line `EOF`. yard reads the token from the \
+         file: do not print or copy it.\n\n```\n{command}\n<the form>\nEOF\n```",
+        facts.join("\n"),
+    )))
+}
+
+/// Remove the token file from the job dir `dir`; there being none is not an
+/// error.
+pub fn remove_token(dir: &Path) -> io::Result<()> {
+    match fs::remove_file(dir.join(TOKEN_FILE)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            #[cfg(test)]
+            note_failed_removal(dir);
+            Err(error)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// How many removals of the token file in `dir` have failed, for a test to
+/// wait on a retry it cannot see otherwise.
+#[cfg(test)]
+pub(crate) fn failed_removals(dir: &Path) -> u64 {
+    FAILED_REMOVALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(dir)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+fn note_failed_removal(dir: &Path) {
+    *FAILED_REMOVALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(dir.to_path_buf())
+        .or_default() += 1;
+}
+
+#[cfg(test)]
+static FAILED_REMOVALS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, u64>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// `text` quoted for a POSIX shell.
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Write `text` to `path`, readable and writable by its owner only. A file
+/// left there before is replaced, so the mode is always this one. A write
+/// that fails part way removes the file, so no part of `text` stays.
+fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    write_private_with(path, |file| file.write_all(text.as_bytes()))
+}
+
+/// [`write_private`], with `write` filling the new file.
+fn write_private_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    write(&mut file).map_err(|error| match fs::remove_file(path) {
+        Ok(()) => error,
+        Err(removal) => io::Error::new(
+            error.kind(),
+            format!(
+                "{error}, and {} could not be removed: {removal}",
+                path.display()
+            ),
+        ),
+    })
+}
+
+/// The writer of the job's events: `[session_log]` as the order carries
+/// it, every secret value of the environment the harness runs with, and the
+/// home directory of the job's user.
+fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<session_log::Writer> {
+    Ok(session_log::Writer::new(
+        redactor(order, picked)?,
+        picked.session_log.clone(),
+    ))
+}
+
+/// What [`writer`] removes secrets with; a permission request's input is
+/// shown to the owner through it too.
+fn redactor(
+    order: &Order,
+    picked: &super::live::HarnessOrder,
+) -> io::Result<session_log::Redactor> {
+    // `vars` would panic on a value that is not UTF-8: such a one is skipped.
+    let own: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    let mut secrets = session_log::secret_values(
+        own.iter()
+            .chain(order.env.iter())
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    );
+    if let Some(token) = &order.token {
+        secrets.push(token.0.clone());
+    }
+    let home = std::env::var("HOME").ok();
+    session_log::Redactor::new(&picked.session_log, secrets, home)
+        .map_err(|e| invalid(format!("[session_log] remove: {e}")))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn ended_name(ended: Ended) -> &'static str {
+    match ended {
+        Ended::Exited => "exited",
+        Ended::Stopped => "stopped",
+        Ended::Idle => "idle",
+        Ended::ToolIdle => "tool_idle",
+        Ended::TimedOut => "timeout",
+    }
+}
+
+/// The result as `record.json` keeps it. Its text is the final text
+/// alone: the harness's error message is never in it.
+fn record(finished: &Finished, harness: &str, sends_refused: u32) -> Value {
+    let usage = &finished.usage;
+    json!({
+        "status": finished.status,
+        "result": {
+            "status": finished.status,
+            "text": finished.last.text,
+            "usage": {
+                "inputTokens": usage.input,
+                "outputTokens": usage.output,
+                "cacheReadTokens": usage.cache_read,
+                "cacheWriteTokens": usage.cache_write,
+            },
+            "costUsd": finished.cost_usd,
+            "costEstimated": finished.cost_estimated,
+        },
+        "yard": {
+            "sessionId": finished.last.session_id,
+            "harness": harness,
+            "harnessVersion": finished.last.version,
+            "modelReported": finished.last.model,
+            "retries": finished.retries,
+            "sendsRefused": sends_refused,
+        },
+    })
+}
+
+/// Make `dir` for the send sockets: mode 0750, so the worker's group
+/// enters it and no one else does. An existing one is left as it is.
+fn make_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o750)
+        .create(dir)
+}
+
+/// Listen on the socket `path` for the run's life. A connection is read
+/// here, in the order it was accepted, so messages are given to the harness
+/// in the order they were written; a `send` is then answered on its own
+/// thread, once it can be. A socket that cannot be made, such as for a path
+/// too long for one, is noted in `supervise.log`: the runner then stops the
+/// job by its session, as for a check, and no message reaches it.
+fn listen(dir: &Path, path: &Path, handle: &Handle, own_uid_sends: bool, refused: &Arc<AtomicU32>) {
+    let _ = fs::remove_file(path);
+    let bound = UnixListener::bind(path).and_then(|listener| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+        Ok(listener)
+    });
+    let listener = match bound {
+        Ok(listener) => listener,
+        Err(error) => {
+            let note = format!("yard: no socket at {}: {error}\n", path.display());
+            let _ = supervise::append(&dir.join("supervise.log"), &note);
+            return;
+        }
+    };
+    let (handle, refused) = (handle.clone(), Arc::clone(refused));
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            // A client that connects and says nothing holds the loop only
+            // this long.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            serve(stream, &handle, own_uid_sends, &refused);
+        }
+    });
+}
+
+/// One line on a socket, and its answer.
+fn serve(stream: UnixStream, handle: &Handle, own_uid_sends: bool, refused: &AtomicU32) {
+    let mut line = String::new();
+    if BufReader::new(&stream).read_line(&mut line).is_err() {
+        return;
+    }
+    let line = line.trim_end();
+    let answer = if line == "stop" {
+        // A job can already signal a process of its own user.
+        handle.stop();
+        "stopping"
+    } else if let Some(text) = line.strip_prefix("send ") {
+        // A message has a decision's standing: never from a job.
+        if !own_uid_sends && !from_another_user(&stream) {
+            refused.fetch_add(1, Ordering::SeqCst);
+            return;
+        }
+        match serde_json::from_str::<String>(text) {
+            Ok(text) => {
+                // Accepted here, in order; answered when it can be.
+                let posted = handle.post(&text);
+                let _ = stream.set_read_timeout(None);
+                thread::spawn(move || {
+                    let answer = match posted.answer() {
+                        harness::Sent::Sent => "sent",
+                        harness::Sent::Held => "held",
+                        harness::Sent::Ended => "ended",
+                    };
+                    let _ = writeln!(&stream, "{answer}");
+                });
+                return;
+            }
+            Err(_) => "unknown",
+        }
+    } else {
+        "unknown"
+    };
+    let _ = writeln!(&stream, "{answer}");
+}
+
+/// Whether the peer of `stream` is a user other than this process's own.
+/// A peer the kernel will not name is not.
+fn from_another_user(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: geteuid cannot fail.
+    let own = unsafe { libc::geteuid() };
+    crate::worker::runner::peer_ids(stream.as_raw_fd()).is_some_and(|(uid, _)| uid != own)
+}
+
+/// A message written to a supervisor's socket and not yet answered.
+pub struct Posted(Option<UnixStream>);
+
+/// Write the session of a job the message `text` on its supervisor's socket
+/// `path`. The message is accepted, after every one posted before it, when
+/// this returns; [`Posted::answer`] waits for the word. A job whose
+/// supervisor no longer listens has ended.
+pub fn post(path: &Path, text: &str) -> io::Result<Posted> {
+    let stream = match UnixStream::connect(path) {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(Posted(None));
+        }
+        Err(error) => return Err(error),
+    };
+    let text = serde_json::to_string(text).map_err(io::Error::other)?;
+    writeln!(&stream, "send {text}")?;
+    Ok(Posted(Some(stream)))
+}
+
+impl Posted {
+    /// `sent`, `held` or `ended`. Blocks until the supervisor answers, which
+    /// for `sent` is when the model was given the message.
+    pub fn answer(self) -> io::Result<harness::Sent> {
+        let Some(stream) = self.0 else {
+            return Ok(harness::Sent::Ended);
+        };
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line)?;
+        match line.trim() {
+            "sent" => Ok(harness::Sent::Sent),
+            "held" => Ok(harness::Sent::Held),
+            "ended" => Ok(harness::Sent::Ended),
+            "" => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the supervisor closed the send unanswered: it takes none from this user",
+            )),
+            other => Err(io::Error::other(format!(
+                "the supervisor answered {other:?}"
+            ))),
+        }
+    }
+}
+
+/// Give the session of the job in `dir` a message through its `ctl`, and
+/// return the answer: `sent`, `held` or `ended`.
+pub fn send(dir: &Path, text: &str) -> io::Result<harness::Sent> {
+    post(&dir.join(CTL), text)?.answer()
+}
+
+/// Ask the supervisor of the job in `dir` to stop its run. False when it
+/// does not answer.
+pub fn stop(dir: &Path) -> bool {
+    let Ok(stream) = UnixStream::connect(dir.join(CTL)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    if writeln!(&stream, "stop").is_err() {
+        return false;
+    }
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).is_ok() && line.trim() == "stopping"
+}
+
+/// Input plus output over the turns the job has reported so far.
+pub fn tokens_so_far(dir: &Path) -> Option<u64> {
+    let text = fs::read_to_string(dir.join(EVENTS)).ok()?;
+    let mut total = None;
+    for line in text.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if event["kind"] == "usage" {
+            let count = |field: &str| event[field].as_u64().unwrap_or(0);
+            total = Some(total.unwrap_or(0) + count("input") + count("output"));
+        }
+    }
+    total
+}
+
+/// Every count over the turns the job has reported so far, from its
+/// `usage` events; `None` when it reported none. What a job whose
+/// supervisor died before writing `record.json` used.
+pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
+    let text = fs::read_to_string(dir.join(EVENTS)).ok()?;
+    let mut total: Option<harness::Usage> = None;
+    for line in text.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if event["kind"] == "usage" {
+            let count = |field: &str| event[field].as_u64().unwrap_or(0);
+            total.get_or_insert_default().add(&harness::Usage {
+                input: count("input"),
+                output: count("output"),
+                cache_read: count("cache_read"),
+                cache_write: count("cache_write"),
+            });
+        }
+    }
+    total
+}
+
+/// The whole lines of the `events.jsonl` in `dir` from line `from` on: at
+/// least one, and no more once `max` bytes are read, and whether none
+/// follow them. A line still being written, with no newline yet, is left
+/// for the next read; one that is not JSON keeps its number as an
+/// `unreadable` event. No file is no lines.
+pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
+    let text = match fs::read(dir.join(EVENTS)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let whole = text
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |at| at + 1);
+    let mut lines = Vec::new();
+    let mut bytes = 0u64;
+    let complete = text[..whole].split_inclusive(|b| *b == b'\n');
+    for line in complete.skip(usize::try_from(from).unwrap_or(usize::MAX)) {
+        if !lines.is_empty() && bytes >= max {
+            return Ok((lines, false));
+        }
+        bytes += line.len() as u64;
+        let line = &line[..line.len() - 1];
+        lines.push(
+            serde_json::from_slice(line)
+                .unwrap_or_else(|_| json!({"kind": "unreadable", "text": ""})),
+        );
+    }
+    Ok((lines, true))
+}
+
+/// The result `run` kept, when it has written one.
+pub fn read_record(dir: &Path) -> Option<Value> {
+    let text = fs::read_to_string(dir.join(RECORD)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The session id the job in `dir` ran, when its stream showed one.
+pub fn session(dir: &Path) -> Option<String> {
+    let id = fs::read_to_string(dir.join(SESSION)).ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A token write that fails part way leaves no part of the token on
+    /// disk.
+    #[test]
+    fn a_token_write_that_fails_part_way_leaves_no_file() {
+        let dir = crate::testing::TempDir::new("builtin", "token-write");
+        let path = dir.join(TOKEN_FILE);
+        let failed = write_private_with(&path, |file| {
+            file.write_all(b"yard_lane_part")?;
+            Err(io::Error::other("the disk is full"))
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "the disk is full");
+        assert!(!path.exists());
+    }
+
+    /// No token file is not an error; one that cannot be removed is.
+    #[test]
+    fn removing_the_token_fails_only_when_one_is_left() {
+        let dir = crate::testing::TempDir::new("builtin", "token-remove");
+        remove_token(&dir).unwrap();
+        write_private(&dir.join(TOKEN_FILE), "yard_lane_x").unwrap();
+        remove_token(&dir).unwrap();
+        assert!(!dir.join(TOKEN_FILE).exists());
+        fs::create_dir_all(dir.join(TOKEN_FILE).join("held")).unwrap();
+        assert!(remove_token(&dir).is_err());
+    }
+}

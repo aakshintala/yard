@@ -8,10 +8,11 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::{
-    Git, Located, MergeMain, MergeTree, Resolution, WorkflowFile, Worktree, WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Resolution, Start, WorkflowFiles,
+    Worktree, WorktreeState,
 };
 use crate::ports::PortError;
-use crate::ports::job_runner::remote::Workers;
+use crate::ports::job_runner::remote::{LaneToken, Workers};
 use crate::types::{CommitSha, TicketId};
 use crate::worker::protocol::{GitCall, Message};
 
@@ -30,6 +31,8 @@ pub struct RemoteGit {
     pub host: String,
     /// The repo's default branch, merged into every lane.
     pub main: String,
+    /// The token each call carries, for the git command's `YARD_TOKEN`.
+    pub lane_token: LaneToken,
 }
 
 impl RemoteGit {
@@ -42,11 +45,13 @@ impl RemoteGit {
                 host: self.host.clone(),
             })?;
         let base_branch = self.main.clone();
+        let token = (self.lane_token)(ticket)?;
         let reply = connection.call_for(PORT, |id| Message::Git {
             id,
             ticket,
             base_branch,
             call,
+            token,
         })?;
         let Message::Reply { ok, .. } = reply else {
             return Err(failed(format!("unexpected reply to git: {reply:?}")));
@@ -81,6 +86,7 @@ impl Git for RemoteGit {
         ticket: TicketId,
         recorded: &Worktree,
         branch: Option<&str>,
+        start: &Start,
     ) -> Result<Located, PortError> {
         let repo = repo.to_string();
         let recorded = recorded.clone();
@@ -91,6 +97,8 @@ impl Git for RemoteGit {
                 repo,
                 recorded,
                 branch,
+                given_up: *start != Start::Wip,
+                start: Some(start.clone()),
             },
         )
     }
@@ -98,6 +106,11 @@ impl Git for RemoteGit {
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::Worktree { repo })
+    }
+
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::FreshWorktree { repo })
     }
 
     fn worktree_on(
@@ -143,6 +156,11 @@ impl Git for RemoteGit {
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
         let to = to.clone();
         self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })
+    }
+
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::Tree { worktree, commit })
     }
 
     fn parents(
@@ -230,7 +248,7 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Workflows { worktree })
     }
 
-    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+    fn workflow_files(&self, worktree: &Worktree) -> Result<WorkflowFiles, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::WorkflowFiles { worktree })
     }
 
@@ -238,9 +256,33 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::DiffStat { worktree })
     }
 
+    fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::Uncommitted { worktree })
+    }
+
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::WorktreeDiff { worktree })
+    }
+
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
         let paths = paths.to_vec();
         self.in_worktree(worktree, |worktree| GitCall::OnMain { worktree, paths })
+    }
+
+    fn has_line(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        line: &str,
+    ) -> Result<bool, PortError> {
+        let (commit, path, line) = (commit.clone(), path.to_string(), line.to_string());
+        self.in_worktree(worktree, |worktree| GitCall::HasLine {
+            worktree,
+            commit,
+            path,
+            line,
+        })
     }
 
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
@@ -276,6 +318,11 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::RemoveWorktree { repo })
     }
 
+    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::ClearBuild { repo })
+    }
+
     fn delete_branch(
         &self,
         repo: &str,
@@ -300,5 +347,33 @@ impl Git for RemoteGit {
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::DeleteClosed { repo })
+    }
+
+    fn closed_workflows(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+    ) -> Result<Option<ClosedWorkflows>, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::ClosedWorkflows { repo })
+    }
+
+    /// The worker hands a `bundle` call to its runner, which writes the
+    /// bundle with the lane's token; it pushes nothing.
+    fn park_bundle(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: super::live::bundle::Outgoing,
+    ) -> Result<Option<super::live::bundle::Bundled>, PortError> {
+        let repo = repo.to_string();
+        self.call(
+            ticket,
+            GitCall::Bundle {
+                repo,
+                outgoing,
+                whole: true,
+            },
+        )
     }
 }

@@ -1,0 +1,236 @@
+//! `GET /api/topics` in started order: a channel's threads, open and done (console-api.md,
+//! Amendment 2026-12-05 (5) and 2026-12-06 (10)); and `POST /api/topics`, which starts a thread.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::picture::{self, WriteError};
+use super::{Fetch, Method, ReadError};
+
+/// The channel a list is read for: General, or a piece of work or stream by its slug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Channel {
+    General,
+    Work(String),
+}
+
+/// The query of a channel's threads, by when each started, closed ones too.
+pub fn query(channel: &Channel, before: Option<i64>) -> String {
+    let mut q = match channel {
+        Channel::General => "general=1".to_owned(),
+        Channel::Work(slug) => format!("work={}", escape(slug)),
+    };
+    q += "&state=any&order=started";
+    if let Some(before) = before {
+        q += &format!("&before={before}");
+    }
+    q
+}
+
+/// A slug as one value of a query: slugs are plain words, and anything else is escaped.
+fn escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// `GET <origin>/api/topics?<query>`: one page, 30 threads, the oldest first.
+pub fn get(
+    fetch: &dyn Fetch,
+    origin: &str,
+    channel: &Channel,
+    before: Option<i64>,
+) -> Result<Page, ReadError> {
+    super::read(
+        fetch,
+        &format!("{origin}/api/topics?{}", query(channel, before)),
+    )
+}
+
+/// A page of threads, as the channel and the role's page read them.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Page {
+    pub topics: Vec<Row>,
+    /// Pass as `before` for the page of older threads; none on the last.
+    #[serde(default)]
+    pub next_before: Option<i64>,
+}
+
+/// One thread as an entry draws it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Row {
+    pub id: u64,
+    pub title: String,
+    /// `open` or `closed`: a closed thread is drawn as Done.
+    pub state: String,
+    /// When it started, in milliseconds since 1970 UTC.
+    pub at: i64,
+    pub last_at: i64,
+    /// Who started it.
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub replies: u32,
+    #[serde(default)]
+    pub owes: Vec<String>,
+    #[serde(default)]
+    pub root_text: String,
+    #[serde(default)]
+    pub root_more: bool,
+    /// Up to three roles that replied, the latest first.
+    #[serde(default)]
+    pub repliers: Vec<String>,
+    #[serde(default)]
+    pub unread: bool,
+}
+
+impl Row {
+    pub fn done(&self) -> bool {
+        self.state == "closed"
+    }
+
+    /// The owner owes in it: never once it is done.
+    pub fn needs_you(&self) -> bool {
+        !self.done() && self.owes.iter().any(|o| o == "owner")
+    }
+
+    /// It holds posts the owner has not seen: never once it is done.
+    pub fn new_replies(&self) -> bool {
+        !self.done() && self.unread
+    }
+}
+
+/// `to` of a new thread: one role, or several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum To {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// The body of `POST /api/topics`, as the picks in the box give it (console-api.md, Amendment
+/// 2026-12-07 (17), "Where a new thread goes").
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewThread {
+    pub text: String,
+    pub work: Option<String>,
+    pub to: Option<To>,
+    pub tags: Vec<String>,
+    pub cc: Vec<String>,
+    /// The ids of the files uploaded for it.
+    pub files: Vec<u64>,
+}
+
+impl NewThread {
+    pub fn body(&self) -> Value {
+        let to = match &self.to {
+            None => Value::Null,
+            Some(To::One(role)) => json!(role),
+            Some(To::Many(roles)) => json!(roles),
+        };
+        json!({
+            "text": self.text,
+            "work": self.work,
+            "to": to,
+            "tags": self.tags,
+            "cc": self.cc,
+            "files": self.files,
+        })
+    }
+}
+
+/// `POST <origin>/api/topics`: starts the thread.
+pub fn start(fetch: &dyn Fetch, origin: &str, new: &NewThread) -> Result<(), WriteError> {
+    let body = new.body().to_string();
+    picture::write(
+        fetch,
+        Method::Json,
+        &format!("{origin}/api/topics"),
+        body.as_bytes(),
+    )
+    .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::Fake;
+
+    const ORIGIN: &str = "https://yard.example.ts.net";
+
+    #[test]
+    fn a_channel_reads_its_threads_open_and_done_in_started_order() {
+        let fake = Fake::console();
+        let page = get(&fake, ORIGIN, &Channel::Work("identities".into()), None).unwrap();
+        assert_eq!(
+            fake.asked(),
+            [format!(
+                "{ORIGIN}/api/topics?work=identities&state=any&order=started"
+            )]
+        );
+        let ids: Vec<u64> = page.topics.iter().map(|t| t.id).collect();
+        assert_eq!(ids, [10, 75, 80, 85]);
+        assert!(page.topics[2].done());
+        assert_eq!(page.next_before, None);
+    }
+
+    #[test]
+    fn general_holds_the_threads_with_no_channel_that_are_not_direct() {
+        let page = get(&Fake::console(), ORIGIN, &Channel::General, None).unwrap();
+        let ids: Vec<u64> = page.topics.iter().map(|t| t.id).collect();
+        assert_eq!(ids, [60, 70]);
+    }
+
+    #[test]
+    fn an_older_page_is_asked_for_before_the_oldest() {
+        let fake = Fake::console();
+        let _ = get(&fake, ORIGIN, &Channel::General, Some(60));
+        assert_eq!(
+            fake.asked(),
+            [format!(
+                "{ORIGIN}/api/topics?general=1&state=any&order=started&before=60"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_done_thread_is_never_unread_and_never_needs_you() {
+        let mut row: Row = serde_json::from_value(json!({
+            "id": 1, "title": "t", "state": "closed", "at": 0, "last_at": 0,
+            "owes": ["owner"], "unread": true
+        }))
+        .unwrap();
+        assert!(!row.needs_you() && !row.new_replies());
+        row.state = "open".into();
+        assert!(row.needs_you() && row.new_replies());
+    }
+
+    #[test]
+    fn a_new_thread_is_sent_as_json() {
+        let fake = Fake::console();
+        let new = NewThread {
+            text: "@surveyor hi".into(),
+            to: Some(To::One("surveyor".into())),
+            ..NewThread::default()
+        };
+        start(&fake, ORIGIN, &new).unwrap();
+        let written = fake.written();
+        assert_eq!(written[0].0, Method::Json);
+        assert_eq!(written[0].1, format!("{ORIGIN}/api/topics"));
+        let body: Value = serde_json::from_slice(&written[0].2).unwrap();
+        assert_eq!(
+            body,
+            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "cc": [], "files": []})
+        );
+        fake.answer_writes(
+            400,
+            r#"{"ok":false,"error":"bad","detail":"no role is named x"}"#,
+        );
+        assert_eq!(
+            start(&fake, ORIGIN, &new),
+            Err(WriteError::Refused("no role is named x".into()))
+        );
+    }
+}

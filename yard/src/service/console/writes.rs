@@ -11,10 +11,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::topics::OWNER;
+use crate::store::OWNER;
 use crate::store::{
     DecisionKind, NewPost, NewWork, PostKind, Pressed, QuestionBody, Store, StoreError,
-    SummaryLimits,
+    SummaryLimits, check_title,
 };
 use crate::types::TicketId;
 
@@ -29,8 +29,14 @@ pub enum Target {
     Place(String),
     /// `POST /api/topics/{id}/mute`.
     Mute(String),
+    /// `POST /api/topics/{id}/seen`: the owner's last look.
+    Seen(String),
+    /// `POST /api/topics/{id}/title`: rename the thread.
+    Title(String),
     Reply(String),
     Close(String),
+    /// `POST /api/topics/{id}/reopen`: Reopen, and Done's Undo.
+    Reopen(String),
     Answer(String),
     Note(String),
     Unpark(String),
@@ -39,6 +45,24 @@ pub enum Target {
     Retract(String),
     /// `POST /api/topics/{id}/summary`: Summarise.
     Summary(String),
+    /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
+    /// record; `id` is the decision's name. Signed, as an answer to a
+    /// keep-list question is.
+    Confirm(String),
+    /// `POST /api/decisions/{id}/end`: the owner ends a record that holds;
+    /// `id` is the decision's name. A session write.
+    End(String),
+    /// `POST` or `DELETE /api/picture`: the owner's picture. Its body is
+    /// bytes, so `Console::picture_write` answers it, not [`run`].
+    Picture,
+    /// `POST /api/files`: an upload, its bytes the body. `Console` answers
+    /// it, not [`run`].
+    Files,
+    /// `DELETE /api/files/{id}`: remove a file. `Console` answers it.
+    File(String),
+    /// `POST /api/permissions/{id}`: the owner's answer to a tool call a
+    /// role's session asked for (harness.md, H12; D-283-1, 3).
+    Permission(String),
 }
 
 impl Target {
@@ -48,9 +72,16 @@ impl Target {
         match rest {
             "topics" => return Some(Target::Open),
             "works" => return Some(Target::Works),
+            "picture" => return Some(Target::Picture),
+            "files" => return Some(Target::Files),
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
+        match parts[..] {
+            ["files", id] => return Some(Target::File(id.to_string())),
+            ["permissions", id] => return Some(Target::Permission(id.to_string())),
+            _ => {}
+        }
         let [base, id, action] = parts[..] else {
             return None;
         };
@@ -59,13 +90,18 @@ impl Target {
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "mute") => Some(Target::Mute(id)),
+            ("topics", "seen") => Some(Target::Seen(id)),
+            ("topics", "title") => Some(Target::Title(id)),
             ("topics", "close") => Some(Target::Close(id)),
             ("topics", "summary") => Some(Target::Summary(id)),
+            ("topics", "reopen") => Some(Target::Reopen(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
+            ("decisions", "confirm") => Some(Target::Confirm(id)),
+            ("decisions", "end") => Some(Target::End(id)),
             _ => None,
         }
     }
@@ -112,9 +148,11 @@ impl Refusal {
     }
 
     /// Whether the write's transaction commits though it refused: a 409
-    /// `confirm`, which consumes the challenge so the retry takes a new one.
+    /// `confirm`, which consumes the challenge so the retry takes a new one,
+    /// and a 409 `answered`, whose refusal of a late answer keeps the
+    /// request's expiry (an answer already given changed nothing to keep).
     pub fn commits(&self) -> bool {
-        self.error == "confirm"
+        matches!(self.error.as_str(), "confirm" | "answered")
     }
 
     pub fn answer(&self) -> super::Answer {
@@ -132,16 +170,51 @@ impl From<serde_json::Error> for Refusal {
     }
 }
 
+/// Whether post `post` is in the topic of root `root`. A post that is
+/// missing or in no topic is `false`; a database error is the caller's to
+/// report as the server failure it is, not as a bad request.
+fn in_topic(store: &Store, root: i64, post: i64) -> Result<bool, StoreError> {
+    in_root(store.topic(post), root)
+}
+
+/// [`in_topic`] for the answer of the lookup.
+pub(super) fn in_root(
+    found: Result<crate::store::Topic, StoreError>,
+    root: i64,
+) -> Result<bool, StoreError> {
+    match found {
+        Ok(topic) => Ok(topic.root.id == root),
+        Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
         let status = match &error {
             StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
             StoreError::TopicClosed(_) => 409,
+            StoreError::TopicOpen(_) => return Refusal::coded(409, "open", &error.to_string()),
             StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy => 400,
             // A board rule refused it: a tag of a name that is no role, say.
             StoreError::Board(_) | StoreError::BadName(_) => 400,
             StoreError::NoTicket(_) => 404,
+            // A picture refused: `type`, `size` or `dimensions`.
+            StoreError::Picture { code, reason } => return Refusal::coded(400, code, reason),
+            // The session log's readers refused it (harness.md section 3).
+            StoreError::SessionRefused(why) => return Refusal::coded(403, "forbidden", why),
+            StoreError::Lookup(why) => return Refusal::coded(400, "bad_request", why),
+            // A file refused: 413 `size`, 404 for one not there, else 400
+            // `kind` or `files`.
+            StoreError::File { code, reason } => {
+                let status = match *code {
+                    "size" => 413,
+                    "missing" => 404,
+                    _ => 400,
+                };
+                return Refusal::coded(status, code, reason);
+            }
             _ => {
                 eprintln!("yardd: console write: {error}");
                 return Refusal::new(500, "Internal Server Error");
@@ -168,6 +241,9 @@ struct Reply {
     tags: Vec<String>,
     #[serde(default)]
     cc: Vec<String>,
+    /// Uploads to put on the post.
+    #[serde(default)]
+    files: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -177,7 +253,7 @@ struct Open {
     #[serde(default)]
     work: Option<String>,
     #[serde(default)]
-    to: Option<String>,
+    to: Option<To>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -185,6 +261,23 @@ struct Open {
     /// A closed topic this one continues.
     #[serde(default)]
     continues: Option<i64>,
+    /// Uploads to put on the root.
+    #[serde(default)]
+    files: Vec<i64>,
+}
+
+/// `to` of `POST /api/topics`: one role, or a list of roles.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum To {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Title {
+    title: String,
 }
 
 #[derive(Deserialize)]
@@ -220,6 +313,12 @@ struct Summarise {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Seen {
+    post: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Close {
     /// Omitted is empty; `null` is not a string and is refused.
     #[serde(default)]
@@ -230,6 +329,34 @@ struct Close {
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
+/// The body of `POST /api/permissions/{id}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionAnswer {
+    answer: Allowing,
+    /// Told to the session with a deny; an allow keeps none.
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Allowing {
+    Allow,
+    Deny,
+}
+
+/// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct End {
+    #[serde(default)]
+    why: Option<String>,
+}
+
+/// The reason recorded on `decision.ended` when the owner gives none.
+const ENDED_ON_THE_CONSOLE: &str = "the owner ended it on the console";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Choice {
@@ -237,6 +364,9 @@ struct Choice {
     /// The owner's words, stored after the option's key and label.
     #[serde(default)]
     text: Option<String>,
+    /// Uploads to put on the answer.
+    #[serde(default)]
+    files: Vec<i64>,
 }
 
 /// A slug made from a name: lower case, each run of other characters a
@@ -251,14 +381,6 @@ pub fn slug_of(name: &str) -> String {
         }
     }
     slug.trim_matches('-').to_string()
-}
-
-/// The role `name`, or 404.
-fn role<'a>(roles: &[&str], name: &'a str) -> Result<&'a str, Refusal> {
-    match roles.contains(&name) {
-        true => Ok(name),
-        false => Err(Refusal::new(404, format!("no role is named {name}"))),
-    }
 }
 
 /// The body as `T`. Serde reads a struct from an array too, by position, so
@@ -340,14 +462,20 @@ pub fn run(
     limits: SummaryLimits,
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
+        Target::Picture => Err(Refusal::new(
+            415,
+            "send the picture's bytes as Content-Type: application/octet-stream",
+        )),
+        Target::Files | Target::File(_) => Err(Refusal::new(405, "Method Not Allowed")),
         Target::Open => {
             let Open {
                 text,
                 work,
                 to,
-                tags,
+                mut tags,
                 cc,
                 continues,
+                files,
             } = parse(body)?;
             if to.is_some() && work.is_some() {
                 return Err(Refusal::new(
@@ -355,20 +483,52 @@ pub fn run(
                     "a thread to a role is Direct and has no piece of work: send `to` or `work`, not both",
                 ));
             }
-            if let Some(to) = &to {
-                role(roles, to)?;
+            // A list names each role once, in the order given. One role is
+            // the string form; with several the root is addressed to `all`
+            // and each is tagged, so each owes (D-275-1).
+            let named = match to {
+                None => Vec::new(),
+                Some(To::One(name)) => vec![name],
+                Some(To::Many(names)) if names.is_empty() => {
+                    return Err(Refusal::new(400, "`to` is an empty list: name a role"));
+                }
+                Some(To::Many(names)) => names.into_iter().fold(Vec::new(), |mut once, name| {
+                    if !once.contains(&name) {
+                        once.push(name);
+                    }
+                    once
+                }),
+            };
+            for name in &named {
+                if !roles.contains(&name.as_str()) {
+                    return Err(Refusal::new(400, format!("no role is named {name}")));
+                }
             }
+            let to = match &named[..] {
+                [] => None,
+                [one] => Some(one.clone()),
+                several => {
+                    for name in several.iter().rev() {
+                        if !tags.contains(name) {
+                            tags.insert(0, name.clone());
+                        }
+                    }
+                    Some("all".to_string())
+                }
+            };
             if let Some(slug) = &work {
                 store
                     .work(slug)
                     .map_err(|_| Refusal::new(404, format!("no piece of work has slug {slug}")))?;
             }
-            // With no role named it goes to triage; with a piece of work and
-            // a tag, to the first role tagged, so triage is not started.
-            let addressee = match (&to, &work, tags.first()) {
-                (Some(to), _, _) => to.clone(),
-                (None, Some(_), Some(tagged)) => tagged.clone(),
-                _ => triage.to_string(),
+            // With no role named it goes to triage, which triages it (and
+            // only it: a Direct note to the same role is not triaged,
+            // D-125-1); with a piece of work and a tag, to the first role
+            // tagged, so triage is not started.
+            let (addressee, triaged) = match (&to, &work, tags.first()) {
+                (Some(to), _, _) => (to.clone(), false),
+                (None, Some(_), Some(tagged)) => (tagged.clone(), false),
+                _ => (triage.to_string(), true),
             };
             let from = match continues {
                 None => None,
@@ -388,26 +548,36 @@ pub fn run(
                     Some(topic.root.id)
                 }
             };
-            let post = store.new_post_placed(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: Some(addressee.clone()),
-                    kind: PostKind::Note,
-                    ticket: None,
-                    reply_to: from,
-                    body: text,
-                },
-                &tags,
-                &cc,
-                work.as_deref(),
-                None,
-            )?;
-            if let Some(from) = from {
-                store.note_continued(from, post.id)?;
-            }
+            let post = store.joined(|| {
+                let post = store.new_post_placed(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: Some(addressee.clone()),
+                        kind: PostKind::Note,
+                        ticket: None,
+                        reply_to: from,
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                    work.as_deref(),
+                    None,
+                )?;
+                if triaged {
+                    store.mark_triage(post.id)?;
+                }
+                if let Some(from) = from {
+                    store.note_continued(from, post.id)?;
+                }
+                store.attach_files(post.id, &files, OWNER)?;
+                Ok::<_, StoreError>(post)
+            })?;
             let reply = json!({
                 "ok": true,
-                "text": format!("Thread started with {addressee}"),
+                "text": format!("Thread started with {}", match named.len() {
+                    0 | 1 => addressee,
+                    _ => named.join(", "),
+                }),
                 "topic": post.id,
             });
             Ok((reply, Some(post.id)))
@@ -521,6 +691,20 @@ pub fn run(
             });
             Ok((reply, None))
         }
+        Target::Title(id) => {
+            let Title { title } = parse(body)?;
+            check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;
+            let event =
+                store
+                    .rename_topic(post_id(id)?, OWNER, &title)
+                    .map_err(|error| match error {
+                        StoreError::TopicClosed(_) => {
+                            Refusal::coded(409, "closed", &error.to_string())
+                        }
+                        error => error.into(),
+                    })?;
+            Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
+        }
         Target::Mute(id) => {
             let Mute { muted } = parse(body)?;
             store.set_muted(post_id(id)?, OWNER, muted)?;
@@ -530,41 +714,74 @@ pub fn run(
             };
             Ok((json!({ "ok": true, "text": text }), None))
         }
+        Target::Seen(id) => {
+            let Seen { post } = parse(body)?;
+            let root = store.topic(post_id(id)?)?.root.id;
+            // The post must be in the thread; a lower id than the one held
+            // is accepted and changes nothing.
+            if !in_topic(store, root, post)? {
+                return Err(Refusal::new(
+                    400,
+                    format!("post {post} is not in topic {root}"),
+                ));
+            }
+            store.mark_read(root, post)?;
+            Ok((json!({ "ok": true, "text": "Seen" }), None))
+        }
         Target::Reply(id) => {
             let Reply {
                 text,
                 reply_to,
                 tags,
                 cc,
+                files,
             } = parse(body)?;
             let id = post_id(id)?;
+            // `reply_to` is named only after the Reply control, so it is the
+            // post the owner chose to quote; without it the reply answers the
+            // root and quotes nothing (console-cards.md, A quoted post).
+            let quote = reply_to;
+            // The owner's reply to a done thread reopens it first, in this
+            // write's transaction: the event, then the reply
+            // (console-api.md, Amendment 2026-12-06 (10)).
+            if !store.topic(id)?.open {
+                store.reopen_topic(id, OWNER, None)?;
+            }
             let reply_to = match reply_to {
                 None => id,
                 Some(quoted) => {
                     let root = store.topic(id)?.root.id;
-                    match store.topic(quoted) {
-                        Ok(topic) if topic.root.id == root => quoted,
-                        _ => {
-                            return Err(Refusal::new(
-                                400,
-                                format!("post {quoted} is not in topic {root}"),
-                            ));
-                        }
+                    if !in_topic(store, root, quoted)? {
+                        return Err(Refusal::new(
+                            400,
+                            format!("post {quoted} is not in topic {root}"),
+                        ));
                     }
+                    quoted
                 }
             };
-            let post = store.new_post_tagged(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: None,
-                    kind: PostKind::Reply,
-                    ticket: None,
-                    reply_to: Some(reply_to),
-                    body: text,
-                },
-                &tags,
-                &cc,
-            )?;
+            // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
+            // The quote is stored in the reply's transaction.
+            let post = store.joined(|| -> Result<_, StoreError> {
+                let post = store.new_post_files(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: None,
+                        kind: PostKind::Reply,
+                        ticket: None,
+                        reply_to: Some(reply_to),
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                    &files,
+                    OWNER,
+                )?;
+                if let Some(quoted) = quote {
+                    store.quote_post(&post, quoted)?;
+                }
+                Ok(post)
+            })?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),
@@ -577,8 +794,17 @@ pub fn run(
             let post = store.close_topic(post_id(id)?, OWNER, Some(&text))?;
             Ok((json!({ "ok": true, "text": "Topic closed" }), Some(post.id)))
         }
+        Target::Reopen(id) => {
+            let Nothing {} = parse(body)?;
+            let event = store.reopen_topic(post_id(id)?, OWNER, None)?;
+            Ok((json!({ "ok": true, "text": "Reopened" }), Some(event.id)))
+        }
         Target::Answer(id) => {
-            let Choice { option, text } = parse(body)?;
+            let Choice {
+                option,
+                text,
+                files,
+            } = parse(body)?;
             let id = post_id(id)?;
             let topic = store.topic(id).map_err(|error| match error {
                 StoreError::NotInTopic(id) => StoreError::NotAQuestion(id),
@@ -621,6 +847,7 @@ pub fn run(
                 reply_to: Some(question.id),
                 body,
             })?;
+            store.attach_files(post.id, &files, OWNER)?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Answered {} with {}", post.addressee, chosen.key),
@@ -718,6 +945,28 @@ pub fn run(
             let text = format!("{ticket}'s park moved to {to}");
             Ok((json!({ "ok": true, "text": text }), None))
         }
+        Target::Permission(id) => {
+            let PermissionAnswer { answer, note } = parse(body)?;
+            let id: i64 = id.parse().map_err(|_| {
+                Refusal::new(404, format!("permission request {id} does not exist"))
+            })?;
+            let allow = matches!(answer, Allowing::Allow);
+            let request = store
+                .answer_permission(id, allow, note.as_deref(), OWNER)
+                .map_err(|error| match error {
+                    StoreError::PermissionAnswered(_) => {
+                        Refusal::coded(409, "answered", &error.to_string())
+                    }
+                    StoreError::NoPermission(_) => Refusal::new(404, error.to_string()),
+                    error => error.into(),
+                })?;
+            let text = match allow {
+                true => "Allowed",
+                false => "Denied",
+            };
+            let reply = json!({ "ok": true, "text": text, "state": request.state });
+            Ok((reply, None))
+        }
         Target::Retract(name) => {
             let Nothing {} = parse(body)?;
             let retraction = store
@@ -736,5 +985,66 @@ pub fn run(
             });
             Ok((reply, None))
         }
+        Target::Confirm(name) => {
+            let Nothing {} = parse(body)?;
+            let confirmed = store
+                .confirm_decision(name, OWNER)
+                .map_err(|error| match error {
+                    StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+                        Refusal::new(404, reason)
+                    }
+                    StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+                    error => error.into(),
+                })?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} confirmed"),
+                "state": confirmed.state,
+            });
+            Ok((reply, None))
+        }
+        Target::End(name) => {
+            let End { why } = parse(body)?;
+            let why = why
+                .map(|why| why.trim().to_string())
+                .filter(|why| !why.is_empty())
+                .unwrap_or_else(|| ENDED_ON_THE_CONSOLE.to_string());
+            // `yard decision end` also takes a replaced record; the owner's
+            // "End" is only for one that holds.
+            let decision = store.decision_named(name).map_err(decision_refusal)?;
+            if decision.kind == crate::store::DecisionKind::OwnerSession {
+                let state = store.answer_state(&decision)?;
+                if state != crate::store::LifeState::Holds {
+                    return Err(Refusal::new(
+                        409,
+                        format!(
+                            "{name} is {}: only a record that holds is ended",
+                            state.word()
+                        ),
+                    ));
+                }
+            }
+            let ended = store
+                .end_decision(name, OWNER, &why)
+                .map_err(decision_refusal)?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} ended"),
+                "state": ended.state,
+            });
+            Ok((reply, None))
+        }
+    }
+}
+
+/// A refusal for a decision write: 404 for no such decision, 409 for one
+/// the write does not take.
+fn decision_refusal(error: StoreError) -> Refusal {
+    match error {
+        StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+            Refusal::new(404, reason)
+        }
+        StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+        error => error.into(),
     }
 }

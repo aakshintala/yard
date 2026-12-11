@@ -16,11 +16,13 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use super::live::{LiveJobRunner, check_key};
+use super::live::{LiveJobRunner, Order, ReviewOrder, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
+use crate::store::{REVIEW_WORKER, Store, StoreError};
+use crate::types::TicketId;
 use crate::worker::key_kind;
-use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
+use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, JobTools, Message, ToolsAt};
 
 const PORT: &str = "job_runner";
 
@@ -50,6 +52,21 @@ pub struct Connection {
     /// The host's own ceiling from its latest `capacity`; `None` until one
     /// arrives.
     capacity: Mutex<Option<Capacity>>,
+    /// What the worker said of its tools.
+    tools: Mutex<HostTools>,
+    /// The version the worker's `register` gave; empty until set.
+    version: Mutex<String>,
+    /// `tools_ok` and `tools_failed` not yet read by the deployer.
+    answers: Mutex<Vec<Message>>,
+}
+
+/// A worker's tools (`docs/design/worker.md`, section 9): whether it keeps
+/// versions, the newest it holds, and the deploy last sent to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostTools {
+    pub pinned: bool,
+    pub at: Option<ToolsAt>,
+    pub sent: Option<u64>,
 }
 
 /// A worker's `capacity`: its ceilings (`None` is none) and the repos it
@@ -58,7 +75,18 @@ pub struct Connection {
 pub struct Capacity {
     pub lanes: Option<u32>,
     pub builds: Option<u32>,
+    /// The most model jobs at once (worker.md section 6a).
+    pub jobs: Option<u32>,
     pub repos: Vec<String>,
+    /// The host takes only tickets marked for it (identities.md section 3).
+    pub only_marked: bool,
+    /// The harnesses the host runs no job on.
+    pub refuse_harness: Vec<String>,
+    /// The host's `worker.toml` `check_env`, as configured.
+    pub check_env: Vec<String>,
+    /// The `RUST_TEST_THREADS` each model job gets (worker.md section 6c),
+    /// 0 for none; `None` from an older worker.
+    pub test_threads: Option<u32>,
 }
 
 impl Connection {
@@ -72,7 +100,65 @@ impl Connection {
             finished: Mutex::new(HashMap::new()),
             changed: Condvar::new(),
             capacity: Mutex::new(None),
+            tools: Mutex::new(HostTools::default()),
+            version: Mutex::new(String::new()),
+            answers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Keep the version the worker's `register` gave.
+    pub fn set_version(&self, version: &str) {
+        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = version.to_string();
+    }
+
+    /// The version the worker's `register` gave, `None` before it is set.
+    pub fn version(&self) -> Option<String> {
+        let version = self.version.lock().unwrap_or_else(PoisonError::into_inner);
+        (!version.is_empty()).then(|| version.clone())
+    }
+
+    /// The address the worker connected from, without its port.
+    pub fn peer_ip(&self) -> Option<String> {
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer.peer_addr().ok().map(|addr| addr.ip().to_string())
+    }
+
+    fn lock_tools(&self) -> MutexGuard<'_, HostTools> {
+        self.tools.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the worker's `register` said of its tools.
+    pub fn set_tools(&self, pinned: bool, at: Option<ToolsAt>) {
+        let mut tools = self.lock_tools();
+        tools.pinned = pinned;
+        tools.at = at;
+    }
+
+    pub fn tools(&self) -> HostTools {
+        self.lock_tools().clone()
+    }
+
+    /// Send deploy `n` of the tools repo `repo` at `sha`.
+    pub fn send_tools(
+        &self,
+        repo: &str,
+        sha: &str,
+        n: u64,
+        forbid: &[String],
+    ) -> Result<(), PortError> {
+        self.send(&Message::Tools {
+            sha: sha.to_string(),
+            n,
+            repo: repo.to_string(),
+            forbid: forbid.to_vec(),
+        })?;
+        self.lock_tools().sent = Some(n);
+        Ok(())
+    }
+
+    /// The `tools_ok` and `tools_failed` the worker sent since the last call.
+    pub fn take_answers(&self) -> Vec<Message> {
+        std::mem::take(&mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The host's latest `capacity`, if it sent one.
@@ -155,15 +241,43 @@ impl Connection {
                 self.changed.notify_all();
                 return;
             }
+            Message::ToolsOk { n, version } => {
+                let mut tools = self.lock_tools();
+                if tools.at.as_ref().is_none_or(|at| at.n < *n) {
+                    tools.at = Some(ToolsAt {
+                        version: version.clone(),
+                        n: *n,
+                    });
+                }
+                drop(tools);
+                let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+                answers.push(message.clone());
+                return;
+            }
+            Message::ToolsFailed { .. } => {
+                let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+                answers.push(message.clone());
+                return;
+            }
             Message::Capacity {
                 lanes,
                 builds,
+                jobs,
                 repos,
+                only_marked,
+                refuse_harness,
+                check_env,
+                test_threads,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
                     builds: *builds,
+                    jobs: *jobs,
                     repos: repos.clone(),
+                    only_marked: *only_marked,
+                    refuse_harness: refuse_harness.clone(),
+                    check_env: check_env.clone(),
+                    test_threads: *test_threads,
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;
@@ -237,6 +351,14 @@ pub struct Workers {
     /// Held by a registration from the check that no worker is connected to
     /// its connection's insertion, and by `yard host forget` throughout.
     registration: Mutex<()>,
+    /// Whether `[tools]` is set: a host that keeps tools launches nothing
+    /// until it holds a version.
+    pinning: AtomicBool,
+    /// The tools each job started through a worker runs with, by key.
+    job_tools: Mutex<HashMap<String, JobTools>>,
+    /// The address each host's worker last connected from, kept after it
+    /// drops: a `yard wait` from there is on that host.
+    addrs: Mutex<HashMap<String, String>>,
 }
 
 impl Default for Workers {
@@ -248,6 +370,9 @@ impl Default for Workers {
             acked: Mutex::default(),
             started: now_ms(),
             registration: Mutex::new(()),
+            addrs: Mutex::default(),
+            pinning: AtomicBool::new(false),
+            job_tools: Mutex::default(),
         }
     }
 }
@@ -295,8 +420,14 @@ impl Workers {
 
     /// Note that yardd just answered `host`'s `register` or heartbeat.
     pub fn ack(&self, host: &str) {
+        self.acked_at(host, now_ms());
+    }
+
+    /// Note that yardd answered `host`'s worker at `at`, in ms since the
+    /// epoch: a test sets a lease that has already ended.
+    pub(crate) fn acked_at(&self, host: &str, at: i64) {
         let mut acked = self.acked.lock().unwrap_or_else(PoisonError::into_inner);
-        acked.insert(host.to_string(), now_ms());
+        acked.insert(host.to_string(), at);
     }
 
     /// When yardd last answered `host`'s worker in this run, in ms since
@@ -304,6 +435,40 @@ impl Workers {
     pub fn last_ack(&self, host: &str) -> Option<i64> {
         let acked = self.acked.lock().unwrap_or_else(PoisonError::into_inner);
         acked.get(host).copied()
+    }
+
+    /// Set whether `[tools]` is set.
+    pub fn set_pinning(&self, pinning: bool) {
+        self.pinning.store(pinning, Ordering::SeqCst);
+    }
+
+    pub fn pinning(&self) -> bool {
+        self.pinning.load(Ordering::SeqCst)
+    }
+
+    /// Every live connection.
+    pub fn connections(&self) -> Vec<Arc<Connection>> {
+        self.lock()
+            .values()
+            .filter(|c| c.alive())
+            .cloned()
+            .collect()
+    }
+
+    fn lock_job_tools(&self) -> MutexGuard<'_, HashMap<String, JobTools>> {
+        self.job_tools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The address `host`'s worker last connected from, if one has in
+    /// this run.
+    pub fn addr(&self, host: &str) -> Option<String> {
+        self.addrs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+            .cloned()
     }
 
     pub fn get(&self, host: &str) -> Option<Arc<Connection>> {
@@ -317,6 +482,12 @@ impl Workers {
             return false;
         }
         self.lock_down().remove(&connection.host);
+        if let Some(addr) = connection.peer_ip() {
+            self.addrs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(connection.host.clone(), addr);
+        }
         by_host.insert(connection.host.clone(), connection);
         self.connected.notify_all();
         true
@@ -357,12 +528,223 @@ impl Workers {
     }
 }
 
+/// A ticket's lane token: `None` when it has no live claim to issue one
+/// under, and an error when the store cannot be read or the token cannot be
+/// issued, which stops the launch or git call it was for.
+pub type LaneToken = Arc<dyn Fn(TicketId) -> Result<Option<String>, PortError> + Send + Sync>;
+
+/// A [`LaneToken`] that issues none.
+pub fn no_lane_token() -> LaneToken {
+    Arc::new(|_| Ok(None))
+}
+
 /// [`JobRunner`] over a host's worker connection.
 pub struct RemoteJobRunner {
     pub workers: Arc<Workers>,
     pub host: String,
+    /// The token each launch carries, for the job's `YARD_TOKEN`.
+    pub lane_token: LaneToken,
     /// Picks models and fills briefs; never launches.
     pub policy: LiveJobRunner,
+    /// For the review worker (identities.md ticket 6): the repo whose
+    /// pushed head each order names, for its runner to fetch into a
+    /// checkout of its own. `None` for a lane host's worker.
+    pub review: Option<String>,
+    /// `[hosts.<name>] send_mid_run`: false answers every `send` `ended`
+    /// without asking the worker, so a decision or a note reaches the next
+    /// brief (`docs/design/harness.md` section 2, "The path").
+    pub send_mid_run: bool,
+}
+
+/// Whether a job of `kind` is the review worker's once trust is on: a
+/// review, behaviour or verify job.
+pub fn reviews(kind: JobKind) -> bool {
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+}
+
+/// The message of the refusal a [`ReviewRouter`] gives a launch whose caller
+/// counted its slot on a route other than the one trust reads now.
+pub const REROUTED: &str = "review trust changed while the job's slot was taken, so the job waits to be counted on its host";
+
+/// A pass's jobs: review, behaviour and verify jobs go to the review worker
+/// once review trust is on, every other job to the ticket's host.
+///
+/// The store decides each call, so a `trust-on` that runs during a pass takes
+/// effect at its next launch with no drain: a new review or verify is sent to
+/// the review worker, while a job started before it is found, waited on and
+/// stopped where it runs (identities.md ticket 6, D-63-1).
+pub struct ReviewRouter<'a> {
+    pub lanes: &'a dyn JobRunner,
+    pub review: RemoteJobRunner,
+    pub store: &'a Store,
+}
+
+impl ReviewRouter<'_> {
+    /// Whether review trust is on. A store that cannot be read answers as
+    /// on, which never runs a review where a lane could shape it.
+    fn trusted(&self) -> bool {
+        self.store.review_trusted().unwrap_or(true)
+    }
+
+    /// Where a new `kind` job goes.
+    fn by_kind(&self, kind: Option<JobKind>) -> &dyn JobRunner {
+        match kind {
+            Some(kind) if reviews(kind) && self.trusted() => &self.review,
+            _ => self.lanes,
+        }
+    }
+
+    /// Send the launch of a `kind` job under `key` through `send`. A job for
+    /// the review worker is marked as sent before the call, as the worker may
+    /// ask for its fetch token before the call returns, and the mark is
+    /// cleared again when the launch does not go out (the worker down, or a
+    /// send error), unless an earlier launch had set it. Read once, so the
+    /// marking and the route agree whatever `trust-on` does meanwhile.
+    ///
+    /// `expect` is the route the caller counted the job's slot on (`Some(true)`
+    /// the review worker). Trust is read here once; when it reads the other
+    /// route the launch is refused with [`REROUTED`] and nothing is sent, so
+    /// the caller's slot is never on a host the job does not run on.
+    fn launch(
+        &self,
+        key: &str,
+        kind: JobKind,
+        expect: Option<bool>,
+        send: impl FnOnce(&dyn JobRunner) -> Result<JobHandle, PortError>,
+    ) -> Result<JobHandle, PortError> {
+        let review = reviews(kind) && self.trusted();
+        if expect.is_some_and(|expected| expected != review) {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: Duration::ZERO,
+                message: REROUTED.to_string(),
+                held_by: crate::ports::HeldBy::Port,
+            });
+        }
+        if !review {
+            return send(self.lanes);
+        }
+        let marking = |error: StoreError| {
+            failed(format!(
+                "marking the launch of {key} to the review worker: {error}"
+            ))
+        };
+        let before = self.store.review_sent(key).map_err(marking)?;
+        self.store.mark_review_sent(key).map_err(marking)?;
+        let sent = send(&self.review);
+        if sent.is_err() && !before {
+            self.store.clear_review_sent(key).map_err(marking)?;
+        }
+        sent
+    }
+
+    /// Where the job under `key` runs: the review worker when yardd marked
+    /// its launch as sent there, else where it started.
+    fn by_key(&self, key: &str) -> &dyn JobRunner {
+        match key_kind(key) {
+            Some(kind) if reviews(kind) && self.store.review_sent(key).unwrap_or(true) => {
+                &self.review
+            }
+            _ => self.lanes,
+        }
+    }
+}
+
+impl JobRunner for ReviewRouter<'_> {
+    /// Whether a model job ends through `yard job end` is the lane runner's
+    /// to say: the conductor's no-result retry for a build depends on it,
+    /// and the trait's default would turn it off for every pass.
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.lanes.ends_through_tool(kind)
+    }
+
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.lanes.reads_result(kind)
+    }
+
+    /// A check runs on the ticket's host, so its receipt key is the lane
+    /// runner's: isolating reviews leaves check receipts as they were.
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.lanes.check_command()
+    }
+
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.by_kind(Some(spec.kind)).pick(spec)
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, None, |runner| runner.start(key, spec))
+    }
+
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, review, |runner| runner.start(key, spec))
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.by_key(key).find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.by_key(key).stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.by_key(&job.0).wait(job)
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.by_key(&job.0).wait_for(job, timeout)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.by_key(&job.0).result(job)
+    }
+
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.by_key(&job.0).reported_tokens(job)
+    }
+
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        self.by_key(&job.0).send(job, text)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).can_resume(job)
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.by_kind(Some(kind)).recorded_by(kind)
+    }
+
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, None, |runner| {
+            runner.resume(key, from, spec, prompt)
+        })
+    }
+
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, review, |runner| {
+            runner.resume(key, from, spec, prompt)
+        })
+    }
 }
 
 impl RemoteJobRunner {
@@ -374,6 +756,49 @@ impl RemoteJobRunner {
             })
     }
 
+    /// `order` as the review worker takes it: the head it fetches, and no
+    /// lane token or lane worktree. Unchanged for a lane host's worker.
+    fn for_review(&self, order: &mut Order, spec: &JobSpec) -> Result<(), PortError> {
+        let Some(repo) = &self.review else {
+            return Ok(());
+        };
+        let commit = spec.head.clone().ok_or_else(|| {
+            failed(format!(
+                "a {:?} job of {} names no head to fetch",
+                spec.kind, spec.ticket
+            ))
+        })?;
+        order.token = None;
+        order.worktree = std::path::PathBuf::new();
+        order.review = Some(ReviewOrder {
+            repo: repo.clone(),
+            commit,
+            base_branch: self.policy.check_order().base_branch,
+            fetch_token: None,
+        });
+        Ok(())
+    }
+
+    /// The lane token a launch carries: none to the review worker, whose
+    /// jobs write nothing as the lane.
+    /// Otherwise the job's own token, which names it, when the gate minted
+    /// one, and the ticket's lane token when it did not.
+    fn launch_token(&self, spec: &JobSpec) -> Result<Option<String>, PortError> {
+        if self.review.is_some() {
+            return Ok(None);
+        }
+        match &spec.token {
+            Some(token) => Ok(Some(token.0.clone())),
+            None => (self.lane_token)(spec.ticket),
+        }
+    }
+
+    /// The harnesses the host refuses, as its latest `capacity` said; none
+    /// while it is down or has sent none.
+    fn refused(&self) -> Vec<String> {
+        self.connection().map(|c| refused(&c)).unwrap_or_default()
+    }
+
     /// The connection to launch a job on. Until yardd has read this
     /// connection's first `capacity`, the host's own ceiling is unknown: a
     /// build slot taken on the caps of a moment before (the host down, or
@@ -383,18 +808,65 @@ impl RemoteJobRunner {
     /// line after `registered`, so the wait is short.
     fn ready(&self) -> Result<Arc<Connection>, PortError> {
         let connection = self.connection()?;
-        match connection.capacity() {
-            Some(_) => Ok(connection),
-            None => Err(PortError::HostDown {
+        if connection.capacity().is_none() {
+            return Err(PortError::HostDown {
                 host: self.host.clone(),
-            }),
+            });
+        }
+        // With `[tools]` set, a host that keeps tools and holds none yet
+        // would start the job unpinned: it waits for a deploy.
+        let tools = connection.tools();
+        if self.workers.pinning() && tools.pinned && tools.at.is_none() {
+            return Err(PortError::NoTools {
+                host: self.host.clone(),
+            });
+        }
+        Ok(connection)
+    }
+
+    /// The handle of a job the worker started, its tools noted.
+    fn started(&self, reply: Message) -> Result<JobHandle, PortError> {
+        match reply {
+            Message::Started { handle, tools, .. } => {
+                if let Some(tools) = tools {
+                    self.workers.lock_job_tools().insert(handle.clone(), tools);
+                }
+                Ok(JobHandle(handle))
+            }
+            other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }
     }
 }
 
+/// The harnesses `connection`'s host refuses.
+fn refused(connection: &Connection) -> Vec<String> {
+    connection
+        .capacity()
+        .map(|capacity| capacity.refuse_harness)
+        .unwrap_or_default()
+}
+
 impl JobRunner for RemoteJobRunner {
+    /// The pick as the host's latest `capacity` allows: no entry on a
+    /// harness the host refuses.
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
-        JobRunner::pick(&self.policy, spec)
+        self.policy.pick_refusing(spec, &self.refused())
+    }
+
+    /// yardd's check settings, then the host's own `check_env`, which the
+    /// worker appends to each check it runs. Unknown until the worker's
+    /// first `capacity`.
+    fn check_command(&self) -> Option<Vec<String>> {
+        let host = self.connection().ok()?.capacity()?.check_env;
+        let mut command = self.policy.check_command()?;
+        // The worker appends only the entries the repo's list lacks
+        // (`Runner::with_host_env`), so a repeat is not part of what runs.
+        for entry in host {
+            if !command[1..].contains(&entry) {
+                command.push(entry);
+            }
+        }
+        Some(command)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -402,17 +874,49 @@ impl JobRunner for RemoteJobRunner {
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
-        let order = self.policy.prepare(spec)?;
+        let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
+        order.pin_tools = self.workers.pinning();
+        self.for_review(&mut order, spec)?;
         let key = key.to_string();
-        match connection.call(|id| Message::Launch { id, key, order })? {
-            Message::Started { handle, .. } => Ok(JobHandle(handle)),
-            other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
+        let token = self.launch_token(spec)?;
+        self.started(connection.call(|id| Message::Launch {
+            id,
+            key,
+            order: Box::new(order),
+            token,
+        })?)
+    }
+
+    /// The tools a started job runs with: what its `started` said, or, for a
+    /// job found after `yardd` stopped before it recorded them, what the
+    /// worker reads from the job's link.
+    fn tools(&self, job: &JobHandle) -> Option<JobTools> {
+        if let Some(tools) = self.workers.lock_job_tools().remove(&job.0) {
+            return Some(tools);
         }
+        let key = job.0.clone();
+        match self
+            .connection()
+            .ok()?
+            .call(|id| Message::ToolsOf { id, key })
+            .ok()?
+        {
+            Message::Reply { ok, .. } => serde_json::from_value(ok).ok().flatten(),
+            _ => None,
+        }
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        (self.review.is_some() && reviews(kind)).then(|| REVIEW_WORKER.to_string())
     }
 
     /// A model job's session lives on its worker, which says at launch
     /// whether it can be resumed: a resume it cannot start is an error, and
     /// the caller starts the job fresh.
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.policy.ends_through_tool(kind)
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         key_kind(&job.0).is_some_and(|kind| kind != JobKind::Check)
     }
@@ -428,14 +932,19 @@ impl JobRunner for RemoteJobRunner {
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
-        let mut order = self.policy.prepare(spec)?;
+        let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
+        order.pin_tools = self.workers.pinning();
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
+        self.for_review(&mut order, spec)?;
         let key = key.to_string();
-        match connection.call(|id| Message::Launch { id, key, order })? {
-            Message::Started { handle, .. } => Ok(JobHandle(handle)),
-            other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
-        }
+        let token = self.launch_token(spec)?;
+        self.started(connection.call(|id| Message::Launch {
+            id,
+            key,
+            order: Box::new(order),
+            token,
+        })?)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -491,6 +1000,32 @@ impl JobRunner for RemoteJobRunner {
             .map(|ended| ended.state))
     }
 
+    /// The worker writes the message to the job's supervisor and answers
+    /// with its word. A host with `send_mid_run` false, or a job seen to end,
+    /// is answered `ended` here.
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if !self.send_mid_run {
+            return Ok(harness::Sent::Ended);
+        }
+        let connection = self.connection()?;
+        if connection.lock_finished().contains_key(key) {
+            return Ok(harness::Sent::Ended);
+        }
+        let (key, text) = (key.to_string(), text.to_string());
+        match connection.call(|id| Message::Send { id, key, text })? {
+            Message::Reply { ok, .. } => match ok.as_str() {
+                Some("sent") => Ok(harness::Sent::Sent),
+                Some("held") => Ok(harness::Sent::Held),
+                Some("ended") => Ok(harness::Sent::Ended),
+                _ => Err(failed(format!("unexpected answer to send: {ok}"))),
+            },
+            Message::Error { error, .. } => Err(error.into_port(PORT)),
+            other => Err(failed(format!("unexpected reply to send: {other:?}"))),
+        }
+    }
+
     /// What the job has reported so far, asked of its worker: a job that
     /// ended is read from its `finished`. `None` while no worker is
     /// connected or the job has reported none.
@@ -542,11 +1077,17 @@ impl JobRunner for RemoteJobRunner {
         {
             exit.clone_from(&ended.exit);
         }
+        let errors = ended
+            .files
+            .iter()
+            .any(|file| file.name == "stderr")
+            .then(|| dir.join("stderr").display().to_string());
         Ok(JobResult {
             log: dir.join(&ended.log).display().to_string(),
             tokens: ended.tokens,
             usage: ended.usage,
             output,
+            errors,
         })
     }
 }

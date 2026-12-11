@@ -9,6 +9,9 @@
 //! the shortest prefix that fails. A failure prints its seed;
 //! `FOLD_SEED=<n> cargo test --test position_fold` replays one.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -472,9 +475,9 @@ impl Failure {
 
 /// The seeds to play: every one, or the one `FOLD_SEED` names.
 fn seeds(count: u64) -> Vec<u64> {
-    match std::env::var("FOLD_SEED") {
-        Ok(seed) => vec![seed.parse().expect("FOLD_SEED is a number")],
-        Err(_) => (0..count).collect(),
+    match hermetic::opt_in("FOLD_SEED") {
+        Some(seed) => vec![seed.parse().expect("FOLD_SEED is a number")],
+        None => (0..count).collect(),
     }
 }
 
@@ -806,6 +809,7 @@ impl World {
                     causes: Default::default(),
                     ci_job: None,
                     waive_proof: false,
+                    recheck: false,
                 });
             }
         };
@@ -850,6 +854,7 @@ impl World {
                 causes: Default::default(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }),
             8 if self.rng.chance(10) => self.push(Event::CloseRequested {
                 reason: "won't do".to_string(),
@@ -939,12 +944,14 @@ impl World {
                         commit: head,
                         tests: vec!["store::reads".to_string()],
                         log: "logs/check.log".to_string(),
+                        running: None,
                     },
                 }
             }
             Step::Check => Event::Checked {
                 job: self.job(),
                 commit: head,
+                receipt: None,
             },
             Step::Push => Event::Pushed { commit: head },
             Step::OpenPr => Event::PrOpened { pr: PrNumber(5) },
@@ -952,7 +959,13 @@ impl World {
                 if facts.rerun.as_ref() == Some(&pushed) {
                     for test in &facts.rerun_tests {
                         let (test, commit) = (test.clone(), pushed.clone());
-                        self.push(Event::FlakeSeen { test, commit });
+                        self.push(Event::FlakeSeen {
+                            test,
+                            commit,
+                            host: "ci".to_string(),
+                            source: "ci".to_string(),
+                            job: None,
+                        });
                     }
                 }
                 Event::CiPassed { commit: pushed }
@@ -1032,6 +1045,7 @@ impl World {
                     .map(|_| self.finding())
                     .collect();
                 Event::Reviewed {
+                    node: None,
                     job: self.job(),
                     review: ReviewId(self.jobs),
                     commit: head,
@@ -1056,6 +1070,7 @@ impl World {
                     report: Some("logs/fix.log".to_string()),
                     findings: findings.collect(),
                     unclaimed: Vec::new(),
+                    claims: Vec::new(),
                     evidence_notes: Vec::new(),
                 }
             }
@@ -1072,6 +1087,9 @@ impl World {
                     open.push(self.finding());
                 }
                 Event::Verified {
+                    unquoted: Vec::new(),
+                    node: None,
+                    warning: None,
                     reading: None,
                     job: self.job(),
                     commit: head,
@@ -1204,12 +1222,17 @@ fn any_event(rng: &mut Rng) -> Event {
             verdict: None,
         },
         4 => Event::Built { job, commit },
-        5 => Event::Checked { job, commit },
+        5 => Event::Checked {
+            job,
+            commit,
+            receipt: None,
+        },
         6 => Event::CheckFailed {
             job,
             commit,
             tests: vec!["a".to_string()],
             log: "logs/c.log".to_string(),
+            running: None,
         },
         7 => Event::CheckRepaired { job, commit },
         8 => Event::WorktreeMoved { commit },
@@ -1228,6 +1251,9 @@ fn any_event(rng: &mut Rng) -> Event {
         14 => Event::FlakeSeen {
             test: "a".to_string(),
             commit,
+            host: "box".to_string(),
+            source: "local".to_string(),
+            job: None,
         },
         15 => Event::FlakeFiled {
             test: "a".to_string(),
@@ -1242,6 +1268,7 @@ fn any_event(rng: &mut Rng) -> Event {
             ticket: TicketId(5),
         },
         18 => Event::Reviewed {
+            node: None,
             job,
             review: ReviewId(1),
             commit,
@@ -1256,9 +1283,13 @@ fn any_event(rng: &mut Rng) -> Event {
             report: rng.chance(50).then(|| "logs/f.log".to_string()),
             findings: rng.chance(50).then_some(finding).into_iter().collect(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         },
         20 => Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
+            warning: None,
             reading: None,
             job,
             commit,
@@ -1323,6 +1354,7 @@ fn any_event(rng: &mut Rng) -> Event {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         },
         35 => Event::MergeRepairStarted {
             main: commit,
@@ -1416,6 +1448,7 @@ fn claimed() -> Event {
 fn reviewed(findings: &[i64]) -> Vec<Event> {
     let commit = sha("c1");
     let review = |kind, findings: &[i64]| Event::Reviewed {
+        node: None,
         job: JobId(3),
         review: ReviewId(1),
         commit: commit.clone(),
@@ -1438,6 +1471,7 @@ fn reviewed(findings: &[i64]) -> Vec<Event> {
         Event::Checked {
             job: JobId(2),
             commit: commit.clone(),
+            receipt: None,
         },
         Event::Pushed {
             commit: commit.clone(),
@@ -1457,6 +1491,7 @@ fn shipped(commit: &str) -> Vec<Event> {
         Event::Checked {
             job: JobId(4),
             commit: sha(commit),
+            receipt: None,
         },
         Event::Pushed {
             commit: sha(commit),
@@ -1539,6 +1574,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         report: None,
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     });
     events.extend(shipped("f1").into_iter().take(2));
@@ -1558,6 +1594,9 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
 
     // A verify read f1 but CI on f1 never passed.
     events.push(Event::Verified {
+        unquoted: Vec::new(),
+        node: None,
+        warning: None,
         reading: None,
         job: JobId(6),
         commit: sha("f1"),
@@ -1645,6 +1684,7 @@ fn a_job_failure_park_is_held_by_the_dispatcher_not_the_fold() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert!(holds(
         &THE_DISPATCHER_HOLDS_EVERY_PARK,
@@ -1706,6 +1746,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert!(holds(
         &AN_OWNED_PARK_HOLDS,
@@ -1782,6 +1823,7 @@ fn a_conflict_park_holds_until_its_unpark() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert_eq!(
         position(TicketKind::Task.into(), &events, Some(&pr)).position,
@@ -1807,6 +1849,7 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
     assert!(!holds(
@@ -1866,6 +1909,7 @@ fn the_round_trip_check_fails_on_a_store_that_drops_a_field() {
         report: Some("logs/fix.log".to_string()),
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     });
     let mut read = events.clone();

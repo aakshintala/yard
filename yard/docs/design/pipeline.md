@@ -155,7 +155,7 @@ The outcomes of an author-side job:
 
 - `done`: the work is finished. The next node runs.
 - `question`: the job cannot go on without an answer that no doc gives. The form holds `question`, with what the job would do under each answer; `kind`, which routes the park (`design` to surveyor, `process` to flywheel, `tools` to switchyard); and `checked`, the docs and lines the job read before asking, which is required. The ticket parks with reason `question`. A role that finds the question is another's, or the owner's, moves it with `yard park move`. The answer is a decision on the ticket. By default the unpark resumes the same session with it (section 4) and the node runs again; `yard answer --then <node>` sends the ticket to an earlier `job` node of its pipeline instead, as when an answer shows the diagnosis was wrong. Today a job in this position either guesses or ends `BLOCKED`, and a fresh job starts over.
-- `blocked`: the job cannot go on and no answer would help: a guard refused a command, the host failed, main is red. The form's `blocked` field holds the kind (`denied`, `environment`, `main_red`, `other`) and its details, which today are text after `STATUS: BLOCKED`. The park reasons are today's.
+- `blocked`: the job cannot go on and no answer would help: a guard refused a command, the host failed, main is red. The form's `blocked` field holds the kind (`denied`, `environment`, `main_red`, `other`) and its details, which today are text after `STATUS: BLOCKED`. A `denied` also gives `command`, `cwd` and `refused`, each required, as today's `STATUS: BLOCKED denied:` line does. The park reasons are today's.
 
 A review job ends the same way, `yard job end approved` or `findings`, and so does a verify, whose form lists each finding it was sent as closed or open; both carry their findings in the form in place of the `yard-review` and `yard-verify` blocks. It does not hold the review worker's token, which stays with the worker (identities.md). At a reviewer job's launch `yardd` mints a job token, as it mints a lane token: it permits `job end` for that one job and nothing else, and it dies when the job ends.
 
@@ -177,10 +177,10 @@ It has three uses, and each field is for one or more of them.
 | `check`: how to check it, each line a command with its expected result, at most 5 lines | `build`, `fix`, `repair` | The PR's description, reviewers |
 | `left_out`: what the ticket asks that the branch does not do, and why | `build`, `fix`, `repair` | The PR's description, reviewers |
 | `weakened`: every test ignored, skipped or removed and every assertion loosened on the branch, with the reason, or `none` | `build`, `fix`, `repair` | The PR's description, reviewers |
-| `symptoms`, `cause`, `verdict`, `reproduce` | `diagnose` | The builder, reviewers, roles |
+| `symptoms`, `cause`, `verdict`, `reproduce`; with them `file` and `line` for a confirmed cause and `ruled_out` for one not found, the checks of review-rounds.md section 2a | `diagnose` | The builder, reviewers, roles |
 | `approach`: how the change works and why this way, at most 20 lines | `build`, `fix` | A fresh author session only |
 | `rejected`: what was tried or considered and dropped, with the reason | `build`, `fix`, `diagnose` | A fresh author session only |
-| `traps`: what the next session would otherwise find out the hard way | every author form | A fresh author session only |
+| `traps`: what the next session would otherwise find out the hard way | every author form; with `state`, all the `merge` form (a merge repair) has | A fresh author session only |
 | `state`: where the work stands, and the next thing to do | every author form | A fresh author session only |
 | `claims`: per finding sent, `fixed`, `not_a_defect` or `cannot`, with one line | `fix` | The verifier, as today's finding lines |
 | `evidence`: per finding that asks for one, at most 20 lines | `fix` | The verifier (review-rounds.md section 3) |
@@ -279,7 +279,7 @@ A `check` or `command` that exits 75 did not run: the build slot's wait ran out 
 
 `[repos.<name>] check` should be the tests that catch a broken change quickly: the crates the repo's lanes usually touch, without the slow suites. CI is the full gate, and `wait_ci` is where the ticket waits for it. A local check that repeats CI doubles the time to a PR and proves nothing CI does not. The measures of section 6 say when a repo's local check is too narrow.
 
-A job runs whatever tests it wants while it works, through `yard slot run`. Those runs write no receipt: they are the job's own evidence, and the check yard runs is the record.
+A job runs only the tests for the code it changed, through `yard slot run`, as evidence it works: a module filter, one test file, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Those are examples, not the rule. The local check and CI run after the job ends, so the job does not run the whole suite; the build and fix briefs say so. Those runs write no receipt: they are the job's own evidence, and the check yard runs is the record.
 
 ## 6. Measures
 

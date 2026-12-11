@@ -10,9 +10,7 @@
   "keep_list": false,
   "title": "How long until the Touch ID prompt is gone?",
   "state": "open",
-  "owes": [
-    "owner"
-  ],
+  "owes": [],
   "replies": 1,
   "last": "About two hours. The ticket is ready and ninth in line.",
   "closed_at": null,
@@ -24,6 +22,8 @@
     "owner",
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 91,
   "last_from": "coordinator",
@@ -35,13 +35,24 @@
       "sender": "owner",
       "kind": "note",
       "text": "How long until the Touch ID prompt is gone?",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "coordinator",
+          "at": 1796214060000
+        }
+      ],
+      "picked_up_by_all": true,
+      "files": []
     },
     {
       "id": 91,
@@ -49,13 +60,19 @@
       "sender": "coordinator",
       "kind": "reply",
       "text": "About two hours.",
+      "detail": null,
+      "card": false,
       "headline": "About two hours. The ticket is ready and ninth in line.",
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": {
@@ -66,6 +83,20 @@
     "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "How long until the Touch ID prompt is gone?",
+  "root_more": false,
+  "repliers": [
+    "coordinator"
+  ],
+  "unread": true,
+  "activity": [
+    {
+      "role": "coordinator",
+      "state": "working",
+      "since": 1796214240000
+    }
+  ]
 }

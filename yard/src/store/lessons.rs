@@ -15,7 +15,17 @@ use crate::types::{TicketId, Timestamp};
 /// The scope forms a lesson may name, as the refusal of any other lists
 /// them.
 pub const SCOPE_FORMS: &str = "always, repo:<owner/name>, tool:<name>, \
-     kind:topic|post|park|due|improve, ticket:<id>";
+     kind:topic|post|park|due|improve, park:<reason>, ticket:<id>";
+
+/// The reasons a `park:<reason>` scope takes: every reason a `parked` event
+/// can carry, and `spend.stopped` (parks.md, section 2).
+pub fn park_reasons() -> Vec<String> {
+    crate::conductor::ParkReason::ALL
+        .iter()
+        .filter_map(|reason| text(reason).ok())
+        .chain([crate::dispatcher::SPEND_STOPPED.to_string()])
+        .collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,7 +58,7 @@ pub struct Subject {
     /// the record it matched, which `wake` names.
     pub id: Option<i64>,
     /// For a `due` subject: the record a `wake_on` trigger matched, written
-    /// `due:E-<seq>` or `due:P-<id>`. None for a commitment's fire and for
+    /// `due:E-<seq>`, `due:P-<id>` or `due:F-<id>`. None for a commitment and for
     /// every other kind.
     pub wake: Option<Wake>,
 }
@@ -60,6 +70,10 @@ pub enum Wake {
     Post,
     /// A new ticket, for `ticket:*:new`.
     Ticket,
+    /// A `due` post a repeating commitment's fire wrote, written `F-<id>`:
+    /// each match of a repeating trigger is its own subject, so two matches
+    /// before the first starts are two activations.
+    Fire,
 }
 
 impl Subject {
@@ -80,6 +94,7 @@ impl Subject {
             Some(Wake::Event) => format!("E-{id}"),
             Some(Wake::Post) => format!("P-{id}"),
             Some(Wake::Ticket) => format!("t-{id}"),
+            Some(Wake::Fire) => format!("F-{id}"),
             None => id.to_string(),
         })
     }
@@ -99,7 +114,7 @@ impl Subject {
             (SubjectKind::Improve, None) => None,
             (SubjectKind::Improve, Some(_)) | (_, None) => return Err(bad()),
             (_, Some(id)) => {
-                let (prefix, digits) = ["P-", "E-", "C-", "t-"]
+                let (prefix, digits) = ["P-", "E-", "C-", "t-", "F-"]
                     .iter()
                     .find_map(|prefix| id.strip_prefix(prefix).map(|digits| (*prefix, digits)))
                     .unwrap_or(("", id));
@@ -108,6 +123,7 @@ impl Subject {
                         "E-" => Some(Wake::Event),
                         "P-" => Some(Wake::Post),
                         "t-" => Some(Wake::Ticket),
+                        "F-" => Some(Wake::Fire),
                         _ => None,
                     };
                 }
@@ -141,6 +157,8 @@ pub enum Scope {
     Repo(String),
     Tool(String),
     Kind(SubjectKind),
+    /// A park with this reason, as `park_reasons` names it.
+    Park(String),
     Ticket(TicketId),
 }
 
@@ -169,6 +187,10 @@ impl Scope {
             "kind" => serde_json::from_value(serde_json::Value::String(value.into()))
                 .map(Scope::Kind)
                 .map_err(|_| bad()),
+            "park" if park_reasons().iter().any(|reason| reason == value) => {
+                Ok(Scope::Park(value.to_string()))
+            }
+            "park" => Err(StoreError::BadParkReason(value.to_string())),
             "ticket" => value
                 .parse::<TicketId>()
                 .or_else(|_| format!("t-{value}").parse())
@@ -201,6 +223,7 @@ impl Scope {
             Scope::Repo(repo) => facts.repo.as_deref() == Some(repo.as_str()),
             Scope::Tool(name) => whole_word(&facts.text, name),
             Scope::Kind(kind) => facts.kind == *kind,
+            Scope::Park(reason) => facts.park_reason.as_deref() == Some(reason.as_str()),
             Scope::Ticket(ticket) => facts.ticket == Some(*ticket),
         }
     }
@@ -213,6 +236,7 @@ impl fmt::Display for Scope {
             Scope::Repo(repo) => write!(f, "repo:{repo}"),
             Scope::Tool(name) => write!(f, "tool:{name}"),
             Scope::Kind(kind) => write!(f, "kind:{}", text(kind).map_err(|_| fmt::Error)?),
+            Scope::Park(reason) => write!(f, "park:{reason}"),
             Scope::Ticket(ticket) => write!(f, "ticket:{ticket}"),
         }
     }
@@ -230,10 +254,17 @@ fn whole_word(text: &str, word: &str) -> bool {
 /// What a lesson was learned from: a post, an event or a miss.
 fn parse_evidence(written: &str) -> Result<(&'static str, i64), StoreError> {
     let bad = || StoreError::BadEvidence(written.to_string());
-    let (table, id) = [("P-", "posts"), ("E-", "events"), ("M-", "misses")]
-        .iter()
-        .find_map(|(prefix, table)| Some((*table, written.strip_prefix(prefix)?)))
-        .ok_or_else(bad)?;
+    let (table, id) = [
+        ("P-", "posts"),
+        ("E-", "events"),
+        ("M-", "misses"),
+        ("A-", "activations"),
+        ("J-", "journal"),
+        ("R-", "refusals"),
+    ]
+    .iter()
+    .find_map(|(prefix, table)| Some((*table, written.strip_prefix(prefix)?)))
+    .ok_or_else(bad)?;
     let id = id
         .parse::<i64>()
         .ok()
@@ -336,6 +367,9 @@ struct SubjectFacts {
     repo: Option<String>,
     /// The subject's text, for `tool:` scopes.
     text: String,
+    /// The park's reason, for `park:` scopes; none unless the subject is a
+    /// park.
+    park_reason: Option<String>,
 }
 
 const COLUMNS: &str = "id, role, kind, text, evidence, created_at, created_by, activation, \
@@ -368,7 +402,7 @@ fn row_lesson(row: &Row<'_>) -> rusqlite::Result<Lesson> {
 
 /// A blank text, one over [`TEXT_MAX_BYTES`], more than one line, and a
 /// `command` lesson with no code span are refused.
-fn check_lesson_text(kind: LessonKind, text: &str) -> Result<(), StoreError> {
+pub(super) fn check_lesson_text(kind: LessonKind, text: &str) -> Result<(), StoreError> {
     if text.trim().is_empty() {
         return Err(StoreError::BlankLessonText);
     }
@@ -480,7 +514,7 @@ impl Store {
 
     /// For the caller's transaction: check the evidence and the `always`
     /// budget, insert the lesson and its scopes, and retire `replaced`.
-    fn write_lesson(
+    pub(super) fn write_lesson(
         &self,
         new: &NewLesson,
         scopes: &[Scope],
@@ -498,15 +532,17 @@ impl Store {
         };
         let size = always(self)?;
         let id: i64 = self.conn.query_row(
-            "INSERT INTO lessons (role, kind, text, evidence, created_at, created_by, replaces)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?1, ?6) RETURNING id",
+            "INSERT INTO lessons (role, kind, text, evidence, created_at, created_by, replaces,
+                 activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?1, ?6, ?7) RETURNING id",
             params![
                 new.role,
                 text(&new.kind)?,
                 new.text,
                 new.evidence,
                 self.now().0,
-                replaced.map(|old| old.id)
+                replaced.map(|old| old.id),
+                self.activation_of(&new.role)
             ],
             |row| row.get(0),
         )?;
@@ -537,12 +573,23 @@ impl Store {
 
     /// Retire a lesson the caller read as live in this transaction. The
     /// update is conditional, so a lesson retired meanwhile is refused.
-    fn retire(&self, old: &Lesson, why: &str, evidence: Option<&str>) -> Result<(), StoreError> {
+    pub(super) fn retire(
+        &self,
+        old: &Lesson,
+        why: &str,
+        evidence: Option<&str>,
+    ) -> Result<(), StoreError> {
         let changed = self.conn.execute(
             "UPDATE lessons SET retired_at = ?2, retired_by = role, retired_why = ?3,
-                 retired_evidence = ?4
+                 retired_evidence = ?4, retired_activation = ?5
              WHERE id = ?1 AND retired_at IS NULL",
-            params![old.id, self.now().0, why, evidence],
+            params![
+                old.id,
+                self.now().0,
+                why,
+                evidence,
+                self.activation_of(&old.role)
+            ],
         )?;
         match changed {
             1 => Ok(()),
@@ -550,8 +597,18 @@ impl Store {
         }
     }
 
-    fn check_evidence(&self, evidence: &str) -> Result<(), StoreError> {
+    pub(super) fn check_evidence(&self, evidence: &str) -> Result<(), StoreError> {
         let (table, id) = parse_evidence(evidence)?;
+        // The journal (roles.md section 10, ticket R14) is not built yet:
+        // no journal line exists to cite.
+        let built: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !built {
+            return Err(StoreError::NoEvidence(evidence.to_string()));
+        }
         let key = match table {
             "events" => "seq",
             _ => "id",
@@ -584,7 +641,7 @@ impl Store {
         self.with_scopes(lesson)
     }
 
-    fn live_lesson(&self, id: i64) -> Result<Lesson, StoreError> {
+    pub(super) fn live_lesson(&self, id: i64) -> Result<Lesson, StoreError> {
         let lesson = self.lesson(id)?;
         match lesson.retired_at {
             None => Ok(lesson),
@@ -648,6 +705,28 @@ impl Store {
         let mut facts = self.subject_facts(subject)?;
         facts.text = rendered.to_string();
         self.matched_in(role, &facts, usize::MAX)
+    }
+
+    /// Whether `lesson`, live or retired, would match `subject` as the
+    /// brief renders it (`rendered`, for `tool:` scopes). An `always`
+    /// lesson matches nothing here: it is part of the fixed part.
+    pub fn lesson_matches_in(
+        &self,
+        lesson: &Lesson,
+        subject: Subject,
+        rendered: &str,
+    ) -> Result<bool, StoreError> {
+        if lesson.always() {
+            return Ok(false);
+        }
+        let mut facts = self.subject_facts(subject)?;
+        facts.text = rendered.to_string();
+        for scope in &lesson.scopes {
+            if Scope::parse(scope)?.matches(&facts) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn matched_in(
@@ -731,6 +810,7 @@ impl Store {
         // The repo of a `post` subject with no ticket that is a `repo`
         // decision: the post's own.
         let mut post_repo = None;
+        let mut park_reason = None;
         let (ticket, text) = match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => {
                 let topic = self.topic(id)?;
@@ -761,6 +841,8 @@ impl Store {
                 if !super::parks::is_stop_event(&name) {
                     return Err(StoreError::NoParkEvent(seq));
                 }
+                let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
+                park_reason = super::parks::stop_reason(&name, &parsed);
                 let ticket = self.ticket(TicketId(ticket))?;
                 let text = format!("{}\n{}\n{payload}", ticket.title, ticket.body);
                 (Some(ticket.id), text)
@@ -786,6 +868,7 @@ impl Store {
             ticket,
             repo,
             text,
+            park_reason,
         })
     }
 }
@@ -799,6 +882,7 @@ mod tests {
     use crate::ports::clock::fake::FakeClock;
     use crate::store::testing::{store, ticket};
     use crate::store::{NewPost, PostKind};
+    use serde_json::json;
 
     const BUDGET: usize = 8000;
 
@@ -1111,7 +1195,7 @@ mod tests {
 
     #[test]
     fn two_concurrent_replaces_of_one_lesson_cannot_both_succeed() {
-        let dir = std::env::temp_dir().join(format!("yard-lessons-{}", std::process::id()));
+        let dir = crate::testing::temp_path("lessons");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
         let _ = std::fs::remove_file(&path);
@@ -1207,6 +1291,111 @@ mod tests {
             store.matched_lessons("flywheel", Subject::of(SubjectKind::Park, Some(1)), BUDGET),
             Err(StoreError::NoParkEvent(1))
         ));
+    }
+
+    #[test]
+    fn every_park_reason_is_listed() {
+        use crate::conductor::ParkReason;
+        // A new reason fails this match until it is added here and to
+        // `ParkReason::ALL`.
+        let listed = |reason: ParkReason| match reason {
+            ParkReason::JobFailed
+            | ParkReason::MergeConflict
+            | ParkReason::CiFailed
+            | ParkReason::CiMissing
+            | ParkReason::PrClosed
+            | ParkReason::RoundLimit
+            | ParkReason::Questions
+            | ParkReason::Surveyor
+            | ParkReason::HeadMoved
+            | ParkReason::PassFailed
+            | ParkReason::MergeRefused
+            | ParkReason::NoProgress
+            | ParkReason::NothingBuilt
+            | ParkReason::FindingStuck
+            | ParkReason::BranchMissing
+            | ParkReason::Stopped
+            | ParkReason::Imported
+            | ParkReason::Environment
+            | ParkReason::Denied
+            | ParkReason::HostLost
+            | ParkReason::HostFit
+            | ParkReason::WorkflowEdit
+            | ParkReason::SpecGap
+            | ParkReason::CauseNotFound
+            | ParkReason::NoCiJob
+            | ParkReason::Question => ParkReason::ALL.contains(&reason),
+        };
+        assert!(ParkReason::ALL.iter().all(|reason| listed(*reason)));
+        let mut unique = park_reasons();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ParkReason::ALL.len() + 1);
+    }
+
+    #[test]
+    fn a_park_scope_takes_a_known_reason_and_refuses_another_naming_the_reasons() {
+        for reason in ["questions", "spec_gap", "denied", "spend.stopped"] {
+            let written = format!("park:{reason}");
+            assert_eq!(Scope::parse(&written).unwrap().to_string(), written);
+        }
+        for bad in ["park:", "park:lunch", "park:Questions"] {
+            let error = Scope::parse(bad).unwrap_err();
+            let shown = error.to_string();
+            assert!(
+                matches!(error, StoreError::BadParkReason(_)),
+                "{bad}: {shown}"
+            );
+            assert!(shown.contains(&park_reasons().join(", ")), "{shown}");
+        }
+        let (store, _) = store();
+        note(&store, None, "x");
+        let before = snapshot(&store);
+        let error = store
+            .add_lesson(&fact(&["park:lunch"], "never"), BUDGET)
+            .unwrap_err();
+        assert!(error.to_string().contains("spec_gap"), "{error}");
+        assert_eq!(snapshot(&store), before);
+    }
+
+    #[test]
+    fn a_park_scope_matches_a_park_of_its_reason_and_no_other_subject() {
+        let (store, _) = store();
+        let t = ticket(&store, "one", &[]).id;
+        let post = note(&store, Some(t), "questions about questions");
+        let lesson = store
+            .add_lesson(
+                &fact(&["park:questions"], "rule on the filer's intent"),
+                BUDGET,
+            )
+            .unwrap()
+            .id;
+        let questions = store
+            .append_event(t, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        let spec_gap = store
+            .append_event(t, "parked", &json!({"reason": "spec_gap"}))
+            .unwrap();
+        let kept = |subject: Subject| -> Vec<i64> {
+            let matched = store.matched_lessons("flywheel", subject, BUDGET).unwrap();
+            matched.kept.iter().map(|lesson| lesson.id).collect()
+        };
+        assert_eq!(
+            kept(Subject::of(SubjectKind::Park, Some(questions.seq))),
+            [lesson]
+        );
+        assert!(kept(Subject::of(SubjectKind::Park, Some(spec_gap.seq))).is_empty());
+        // A post on the ticket, whose text names the reason, is not a park.
+        assert!(kept(Subject::of(SubjectKind::Post, Some(post))).is_empty());
+        let rescoped = store
+            .rescope_lesson(lesson, &["park:spec_gap".to_string()], "P-1", BUDGET)
+            .unwrap()
+            .id;
+        assert_eq!(
+            kept(Subject::of(SubjectKind::Park, Some(spec_gap.seq))),
+            [rescoped]
+        );
+        assert!(kept(Subject::of(SubjectKind::Park, Some(questions.seq))).is_empty());
     }
 
     #[test]

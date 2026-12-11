@@ -11,7 +11,14 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    # SQLite's memory statistics take one process-wide mutex on every
+    # allocation, which serializes every thread that touches any connection:
+    # the lib tests ran several times slower in parallel than on one thread.
+    # Nothing in yard reads those statistics. Set here, for CI's builds only:
+    # a release build keeps SQLite's default.
+    env:
+      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
     defaults:
       run:
         working-directory: yard
@@ -49,8 +56,68 @@ jobs:
         run: cargo fmt --check
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+      # The viewer's browser test runs in full Chrome, which the runner image
+      # has, and in chrome-headless-shell, fetched here from Chrome for
+      # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
       - if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) platform=linux64 ;;
+            macOS-ARM64) platform=mac-arm64 ;;
+            macOS-X64) platform=mac-x64 ;;
+            *) echo "no chrome-headless-shell for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
+            | jq -r --arg p "$platform" '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform == $p) | .url')
+          curl -fsSL -o "$RUNNER_TEMP/shell.zip" "$url"
+          unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
+          echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
+      # A lane's local check always sets these; a test that reads them must pass with them set.
+      - if: steps.scope.outputs.docs_only != 'true'
+        env:
+          YARD_TOKEN: dummy
+          YARD_URL: http://127.0.0.1:9
+          YARD_REQUIRE_BROWSERS: "1"
         run: cargo test
+      # Containers and cloud builders run the tests as root, which a file mode
+      # does not stop. The tests that lean on a file mode live in two modules,
+      # cli::doctor and ports::job_runner::live; run those as root too. A new
+      # test that relies on a file mode stopping its user goes in one of them,
+      # or its module joins this filter. Then give the build back to this
+      # job's user so the cache step can save it.
+      # Only the test binary runs as root: sudo drops cargo's environment, and
+      # cargo as root rebuilt every crate. So cargo, as this job's user, names
+      # the lib test binary `cargo test` built, and sudo is handed what cargo
+      # gives a test run, plus the built `yard` so no test runs cargo as root.
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          me="$(id -un)"
+          lib="$(cargo test --lib --no-run --message-format=json \
+            | jq -r 'select(.profile.test and .target.name == "yard") | .executable')"
+          status=0
+          sudo env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
+            "YARD_TEST_BINARY=$PWD/target/debug/yard" \
+            "$lib" cli::doctor:: ports::job_runner::live:: || status=$?
+          sudo chown -R "$me" target
+          exit "$status"
+      # tests/lane_uid.rs (identities.md ticket 5) needs a lane user, a
+      # socket group this job's user is in, and a user only in that group.
+      # Make them, then run it from a fresh login of this user, so the new
+      # group is live; the run above skipped it. As above, cargo names the
+      # test binary `cargo test` built and only that runs under sudo.
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          me="$(id -un)"
+          lane_uid="$(cargo test --test lane_uid --no-run --message-format=json \
+            | jq -r 'select(.profile.test and .target.name == "lane_uid") | .executable')"
+          sudo groupadd yard-test-clients
+          sudo useradd --no-create-home --shell /usr/sbin/nologin --gid yard-test-clients yard-test-client
+          sudo useradd --no-create-home --shell /usr/sbin/nologin --user-group yard-test-lane
+          sudo usermod -aG yard-test-clients "$me"
+          YARD_TEST_LANE_USER=yard-test-lane \
+          YARD_TEST_SOCKET_USER=yard-test-client \
+          YARD_TEST_SOCKET_GROUP=yard-test-clients \
+            sudo -E -u "$me" env "PATH=$PATH" "$lane_uid" --nocapture
 
   # Lanes run their local check on macOS; this catches a test that passes on
   # Linux and fails there. Formatting and the console check do not depend on
@@ -58,6 +125,9 @@ jobs:
   check-macos:
     runs-on: macos-latest
     timeout-minutes: 20
+    # As in `check`: SQLite's memory statistics off, for CI's builds only.
+    env:
+      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
     defaults:
       run:
         working-directory: yard
@@ -90,5 +160,23 @@ jobs:
           workspaces: yard
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+      # The viewer's browser test runs in full Chrome, which the runner image
+      # has, and in chrome-headless-shell, fetched here from Chrome for
+      # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
       - if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) platform=linux64 ;;
+            macOS-ARM64) platform=mac-arm64 ;;
+            macOS-X64) platform=mac-x64 ;;
+            *) echo "no chrome-headless-shell for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
+            | jq -r --arg p "$platform" '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform == $p) | .url')
+          curl -fsSL -o "$RUNNER_TEMP/shell.zip" "$url"
+          unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
+          echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
+      - if: steps.scope.outputs.docs_only != 'true'
+        env:
+          YARD_REQUIRE_BROWSERS: "1"
         run: cargo test

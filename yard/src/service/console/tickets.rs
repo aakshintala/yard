@@ -4,6 +4,7 @@
 //! the position is the one a pass would derive before it reads the PR.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -11,8 +12,11 @@ use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, St
 use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
-use crate::store::{EventRow, PostFilter, PostKind, Spent, Store, StoreError, Ticket, TicketState};
-use crate::types::{TicketId, Timestamp};
+use crate::store::{
+    Cause, DecisionKind, EventRow, FindingState, OWNER, PostFilter, PostKind, Spent, Store,
+    StoreError, Ticket, TicketState,
+};
+use crate::types::{FindingId, TicketId, Timestamp};
 
 /// The events that close a ticket: a merge's after-merge step, or a close
 /// asked for with no merge.
@@ -20,9 +24,16 @@ const CLOSES: [&str; 2] = ["after_merge.done", "close.requested"];
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// 00:00 UTC of the day `now` is in: "today" starts here.
-pub fn start_of_day(now: Timestamp) -> Timestamp {
-    Timestamp(now.0 - now.0.rem_euclid(DAY_MS))
+/// Midnight, in the time zone of the store's clock (yardd's local zone), of
+/// the day the store's `now` is in: "today" starts here.
+pub fn start_of_day(store: &Store) -> Timestamp {
+    let now = store.now();
+    start_of_day_at(now, store.utc_offset_ms(now))
+}
+
+/// Midnight of the day `now` is in, in a zone `offset_ms` east of UTC.
+fn start_of_day_at(now: Timestamp, offset_ms: i64) -> Timestamp {
+    Timestamp(now.0 - (now.0 + offset_ms).rem_euclid(DAY_MS))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,6 +71,9 @@ struct Read {
     /// When it closed, for a done ticket: its last `after_merge.done` or
     /// `close.requested`.
     closed_at: Option<Timestamp>,
+    /// For a ticket in flight: the host whose `host:<name>:harness` wait it
+    /// holds (D-164-1).
+    harness_wait: Option<String>,
 }
 
 fn read(
@@ -106,6 +120,13 @@ fn read(
         Some(Group::Done) => closed_at.is_some_and(|at| at >= today),
         group => group.is_some(),
     };
+    let harness_wait = match group {
+        Some(Group::Flight) => store
+            .conditions_held(ticket.id)?
+            .iter()
+            .find_map(|name| crate::store::harness_host(name).map(String::from)),
+        _ => None,
+    };
     Ok(Read {
         ticket,
         rows,
@@ -115,13 +136,14 @@ fn read(
         listed,
         blockers,
         closed_at,
+        harness_wait,
     })
 }
 
 /// The reads for every ticket the list shows, newest first within each
 /// group: flight, parked, ready, then done by close time.
 fn read_all(store: &Store) -> Result<Vec<Read>, StoreError> {
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     let mut reads = Vec::new();
     for ticket in store.list_tickets()? {
@@ -143,6 +165,154 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
     Ok(json!({ "tickets": tickets }))
 }
 
+/// `merging` on `GET /api/system`: the tickets in flight at the merge step
+/// (`now`), and those at the CI wait that would go to it once CI passes on
+/// their head (`waiting`): every review approves, as after a merge of main.
+pub fn merging(store: &Store) -> Result<Value, StoreError> {
+    let (mut now, mut waiting) = (0, 0);
+    for read in read_all(store)?
+        .iter()
+        .filter(|read| read.group == Some(Group::Flight))
+    {
+        match running_step(derived(read)) {
+            Some(Step::Merge) => now += 1,
+            Some(Step::WaitCi) => {
+                let mut facts = read.facts.clone();
+                facts.ci_passed = facts.head.clone();
+                let passed = place(Shape::from(&read.ticket), &facts, None).position;
+                if running_step(passed) == Some(Step::Merge) {
+                    waiting += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(json!({ "now": now, "waiting": waiting }))
+}
+
+/// The step a position runs or waits at; `None` for a park or the end.
+fn running_step(position: Position) -> Option<Step> {
+    match position {
+        Position::Run(step) | Position::Wait { step, .. } => Some(step),
+        Position::Park(_) | Position::Finished => None,
+    }
+}
+
+/// `waiting` on `GET /api/system`: each parked ticket with its taker, then
+/// each open ticket that is not parked and has an open blocker; the owner's
+/// first, then a role's, then the blocked, oldest first in each.
+pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
+    let mut rows: Vec<(u8, Timestamp, TicketId, &str, String)> = Vec::new();
+    let mut parked = std::collections::BTreeSet::new();
+    // The kind of a wait on the owner is the decision kind's word, not the
+    // owner's name: the console compares it with its own constant for it.
+    let owner_kind = serde_json::to_value(DecisionKind::Owner)?;
+    let owner_kind = owner_kind.as_str().unwrap_or_default();
+    for park in store.parks()? {
+        if !parked.insert(park.ticket) {
+            continue;
+        }
+        let (rank, kind) = match park.taker.as_str() {
+            OWNER => (0, owner_kind),
+            _ => (1, "role"),
+        };
+        rows.push((rank, park.since, park.ticket, kind, park.taker));
+    }
+    for ticket in store.list_tickets()? {
+        if ticket.state != TicketState::Open || parked.contains(&ticket.id) {
+            continue;
+        }
+        let blockers = store.open_blockers(ticket.id)?;
+        if !blockers.is_empty() {
+            let on: Vec<String> = blockers.iter().map(ToString::to_string).collect();
+            rows.push((2, ticket.created_at, ticket.id, "blocker", on.join(", ")));
+        }
+    }
+    rows.sort_by_key(|(rank, since, ticket, ..)| (*rank, *since, *ticket));
+    rows.into_iter()
+        .map(|(_, since, ticket, kind, on)| {
+            Ok(json!({
+                "ticket": ticket.to_string(),
+                "title": store.ticket(ticket)?.title,
+                "kind": kind,
+                "on": on,
+                "since": since.0,
+            }))
+        })
+        .collect()
+}
+
+/// A ticket's group as System reads it (console-api.md, Amendment 13, "A
+/// group"): the name of its piece of work when it has one; else the words of
+/// its title before its number, when the title reads `<words> <n>: <rest>`;
+/// else its repo's name.
+pub fn group(store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
+    if let Some(work) = store.ticket_work(ticket.id)? {
+        return Ok(work.name);
+    }
+    Ok(title_group(&ticket.title)
+        .unwrap_or_else(|| repo_name(&ticket.repo))
+        .to_string())
+}
+
+/// The words before the number of a title that reads `<words> <n>: <rest>`.
+/// The number is digits, which a series' capital letters may lead (`R20`);
+/// the words are what comes before it, at least one.
+fn title_group(title: &str) -> Option<&str> {
+    let (head, _) = title.split_once(": ")?;
+    let (words, number) = head.trim_end().rsplit_once(' ')?;
+    let digits = number.trim_start_matches(|c: char| c.is_ascii_uppercase());
+    let is_number = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    let words = words.trim();
+    (is_number && !words.is_empty()).then_some(words)
+}
+
+/// One `running[]` entry on `GET /api/system`: a ticket on `host` with a job
+/// running or a lane held and not parked. `step` is where it is in words;
+/// `since` is when its newest job still running started, else its newest
+/// run, else its last record.
+pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, StoreError> {
+    let today = start_of_day(store);
+    let read = read(store, store.ticket(ticket)?, &[], today)?;
+    let since = match store.unfinished_jobs(ticket)?.last() {
+        Some(job) => job.started_at,
+        None => match store.runs(ticket)?.last() {
+            Some(run) => run.started_at,
+            None => read
+                .rows
+                .last()
+                .map_or(read.ticket.created_at, |row| row.at),
+        },
+    };
+    Ok(json!({
+        "ticket": ticket.to_string(),
+        "title": read.ticket.title,
+        "group": group(store, &read.ticket)?,
+        "step": doing(&read),
+        "host": host,
+        "since": since.0,
+    }))
+}
+
+/// `merged_today` on `GET /api/system`: how many tickets merged since 00:00,
+/// and the latest of them.
+pub fn merged_today(store: &Store) -> Result<Value, StoreError> {
+    let merged: Vec<EventRow> = store
+        .events_since(start_of_day(store))?
+        .into_iter()
+        .filter(|row| row.name == "merge.done")
+        .collect();
+    let latest = match merged.iter().max_by_key(|row| (row.at, row.seq)) {
+        Some(row) => json!({
+            "ticket": row.ticket.to_string(),
+            "title": store.ticket(row.ticket)?.title,
+            "at": row.at.0,
+        }),
+        None => Value::Null,
+    };
+    Ok(json!({ "count": merged.len(), "latest": latest }))
+}
+
 /// `GET /api/tickets/{id}`; `None` for a ticket the store does not have. Any
 /// ticket it has is shown, listed or not.
 pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>, StoreError> {
@@ -151,7 +321,7 @@ pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>
         Err(StoreError::NoTicket(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     detail(store, models, &read(store, ticket, &ready, today)?).map(Some)
 }
@@ -165,6 +335,8 @@ fn summary(read: &Read) -> Value {
         "group": read.group.map(Group::word),
         "position": position,
         "tone": tone,
+        // A ticket a self-improvement run filed carries `improve`.
+        "labels": read.ticket.labels,
     })
 }
 
@@ -179,7 +351,7 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
     };
     let question = store
         .read_posts(&PostFilter {
-            addressee: "owner",
+            addressee: OWNER,
             after: 0,
             kind: Some(PostKind::Question),
             open_questions: true,
@@ -204,6 +376,7 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
             })
         })
         .collect();
+    let (findings, round_causes) = rounds(store, read)?;
     let fields = json!({
         "host": host,
         "pr": pr,
@@ -215,6 +388,9 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "intro": intro(&ticket.body),
         "revision": ticket.revision,
         "review": review(store, models, read)?,
+        "rounds": read.facts.fixes,
+        "findings": findings,
+        "round_causes": round_causes,
         "note": null,
         "done_when": done_when(&ticket.body),
         "steps": steps(read),
@@ -222,9 +398,20 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "question": question,
         "decisions": decisions,
         "spend": Spent::of(&store.jobs(ticket.id)?),
+        // Its merge hold (move.md, section 3), or null.
+        "merge_hold": store.merge_hold(ticket.id)?,
+        // Why it waits now (worker.md section 6b), or null.
+        "waiting": store
+            .open_wait(ticket.id)?
+            .map_or(Value::Null, |waiting| waiting.json()),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
+    }
+    // Roles work it by hand, no lane (parks.md, "Tickets no lane works");
+    // absent when unmarked.
+    if ticket.run_mark {
+        value["run"] = json!(true);
     }
     Ok(value)
 }
@@ -280,6 +467,95 @@ fn review(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "findings_open": open,
         "findings_closed": closed,
     }))
+}
+
+/// Each finding with its cause and the rounds it was raised and closed in,
+/// and each fix round's causes (`docs/design/review-rounds.md`, section 1e).
+/// Round `n` is the `n`th `fix.done`: a finding raised by the first review
+/// is raised in round 0, one a verify adds in the round of the fix it
+/// verified. A finding closes in the round of the verify that was sent it
+/// and left it out of `open`, or of the settle that names it; `closed` is
+/// null while the store shows it open. A round sent `n` findings gives
+/// 1/`n` of itself to each one's cause as the store reads now; a round sent
+/// none (a CI fix) has no causes.
+fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
+    let stored = store.findings(read.ticket.id)?;
+    let mut raised: BTreeMap<FindingId, u32> = BTreeMap::new();
+    let mut closed: BTreeMap<FindingId, u32> = BTreeMap::new();
+    let mut sent_by_round: Vec<Vec<FindingId>> = Vec::new();
+    for event in &read.events {
+        let round = sent_by_round.len() as u32;
+        match event {
+            Event::Reviewed { findings, .. } => {
+                for id in findings {
+                    raised.entry(*id).or_insert(round);
+                }
+            }
+            Event::Fixed { findings, .. } => sent_by_round.push(findings.clone()),
+            Event::Verified { open, .. } => {
+                // A verify is sent every finding open when it starts: those
+                // raised and not closed yet, and not the ones it adds.
+                let sent: Vec<FindingId> = raised
+                    .keys()
+                    .filter(|id| !closed.contains_key(id))
+                    .copied()
+                    .collect();
+                for id in sent.iter().filter(|id| !open.contains(id)) {
+                    closed.entry(*id).or_insert(round);
+                }
+                for id in open {
+                    raised.entry(*id).or_insert(round);
+                }
+            }
+            Event::FindingsSettled { findings, .. } => {
+                for id in findings {
+                    closed.entry(*id).or_insert(round);
+                }
+            }
+            _ => {}
+        }
+    }
+    let findings: Vec<Value> = stored
+        .iter()
+        .map(|finding| {
+            let open = finding.state == FindingState::Open;
+            json!({
+                "id": finding.id.0,
+                "cause": finding.cause,
+                "state": finding.state,
+                "text": finding.body.lines().next().unwrap_or(""),
+                "raised": raised.get(&finding.id).copied().unwrap_or(0),
+                "closed": if open { None } else { closed.get(&finding.id).copied() },
+            })
+        })
+        .collect();
+    let cause_of = |id: &FindingId| {
+        stored
+            .iter()
+            .find(|finding| finding.id == *id)
+            .map_or(Cause::Implementation, |finding| finding.cause)
+    };
+    let round_causes: Vec<Value> = sent_by_round
+        .iter()
+        .enumerate()
+        .map(|(n, sent)| {
+            let mut causes: Vec<(Cause, f64)> = Vec::new();
+            for id in sent {
+                let cause = cause_of(id);
+                let share = 1.0 / sent.len() as f64;
+                match causes.iter_mut().find(|(seen, _)| *seen == cause) {
+                    Some((_, total)) => *total += share,
+                    None => causes.push((cause, share)),
+                }
+            }
+            let causes: Vec<Value> = causes
+                .iter()
+                .map(|(cause, share)| json!({ "cause": cause, "share": share }))
+                .collect();
+            json!({ "round": n + 1, "causes": causes })
+        })
+        .collect();
+    Ok((Value::Array(findings), Value::Array(round_causes)))
 }
 
 /// The body's text before its `## Done when` heading, all of it without
@@ -389,10 +665,12 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Environment => "the machine or a tool failed",
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",
+        ParkReason::HostFit => "its host can run no model entry of its step",
         ParkReason::WorkflowEdit => "the change edits a workflow file",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
         ParkReason::CauseNotFound => "the diagnosis found no cause",
         ParkReason::NoCiJob => "no CI job proves the fix where the bug shows",
+        ParkReason::Question => "waiting on the answer to a job's question",
     }
 }
 
@@ -406,6 +684,7 @@ fn edge(reason: ParkReason) -> bool {
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound
             | ParkReason::NoCiJob
+            | ParkReason::Question
     )
 }
 
@@ -431,7 +710,10 @@ fn position(read: &Read) -> (String, &'static str) {
             }
             _ => ("parked: spend brake".to_string(), "bad"),
         },
-        Some(Group::Flight) => (doing(read), "normal"),
+        Some(Group::Flight) => match &read.harness_wait {
+            Some(host) => (format!("waits for a harness on {host}"), "warn"),
+            None => (doing(read), "normal"),
+        },
     }
 }
 
@@ -537,9 +819,22 @@ fn step_text(event: &Event) -> Option<String> {
             n => format!("Questions: {n} found"),
         },
         Event::QuestionsAnswered { by } => format!("Questions settled by {by}"),
+        Event::QuestionAnswered { by, then: None } => format!("Question answered by {by}"),
+        Event::QuestionAnswered {
+            by,
+            then: Some(node),
+        } => format!("Question answered by {by}: back to {node}"),
         Event::Diagnosed { .. } => "Diagnosed".to_string(),
         Event::DiagnoseAgain { by } => format!("Diagnosis run again on the deep list by {by}"),
+        Event::CaptureFiled { capture, by } => {
+            format!("Capture {capture} filed by {by}; waits for the next sighting")
+        }
+        Event::TicketReopened { .. } => "Reopened by a sighting after a quiet close".to_string(),
+        Event::IssueReopened { issue } => format!("Issue #{issue} reopened"),
         Event::Built { .. } => "Built".to_string(),
+        Event::Checked {
+            receipt: Some(job), ..
+        } => format!("Checked locally: passed before on the same files (check job {job})"),
         Event::Checked { .. } => "Checked locally".to_string(),
         Event::CheckFailed { tests, .. } => match tests.len() {
             0 => "Local check failed".to_string(),
@@ -547,6 +842,7 @@ fn step_text(event: &Event) -> Option<String> {
         },
         Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
+        Event::CheckUnchanged { .. } => "Check repair changed nothing: checking again".to_string(),
         Event::CheckMainRed { .. } => {
             "Local check fails as main does: waiting for main".to_string()
         }
@@ -561,6 +857,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
+        Event::JobEnded { outcome, .. } => format!("Job ended: {outcome}"),
         Event::MainMerged { .. } => "Merged main into the branch".to_string(),
         Event::MergeRepairStarted { files, .. } => {
             format!(
@@ -575,7 +872,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::MergeResolved { full: Some(_), .. } => {
             "Merge of main resolved: the code and behaviour reviews run again".to_string()
         }
-        Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
+        Event::MainMergedBeforeRerun { .. } => "Merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
         Event::HostFiled { test, ticket } => format!("Filed {ticket} for host failure {test}"),
@@ -597,6 +894,9 @@ fn step_text(event: &Event) -> Option<String> {
         }
         Event::Fixed { round, .. } => format!("Fixed, round {round}"),
         Event::FindingEvidence { finding, .. } => format!("Evidence given for finding {finding}"),
+        Event::PipelineSmell { finding, .. } => {
+            format!("Fix answered finding {finding} without quoting the verify's reason")
+        }
         Event::Verified { open, .. } => match open.len() {
             0 => "Verified".to_string(),
             n => format!("Verified: {} open", plural(n, "finding")),
@@ -604,6 +904,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
         Event::Merged { .. } => "Merged".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
+        Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
         Event::CloseRequested { reason, by } => format!("Close asked by {by}: {reason}"),
         Event::AfterMerge { .. } => "Closed".to_string(),
         Event::CloseSaved { reference, .. } => format!("Work saved to {reference}"),
@@ -630,6 +931,7 @@ fn step_text(event: &Event) -> Option<String> {
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
+        | Event::CheckStarted { .. }
         | Event::Unknown => return None,
     })
 }
@@ -701,6 +1003,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_title_s_group_is_its_words_before_the_number() {
+        assert_eq!(
+            title_group("Console 45: System: what is running"),
+            Some("Console")
+        );
+        assert_eq!(
+            title_group("Roles R20: the stand-up and the ledger"),
+            Some("Roles")
+        );
+        assert_eq!(title_group("Two words 3: rest"), Some("Two words"));
+        for title in [
+            "Fix the flaky upload test",
+            "Console: no number",
+            "45: no words",
+            "Console 45 without a colon",
+            "Console v2x: not a number",
+        ] {
+            assert_eq!(title_group(title), None, "{title}");
+        }
+    }
+
+    #[test]
+    fn a_wait_on_the_owner_has_the_owner_decision_kind_as_its_kind() {
+        let (store, _) = crate::store::testing::store();
+        let id = crate::store::testing::ticket(&store, "Fix the socket path", &[]).id;
+        let payload = json!({"step": "build", "reason": "ci_failed", "seen": "", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        store
+            .move_park(id, OWNER, "flywheel", "only you can merge past it", || {
+                Ok(())
+            })
+            .unwrap();
+        let waits = waiting(&store).unwrap();
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert_eq!(waits[0]["kind"], json!(DecisionKind::Owner));
+        assert_eq!(waits[0]["on"], OWNER);
+    }
+
+    #[test]
     fn done_when_reads_the_list_under_its_heading() {
         let body = "Intro.\n\n## Done when\n\n- [ ] First thing\n- [x] Second\n* Third\n\n## Notes\n- not this\n";
         assert_eq!(done_when(body), ["First thing", "Second", "Third"]);
@@ -737,9 +1078,26 @@ mod tests {
     #[test]
     fn today_starts_at_midnight_utc() {
         assert_eq!(
-            start_of_day(Timestamp(DAY_MS * 3 + 5)),
+            start_of_day_at(Timestamp(DAY_MS * 3 + 5), 0),
             Timestamp(DAY_MS * 3)
         );
-        assert_eq!(start_of_day(Timestamp(DAY_MS)), Timestamp(DAY_MS));
+        assert_eq!(start_of_day_at(Timestamp(DAY_MS), 0), Timestamp(DAY_MS));
+    }
+
+    #[test]
+    fn today_starts_at_midnight_on_the_hosts_clock() {
+        let hour = 60 * 60 * 1000;
+        // 02:00 UTC on day 3 is 21:00 on day 2 five hours west: today began
+        // at 05:00 UTC on day 2.
+        assert_eq!(
+            start_of_day_at(Timestamp(DAY_MS * 3 + 2 * hour), -5 * hour),
+            Timestamp(DAY_MS * 2 + 5 * hour)
+        );
+        // 23:00 UTC on day 3 is 04:30 on day 4 at +5:30: today began at
+        // 18:30 UTC on day 3.
+        assert_eq!(
+            start_of_day_at(Timestamp(DAY_MS * 3 + 23 * hour), 5 * hour + hour / 2),
+            Timestamp(DAY_MS * 3 + 18 * hour + hour / 2)
+        );
     }
 }

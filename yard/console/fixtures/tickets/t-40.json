@@ -8,6 +8,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "merged, PR #5296",
@@ -63,5 +64,10 @@
     }
   ],
   "title": "Keep pane focus after closing a split",
-  "tone": "good"
+  "tone": "good",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": [],
+  "waiting": null
 }

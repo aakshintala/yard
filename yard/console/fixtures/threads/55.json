@@ -21,6 +21,8 @@
   "members": [
     "flywheel"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": 1,
   "last_id": 55,
   "last_from": "flywheel",
@@ -32,13 +34,19 @@
       "sender": "flywheel",
       "kind": "alert",
       "text": "One sighting so far. Watching it.",
+      "detail": null,
+      "card": false,
       "headline": "One sighting so far. Watching it.",
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": {
@@ -49,6 +57,12 @@
     "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "One sighting so far. Watching it.",
+  "root_more": false,
+  "repliers": [],
+  "unread": false,
+  "activity": []
 }

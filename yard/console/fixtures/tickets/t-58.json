@@ -8,6 +8,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": "Needs a plan first; surveyor said 2 modules.",
   "park": null,
   "position": "ready, needs a plan first",
@@ -48,5 +49,10 @@
   },
   "steps": [],
   "title": "Status bar shows the git branch of the focused pane",
-  "tone": "normal"
+  "tone": "normal",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": [],
+  "waiting": null
 }

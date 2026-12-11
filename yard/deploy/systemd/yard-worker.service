@@ -12,7 +12,20 @@ Requires=yard-runner.service
 Type=simple
 User=yard-worker
 Group=yard-worker
+# yardd's socket is 0660, group yard-clients: the worker reaches it. Its
+# token file, worker.toml's token_file, is owner yard-worker and mode 0400,
+# so the runner, which shares the group yard-worker, cannot read it.
+SupplementaryGroups=yard-clients
 Environment=YARD_WORKER_CONFIG=/etc/yard/worker.toml
+# The worker pushes from its own bare repositories (worker.toml's bare), and
+# git there asks `yard credential` for each GitHub token. On yardd's own host
+# that reads this. With `url` set in worker.toml (a lane host whose yardd is
+# elsewhere), the worker, its git and every job reach yardd by YARD_URL and a
+# token, and nothing reads this; the file need not exist.
+Environment=YARD_CONFIG=/etc/yard/yard.toml
+# systemd's default soft limit of 1024 open files is too low for a repo's
+# check, which the worker's children inherit (INSTALL.md section 9).
+LimitNOFILE=65536:524288
 ExecStart=/usr/local/bin/yard worker
 Restart=always
 RestartSec=5

@@ -8,6 +8,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "merged, PR #46",
@@ -63,5 +64,49 @@
     }
   ],
   "title": "Log every GitHub call with its ticket",
-  "tone": "good"
+  "tone": "good",
+  "rounds": 1,
+  "findings": [
+    {
+      "id": 11,
+      "cause": "implementation",
+      "state": "closed",
+      "text": "src/pane.rs:88: a resize drops the last column",
+      "raised": 0,
+      "closed": 1
+    },
+    {
+      "id": 12,
+      "cause": "test_gap",
+      "state": "closed",
+      "text": "tests/pane.rs: no test resizes below one column",
+      "raised": 0,
+      "closed": 1
+    },
+    {
+      "id": 13,
+      "cause": "regression",
+      "state": "closed",
+      "text": "src/pane.rs:91: the fix reads past the row's end",
+      "raised": 1,
+      "closed": 1
+    }
+  ],
+  "round_causes": [
+    {
+      "round": 1,
+      "causes": [
+        {
+          "cause": "implementation",
+          "share": 0.5
+        },
+        {
+          "cause": "test_gap",
+          "share": 0.5
+        }
+      ]
+    }
+  ],
+  "labels": [],
+  "waiting": null
 }
