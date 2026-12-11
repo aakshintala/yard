@@ -25,6 +25,9 @@ pub struct FakeGit {
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
+    /// A real checkout `worktree_diff` and `save_wip` read and save instead
+    /// of answering from the fake.
+    real: RefCell<Option<(super::live::LiveGit, Worktree)>>,
     fail_commit: Cell<bool>,
     /// The next `push` fails as GitHub refuses a workflow push.
     refuse_workflow_push: Cell<bool>,
@@ -116,6 +119,8 @@ pub struct FakeGit {
     remerge: RefCell<Option<Remerge>>,
     /// The diff of the branch against main, as `diff_stat` gives it.
     diff_stat: RefCell<String>,
+    /// The worktree's diff against its head, as `worktree_diff` gives it.
+    worktree_diff: RefCell<String>,
     /// What the next `locate` answers; `Here` when unset.
     locate: RefCell<Option<Located>>,
     /// The `start` each `locate` was called with, in order.
@@ -175,6 +180,7 @@ impl FakeGit {
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
+            real: RefCell::new(None),
             refuse_workflow_push: Cell::new(false),
             fail_commit: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
@@ -185,6 +191,7 @@ impl FakeGit {
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
             fail_diff_stat: Cell::new(false),
+            worktree_diff: RefCell::new(String::new()),
             worktrees: Cell::new(0),
             fresh: Cell::new(0),
             existing: RefCell::new(Vec::new()),
@@ -246,6 +253,13 @@ impl FakeGit {
     /// Every commit `save_wip` pushed to the wip ref, oldest first.
     pub fn wip_saves(&self) -> Vec<CommitSha> {
         self.saved.borrow().clone()
+    }
+
+    /// Read `worktree_diff` and save `save_wip` from `worktree`, a real
+    /// checkout `git` works in, so a file a job wrote there is seen as live
+    /// git sees it.
+    pub fn use_real_worktree(&self, git: super::live::LiveGit, worktree: Worktree) {
+        *self.real.borrow_mut() = Some((git, worktree));
     }
 
     /// Make the next `save_wip` fail.
@@ -456,6 +470,11 @@ impl FakeGit {
     /// What `diff_stat` returns from now on.
     pub fn set_diff_stat(&self, stat: &str) {
         *self.diff_stat.borrow_mut() = stat.to_string();
+    }
+
+    /// What `worktree_diff` returns from now on. Empty by default.
+    pub fn set_worktree_diff(&self, diff: &str) {
+        *self.worktree_diff.borrow_mut() = diff.to_string();
     }
 
     /// Whether a conflicted merge is in progress in the worktree.
@@ -831,6 +850,13 @@ impl Git for FakeGit {
         Ok(" M src/lib.rs".to_string())
     }
 
+    fn worktree_diff(&self, _worktree: &Worktree) -> Result<String, PortError> {
+        if let Some((git, real)) = self.real.borrow().as_ref() {
+            return git.worktree_diff(real);
+        }
+        Ok(self.worktree_diff.borrow().clone())
+    }
+
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.changed_paths.borrow().clone())
     }
@@ -932,6 +958,11 @@ impl Git for FakeGit {
                 port: "git",
                 message: "refusing to allow a GitHub App to create or update workflow".into(),
             });
+        }
+        if let Some((git, real)) = self.real.borrow().as_ref() {
+            let commit = git.save_wip(real)?;
+            self.saved.borrow_mut().push(commit.clone());
+            return Ok(commit);
         }
         let head = self.branch_head();
         self.saved.borrow_mut().push(head.clone());

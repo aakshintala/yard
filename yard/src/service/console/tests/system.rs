@@ -187,7 +187,6 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
 
 /// What the socket answers `argv` from yardd's own uid.
 fn yard(world: &World, argv: &[&str]) -> crate::service::server::Response {
-    use clap::Parser;
     let server = crate::service::server::Server {
         config: world.config.clone(),
         clock: world.clock.clone(),

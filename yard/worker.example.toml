@@ -28,6 +28,11 @@ check_tmp = "tmp"
 # remote) and lane worktrees. yardd's git calls for this host run here.
 clones = "clones"
 worktrees = "worktrees"
+# The PATH every job and check on this host runs with, and a bare harness
+# program is looked up on: name each directory a check's programs (cargo, gh)
+# and the harnesses live in. Nothing of the worker's or the runner's own PATH
+# reaches a job, and a file without it does not load.
+path = "/home/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # Optional: yardd's network API, as [client] url takes it. Set, each job and
 # each git command in a worktree gets YARD_URL and the lane's token in
 # YARD_TOKEN, never this worker's, and no yard config path, so

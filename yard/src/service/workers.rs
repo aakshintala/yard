@@ -279,31 +279,33 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let (host, proof, jobs, pinned, tools) = match read_message(&mut reader, MAX_REGISTER) {
-            Ok(Some(message)) => match self.check(&message) {
-                Ok((host, proof)) => match message {
-                    Message::Register {
-                        jobs,
-                        pinned,
-                        tools,
-                        ..
-                    } => (host, proof, jobs, pinned, tools),
-                    _ => (host, proof, Vec::new(), false, None),
+        let (host, proof, jobs, pinned, tools, version) =
+            match read_message(&mut reader, MAX_REGISTER) {
+                Ok(Some(message)) => match self.check(&message) {
+                    Ok((host, proof)) => match message {
+                        Message::Register {
+                            jobs,
+                            pinned,
+                            tools,
+                            version,
+                            ..
+                        } => (host, proof, jobs, pinned, tools, version),
+                        _ => (host, proof, Vec::new(), false, None, String::new()),
+                    },
+                    Err(refusal) => {
+                        eprintln!("yardd: refused a worker: {}", refusal.detail);
+                        let reason = match refusal.proven {
+                            true => refusal.detail,
+                            false => REFUSED.to_string(),
+                        };
+                        let connection = Connection::new("", writer);
+                        let _ = connection.send(&Message::Refused { reason });
+                        connection.close();
+                        return;
+                    }
                 },
-                Err(refusal) => {
-                    eprintln!("yardd: refused a worker: {}", refusal.detail);
-                    let reason = match refusal.proven {
-                        true => refusal.detail,
-                        false => REFUSED.to_string(),
-                    };
-                    let connection = Connection::new("", writer);
-                    let _ = connection.send(&Message::Refused { reason });
-                    connection.close();
-                    return;
-                }
-            },
-            _ => return,
-        };
+                _ => return,
+            };
         place.registered();
         reader.get_mut().until = None;
         if stream.set_read_timeout(Some(self.silence)).is_err() {
@@ -312,6 +314,9 @@ impl Listener {
         let connection = Arc::new(Connection::new(&host, writer));
         // The deployer sends a worker that registers behind the newest deploy.
         connection.set_tools(pinned, tools);
+        // What `yard settings` prints of the host (settings.md, "Worker
+        // files").
+        connection.set_version(&version);
         let refuse = |reason: String| {
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
@@ -436,7 +441,26 @@ impl Listener {
                 break;
             }
         }
-        self.shared.workers.remove(&connection);
+        self.lost(&host, &connection);
+    }
+
+    /// Drop `connection` from the registry and, when it was the last worker
+    /// of `[service] host`, expire the requests its activations put to the
+    /// owner: they can no longer be answered (D-283-1, 1). Both happen under
+    /// the registration lock, so a replacement worker cannot register in
+    /// between and have its new request expired as the old one's; one that
+    /// registered before the lock was taken is left its requests.
+    fn lost(&self, host: &str, connection: &Arc<Connection>) {
+        let _registering = self.shared.workers.registering();
+        self.shared.workers.remove(connection);
+        if host != self.config.service.host || self.shared.workers.get(host).is_some() {
+            return;
+        }
+        let expired = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.expire_permissions(None, crate::store::ExpiredWhy::WorkerGone));
+        if let Err(error) = expired {
+            eprintln!("yardd: expiring the permission requests on {host}: {error}");
+        }
     }
 
     /// Take one line from `host`'s registered worker.
@@ -544,7 +568,11 @@ impl Listener {
             }
             // An activation belongs to no ticket: the engine ends it, at its
             // limit or on a stop, so a register never stops it for ticket 0.
-            if key_kind(&job.key) == Some(JobKind::Activation) {
+            // Nor a helper job, which the engine stops with its activation.
+            if matches!(
+                key_kind(&job.key),
+                Some(JobKind::Activation | JobKind::Helper)
+            ) {
                 continue;
             }
             let ticket = key_ticket(&job.key).and_then(|ticket| ticket.parse::<TicketId>().ok());
@@ -603,7 +631,7 @@ impl Listener {
             loop {
                 match read_message(reader, MAX_LINE).map_err(|e| e.to_string())? {
                     None => return Err("the worker closed the connection".to_string()),
-                    Some(Message::Heartbeat { seq, .. }) => {
+                    Some(Message::Heartbeat { seq, gauges, .. }) => {
                         connection
                             .send(&Message::HeartbeatAck {
                                 seq,
@@ -611,6 +639,12 @@ impl Listener {
                             })
                             .map_err(|e| e.to_string())?;
                         self.shared.workers.ack(host);
+                        // As the main loop does: the worker's first reading
+                        // often comes now, and the host takes no work
+                        // until it is read.
+                        if gauges.is_some() {
+                            self.shared.slots(host).set_gauges(gauges);
+                        }
                     }
                     Some(Message::Reply { id: got, .. }) if got == id => break,
                     Some(Message::Error { id: got, error }) if got == id => {
@@ -1162,6 +1196,7 @@ mod tests {
                     failed: Vec::new(),
                     failed_on_base: Vec::new(),
                     exit: "exit 1".to_string(),
+                    flaky: Vec::new(),
                     running: Vec::new(),
                     base_timed_out: false,
                 },
@@ -1547,6 +1582,9 @@ mod tests {
         wait_until("the review worker to be in the table", || {
             shared.workers.get(REVIEW_WORKER).is_some()
         });
+        // The version its `register` gave, which `yard settings` prints.
+        let connection = shared.workers.get(REVIEW_WORKER).unwrap();
+        assert_eq!(connection.version().as_deref(), Some(VERSION));
         let slots = shared.slots(REVIEW_WORKER);
         assert_eq!(slots.jobs_in_use(), 2);
         assert_eq!(slots.job_tickets(), std::collections::BTreeSet::from([id]));
@@ -1620,10 +1658,14 @@ mod tests {
     }
 
     #[test]
-    fn a_register_stops_a_job_of_no_ticket_but_not_a_running_activation() {
+    fn a_register_stops_a_job_of_no_ticket_but_not_a_running_activation_or_helper() {
         let stop = stopped_of(
             "activation-keep",
-            &["t-0-activation-1000-9", "t-0-build-1000-1"],
+            &[
+                "t-0-activation-1000-9",
+                "t-0-helper-1000-4",
+                "t-0-build-1000-1",
+            ],
         );
         assert_eq!(stop, ["t-0-build-1000-1"]);
     }
@@ -1817,5 +1859,72 @@ mod tests {
         });
         assert!(!done);
         assert_eq!(tries.get(), 3);
+    }
+
+    /// A worker's disconnect expires the owner's waiting requests as
+    /// `worker_gone`, unless a replacement worker is already connected: its
+    /// requests are its own and stay waiting.
+    #[test]
+    fn a_disconnect_expires_requests_unless_a_replacement_is_connected() {
+        let dir = std::env::temp_dir().join(format!("yard-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = config(&dir, &tcp.local_addr().unwrap().to_string(), TOKEN);
+        let host = config.service.host.clone();
+        let listener = Listener {
+            config: config.clone(),
+            yard: PathBuf::from("yard"),
+            shared: Arc::new(Shared::new(1)),
+            silence: SILENCE,
+        };
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(1_000),
+        ));
+        let store = Store::open_configured(&config, clock).unwrap();
+        let ask = |activation| crate::store::PermissionAsk {
+            activation,
+            tool: "Bash".to_string(),
+            input: "{}".to_string(),
+            removed: 0,
+            reason: String::new(),
+            session: None,
+            input_hash: "h".to_string(),
+        };
+        let waiting = |activation| match store.ask_permission(&ask(activation), 600_000, 5) {
+            Ok(crate::store::Asked::Waiting(request)) => request.id,
+            _ => panic!("not waiting"),
+        };
+        let connect_as = |host: &str| {
+            let near = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+            let far = tcp.accept().unwrap().0;
+            (Arc::new(Connection::new(host, far)), near)
+        };
+
+        // The only worker goes: its request expires.
+        let (old, _old_peer) = connect_as(&host);
+        assert!(listener.shared.workers.insert(old.clone()));
+        let activation = crate::store::testing::running_activation(&store, "flywheel");
+        let first = waiting(activation);
+        listener.lost(&host, &old);
+        let first = store.permission_request(first).unwrap();
+        assert_eq!(
+            (first.state.as_str(), first.why.as_deref()),
+            ("expired", Some("worker_gone"))
+        );
+
+        // A replacement is connected when the old one's cleanup runs: its
+        // request is not the old worker's to expire.
+        let (old, _old_peer) = connect_as(&host);
+        assert!(listener.shared.workers.insert(old.clone()));
+        old.close();
+        let (replacement, _replacement_peer) = connect_as(&host);
+        assert!(listener.shared.workers.insert(replacement));
+        let second = waiting(crate::store::testing::running_activation(
+            &store, "surveyor",
+        ));
+        listener.lost(&host, &old);
+        assert_eq!(store.permission_request(second).unwrap().state, "waiting");
     }
 }

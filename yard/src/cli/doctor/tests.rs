@@ -70,11 +70,7 @@ fn install(dir: &Path) -> PathBuf {
             "check_tests = \"cd . && LANG=C true --\"",
             1,
         )
-        .replacen(
-            "check_env = []",
-            &format!("check_env = []\npath = {path:?}"),
-            1,
-        )
+        .replacen(EXAMPLE_PATH, &format!("path = {path:?}"), 1)
         .replacen(
             "# [console]\n# listen = \"127.0.0.1:7878\"\n",
             "[console]\nlisten = \"127.0.0.1:7878\"\n",
@@ -84,6 +80,9 @@ fn install(dir: &Path) -> PathBuf {
     fs::write(&config, text).unwrap();
     config
 }
+
+/// The example's `[jobs] path` line, which [`install`] replaces.
+const EXAMPLE_PATH: &str = "path = \"/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin\"";
 
 fn problems(checks: &[Check]) -> Vec<&str> {
     checks
@@ -174,6 +173,39 @@ fn a_check_whose_program_is_not_on_the_jobs_path_fails() {
     assert_eq!(
         problems(&checks),
         ["example/widgets check: yard-no-such-program"]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The doctor looks a check's program up on `[jobs] path`, not on its own
+/// `PATH`: `sh` is on this process's, and not on a `[jobs] path` that
+/// names only the install's own `bin` (settings.md, "What a check runs
+/// with").
+#[test]
+fn a_check_program_on_the_doctors_own_path_but_not_on_the_jobs_path_is_named() {
+    let dir = temp_dir("own-path");
+    let path = install(&dir);
+    let bin = dir.join("bin");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replacen(":/usr/bin:/bin", "", 1)
+        .replacen(
+            "check = \"test -f widget.txt\"",
+            "check = \"sh -c true\"",
+            1,
+        );
+    fs::write(&path, text).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.jobs.path, bin.to_str().unwrap());
+    assert!(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .any(|dir| dir.join("sh").is_file()),
+        "the test's own PATH holds sh"
+    );
+    let checks = all_checks(&config);
+    assert!(
+        problems(&checks).contains(&"example/widgets check: sh"),
+        "{checks:?}"
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -402,7 +434,7 @@ fn a_shell_builtin_is_not_a_harness_program() {
         .replacen(":/usr/bin:/bin", "", 1);
     fs::write(&path, text).unwrap();
     let config = Config::load(&path).unwrap();
-    assert_eq!(config.jobs.path.as_deref(), Some(bin.to_str().unwrap()));
+    assert_eq!(config.jobs.path, bin.to_str().unwrap());
     let checks = all_checks(&config);
     assert!(
         problems(&checks).contains(&"[harness.claude] true"),
@@ -416,16 +448,10 @@ fn jobs_path_is_read_and_reaches_the_job_runner() {
     let dir = temp_dir("path");
     let config = Config::load(&install(&dir)).unwrap();
     let expected = format!("{}:/usr/bin:/bin", dir.join("bin").display());
-    assert_eq!(config.jobs.path.as_deref(), Some(expected.as_str()));
+    assert_eq!(config.jobs.path, expected);
     let yard = Path::new("yard");
     let live = crate::cli::live_ports(&config, yard, None, &Default::default()).unwrap();
-    assert_eq!(live.jobs.path(), Some(std::ffi::OsStr::new(&expected)));
-
-    let text = testing::text("yard.db");
-    let unset = Config::parse(&text, &dir).unwrap();
-    assert_eq!(unset.jobs.path, None);
-    let live = crate::cli::live_ports(&unset, yard, None, &Default::default()).unwrap();
-    assert_eq!(live.jobs.path(), None);
+    assert_eq!(live.jobs.path(), std::ffi::OsStr::new(&expected));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -663,7 +689,7 @@ fn doctor_says_how_each_worker_token_stands_and_who_can_read_it() {
     fs::write(dir.join("runner.sock"), "").unwrap();
     let worker = crate::worker::WorkerConfig::parse(
         "yardd = \"127.0.0.1:7979\"\nhost = \"lane-host\"\ntoken_file = \"worker/worker.token\"\n\
-         runner = \"runner.sock\"\nyard = \"yard\"\nstate = \"lane/jobs\"\n\
+         path = \"/usr/bin:/bin\"\nrunner = \"runner.sock\"\nyard = \"yard\"\nstate = \"lane/jobs\"\n\
          check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\n",
         &dir,
     )

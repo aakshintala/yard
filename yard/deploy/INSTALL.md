@@ -120,6 +120,8 @@ Edit it. Set at least:
 | `[service] worker_listen` | The box's tailnet address and a port, for its worker |
 | `[hosts.<name>] worker_token` | `/etc/yard/yardd-worker.token`, in the table of the host `[service] host` names |
 
+`[jobs] path` is required: `yardd` will not start without it, and says so naming the key and the file, with the `PATH` it was started with as a line to copy in. Every job and check `yardd` starts, and `yardd`'s own git, run with it as their `PATH`, and with nothing of the `PATH` of the shell or unit that started `yardd`. Name every directory a check's programs and the harnesses live in; `yard doctor` names a check's program it does not find there.
+
 The `worker_token` is what keeps jobs off `yardd`'s user: with it, the host's jobs, checks and git commands run through the worker and its runner (section 9); without it they run inside `yardd`, as `yard`, which only a single-host install does. `[identity] enforce = "on"` is refused while the host has none.
 
 Every user in `yard-clients` reads the same file, so its `yard` command finds the socket.
@@ -153,7 +155,7 @@ sudo install -d -o yard-lane -g yard-lane -m 0700 \
   /var/lib/yard-lane/clones /var/lib/yard-lane/worktrees /var/lib/yard-lane/jobs /var/lib/yard-lane/tmp
 ```
 
-Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). `yard-lane` is in `yard-clients` (section 2), so that clone's credential helper reads `/etc/yard/yard.toml` and reaches the socket. Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install each harness's program in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
+Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). `yard-lane` is in `yard-clients` (section 2), so that clone's credential helper reads `/etc/yard/yard.toml` and reaches the socket. Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `worker.toml`'s `path` puts first on the `PATH` of every job and check; the `PATH` of the runner's unit reaches none of them. Install each harness's program in `/usr/local/bin`, which that `path` also has. Until harness.md H10, each lane host also needed the `delegate` wrapper, which named the ruling for each model; H10 removed it, and a lane host now needs no `delegate` program. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
 
 ```sh
 sudo loginctl enable-linger yard-lane
@@ -195,6 +197,7 @@ Edit it. Set at least:
 | `check_tmp` | `/var/lib/yard-lane/tmp` |
 | `clones` | `/var/lib/yard-lane/clones` |
 | `worktrees` | `/var/lib/yard-lane/worktrees` |
+| `path` | `/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin`. Required: the worker and the runner will not start without it, and print the `PATH` they were started with as a line to copy in. Every job and check on this host runs with it as its `PATH` |
 
 If a harness must not run on this host, list it in `refuse_harness` now (section 4). Then add these three lines, which the example leaves commented out:
 
@@ -301,18 +304,23 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
    url = "<url>"
    ```
 
-7. The lane user's tools. As `yard-lane`, install the toolchain (section 4, with its home in place of `/var/lib/yard`), each harness's program in `/usr/local/bin`, and log each harness in; keep its user session with `sudo loginctl enable-linger yard-lane`, as above. The runner unit's `PATH` has `/var/lib/yard-lane/.cargo/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` only. A harness installed per user, under `~/.local/bin`, needs a drop-in that extends it, and `TMPDIR` should be the lane user's own tmp directory, not the shared `/tmp`:
+7. The lane user's tools. As `yard-lane`, install the toolchain (section 4, with its home in place of `/var/lib/yard`), each harness's program in `/usr/local/bin`, and log each harness in; keep its user session with `sudo loginctl enable-linger yard-lane`, as above. Jobs and checks get `worker.toml`'s `path` as their `PATH`, and nothing of the runner unit's. A harness installed per user, under `~/.local/bin`, needs that directory in `path`:
+
+   ```toml
+   path = "/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+   ```
+
+   `TMPDIR` should be the lane user's own tmp directory, not the shared `/tmp`:
 
    ```sh
    sudo install -d -m 755 /etc/systemd/system/yard-runner.service.d
    sudo tee /etc/systemd/system/yard-runner.service.d/lane-env.conf >/dev/null <<'EOF'
    [Service]
-   Environment=PATH=/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin
    Environment=TMPDIR=/var/lib/yard-lane/tmp
    EOF
    ```
 
-   Give the login shell the same `PATH`, for a harness whose daemon reads it (step 3):
+   Give the login shell the same `PATH` as `path`, for a harness whose daemon reads it (step 3):
 
    ```sh
    sudo -u yard-lane tee /var/lib/yard-lane/.profile >/dev/null <<'EOF'
@@ -456,12 +464,13 @@ state = "jobs"
 check_tmp = "tmp"
 clones = "clones"
 worktrees = "worktrees"
+path = "/Users/<you>/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 url = "https://box.example.ts.net"
 only_marked = true
 runner = "run/runner.sock"
 ```
 
-`yardd` is the box's `worker_listen`. `url` is the box's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have.
+`yardd` is the box's `worker_listen`. `url` is the box's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have. `path` is the `PATH` every job and check on the Mac runs with, whatever the shell that starts the worker has: name the directories of `cargo`, `git` and each harness's program (`command -v cargo` shows one).
 
 4. Set the identity yard commits as. yard's git ignores the owner's own git config except `user.name` and `user.email`, which it copies from the global one, and `yard worker` refuses to start without both:
 
@@ -536,6 +545,7 @@ Config. Copy `worker.example.toml` to `/etc/yard/review-worker.toml` (owner root
 | `check_tmp` | `/var/lib/yard-review-run/tmp` |
 | `clones` | `/var/lib/yard-review-run/clones`, left empty |
 | `worktrees` | `/var/lib/yard-review-run/worktrees` |
+| `path` | The directories of `git` and each harness's program, such as `/usr/local/bin:/usr/bin:/bin`: every review job runs with it as its `PATH` |
 
 and add:
 
@@ -739,7 +749,7 @@ sudo install -m 644 deploy/systemd/yardd.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
 
-If your config still has the old example's relative `briefs = "briefs"`, yardd will not start, because that path is read against `/etc/yard`, where no briefs are. Before the start, set `briefs` to the absolute path: edit `/etc/yard/yard.toml` by hand, and in the `[jobs]` table set `briefs = "/usr/local/share/yard/briefs"`. If your config has no `[tickets]` table, yardd will not start either: add one naming the role that hears about tickets whose filer is not a role, such as `[tickets]` with `unknown_filer = "surveyor"`. Then start the service and check it:
+If your config still has the old example's relative `briefs = "briefs"`, yardd will not start, because that path is read against `/etc/yard`, where no briefs are. Before the start, set `briefs` to the absolute path: edit `/etc/yard/yard.toml` by hand, and in the `[jobs]` table set `briefs = "/usr/local/share/yard/briefs"`. If your config has no `[jobs] path`, yardd will not start either: add it in the `[jobs]` table with the `PATH` jobs run with today, which the refusal prints (`journalctl -u yardd`), and add `path` to each host's `worker.toml` with the `PATH` its runner's jobs had, before that host's new `yard` is installed. If your config has no `[tickets]` table, yardd will not start either: add one naming the role that hears about tickets whose filer is not a role, such as `[tickets]` with `unknown_filer = "surveyor"`. Then start the service and check it:
 
 ```sh
 sudo systemctl start yardd

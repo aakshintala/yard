@@ -28,7 +28,7 @@ impl Actor {
     /// The name records carry: a role's is its bare name.
     pub fn name(&self) -> String {
         match self {
-            Actor::Owner => "owner".to_string(),
+            Actor::Owner => crate::store::OWNER.to_string(),
             Actor::Admin => "admin".to_string(),
             Actor::Identity(name) => role_of(name).unwrap_or(name).to_string(),
             Actor::Uid(uid) => format!("uid:{uid}"),
