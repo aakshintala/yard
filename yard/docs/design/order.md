@@ -294,3 +294,64 @@ Blocked by O6.
 - [ ] After a start, a repo with the setting merges no unmarked ticket before the first successful read; a failed read keeps the last state.
 - [ ] The alert to flywheel, its closing line, `yard status`, `mains[].note` and the `main.hold_passed` cause read as above.
 - [ ] contracts.md carries the table's rows. A repo with no `release_hold` makes neither read and behaves as before (test).
+
+## Amendment 2026-12-10: every bug leaves triage with a milestone, and the console sets no priority
+
+### Why
+
+A ticket with no milestone sorts after every listed milestone (section 3). Bugs filed by the conductor from reviews and flake sightings carried none, so a confirmed bug in shared code waited behind every feature ticket, while those features were built on the code it names. On 12-10, 22 open yard tickets had no milestone. Nine were false findings from reviews of branches behind main, and the other 13 were real bugs with nothing to start them.
+
+### The rule
+
+Every bug in a repo with a `milestones` list is triaged when it is filed, by the repo's triage role. It leaves triage in one of three ways:
+
+| Finding | Outcome |
+|---|---|
+| Real, and in code every ticket runs through: merging, slots, jobs, workers, the store, the conductor. Every flaky test counts as shared, because it can turn main red for every ticket | The first milestone on the list |
+| Real, and in one feature's code | That feature's milestone. It blocks each open ticket that builds on the code it names |
+| A duplicate, not reproducible on main, or not worth the change | Closed, with the reason in the close note |
+
+A ticket with no milestone is therefore a ticket nobody has triaged yet, not a decision to leave it for last.
+
+### The console and priority
+
+The console sets no priority. A role sets it with `yard ticket priority`, after the owner raises it with the role, because the role may know why the ticket stands where it does. This replaces section 6's priority control, its "low" and "fixes main" marks and its System list. It also replaces the corresponding items of O5, which now covers only the reads and the "urgent" chip that console-api.md Amendment 23 draws on a Tickets row. Section 2's "The owner, in the console" row becomes "The owner": a level the owner set is still changed only by the owner.
+
+### Tickets
+
+### O8. An untriaged bug reaches the triage role
+
+- [ ] A bug filed by the conductor, from a review finding or a flake, in a repo with a `milestones` list and with no milestone after 24 hours, gets one post to the repo's triage role, naming the ticket and this amendment. Setting a milestone or closing the ticket ends it; the post is not repeated for the same ticket (tests).
+- [ ] `yard ticket ready` marks a bug with no milestone as "untriaged" (test).
+
+## Amendment 2026-12-10 (2): a started ticket goes before an unstarted one
+
+### Why
+
+A ticket rejoins the ready list after each step: build, check, review, fix. Its place in the list ignores the work already done, so a started ticket in a later milestone waits behind every fresh ticket in an earlier one. On 12-10, 20 of 34 open PRs were waiting this way, one for 5.8 days. A waiting branch falls behind main, costs more to rebase, and its review reads main's later changes as findings (t-506).
+
+### The rule
+
+A ticket is started once its build has finished: it has a `build.done` event. The ready list sorts by:
+
+1. Effective priority, as now.
+2. A fix for red main, as now.
+3. When `urgent` was set, as now.
+4. Started before unstarted.
+5. Effective milestone, as now.
+6. Ticket id.
+
+A started `later` ticket therefore goes before an unstarted chat ticket of the same priority. Priority and urgency still beat it. Within the started and the unstarted, milestone order holds.
+
+### Rejected
+
+Started first only within a milestone. Milestone order stays strict, but a started ticket in a later milestone still waits behind every ticket of the earlier ones, which is the delay this rule removes.
+
+### Tickets
+
+### O9. Started tickets lead the ready list
+
+`ready_ordered` in `yard/src/store/tickets.rs` adds "started" as key 4 above. `yard ticket ready` shows `started` on those rows. Done when:
+- [ ] A started ticket of a later milestone sorts before an unstarted ticket of an earlier one at the same priority (test).
+- [ ] An urgent unstarted ticket still sorts before a normal started one, and a fix for red main before both (tests).
+- [ ] Two started tickets keep milestone order, then id (test).
