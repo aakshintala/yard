@@ -114,6 +114,10 @@ const MARKDOWN_JS: &str = include_str!("../../console/vendor/markdown-it.min.js"
 /// The typeface, served from here so the page loads nothing from another origin.
 const FONT_REGULAR: &[u8] =
     include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
+const FONT_MEDIUM: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Medium.woff2");
+const FONT_SEMIBOLD: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2");
 const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
@@ -609,6 +613,12 @@ impl Console {
             }
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
                 Answer::asset("font/woff2", FONT_REGULAR)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-Medium.woff2" => {
+                Answer::asset("font/woff2", FONT_MEDIUM)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2" => {
+                Answer::asset("font/woff2", FONT_SEMIBOLD)
             }
             "/fonts/AtkinsonHyperlegibleNext-Bold.woff2" => Answer::asset("font/woff2", FONT_BOLD),
             "/api/system" => match self.system() {
