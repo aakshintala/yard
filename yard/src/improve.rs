@@ -210,7 +210,10 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
         | Command::Improve { .. }
         // Its supervisor puts its permission prompts to the owner (harness.md).
         | Command::Ticket {
-            command: TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::New(_),
+            command: TicketCommand::Show { .. }
+                | TicketCommand::Template { .. }
+                | TicketCommand::List { .. }
+                | TicketCommand::New(_),
         }
         | Command::Lesson {
             command:

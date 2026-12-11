@@ -2112,6 +2112,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
                 .filter(|path| path.as_os_str() != "-")
                 .map(|_| "body_file"),
             TicketCommand::Show { .. }
+            | TicketCommand::Template { .. }
             | TicketCommand::List { .. }
             | TicketCommand::Label { .. }
             | TicketCommand::Milestone { .. }
