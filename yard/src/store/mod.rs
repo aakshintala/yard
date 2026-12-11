@@ -69,7 +69,9 @@ mod session_read;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;
+mod settings;
 pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
+pub use settings::{ADMIN, SettingEvent, SettingRow};
 mod slots;
 mod standup;
 pub use standup::{
@@ -106,7 +108,7 @@ pub use activations::{
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
-pub use claims::{Claim, Held};
+pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
     days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
@@ -293,8 +295,8 @@ pub enum StoreError {
     NotAParty { name: String, topic: i64 },
     #[error(
         "{name} may not close topic {topic}: its author closes it, in a topic of two names its \
-         recipient may too, the owner may close any, and one the owner started only the owner \
-         or idle close does"
+         recipient may too, the owner may close any, and one the owner started is closed by the \
+         owner, a member role once its work there is finished, or idle close"
     )]
     MayNotClose { name: String, topic: i64 },
     #[error("a post in topic {topic} by this sender goes to {derived}, not {given}")]
@@ -422,6 +424,10 @@ pub enum StoreError {
     /// The session log's readers (harness.md section 3) refused the call.
     #[error("{0}")]
     SessionRefused(String),
+    /// `yard set` refused: the value is out of bounds, fails the load
+    /// check, or was set by admin (`docs/design/settings.md`).
+    #[error("{0}")]
+    SettingRefused(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
@@ -486,6 +492,9 @@ pub struct Store {
     branch_heads: Option<workflow_edits::BranchHeads>,
     /// The tools repo (`[tools] repo`): a merge into it asks for a deploy.
     tools_repo: Option<String>,
+    /// The config in force as of the last read of the stored settings that
+    /// succeeded, kept for a read that fails after it (settings.md).
+    pub(crate) last_settings: std::cell::RefCell<Option<Box<crate::config::Config>>>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -547,8 +556,15 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
-            .try_with_routing(config.park_routing())?
+        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        // Who gets each alert, as `yard set` left it
+        // (`docs/design/settings.md`).
+        let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
+            false => config.park_routing(),
+            true => routed(config, &store)?,
+        };
+        let store = store
+            .try_with_routing(routing)?
             .with_environment_hints(config)
             .with_forms(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
@@ -615,6 +631,7 @@ impl Store {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -785,6 +802,13 @@ impl Store {
     }
 }
 
+/// The park routing of the config in force. Apart, so the config it
+/// builds is on this frame's stack only when a value is set.
+#[inline(never)]
+fn routed(config: &crate::config::Config, store: &Store) -> Result<ParkRouting, StoreError> {
+    Ok(crate::settings::in_force(config, store)?.park_routing())
+}
+
 /// The name of the last applied migration (`user_version_<n>` before
 /// adoption) when opening would change the stored schema, else `None`.
 fn copy_name(conn: &Connection, migrations: &[(&str, &str)]) -> Result<Option<String>, StoreError> {
@@ -913,6 +937,11 @@ pub(crate) mod testing {
     use crate::ports::clock::fake::FakeClock;
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
+
+    /// Makes every later read of the stored settings fail.
+    pub(crate) fn break_settings(store: &Store) {
+        store.conn.execute_batch("DROP TABLE settings").unwrap();
+    }
 
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
@@ -1213,6 +1242,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -1543,6 +1573,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,

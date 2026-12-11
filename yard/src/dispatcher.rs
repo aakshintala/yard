@@ -88,7 +88,11 @@ pub const MAX_ERRORS: u32 = 3;
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct Dispatcher {
+    /// The config in force: `file` with the set values, read again at each
+    /// tick (`docs/design/settings.md`).
     config: Config,
+    /// The config file as loaded.
+    file: Config,
     store: Store,
     clock: Arc<dyn Clock>,
     lanes: Arc<dyn Lanes>,
@@ -130,7 +134,8 @@ impl Dispatcher {
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
         let dispatcher = Dispatcher {
-            config,
+            config: crate::settings::in_force(&config, &store)?,
+            file: config,
             store,
             clock,
             lanes,
@@ -175,6 +180,21 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         self.passes.retain(|pass| !pass.is_finished());
+        // A value `yard set` stored since the last tick is in force from
+        // this one; a pass started before keeps its own.
+        // A store that cannot be read leaves the values of the last tick in
+        // force, and the tick says so.
+        match crate::settings::in_force(&self.file, &self.store) {
+            Ok(config) => {
+                if let Err(error) = self.store.set_routing(config.park_routing()) {
+                    eprintln!("yardd: taking the set alert routing: {error}");
+                }
+                self.config = config;
+            }
+            Err(error) => {
+                eprintln!("yardd: reading the set values: {error}; the last tick's are in force")
+            }
+        }
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config

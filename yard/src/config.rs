@@ -26,6 +26,13 @@ pub struct Config {
     /// every step, so it must outlast the longest job.
     #[serde(default = "default_lease_secs")]
     pub lease_secs: u64,
+    /// How long a repo's merge lock lasts without renewal (contracts.md,
+    /// the merge step; t-473). Its holder renews it at a third of this, so
+    /// a dead holder frees the repo within one lease. From 60 to 600: a merge
+    /// request, bounded at 30 seconds, must end inside the lease left when
+    /// the keeper first fails (`MIN_MERGE_LOCK_LEASE_SECS`).
+    #[serde(default = "default_merge_lock_lease_secs")]
+    pub merge_lock_lease_secs: u64,
     /// Root of the clones, one per repo at `<clones>/owner/name`, each with
     /// an `origin` remote.
     pub clones: PathBuf,
@@ -120,6 +127,12 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+    /// The file's text and the directory its relative paths are read
+    /// against, as parsed: what a set value is applied to and checked with
+    /// (`docs/design/settings.md`).
+    /// One pointer, so a config held by value stays its old size.
+    #[serde(skip)]
+    pub file: std::sync::Arc<(String, PathBuf)>,
 }
 
 /// A table another module reads from the config's text.
@@ -1459,6 +1472,13 @@ pub struct Repo {
     /// a failed check gets no base run and names no test failing there.
     #[serde(default)]
     pub check_tests: Option<String>,
+    /// Optional: a shell command that writes the repo's formatting, such as
+    /// `cargo fmt`. A build or fix job runs it in its worktree as it ends,
+    /// before its change is committed, so the change is committed formatted
+    /// (pipeline.md section 1). A run that fails logs one line in the job's
+    /// log and fails nothing. Unset: nothing runs.
+    #[serde(default)]
+    pub format: Option<String>,
     /// This repo's check timeout. Unset: `[jobs] check_timeout_secs`.
     #[serde(default)]
     pub check_timeout_secs: Option<u64>,
@@ -2146,7 +2166,8 @@ pub struct Host {
     pub max_mem_pressure: Option<u32>,
     /// Free space on the lanes disk, in GB, under which idle worktrees'
     /// build output is cleared before a launch (repos.md section 5).
-    /// Default 30.
+    /// In effect the threshold is the higher of this and the lanes disk's
+    /// `min_free_gb` (D-438-2). Default 30.
     #[serde(default = "crate::gauges::default_clear_below_gb")]
     pub clear_below_gb: u64,
     /// Optional: whether a running job on this host is given messages
@@ -2342,6 +2363,11 @@ pub struct Models {
     pub questions: Step,
     pub fix: Step,
     pub verify: Step,
+    /// `[[models.pool]]`: model entries a set list may name, each taken
+    /// whole by its name (`docs/design/settings.md`, "The pool"). Kept:
+    /// only the file adds one.
+    #[serde(default)]
+    pub pool: Vec<Model>,
 }
 
 impl Models {
@@ -2574,6 +2600,17 @@ fn default_lease_secs() -> u64 {
     2 * 60 * 60
 }
 
+/// The shortest merge lock lease. The keeper renews at a third of it, and
+/// can fail for up to its 5 second busy wait after that tick, so a request
+/// sent just before it reports failure has two thirds of the lease less 5
+/// seconds left: more than the merge request's 30 second timeout only from
+/// 60 seconds.
+pub const MIN_MERGE_LOCK_LEASE_SECS: u64 = 60;
+
+fn default_merge_lock_lease_secs() -> u64 {
+    60
+}
+
 /// Why a config with no `PATH` for its jobs does not load: `key` names
 /// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
 /// message gives this process's own `PATH` as a line to copy in, since
@@ -2650,11 +2687,10 @@ impl Default for Standup {
     }
 }
 
-/// Take `[roles] standup_chair` and `standup_wait_minutes` out of `text`'s
-/// `[roles]` table: `None` when it has neither, so the text deserializes as
-/// written; else the table without them and their values.
-fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml::de::Error> {
-    let mut table: toml::Table = toml::from_str(text)?;
+/// Take `[roles] standup_chair` and `standup_wait_minutes` out of the
+/// file's `[roles]` table: `None` when it has neither, so the text
+/// deserializes as written; else their values.
+fn standup_keys(table: &mut toml::Table) -> Result<Option<(Standup, bool)>, toml::de::Error> {
     let Some(toml::Value::Table(roles)) = table.get_mut("roles") else {
         return Ok(None);
     };
@@ -2683,7 +2719,27 @@ fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml
         }
         None => {}
     }
-    Ok(Some((table, standup, given)))
+    Ok(Some((standup, given)))
+}
+
+/// Put `value` at `path` in `table`, making the tables on the way. A step
+/// that is there and is not a table is refused.
+fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(), String> {
+    let Some((last, ways)) = path.split_last() else {
+        return Err("an empty key".to_string());
+    };
+    let mut at = table;
+    for (n, step) in ways.iter().enumerate() {
+        let next = at
+            .entry(step.clone())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        at = match next {
+            toml::Value::Table(table) => table,
+            _ => return Err(format!("{} is not a table", path[..=n].join("."))),
+        };
+    }
+    at.insert(last.clone(), value);
+    Ok(())
 }
 
 /// The role names of a config with no `[roles]` table.
@@ -3031,15 +3087,35 @@ impl Config {
 
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
+        Config::parse_with(text, base, &[])
+    }
+
+    /// Parse config text with `sets` applied over it, each a key's path and
+    /// the TOML value put there, and check the whole as a load does
+    /// (`docs/design/settings.md`).
+    pub fn parse_with(
+        text: &str,
+        base: &Path,
+        sets: &[(Vec<String>, toml::Value)],
+    ) -> Result<Config, toml::de::Error> {
+        let mut table: toml::Table = toml::from_str(text)?;
+        for (path, value) in sets {
+            put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
+        }
         // `[roles]` holds two settings beside the roles' tables: read them
         // out first, so the rest deserializes as the role tables it is.
-        let (mut config, standup, chair_given): (Config, Standup, bool) = match standup_keys(text)?
-        {
-            None => (toml::from_str(text)?, Standup::default(), false),
-            Some((table, standup, given)) => {
-                (toml::Value::Table(table).try_into()?, standup, given)
-            }
-        };
+        let (mut config, standup, chair_given): (Config, Standup, bool) =
+            match standup_keys(&mut table)? {
+                // As written, so an error names its line.
+                None if sets.is_empty() => (toml::from_str(text)?, Standup::default(), false),
+                None => (
+                    toml::Value::Table(table).try_into()?,
+                    Standup::default(),
+                    false,
+                ),
+                Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
+            };
+        config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
         if config.jobs.path.is_empty() {
             return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
@@ -3206,11 +3282,29 @@ impl Config {
             .models
             .check_families()
             .map_err(serde::de::Error::custom)?;
+        let mut pooled = BTreeSet::new();
+        if let Some(twice) = config
+            .models
+            .pool
+            .iter()
+            .find(|entry| !pooled.insert(entry.model.as_str()))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[[models.pool]] lists model {:?} twice: a pool row is a model's one entry",
+                twice.model
+            )));
+        }
         config.quota.check().map_err(serde::de::Error::custom)?;
         for pattern in &config.session_log.remove {
             regex::Regex::new(pattern).map_err(|error| {
                 serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
             })?;
+        }
+        if !(MIN_MERGE_LOCK_LEASE_SECS..=600).contains(&config.merge_lock_lease_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
+                config.merge_lock_lease_secs
+            )));
         }
         if !(1..=90).contains(&config.store.wait_days) {
             return Err(serde::de::Error::custom(format!(
@@ -3389,6 +3483,10 @@ impl Config {
 
     pub fn lease(&self) -> Duration {
         Duration::from_secs(self.lease_secs)
+    }
+
+    pub fn merge_lock_lease(&self) -> Duration {
+        Duration::from_secs(self.merge_lock_lease_secs)
     }
 
     /// The roles a tools deploy's note and alerts go to: `[tools] notify`,
@@ -4306,6 +4404,15 @@ type = "merge"
             Some("sh yard/scripts/merge-check.sh")
         );
 
+        // `format` is unset unless a repo names one (t-540).
+        assert_eq!(config.repos["example/widgets"].format, None);
+        let set = with("format = \"cargo fmt --manifest-path yard/Cargo.toml\"");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].format.as_deref(),
+            Some("cargo fmt --manifest-path yard/Cargo.toml")
+        );
+
         for bad in [
             "failed_test_pattern = '('",
             "failed_test_pattern = 'FAIL .*'",
@@ -4338,6 +4445,7 @@ type = "merge"
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,
+            format: None,
             check_timeout_secs: None,
             base_timeout_secs: None,
             check_env: None,
@@ -5036,6 +5144,34 @@ type = "merge"
         let zero = full.replace("absent_minutes = 30", "absent_minutes = 0");
         let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
         assert!(error.contains("absent_minutes"), "{error}");
+    }
+
+    #[test]
+    fn merge_lock_lease_secs_defaults_to_60_and_takes_60_to_600() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.merge_lock_lease(), Duration::from_secs(60));
+        for (secs, ok) in [
+            (15, false),
+            (59, false),
+            (60, true),
+            (600, true),
+            (601, false),
+        ] {
+            let text = full.replace(
+                "merge_lock_lease_secs = 60",
+                &format!("merge_lock_lease_secs = {secs}"),
+            );
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.merge_lock_lease_secs == secs, "{secs}"),
+                Err(error) => {
+                    assert!(
+                        !ok && error.to_string().contains("merge_lock_lease_secs"),
+                        "{secs}"
+                    )
+                }
+            }
+        }
     }
 
     #[test]

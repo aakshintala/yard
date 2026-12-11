@@ -302,6 +302,17 @@ impl Store {
     /// even while its `activations` are off: `unstarted` hides it at read
     /// time.
     pub fn try_with_routing(mut self, routing: ParkRouting) -> Result<Store, StoreError> {
+        self.set_routing(routing)?;
+        Ok(self)
+    }
+
+    /// Take `routing` as who takes each park, as [`Store::try_with_routing`]
+    /// does, on a store already open: the dispatcher's, whose routing
+    /// follows what `yard set` stored since it was opened.
+    pub fn set_routing(&mut self, routing: ParkRouting) -> Result<(), StoreError> {
+        if self.routing == routing {
+            return Ok(());
+        }
         self.routing = routing;
         let budgeted = serde_json::to_string(&self.routing.budgeted).unwrap_or_default();
         // A read first: a store opened while another connection holds the
@@ -319,7 +330,7 @@ impl Store {
                 [&budgeted],
             )?;
         }
-        Ok(self)
+        Ok(())
     }
 
     /// The store with each repo's `environment_hints` from `config`.
@@ -1814,6 +1825,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -1922,6 +1934,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,

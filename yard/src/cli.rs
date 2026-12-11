@@ -377,9 +377,14 @@ pub enum Command {
         #[arg(long)]
         jobs: Option<u32>,
     },
-    /// Print what each host runs with: for a connected worker, its version
-    /// and ceilings as it registered them; for every host, its
-    /// `test_threads` (`docs/design/settings.md`, "Worker files").
+    /// Set an operating setting while yardd runs, over the config file's
+    /// value (docs/design/settings.md): the next use takes it. `yard
+    /// settings` lists the keys. A value admin set is changed only by admin.
+    Set(SetArgs),
+    /// Every operating setting: the value in force, the file's, and who set
+    /// it, when and why; then what each host runs with: for a connected
+    /// worker, its version and ceilings as it registered them, and every
+    /// host's `test_threads` (`docs/design/settings.md`, "Worker files").
     Settings,
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
@@ -1753,6 +1758,24 @@ pub struct HoldArgs {
     /// Default: the caller.
     #[arg(long)]
     pub by: Option<String>,
+}
+
+/// `yard set`'s arguments, in their own struct so the subcommands' parser
+/// keeps its stack frame (a debug build's is near a test thread's stack).
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct SetArgs {
+    /// The key, such as `models.fix` or `waits.ci_minutes`.
+    pub key: String,
+    /// The value, as TOML: `3`, `"x"`, `["model-a", "model-b"]`. A model
+    /// list names models only; each entry is the file's.
+    #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+    pub value: Option<String>,
+    /// Put the file's value back.
+    #[arg(long)]
+    pub clear: bool,
+    /// Why, at most 200 bytes. Required.
+    #[arg(long)]
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
@@ -3614,6 +3637,7 @@ pub fn live_ports(
         base_branch: "main".to_string(),
         check: "false".to_string(),
         check_tests: None,
+        format: None,
         check_timeout_secs: None,
         base_timeout_secs: None,
         check_env: None,
@@ -3666,6 +3690,7 @@ pub fn live_ports(
         check_env: config.repo_check_env(&repo),
         check: repo.check.clone(),
         check_tests: repo.check_tests.clone(),
+        format: repo.format.clone(),
         check_tmp: config.jobs.check_tmp.clone(),
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
@@ -3732,7 +3757,9 @@ pub fn live_github(
 }
 
 /// The list of each model job kind at each ticket tier.
-fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), Vec<live_jobs::Model>> {
+pub(crate) fn models(
+    models: &crate::config::Models,
+) -> HashMap<(JobKind, Tier), Vec<live_jobs::Model>> {
     let model = |model: &crate::config::Model| live_jobs::Model {
         model: model.model.clone(),
         effort: model.effort.clone(),
@@ -4036,6 +4063,9 @@ pub fn execute_store_on(
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),
         Command::Caps { .. } => Err(CliError::NeedsService("caps")),
+        Command::Set(_) | Command::Settings => {
+            settings_command(command, store, config, crate::store::ADMIN)
+        }
         Command::Status {
             role: Some(role),
             doing,
@@ -4051,7 +4081,6 @@ pub fn execute_store_on(
             Output::new(status, text)
         }
         Command::Status { .. } => Err(CliError::NeedsService("status")),
-        Command::Settings => Err(CliError::NeedsService("settings")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Push { .. } => Err(CliError::NeedsService("push")),
@@ -5741,6 +5770,41 @@ pub fn stop_jobs(
     Ok(output)
 }
 
+/// `yard set` and `yard settings`, as `by` (`docs/design/settings.md`).
+/// yardd's own config is the file's: the value in force is read from the
+/// store at each use.
+pub fn settings_command(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    by: &str,
+) -> Result<Output, CliError> {
+    match command {
+        Command::Set(SetArgs {
+            key,
+            value,
+            clear,
+            why,
+        }) => {
+            let value = (!clear).then_some(value.as_deref()).flatten();
+            let event = crate::settings::set(config, store, key, value, by, why)?;
+            let text = match value {
+                Some(_) => format!(
+                    "{key} = {}: the next use takes it",
+                    event.payload["to"].as_str().unwrap_or_default()
+                ),
+                None => format!("{key}: the file's value is back in force"),
+            };
+            Output::new(&event.payload, text)
+        }
+        _ => {
+            let rows = crate::settings::view(config, store)?;
+            let text = crate::settings::text(&rows, store.now());
+            Output::new(&rows, text)
+        }
+    }
+}
+
 /// Set the `by` a command's record carries to `name`: where the caller gave
 /// none, or with `overwrite` whatever the caller gave.
 pub fn set_by(command: &mut Command, name: &str, overwrite: bool) {
@@ -6679,6 +6743,7 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            merge_lock_lease: env.config.merge_lock_lease(),
             check_timeout: env.config.repos.get(&repo).map_or_else(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
@@ -6731,6 +6796,9 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::MergeHeld(held) => format!("a merge hold, {held}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
+        Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {
+            format!("{holder} holds {repo}'s merge lock: one merge at a time")
+        }
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
         Wait::NoTools(host) => {
@@ -13341,7 +13409,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(topic.replies.len(), 1);
         // A closed topic is refused too, and keeps its title.
         let id = root.parse().unwrap();
-        world.store.close_topic(id, "flywheel", None).unwrap();
+        world.store.close_topic(id, "owner", None).unwrap();
         let error = rename("flywheel", "Again").unwrap_err().to_string();
         assert!(error.contains("closed"), "{error}");
         assert_eq!(world.store.topic(id).unwrap().title(), "Greeting");
@@ -14042,7 +14110,11 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             .unwrap();
         assert_eq!(wait(root.id), vec![reply.clone()]);
         let closed = store.close_topic(root.id, "surveyor", None).unwrap();
-        assert_eq!(wait(reply.id), vec![closed]);
+        // The close is followed by the event that the role marked it done.
+        let waited = wait(reply.id);
+        assert_eq!(waited.len(), 2, "{waited:?}");
+        assert_eq!(waited[0], closed);
+        assert_eq!(waited[1].body, "Surveyor marked this thread done");
     }
 
     #[test]

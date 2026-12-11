@@ -33,8 +33,8 @@ One long-lived TCP connection per worker, opened by the worker to `yardd`'s addr
 
 Until its token is proven the peer is anyone who can reach the address, so `yardd` limits what it accepts from it (#116):
 
-- The first line is at most 64 KiB and must arrive whole within 5 s of connecting; otherwise the connection is closed unanswered. At most 16 connections that have not registered are open at once; one over the cap is closed unanswered.
-- A refusal before the token is proven (not `register`, unknown host, no or unusable token file, wrong token) says only `refused`; the detail goes to `yardd`'s log. A refusal after it (version, roots, a host already connected) names the reason.
+- The first line must arrive whole within 5 s of connecting; otherwise the connection is closed unanswered. `yardd` reads at most 64 KiB of it before the token is proven. A `register` lists the job dirs the worker holds (every pending, running or lost one, and ended ones newest key first until the entries reach 8 MiB, so the line always fits the 16 MiB limit) and puts `jobs` last, so a longer line still carries its token in those 64 KiB: once they prove it, `yardd` reads the rest, at most 16 MiB in all (t-538). A first line that is too long without a proven head, or malformed, is answered `refused` and the reason, with the line's size and the limit, goes to `yardd`'s log; the worker logs that the reason is there. At most 16 connections that have not registered are open at once; one over the cap is closed unanswered.
+- A refusal before the token is proven (not `register`, unknown host, no or unusable token file, wrong token) says only `refused`; the detail goes to `yardd`'s log. A refusal after it (version, roots, a host already connected) names the reason, for a register over 64 KiB as for a short one.
 - A token file whose trimmed content is shorter than 32 bytes accepts no token, and `yardd` refuses to start with one.
 - After `registered`, each line is at most 16 MiB (a `fetch` reply carries 4 MiB as base64), and a worker silent for 45 s is dropped.
 
@@ -215,12 +215,13 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | `github` | GitHub refused, limited or did not answer a call, or its read of the pull request is stale | `Wait::RateLimited`, `Pr`, `PrNotRead`, `StaleConflict` |
 | `main_red` | A merge held while main is red | `Wait::MainRed` |
 | `merge` | GitHub refused the merge for another reason | `Wait::MergeRefused` |
+| `merge_lock` | Another ticket holds the repo's merge lock (contracts.md, the merge step; t-473). `cause` is that ticket, `detail` the repo | `Wait::Held` |
 | `own_limit` | `yardd`'s own limit on a port | `Wait::Held` |
 | `no_model` | No model on the step's list can be used | `Wait::NoModel` |
 | `pass` | Another pass of the ticket is still running | `Wait::PassRunning` |
 | `tick` | Nothing refused it: it waits for the dispatcher's next tick | the dispatcher |
 
-`Wait::Held` is given for four limits today or by section 6a: a port's limit, every build slot taken, a merge held while main is red, and a full job cap. It gains a field naming which, and maps to `own_limit`, `build_slot`, `main_red` or `job_cap` by it.
+`Wait::Held` is given for five limits today or by section 6a: a port's limit, every build slot taken, a merge held while main is red, a full job cap, and a repo's merge lock held by another ticket. It gains a field naming which, and maps to `own_limit`, `build_slot`, `main_red`, `job_cap` or `merge_lock` by it.
 
 Where it is read:
 
