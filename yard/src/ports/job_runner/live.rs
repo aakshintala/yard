@@ -607,6 +607,10 @@ struct SetupState {
     /// How many stops are waiting on this start: a stop that waits says so,
     /// so a test knows it has reached the wait.
     waiting: usize,
+    /// How many rerun starts of this directory are in flight: the setup is
+    /// finished when the last one ends, not the first. Unused by a base
+    /// run's start, which is one thread.
+    active: usize,
     /// What the start returned, until the call that asked for it takes it.
     result: Option<Result<(), PortError>>,
 }
@@ -635,6 +639,9 @@ impl Drop for Finishing {
 
 /// Registers a rerun's start in [`SETUPS`] until it is dropped, so the stop
 /// of its check waits out a start that is making the slot's checkout ready.
+/// Starts of one rerun may overlap (the worker's watcher and a result request
+/// both wait on the check): they share one entry, which finishes when the last
+/// of them ends, so a stop waits for every one of them.
 struct RerunStart {
     dir: PathBuf,
     setup: Arc<Setup>,
@@ -642,26 +649,54 @@ struct RerunStart {
 
 impl RerunStart {
     fn register(dir: PathBuf) -> Self {
-        let setup = Arc::new(Setup::default());
-        SETUPS
+        let mut setups = SETUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = setups
+            .get(&dir)
+            .filter(|setup| {
+                let state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+                !state.finished
+            })
+            .cloned();
+        let setup = live.unwrap_or_else(|| {
+            let setup = Arc::new(Setup::default());
+            setups.insert(dir.clone(), setup.clone());
+            setup
+        });
+        setup
+            .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(dir.clone(), setup.clone());
+            .active += 1;
         RerunStart { dir, setup }
     }
 }
 
 impl Drop for RerunStart {
     fn drop(&mut self) {
+        // The registry is held across the count, so a start registering at
+        // this moment either joins this entry before the count or makes its
+        // own after the entry is gone.
         let mut setups = SETUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self
+            .setup
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        if state.active > 0 {
+            return;
+        }
         if setups
             .get(&self.dir)
             .is_some_and(|setup| Arc::ptr_eq(setup, &self.setup))
         {
             setups.remove(&self.dir);
         }
-        drop(setups);
-        self.setup.finish(Ok(()));
+        if !state.finished {
+            state.finished = true;
+            state.result = Some(Ok(()));
+            self.setup.done.notify_all();
+        }
     }
 }
 

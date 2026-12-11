@@ -3726,6 +3726,38 @@ fn a_stop_waits_for_a_rerun_start_that_is_readying_the_slots_checkout() {
     stopper.join().unwrap();
 }
 
+/// Two starts of one rerun overlap (the worker's watcher and a result request
+/// both wait on the check). The first to end must not finish the entry: the
+/// stop waits until the other, which may still be resetting the checkout, has
+/// ended too.
+#[test]
+fn a_stop_waits_for_every_overlapping_rerun_start_not_the_last_registered() {
+    let setup = Setup::new("check-rerun-overlap");
+    let stopper = LiveJobRunner::new(setup.config());
+    let rerun = rerun_key("t-3-check-1-1");
+    let dir = stopper.dir(&rerun);
+    let first = super::RerunStart::register(dir.clone());
+    let second = super::RerunStart::register(dir.clone());
+    let entry = super::SETUPS.lock().unwrap().get(&dir).cloned().unwrap();
+    let (returned, stopped) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        stopper.await_base_start(&rerun);
+        returned.send(()).unwrap();
+    });
+    wait_until_waited(&entry);
+    // The later start ends first, as when it sees the tombstone.
+    drop(second);
+    assert!(
+        !entry.state.lock().unwrap().finished,
+        "the entry finished while the first start was still running"
+    );
+    assert!(stopped.try_recv().is_err());
+    drop(first);
+    stopped.recv().unwrap();
+    waiter.join().unwrap();
+    assert!(!super::SETUPS.lock().unwrap().contains_key(&dir));
+}
+
 /// A rerun that blocks on the clone's lock while it readies the slot's
 /// checkout is registered as a start for that long, so the stop of its check
 /// can wait for it; it is dropped from the registry once the start ends.
