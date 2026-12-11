@@ -639,7 +639,7 @@ mod tests {
         // in a stream does not count.
         thread_in(placed, "design");
         let newest = thread_in(placed, "other");
-        store.close_topic(newest.id, "flywheel", None).unwrap();
+        store.close_topic(newest.id, "owner", None).unwrap();
         thread_in(placed, "flakes");
         store.new_post(&about(placed)).unwrap();
         assert_eq!(alert(Some(placed)).as_deref(), Some("other"));

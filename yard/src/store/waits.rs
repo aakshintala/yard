@@ -33,6 +33,7 @@ pub enum Reason {
     Github,
     MainRed,
     Merge,
+    MergeLock,
     OwnLimit,
     NoModel,
     Pass,
@@ -40,7 +41,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 22] = [
+    pub const ALL: [Reason; 23] = [
         Reason::LaneCap,
         Reason::Outranked,
         Reason::RepoLanes,
@@ -59,6 +60,7 @@ impl Reason {
         Reason::Github,
         Reason::MainRed,
         Reason::Merge,
+        Reason::MergeLock,
         Reason::OwnLimit,
         Reason::NoModel,
         Reason::Pass,
@@ -86,6 +88,7 @@ impl Reason {
             Reason::Github => "github",
             Reason::MainRed => "main_red",
             Reason::Merge => "merge",
+            Reason::MergeLock => "merge_lock",
             Reason::OwnLimit => "own_limit",
             Reason::NoModel => "no_model",
             Reason::Pass => "pass",
