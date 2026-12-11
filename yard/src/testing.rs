@@ -718,7 +718,11 @@ mod tests {
         let mut files = Vec::new();
         rust_files(&root.join("src"), &mut files);
         let whole = test_files(&files);
-        assert!(whole.contains(&support), "{} is test code", support.display());
+        assert!(
+            whole.contains(&support),
+            "{} is test code",
+            support.display()
+        );
         assert!(!whole.contains(&other));
     }
 
