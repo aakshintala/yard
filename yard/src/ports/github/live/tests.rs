@@ -1480,6 +1480,45 @@ fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
     assert_eq!(sent.len(), 1, "{:?}", stub.lines());
 }
 
+/// t-473 (D-473-3): a merge request already sent and still pending when the
+/// keeper reports the lock lost is given up at once, not waited for until the
+/// HTTP timeout, which can be longer than the lease.
+#[test]
+fn a_merge_whose_lock_is_lost_while_the_request_is_pending_returns_at_once() {
+    let put = "PUT /repos/example/widgets/pulls/72/merge";
+    let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = lost.clone();
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            put,
+            200,
+            r#"{"sha": "m1", "merged": true, "message": "ok"}"#,
+        )
+        .before_send(move || {
+            // The keeper fails while the request is pending, and the answer
+            // is held back far longer than the call may take.
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(5));
+        }),
+    ]);
+    let h = harness(&stub, "lock-lost-pending");
+
+    let start = std::time::Instant::now();
+    let error = h
+        .github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &lost)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 /// Page `page` of the Actions runs on c1: (id, attempt, status, conclusion).
 fn runs_on_c1(page: u32, runs: &[(i64, u32, &str, &str)]) -> Reply {
     let runs: Vec<String> = runs
