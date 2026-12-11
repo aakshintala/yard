@@ -323,6 +323,7 @@ fn start(
             token,
             permission_wait_secs: Some(config.owner.permission_wait_secs),
         }),
+        slot: None,
     };
     // A resume that fails starts fresh, from the full brief.
     let resumed = match resume {
@@ -444,6 +445,7 @@ pub fn run_helper(
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        slot: None,
         builds: None,
         // No ticket: the key names ticket 0, as an activation's does.
         ticket: TicketId(0),
