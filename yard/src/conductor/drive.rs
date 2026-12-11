@@ -652,6 +652,19 @@ impl Conductor<'_> {
         ) {
             return Ok(());
         }
+        // A pass that goes on, or waits on anything but a merge held by the
+        // release run, no longer waits on it (order.md, Amendment
+        // 2026-12-09). The condition stays open while the run is red.
+        if !matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::Held(_, crate::ports::HeldBy::ReleaseRed),
+                ..
+            }
+        ) {
+            self.store
+                .condition_release(&crate::store::release_condition(repo), ticket.id)?;
+        }
         // A pass that goes on, or waits on anything but main, no longer waits
         // on it. A held merge is a wait on a rate limit, which returned above.
         if !matches!(

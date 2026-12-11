@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use super::{
     BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
     IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt,
+    ReviewStatus, RunAttempt, RunJob, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -66,6 +66,14 @@ pub struct FakeGitHub {
     base_runs: Cell<Option<u32>>,
     /// Each `since` [`GitHub::base_runs_since`] was asked with.
     base_runs_asked: RefCell<Vec<Timestamp>>,
+    /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
+    workflow_runs: RefCell<Vec<(String, WorkflowRun)>>,
+    /// The jobs [`GitHub::run_jobs`] answers, by run and attempt.
+    run_jobs: RefCell<Vec<(RunAttempt, Vec<RunJob>)>>,
+    /// Whether both reads fail, as GitHub not answering does.
+    fail_workflow_reads: Cell<bool>,
+    /// How many times either read was asked.
+    workflow_reads: Cell<u32>,
 }
 
 fn failed(message: String) -> PortError {
@@ -115,7 +123,45 @@ impl FakeGitHub {
             reopened: RefCell::new(Vec::new()),
             base_runs: Cell::new(Some(0)),
             base_runs_asked: RefCell::new(Vec::new()),
+            workflow_runs: RefCell::new(Vec::new()),
+            run_jobs: RefCell::new(Vec::new()),
+            fail_workflow_reads: Cell::new(false),
+            workflow_reads: Cell::new(0),
         }
+    }
+
+    /// Add run `run` of `workflow`, or replace the one with its id: a run
+    /// that completes or is rerun is the same run, changed.
+    pub fn put_workflow_run(&self, workflow: &str, run: WorkflowRun) {
+        let mut runs = self.workflow_runs.borrow_mut();
+        runs.retain(|(_, listed)| listed.id != run.id);
+        runs.push((workflow.to_string(), run));
+    }
+
+    /// What [`GitHub::run_jobs`] answers for `run`.
+    pub fn set_run_jobs(&self, run: RunAttempt, jobs: &[(&str, &str)]) {
+        let jobs = jobs
+            .iter()
+            .map(|(name, conclusion)| RunJob {
+                name: name.to_string(),
+                conclusion: Some(conclusion.to_string()),
+            })
+            .collect();
+        let mut all = self.run_jobs.borrow_mut();
+        all.retain(|(listed, _)| *listed != run);
+        all.push((run, jobs));
+    }
+
+    /// Make [`GitHub::workflow_runs`] and [`GitHub::run_jobs`] fail, or
+    /// answer again.
+    pub fn fail_workflow_reads(&self, fail: bool) {
+        self.fail_workflow_reads.set(fail);
+    }
+
+    /// How many times [`GitHub::workflow_runs`] or [`GitHub::run_jobs`] was
+    /// asked.
+    pub fn workflow_reads(&self) -> u32 {
+        self.workflow_reads.get()
     }
 
     /// The issues yard opened again, in order.
@@ -759,6 +805,42 @@ impl GitHub for FakeGitHub {
         let logs = self.failed_logs.borrow();
         let on = logs.iter().filter(|(on, _)| on == commit);
         Ok(on.map(|(_, log)| log.clone()).collect())
+    }
+
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<WorkflowRun>, PortError> {
+        self.workflow_reads.set(self.workflow_reads.get() + 1);
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        let mut runs: Vec<WorkflowRun> = self
+            .workflow_runs
+            .borrow()
+            .iter()
+            .filter(|(named, run)| named == workflow && run.branch == branch)
+            .map(|(_, run)| run.clone())
+            .collect();
+        runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.id)));
+        runs.truncate(super::WORKFLOW_RUNS);
+        Ok(runs)
+    }
+
+    fn run_jobs(&self, _repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
+        self.workflow_reads.set(self.workflow_reads.get() + 1);
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        Ok(self
+            .run_jobs
+            .borrow()
+            .iter()
+            .find(|(listed, _)| *listed == run)
+            .map(|(_, jobs)| jobs.clone())
+            .unwrap_or_default())
     }
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {

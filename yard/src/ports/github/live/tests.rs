@@ -2442,3 +2442,77 @@ fn the_poll_cursor_is_sent_one_second_early_across_a_year_boundary() {
     );
     assert_eq!(stamp_before("000000000012", 1), None);
 }
+
+/// Order O7: a workflow's runs on a branch, each at its newest attempt, and
+/// one attempt's jobs with their conclusions.
+#[test]
+fn workflow_runs_and_run_jobs_read_the_runs_of_a_workflow_on_a_branch_and_their_jobs() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/actions/workflows/release.yml/runs?branch=main&per_page=20",
+            200,
+            r#"{"total_count": 2, "workflow_runs": [
+                {"id": 9, "run_attempt": 2, "event": "schedule", "head_branch": "main",
+                 "status": "completed", "conclusion": "success",
+                 "created_at": "2026-12-09T02:00:00Z",
+                 "html_url": "https://github.com/example/widgets/actions/runs/9"},
+                {"id": 8, "run_attempt": 1, "event": "workflow_dispatch", "head_branch": "main",
+                 "status": "in_progress", "conclusion": null,
+                 "created_at": "2026-12-08T02:00:00Z",
+                 "html_url": "https://github.com/example/widgets/actions/runs/8"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/9/attempts/2/jobs?per_page=100&page=1",
+            200,
+            r#"{"total_count": 2, "jobs": [
+                {"id": 91, "name": "preflight", "status": "completed", "conclusion": "success"},
+                {"id": 92, "name": "publish (linux)", "status": "completed", "conclusion": "skipped"}]}"#,
+        ),
+    ]);
+    let h = harness(&stub, "workflow-runs");
+    let runs = h.github.workflow_runs(REPO, "release.yml", "main").unwrap();
+    assert_eq!(
+        runs,
+        [
+            super::super::WorkflowRun {
+                id: 9,
+                attempt: 2,
+                event: "schedule".to_string(),
+                branch: "main".to_string(),
+                status: "completed".to_string(),
+                conclusion: Some("success".to_string()),
+                created_at: crate::store::parse_stamp("2026-12-09T02:00:00Z").unwrap(),
+                url: "https://github.com/example/widgets/actions/runs/9".to_string(),
+            },
+            super::super::WorkflowRun {
+                id: 8,
+                attempt: 1,
+                event: "workflow_dispatch".to_string(),
+                branch: "main".to_string(),
+                status: "in_progress".to_string(),
+                conclusion: None,
+                created_at: crate::store::parse_stamp("2026-12-08T02:00:00Z").unwrap(),
+                url: "https://github.com/example/widgets/actions/runs/8".to_string(),
+            },
+        ]
+    );
+    let jobs = h
+        .github
+        .run_jobs(REPO, RunAttempt { run: 9, attempt: 2 })
+        .unwrap();
+    assert_eq!(
+        jobs,
+        [
+            super::super::RunJob {
+                name: "preflight".to_string(),
+                conclusion: Some("success".to_string()),
+            },
+            super::super::RunJob {
+                name: "publish (linux)".to_string(),
+                conclusion: Some("skipped".to_string()),
+            },
+        ]
+    );
+}
