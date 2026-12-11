@@ -58,7 +58,18 @@ pub struct Connection {
     version: Mutex<String>,
     /// `tools_ok` and `tools_failed` not yet read by the deployer.
     answers: Mutex<Vec<Message>>,
+    /// Held while a line from the worker is taken or an order is written,
+    /// and by [`Workers::revoking`] around a revoke's commit: what is in
+    /// flight is whole before the commit, and nothing starts until the
+    /// connection that holds a dead token is closed.
+    gate: Mutex<()>,
+    /// Whether the worker's token is still live; `None` checks nothing.
+    token_live: Mutex<Option<TokenLive>>,
 }
+
+/// Whether a connection's token is still live (identities.md, amendment
+/// 2026-12-06): read from the store at each line and each order.
+pub type TokenLive = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A worker's tools (`docs/design/worker.md`, section 9): whether it keeps
 /// versions, the newest it holds, and the deploy last sent to it.
@@ -103,7 +114,64 @@ impl Connection {
             tools: Mutex::new(HostTools::default()),
             version: Mutex::new(String::new()),
             answers: Mutex::new(Vec::new()),
+            gate: Mutex::new(()),
+            token_live: Mutex::new(None),
         }
+    }
+
+    /// Check `live` before each line taken and each order sent from now on.
+    pub fn set_token_check(&self, live: TokenLive) {
+        *self
+            .token_live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(live);
+    }
+
+    /// Run `take` while the token is live, under the gate. A dead token
+    /// closes the connection, after a `refused`, and nothing runs: `None`.
+    /// A revoke takes this gate before it commits ([`Workers::revoking`]), so
+    /// what `take` does is whole before the revoke commits, or does not
+    /// start.
+    pub fn gated<T>(&self, take: impl FnOnce() -> T) -> Option<T> {
+        let _gate = self.hold();
+        match self.closed_if_dead() {
+            true => None,
+            false => Some(take()),
+        }
+    }
+
+    /// The gate, held: no line is taken and no order written meanwhile.
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Close the connection, after a `refused`, if its token is no longer
+    /// live. The caller holds the gate.
+    fn closed_if_dead(&self) -> bool {
+        let check = self
+            .token_live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if !check.is_some_and(|live| !live()) {
+            return false;
+        }
+        eprintln!(
+            "yardd: closing {}'s connection: its token is no longer live",
+            self.host
+        );
+        let _ = self.send(&Message::Refused {
+            reason: "the worker's token is no longer live".to_string(),
+        });
+        self.close();
+        true
+    }
+
+    /// Whether the gate is held now: a test's proof that a commit runs under
+    /// it.
+    #[cfg(test)]
+    pub fn gate_held(&self) -> bool {
+        self.gate.try_lock().is_err()
     }
 
     /// Keep the version the worker's `register` gave.
@@ -146,12 +214,14 @@ impl Connection {
         n: u64,
         forbid: &[String],
     ) -> Result<(), PortError> {
-        self.send(&Message::Tools {
+        let tools = Message::Tools {
             sha: sha.to_string(),
             n,
             repo: repo.to_string(),
             forbid: forbid.to_vec(),
-        })?;
+        };
+        self.gated(|| self.send(&tools))
+            .ok_or_else(|| self.gone())??;
         self.lock_tools().sent = Some(n);
         Ok(())
     }
@@ -171,6 +241,12 @@ impl Connection {
 
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Whether a `finished` about `key` was taken in.
+    #[cfg(test)]
+    pub fn has_finished(&self, key: &str) -> bool {
+        self.lock_finished().contains_key(key)
     }
 
     fn lock_finished(&self) -> MutexGuard<'_, HashMap<String, Ended>> {
@@ -212,8 +288,10 @@ impl Connection {
             self.lock_pending().remove(&id);
             return Err(self.gone());
         }
-        // A write that fails means the connection is broken.
-        if self.send(&make(id)).is_err() {
+        // A write that fails means the connection is broken; a dead token
+        // closes it and nothing is written.
+        let message = make(id);
+        if !matches!(self.gated(|| self.send(&message)), Some(Ok(()))) {
             self.lock_pending().remove(&id);
             return Err(self.gone());
         }
@@ -359,6 +437,9 @@ pub struct Workers {
     /// The address each host's worker last connected from, kept after it
     /// drops: a `yard wait` from there is on that host.
     addrs: Mutex<HashMap<String, String>>,
+    /// Connections in their registration, not yet in `by_host`: a revoke
+    /// reaches them too.
+    registering_conns: Mutex<Vec<Arc<Connection>>>,
 }
 
 impl Default for Workers {
@@ -373,7 +454,23 @@ impl Default for Workers {
             addrs: Mutex::default(),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
+            registering_conns: Mutex::default(),
         }
+    }
+}
+
+/// Keeps a connection in its registration where [`Workers::revoking`] finds
+/// it, until dropped.
+pub struct Registering<'a> {
+    workers: &'a Workers,
+    connection: Arc<Connection>,
+}
+
+impl Drop for Registering<'_> {
+    fn drop(&mut self) {
+        self.workers
+            .lock_registering()
+            .retain(|c| !Arc::ptr_eq(c, &self.connection));
     }
 }
 
@@ -453,6 +550,56 @@ impl Workers {
             .filter(|c| c.alive())
             .cloned()
             .collect()
+    }
+
+    fn lock_registering(&self) -> MutexGuard<'_, Vec<Arc<Connection>>> {
+        self.registering_conns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Make `connection`, still in its registration, visible to
+    /// [`Workers::revoking`] until the guard drops.
+    pub fn register_pending(&self, connection: &Arc<Connection>) -> Registering<'_> {
+        self.lock_registering().push(connection.clone());
+        Registering {
+            workers: self,
+            connection: connection.clone(),
+        }
+    }
+
+    /// Run `commit`, a change to tokens, with every connection's gate held,
+    /// then close each connection whose token it killed before the gates are
+    /// given up. A line or an order in flight is whole before `commit` runs,
+    /// and nothing starts until the dead connection is closed: the effect of
+    /// a line precedes a revoke that returns, or is not made
+    /// (identities.md, amendment 2026-12-06).
+    ///
+    /// The list of connections in their registration is held from the
+    /// snapshot to the close, so a registration cannot join between them:
+    /// one that starts meanwhile waits, then checks its token after the
+    /// commit, and one that started earlier is in the snapshot. Every
+    /// connection is in that list from before its token is checked to the
+    /// end of its registration, and the table is only inserted into from
+    /// there.
+    pub fn revoking<T>(&self, commit: impl FnOnce() -> T) -> T {
+        let pending = self.lock_registering();
+        let mut all = self.connections();
+        for registering in pending.iter() {
+            if !all.iter().any(|c| Arc::ptr_eq(c, registering)) {
+                all.push(registering.clone());
+            }
+        }
+        // One order for every revoke, so two never wait on each other.
+        all.sort_by_key(|c| Arc::as_ptr(c) as usize);
+        let gates: Vec<_> = all.iter().map(|c| c.hold()).collect();
+        let done = commit();
+        for connection in &all {
+            connection.closed_if_dead();
+        }
+        drop(gates);
+        drop(pending);
+        done
     }
 
     fn lock_job_tools(&self) -> MutexGuard<'_, HashMap<String, JobTools>> {

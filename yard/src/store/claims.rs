@@ -151,6 +151,9 @@ impl Store {
                 expires_at,
             });
         }
+        // A lapsed lease does not say a merge call has ended, so the claim
+        // leaves its record (`merge_attempts`) alone: the pass clears it when
+        // it ends, and a new run of yardd clears every one.
         let generation = tx.query_row(
             "UPDATE counters SET value = value + 1 WHERE name = 'claim_gen' RETURNING value",
             [],
@@ -588,7 +591,7 @@ mod tests {
     /// the lock as before.
     #[test]
     fn a_merge_lock_keeper_renews_the_lease_while_the_holder_is_busy() {
-        let dir = std::env::temp_dir().join(format!("yard-keeper-{}", std::process::id()));
+        let dir = crate::testing::temp_path("yard-keeper");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock =
@@ -647,7 +650,7 @@ mod tests {
     /// is told to stop before the lock can run out.
     #[test]
     fn a_merge_lock_keeper_that_cannot_renew_reports_the_lock_lost_at_once() {
-        let dir = std::env::temp_dir().join(format!("yard-keeper-lost-{}", std::process::id()));
+        let dir = crate::testing::temp_path("yard-keeper-lost");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock =

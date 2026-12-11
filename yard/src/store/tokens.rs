@@ -322,6 +322,29 @@ impl Store {
         Ok(true)
     }
 
+    /// Tests: end token `id`'s life now, as its expiry passing does, with no
+    /// wait for the clock.
+    #[cfg(test)]
+    pub fn expire_now(&self, id: i64) -> Result<(), StoreError> {
+        let past = self.now().0 - 1;
+        self.conn.execute(
+            "UPDATE tokens SET expires_at = ?2 WHERE id = ?1",
+            params![id, past],
+        )?;
+        Ok(())
+    }
+
+    /// Every row of `identity`, live or not, oldest first.
+    pub fn tokens_of(&self, identity: &str) -> Result<Vec<Token>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tokens WHERE identity = ?1 ORDER BY id"
+        ))?;
+        let tokens = statement
+            .query_map([identity], token_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tokens)
+    }
+
     /// Every live token, oldest first. A lane token is live only while its
     /// claim lives.
     pub fn live_tokens(&self) -> Result<Vec<Token>, StoreError> {

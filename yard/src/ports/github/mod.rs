@@ -34,6 +34,10 @@ pub enum BaseCi {
     Pending,
 }
 
+/// The most runs of a release workflow [`GitHub::workflow_runs`] lists, and
+/// so the most the release hold goes back through.
+pub const WORKFLOW_RUNS: usize = 20;
+
 /// The checks that decide whether main is red (`docs/design/repos.md`,
 /// section 4): the repo's `main_checks`, or its `required_checks` when that
 /// is empty. Empty: every check counts.
@@ -70,6 +74,37 @@ impl CheckState {
 pub struct RunAttempt {
     pub run: i64,
     pub attempt: u32,
+}
+
+/// One run of a named workflow, at its newest attempt, as
+/// [`GitHub::workflow_runs`] lists it (order.md, Amendment 2026-12-09).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRun {
+    pub id: i64,
+    /// Its newest attempt: a rerun makes the next one.
+    pub attempt: u32,
+    /// What started it: `schedule`, `workflow_dispatch`, `push`...
+    pub event: String,
+    /// The branch it ran on.
+    pub branch: String,
+    /// `completed` once it has ended; `queued`, `in_progress`... before.
+    pub status: String,
+    /// How its newest attempt ended: `success`, `failure`, `cancelled`...
+    /// `None` while it runs.
+    pub conclusion: Option<String>,
+    /// When it was created: runs are ordered by this, never by when they
+    /// completed.
+    pub created_at: Timestamp,
+    /// Its page on GitHub, which an alert links.
+    pub url: String,
+}
+
+/// One job of one attempt of a run, as [`GitHub::run_jobs`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunJob {
+    pub name: String,
+    /// How it ended: `success`, `failure`, `skipped`... `None` while it runs.
+    pub conclusion: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -614,6 +649,31 @@ pub trait GitHub {
         Ok(Vec::new())
     }
 
+    /// The newest runs of `workflow` (its file name) on `branch`, at most
+    /// [`WORKFLOW_RUNS`], newest created first, each at its newest attempt
+    /// (order.md, Amendment 2026-12-09). An adapter that cannot read them
+    /// fails.
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        _workflow: &str,
+        _branch: &str,
+    ) -> Result<Vec<WorkflowRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_runs",
+        })
+    }
+
+    /// The jobs of one attempt of a run, with their conclusions. An adapter
+    /// that cannot read them fails.
+    fn run_jobs(&self, _repo: &str, _run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "run_jobs",
+        })
+    }
+
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
     /// adapter with no call log keeps the default.
@@ -830,6 +890,19 @@ impl GitHub for ForTicket<'_> {
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         self.scoped(|github| github.pending_runs(repo, reference))
+    }
+
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<WorkflowRun>, PortError> {
+        self.scoped(|github| github.workflow_runs(repo, workflow, branch))
+    }
+
+    fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
+        self.scoped(|github| github.run_jobs(repo, run))
     }
 }
 

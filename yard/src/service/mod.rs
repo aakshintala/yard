@@ -88,6 +88,9 @@ pub struct Shared {
     /// Whether the dispatcher reads the disks and memory of each host that
     /// runs in this process. Set by `yardd`; tests set readings themselves.
     read_local_gauges: std::sync::atomic::AtomicBool,
+    /// What the console tells the notification sender: which device's
+    /// console is in view, and the tests asked for.
+    pub push: Arc<crate::push::Hub>,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -139,6 +142,11 @@ pub struct State {
     pub paused_since: Option<crate::types::Timestamp>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
+    /// What the release run of each repo with a `release_hold` reads
+    /// (order.md, Amendment 2026-12-09): rebuilt from GitHub, memory only. A
+    /// repo `yardd` has not read yet since it started is `Unread`.
+    #[serde(skip)]
+    pub release: BTreeMap<String, hold::Release>,
     /// The PRs whose merge waited on each red main, counted when it turns
     /// green. Memory only, and not in the status payload.
     #[serde(skip)]
@@ -214,6 +222,23 @@ impl State {
         self.paused_by = Some(by);
     }
 
+    /// Whether `repo`'s merges are held by its release run: it is red, or
+    /// not read yet since `yardd` started.
+    pub fn release_held(&self, repo: &str) -> bool {
+        matches!(
+            self.release.get(repo),
+            Some(hold::Release::Unread | hold::Release::Red(_))
+        )
+    }
+
+    /// The run that holds `repo`'s merges, while its release run is red.
+    pub fn release_red(&self, repo: &str) -> Option<&hold::RedRun> {
+        match self.release.get(repo) {
+            Some(hold::Release::Red(run)) => Some(run),
+            _ => None,
+        }
+    }
+
     /// Resume launching, forgetting who paused, why and when.
     pub fn resume(&mut self) {
         self.paused = false;
@@ -280,6 +305,7 @@ impl Shared {
             waits: AtomicUsize::new(0),
             tokens: TokenCache::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
+            push: Arc::default(),
         }
     }
 
@@ -373,6 +399,33 @@ pub trait Lanes: Send + Sync {
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
         Ok(Vec::new())
+    }
+
+    /// The newest runs of `workflow` on `branch`, for the release hold
+    /// (order.md, Amendment 2026-12-09). Lanes with no GitHub cannot read
+    /// them.
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        _workflow: &str,
+        _branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_runs",
+        }))
+    }
+
+    /// The jobs of one attempt of a run, for the release hold.
+    fn run_jobs(
+        &self,
+        _repo: &str,
+        _run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "run_jobs",
+        }))
     }
 
     /// Sync the repo's issues and tickets (`docs/design/move.md`, section
@@ -1086,6 +1139,25 @@ impl Lanes for LiveLanes {
         Ok(live.github.base_failed(repo)?)
     }
 
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.workflow_runs(repo, workflow, branch)?)
+    }
+
+    fn run_jobs(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.run_jobs(repo, run)?)
+    }
+
     fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
@@ -1758,10 +1830,10 @@ pub fn main() -> Result<(), ServiceError> {
     unsafe { std::env::set_var("PATH", &config.jobs.path) };
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
-    workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
+    workers::check_tokens(&config, &store).map_err(ServiceError::WorkerToken)?;
     if store.review_trusted()?
         && let Some(why) = config.review_trust_refusal()
     {
@@ -1840,6 +1912,16 @@ pub fn main() -> Result<(), ServiceError> {
         busy: Default::default(),
     };
     std::thread::spawn(move || deliverer.run());
+    // Notifications to the owner's devices, on a thread of their own so a
+    // push service that never answers delays nothing else.
+    let pusher = crate::push::Pusher::new(
+        config.clone(),
+        clock.clone(),
+        shared.push.clone(),
+        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT)),
+        &Store::open_configured(&config, clock.clone())?,
+    )?;
+    std::thread::spawn(move || pusher.run());
     let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
     std::thread::spawn(move || dispatcher.run());
     let server = server::Server {
@@ -1916,7 +1998,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("yard-bind-{}-{name}", std::process::id()));
+        let dir = crate::testing::temp_path(&format!("bind-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

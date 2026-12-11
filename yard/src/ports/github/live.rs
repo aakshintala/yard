@@ -2259,6 +2259,82 @@ impl GitHub for LiveGitHub {
             .collect())
     }
 
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<super::WorkflowRun>, PortError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            id: i64,
+            #[serde(default)]
+            run_attempt: Option<u32>,
+            #[serde(default)]
+            event: String,
+            #[serde(default)]
+            head_branch: Option<String>,
+            status: String,
+            conclusion: Option<String>,
+            created_at: String,
+            #[serde(default)]
+            html_url: String,
+        }
+        #[derive(Deserialize)]
+        struct Runs {
+            workflow_runs: Vec<Listed>,
+        }
+        let what = format!("list the runs of {workflow} on {branch}");
+        // One page: the hold goes back at most `WORKFLOW_RUNS` runs.
+        let runs: Runs = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs",
+                &format!(
+                    "/repos/{repo}/actions/workflows/{}/runs?{}",
+                    path_part(workflow),
+                    query(&[
+                        ("branch", branch),
+                        ("per_page", &super::WORKFLOW_RUNS.to_string()),
+                    ])
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        runs.workflow_runs
+            .into_iter()
+            .map(|run| {
+                let created_at = crate::store::parse_stamp(&run.created_at).ok_or_else(|| {
+                    failed(format!("{what}: run {} has no creation time", run.id))
+                })?;
+                Ok(super::WorkflowRun {
+                    id: run.id,
+                    attempt: run.run_attempt.unwrap_or(1),
+                    event: run.event,
+                    branch: run.head_branch.unwrap_or_default(),
+                    status: run.status,
+                    conclusion: run.conclusion,
+                    created_at,
+                    url: run.html_url,
+                })
+            })
+            .collect()
+    }
+
+    fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<super::RunJob>, PortError> {
+        Ok(self
+            .jobs(repo, run.run, run.attempt)?
+            .into_iter()
+            .map(|job| super::RunJob {
+                name: job.name,
+                conclusion: job.conclusion,
+            })
+            .collect())
+    }
+
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.ticket.set(ticket);
     }

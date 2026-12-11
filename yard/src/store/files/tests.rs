@@ -46,7 +46,7 @@ impl Drop for World {
 }
 
 fn world(name: &str) -> World {
-    let dir = std::env::temp_dir().join(format!("yard-files-{}-{name}", std::process::id()));
+    let dir = crate::testing::temp_path(&format!("files-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));

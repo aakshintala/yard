@@ -392,6 +392,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             Waiting::new(Reason::Github)
         }
         Wait::MergeRefused(why) => Waiting::new(Reason::Merge).detail(why.clone()),
+        Wait::MergeHeld(why) => Waiting::new(Reason::Merge)
+            .cause("merge_hold")
+            .detail(why.clone()),
         Wait::ChecksPending if queued => Waiting::new(Reason::CiQueued),
         Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone => Waiting::new(Reason::Ci),
         Wait::Held(_, held_by) => match held_by {
@@ -403,6 +406,7 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             HeldBy::MergeLock { repo, holder } => Waiting::new(Reason::MergeLock)
                 .cause(holder.to_string())
                 .detail(repo.clone()),
+            HeldBy::ReleaseRed => Waiting::new(Reason::Merge).cause("release_red"),
             HeldBy::JobCap {
                 ahead: Some((ticket, key)),
                 host,
