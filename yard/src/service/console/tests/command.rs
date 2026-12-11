@@ -88,7 +88,7 @@ fn url(world: &World) -> String {
 /// yardd's: the caller is the token's identity.
 fn by_socket(world: &World, argv: &[&str], token: &str) -> Response {
     let server = Server {
-        config: world.config.clone(),
+        config: world.config.clone().into(),
         clock: world.clock.clone(),
         lanes: world.lanes.clone(),
         shared: world.shared.clone(),
@@ -773,7 +773,7 @@ fn the_admin_only_commands_are_refused_to_every_caller_the_network_reaches() {
         tokens(world);
     }
     let admin = Server {
-        config: socket.config.clone(),
+        config: socket.config.clone().into(),
         clock: socket.clock.clone(),
         lanes: socket.lanes.clone(),
         shared: socket.shared.clone(),

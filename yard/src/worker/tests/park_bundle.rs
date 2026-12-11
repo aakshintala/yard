@@ -70,7 +70,7 @@ fn parked(name: &str, step: &str) -> (Lane, LiveLanes, Store, CommitSha) {
         "switchyard"
     );
     let lanes = LiveLanes {
-        config: lane.config.clone(),
+        config: crate::config::Live::from(lane.config.clone()),
         yard: yard_binary(),
         workers: lane.shared.workers.clone(),
         tokens: Default::default(),
@@ -255,14 +255,14 @@ fn socket_bundle(
     peer: u32,
 ) -> crate::service::server::Response {
     let lanes = LiveLanes {
-        config: lane.config.clone(),
+        config: crate::config::Live::from(lane.config.clone()),
         yard: yard_binary(),
         workers: lane.shared.workers.clone(),
         tokens: Default::default(),
         lane_tokens: LaneTokens::default(),
     };
     let server = crate::service::server::Server {
-        config: lane.config.clone(),
+        config: crate::config::Live::from(lane.config.clone()),
         clock: Arc::new(SystemClock),
         lanes: Arc::new(lanes),
         shared: lane.shared.clone(),
@@ -363,7 +363,7 @@ fn a_remote_hosts_bundle_comes_back_over_the_network_api() {
     let listener = crate::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     let console = crate::service::console::Console {
-        config: lane.config.clone(),
+        config: crate::config::Live::from(lane.config.clone()),
         clock: Arc::new(SystemClock),
         shared: lane.shared.clone(),
         lanes: Arc::new(lanes),

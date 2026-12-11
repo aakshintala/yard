@@ -24,10 +24,10 @@ use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
     ActivationCommand, BuildCommand, CacheCommand, CliError, Command, CommitmentCommand,
-    DecisionCommand, DiagnoseCommand, HostCommand, ImportCommand, JobCommand, LaneCommand,
-    LessonCommand, Output, Pace, ParkCommand, RestartCommand, ReviewCommand, SessionCommand,
-    SlotCommand, TicketCommand, ToolsCommand, TopicCommand, WorkCommand, adopted, execute_store_on,
-    named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    ConfigCommand, DecisionCommand, DiagnoseCommand, HostCommand, ImportCommand, JobCommand,
+    LaneCommand, LessonCommand, Output, Pace, ParkCommand, RestartCommand, ReviewCommand,
+    SessionCommand, SlotCommand, TicketCommand, ToolsCommand, TopicCommand, WorkCommand, adopted,
+    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -79,7 +79,7 @@ pub enum Response {
 }
 
 pub struct Server {
-    pub config: Config,
+    pub config: crate::config::Live,
     pub clock: Arc<dyn Clock>,
     pub lanes: Arc<dyn Lanes>,
     pub shared: Arc<Shared>,
@@ -186,7 +186,7 @@ impl Server {
             return (true, released);
         }
         let caller = self.authenticating(bearer, || {
-            Store::open_configured(&self.config, self.clock.clone())
+            Store::open_configured(&self.config.get(), self.clock.clone())
                 .and_then(|store| actor::resolve_bearer(&store, bearer, from))
         });
         let caller = match caller {
@@ -225,7 +225,7 @@ impl Server {
                 // `gh-token` writes a row for every request, admission's
                 // refusals included.
                 if let Command::GhToken { repo, .. } = &request.command {
-                    let _ = record_gh_token(&self.config, &caller.actor, repo, "refused");
+                    let _ = record_gh_token(&self.config.get(), &caller.actor, repo, "refused");
                 }
                 return Err(refusal);
             }
@@ -264,7 +264,7 @@ impl Server {
             Err(error) => {
                 let error = error.to_string();
                 if let Some(activation) = activation {
-                    let recorded = Store::open_configured(&self.config, self.clock.clone())
+                    let recorded = Store::open_configured(&self.config.get(), self.clock.clone())
                         .and_then(|store| {
                             store.record_refusal(
                                 activation,
@@ -294,7 +294,7 @@ impl Server {
         else {
             return None;
         };
-        let store = Store::open_configured(&self.config, self.clock.clone()).ok()?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone()).ok()?;
         let row = store.token_by_hash(&actor::hash(token?)).ok()??;
         let lane = match (actor::Kind::of(&row.identity), row.claim_gen) {
             (Some(actor::Kind::Lane), Some(_)) => row.ticket?,
@@ -302,7 +302,7 @@ impl Server {
         };
         eprintln!("yardd: slot free from lane:{lane}");
         Some(
-            match super::slot::free(&self.config, &store, &self.shared, lane, key) {
+            match super::slot::free(&self.config.get(), &store, &self.shared, lane, key) {
                 Ok(output) => Response::Ok(output),
                 Err(error) => Response::Error(error.to_string()),
             },
@@ -314,7 +314,7 @@ impl Server {
     /// worker's gate held, and the link on the old token closes with it
     /// ([`Workers::revoking`]).
     fn authenticating<T>(&self, token: &str, resolve: impl FnOnce() -> T) -> T {
-        let rotated = Store::open_configured(&self.config, self.clock.clone())
+        let rotated = Store::open_configured(&self.config.get(), self.clock.clone())
             .and_then(|store| store.token_by_hash(&actor::hash(token)))
             .ok()
             .flatten()
@@ -331,12 +331,12 @@ impl Server {
             None => actor::resolve_without_token(peer, actor::own_uid()),
             Some(token) => {
                 let looked_up = self.authenticating(token, || {
-                    Store::open_configured(&self.config, self.clock.clone())
+                    Store::open_configured(&self.config.get(), self.clock.clone())
                         .map_err(CliError::from)
                         .and_then(|store| {
                             Ok(actor::resolve(
                                 &store,
-                                &self.config,
+                                &self.config.get(),
                                 Some(token),
                                 peer,
                                 actor::own_uid(),
@@ -357,7 +357,7 @@ impl Server {
                             && !token.starts_with("yard_role_")
                             && !token.starts_with("yard_lane_")
                             && !token.starts_with("yard_reviewer_")
-                            && self.config.identity.enforce != Enforce::On =>
+                            && self.config.get().identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
                         actor::resolve_without_token(peer, actor::own_uid())
@@ -380,7 +380,7 @@ impl Server {
     /// runs, except for the commands the identities design added, whose rows
     /// always hold.
     fn admit(&self, command: &Command, caller: &Caller) -> Result<(), CliError> {
-        let on = self.config.identity.enforce == Enforce::On;
+        let on = self.config.get().identity.enforce == Enforce::On;
         let name = caller.actor.name();
         let word = command_word(command);
         // A token that is missing from the store, expired, revoked or bound
@@ -396,7 +396,7 @@ impl Server {
             && let Presented::Valid(token) = &caller.token
             && let Some(activation) = token.activation_id
         {
-            let store = Store::open_configured(&self.config, self.clock.clone())?;
+            let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
             let row = store.activation(activation)?;
             if row.subject == "improve"
                 && let Some(refusal) = crate::improve::refusal(&store, &name, command)
@@ -434,7 +434,13 @@ impl Server {
             )));
         }
         let refusals = [
-            authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
+            authz::authorize(
+                &caller.actor,
+                command,
+                &StoreFacts(self),
+                &self.config.get(),
+            )
+            .err(),
             claimed_name(command)
                 .filter(|claimed| *claimed != name)
                 // Admin adds a commitment or lesson for any role: the
@@ -469,23 +475,23 @@ impl Server {
         }
         match &request.command {
             Command::Token { command } => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
-                token_command(command, caller, &store, &self.config)
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                token_command(command, caller, &store, &self.config.get())
             }
             Command::Owner { command } => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
             Command::Push { command } => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
-                push_command(command, caller, &store, &self.config)
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                push_command(command, caller, &store, &self.config.get())
             }
             Command::GhToken {
                 repo,
                 workflows,
                 read_only,
             } => gh_token(
-                &self.config,
+                &self.config.get(),
                 &caller.actor,
                 repo,
                 *workflows,
@@ -499,16 +505,17 @@ impl Server {
             Command::Park {
                 command: ParkCommand::Bundle { ticket, .. },
             } => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 park_bundle(&store, &*self.lanes, *ticket, &caller.actor)
             }
             Command::Import { command } => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
-                let github = crate::cli::live_github(&self.config, "main", &self.shared.tokens)?;
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let github =
+                    crate::cli::live_github(&self.config.get(), "main", &self.shared.tokens)?;
                 crate::cli::import_command(
                     command,
                     &store,
-                    &self.config,
+                    &self.config.get(),
                     &github,
                     &mut request.stdin.as_bytes(),
                 )
@@ -533,7 +540,7 @@ impl Server {
             }
             Command::Build(BuildCommand::Cache {
                 command: CacheCommand::Clear { repo, host },
-            }) => super::slot::clear_cache(&self.config, &self.shared, repo, host.as_deref()),
+            }) => super::slot::clear_cache(&self.config.get(), &self.shared, repo, host.as_deref()),
             Command::Job {
                 command: JobCommand::Run { model, cwd, .. },
             } => self.job_run(model, cwd.as_deref(), request, caller),
@@ -543,7 +550,7 @@ impl Server {
             Command::Job {
                 command: JobCommand::Stop { ticket, by, why },
             } => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 // What the worktree held, read before anything is stopped. A
                 // ticket with no worktree has nothing to read; one whose
                 // worktree cannot be read is not stopped, since the stop
@@ -560,10 +567,10 @@ impl Server {
             Command::Job {
                 command: JobCommand::Retool { job, to, why, by },
             } => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 super::tools::retool(
                     &store,
-                    &self.config,
+                    &self.config.get(),
                     &self.shared.workers,
                     crate::types::JobId(*job),
                     to.as_deref(),
@@ -574,22 +581,22 @@ impl Server {
             Command::Job {
                 command: JobCommand::Show { job },
             } => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 super::tools::show(&store, crate::types::JobId(*job))
             }
             Command::Tools {
                 command: ToolsCommand::Deploy { sha, by },
             } => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
-                super::tools::deploy(&store, &self.config, &*self.lanes, sha, named(by)?)
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                super::tools::deploy(&store, &self.config.get(), &*self.lanes, sha, named(by)?)
             }
             Command::Review {
                 command: ReviewCommand::TrustOn,
             } => {
-                if let Some(why) = self.config.review_trust_refusal() {
+                if let Some(why) = self.config.get().review_trust_refusal() {
                     return Err(CliError::Service(format!("review trust-on: {why}")));
                 }
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 let trust = store.trust_reviews("admin")?;
                 Ok(Output {
                     value: json!({"at": trust.at.0, "by": trust.by}),
@@ -601,13 +608,16 @@ impl Server {
                     notes: Vec::new(),
                 })
             }
+            Command::Config {
+                command: ConfigCommand::Reload,
+            } => self.config_reload(caller),
             Command::Host {
                 command: HostCommand::Forget { .. },
             } => self.host_forget(&request.command),
             Command::Restart {
                 command: RestartCommand::Role { role },
             } => {
-                if !self.config.role_names().contains(&role.as_str()) {
+                if !self.config.get().role_names().contains(&role.as_str()) {
                     return Err(CliError::Service(format!("no role is named {role}")));
                 }
                 // debt: no role activation runs through yardd's job runner
@@ -663,7 +673,7 @@ impl Server {
     /// `yard export` and `ticket return`: written through the box's clone
     /// and the agents App (move.md sections 6 and 8).
     fn move_command(&self, request: &Request) -> Result<Output, CliError> {
-        let store = Store::open_configured(&self.config, self.clock.clone())?
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?
             .with_held_tokens(self.shared.tokens.clone());
         let repo = match &request.command {
             Command::Ticket {
@@ -676,12 +686,12 @@ impl Server {
         };
         let (git, github) = self.lanes.move_ports(&repo)?;
         let issued = |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
-        let redactor = Redactor::from_config(&self.config, Box::new(issued));
+        let redactor = Redactor::from_config(&self.config.get(), Box::new(issued));
         let github = Redacting {
             github: &*github,
             redactor: &redactor,
         };
-        crate::cli::move_out(&request.command, &store, &self.config, &*git, &github)
+        crate::cli::move_out(&request.command, &store, &self.config.get(), &*git, &github)
     }
 
     /// A command the store runs, with the caller's grants and the table's
@@ -695,9 +705,12 @@ impl Server {
         // A claim is held to the host marks inside its own
         // transaction, as the workers say now which hosts take only
         // marked tickets.
-        let mut store = Store::open_configured(&self.config, self.clock.clone())?
+        let mut store = Store::open_configured(&self.config.get(), self.clock.clone())?
             .with_held_tokens(self.shared.tokens.clone())
-            .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared))
+            .with_only_marked(dispatcher::only_marked_hosts(
+                &self.config.get(),
+                &self.shared,
+            ))
             .with_branch_heads(super::branch_heads(self.lanes.clone()))
             .with_caller(&caller.actor.name());
         // A lane's reads of the session log are held to the job its
@@ -717,9 +730,9 @@ impl Server {
         // The table's answer can depend on the ticket's record and
         // claim. The write asks again inside its own transaction, so
         // a record that changed since `admit` refuses it.
-        let enforced = self.config.identity.enforce == Enforce::On;
+        let enforced = self.config.get().identity.enforce == Enforce::On;
         let guard = || match enforced {
-            true => authz::authorize(&caller.actor, command, &store, &self.config)
+            true => authz::authorize(&caller.actor, command, &store, &self.config.get())
                 .map_err(|refusal| refusal.to_string()),
             false => Ok(()),
         };
@@ -757,7 +770,7 @@ impl Server {
                 let who = (*ticket, named(by)?);
                 crate::cli::unpark_override(
                     &store,
-                    &self.config,
+                    &self.config.get(),
                     who,
                     (decision, ran_as.as_deref(), read_for.map(|(seq, _)| seq)),
                     true,
@@ -771,14 +784,14 @@ impl Server {
                 command: TicketCommand::New(new),
             } => {
                 let made =
-                    execute_store_on(command, &store, &self.config, stdin, &guard, &on_base)?;
+                    execute_store_on(command, &store, &self.config.get(), stdin, &guard, &on_base)?;
                 crate::cli::with_issue(&store, new, made, || {
                     self.lanes
                         .sync_issues(&new.repo, false)
                         .map_err(|error| error.to_string())
                 })
             }
-            _ => execute_store_on(command, &store, &self.config, stdin, &guard, &on_base),
+            _ => execute_store_on(command, &store, &self.config.get(), stdin, &guard, &on_base),
         }
     }
 
@@ -791,20 +804,20 @@ impl Server {
         else {
             return Err(crate::cli::not_this_command(command));
         };
-        let host = &self.config.service.host;
+        let host = &self.config.get().service.host;
         if let Some(asked) = asked
-            && !self.config.hosts.contains_key(asked)
+            && !self.config.get().hosts.contains_key(asked)
         {
             return Err(CliError::Service(format!(
                 "host {asked} is not in yardd's [hosts]"
             )));
         }
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         // The host `admit` runs it on: the one asked for, else the
         // one it is placed on, else `[service] host`.
         let on = match asked {
             Some(asked) => asked.clone(),
-            None => dispatcher::pinned(&store.events(*ticket)?, &self.config)
+            None => dispatcher::pinned(&store.events(*ticket)?, &self.config.get())
                 .unwrap_or_else(|| host.clone()),
         };
         if as_holder
@@ -818,7 +831,7 @@ impl Server {
         }
         let on = admit(
             &store,
-            &self.config,
+            &self.config.get(),
             &*self.lanes,
             &self.shared,
             *ticket,
@@ -835,7 +848,7 @@ impl Server {
             &*self.lanes,
             &self.shared,
             &self.clock,
-            &self.config,
+            &self.config.get(),
             *ticket,
         )?;
         outcome(&report)
@@ -865,7 +878,7 @@ impl Server {
         let same = state.paused
             && state.pause_reason == reason
             && state.paused_by.as_deref() == Some(actor.as_str());
-        let store = Store::open_configured(&self.config, self.clock.clone())?
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?
             .with_held_tokens(self.shared.tokens.clone());
         let line = super::pause_line(reason.as_deref());
         // The post and the stored pause commit together; memory
@@ -894,12 +907,13 @@ impl Server {
         if state.paused {
             let paused_by = state.paused_by.clone().unwrap_or_default();
             let line = resume_line(&name, &paused_by, role, why)?;
-            let store = Store::open_configured(&self.config, self.clock.clone())?;
+            let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
             // The posts and the cleared pause commit together; memory
             // follows once they have.
             store.joined(|| {
                 store.action_post(&name, None, &line)?;
-                if paused_by != name && self.config.role_names().contains(&paused_by.as_str()) {
+                if paused_by != name && self.config.get().role_names().contains(&paused_by.as_str())
+                {
                     store.new_post(&crate::store::NewPost {
                         sender: name.clone(),
                         addressee: Some(paused_by.clone()),
@@ -930,12 +944,13 @@ impl Server {
         else {
             return Err(crate::cli::not_this_command(command));
         };
-        let Some(configured) = self.config.hosts.get(on) else {
+        let config = self.config.get();
+        let Some(configured) = config.hosts.get(on) else {
             return Err(CliError::Service(format!(
                 "host {on} is not in yardd's [hosts]"
             )));
         };
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let set = store.caps(on)?.unwrap_or(crate::store::Caps {
             lanes: configured.lanes,
             builds: configured.builds,
@@ -956,9 +971,14 @@ impl Server {
                 None => Ok(()),
             }
         })?;
-        let effective = dispatcher::apply_caps(&store, &self.config, &self.shared, on)?;
-        let job_caps =
-            dispatcher::job_caps(&store, &self.config, &self.shared, on, effective.lanes)?;
+        let effective = dispatcher::apply_caps(&store, &self.config.get(), &self.shared, on)?;
+        let job_caps = dispatcher::job_caps(
+            &store,
+            &self.config.get(),
+            &self.shared,
+            on,
+            effective.lanes,
+        )?;
         let count = |cap: Option<u32>| cap.map_or("none".to_string(), |cap| cap.to_string());
         let mut text = format!(
             "{on}: lanes {}, builds {}, jobs {}",
@@ -1001,10 +1021,10 @@ impl Server {
                 "{name} may not take a build slot: only a lane does"
             )));
         };
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         match command {
             SlotCommand::Take { job } => super::slot::take(
-                &self.config,
+                &self.config.get(),
                 &store,
                 &self.shared,
                 lane,
@@ -1013,10 +1033,10 @@ impl Server {
                 gone,
             ),
             SlotCommand::Claim { key, pid } => {
-                super::slot::claim(&self.config, &store, &self.shared, lane, key, *pid)
+                super::slot::claim(&self.config.get(), &store, &self.shared, lane, key, *pid)
             }
             SlotCommand::Free { key } => {
-                super::slot::free(&self.config, &store, &self.shared, lane, key)
+                super::slot::free(&self.config.get(), &store, &self.shared, lane, key)
             }
             SlotCommand::Run { .. } => Err(CliError::Usage(
                 "slot run runs on the caller's side, not in yardd".to_string(),
@@ -1032,7 +1052,7 @@ impl Server {
         request: &Request,
         caller: &Caller,
     ) -> Result<Output, CliError> {
-        let mut store = Store::open_configured(&self.config, self.clock.clone())?
+        let mut store = Store::open_configured(&self.config.get(), self.clock.clone())?
             .with_caller(&caller.actor.name());
         // Only the activation behind the token starts one: a lane's
         // token, and a role's of no activation, carry none.
@@ -1048,7 +1068,7 @@ impl Server {
             .map_err(|error| CliError::Service(error.to_string()))?;
         let helper = crate::activations::run_helper(
             &store,
-            &self.config,
+            &self.config.get(),
             &*jobs,
             model,
             &request.stdin,
@@ -1088,7 +1108,7 @@ impl Server {
                  that started it does, with the activation's own token"
             )));
         };
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let jobs = self
             .lanes
             .activation_jobs()
@@ -1122,7 +1142,7 @@ impl Server {
                 "{name} may not end a job: only the lane running it does"
             )));
         };
-        let store = Store::open_configured(&self.config, self.clock.clone())?
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?
             .with_held_tokens(self.shared.tokens.clone());
         // The job the caller's token was minted for, when it names one.
         let token_job = match &caller.token {
@@ -1145,6 +1165,20 @@ impl Server {
         })
     }
 
+    fn config_reload(&self, caller: &Caller) -> Result<Output, CliError> {
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+        let changed =
+            super::reload::reload(&self.config, &store, &self.shared, &caller.actor.name())
+                .map_err(|why| CliError::Service(format!("config reload: {why}")))?;
+        Ok(Output {
+            text: super::reload::reloaded_text(&changed),
+            value: json!({ "changed": changed }),
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
     fn host_forget(&self, command: &Command) -> Result<Output, CliError> {
         let Command::Host {
             command: HostCommand::Forget { host, by },
@@ -1152,10 +1186,10 @@ impl Server {
         else {
             return Err(crate::cli::not_this_command(command));
         };
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let by = by.as_deref().unwrap_or("admin");
         let now = crate::ports::job_runner::remote::now_ms();
-        let parked = super::hosts::forget(&store, &self.config, &self.shared, host, by, now)
+        let parked = super::hosts::forget(&store, &self.config.get(), &self.shared, host, by, now)
             .map_err(|reason| CliError::Service(format!("host forget {host}: {reason}")))?;
         let text = match parked.is_empty() {
             true => format!("{host} forgotten; no open ticket was placed on it"),
@@ -1181,7 +1215,7 @@ impl Server {
         else {
             return Err(crate::cli::not_this_command(command));
         };
-        let (up, down) = super::workers_up(&self.config, &self.shared);
+        let (up, down) = super::workers_up(&self.config.get(), &self.shared);
         let missed = super::restart_workers(&self.shared, &up);
         let reached: Vec<String> = up
             .iter()
@@ -1190,7 +1224,7 @@ impl Server {
             .collect();
         let text = super::restart_text(&reached, &down, &missed);
         if !reached.is_empty() {
-            let store = Store::open_configured(&self.config, self.clock.clone())?;
+            let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
             store.action_post(&caller.actor.name(), None, &text)?;
         }
         Ok(Output {
@@ -1209,11 +1243,11 @@ impl Server {
         else {
             return Err(crate::cli::not_this_command(command));
         };
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let mut output = crate::cli::execute_store(
             &request.command,
             &store,
-            &self.config,
+            &self.config.get(),
             &mut request.stdin.as_bytes(),
         )?;
         // Why the last tick placed it nowhere, such as "held for
@@ -1241,7 +1275,7 @@ impl Server {
             return Err(crate::cli::not_this_command(command));
         };
         let _waiting = Waiting::begin(&self.shared.waits);
-        let store = Store::open_configured(&self.config, self.clock.clone())?
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?
             .with_caller(&caller.actor.name());
         let pace = Pace {
             clock: self.clock.as_ref(),
@@ -1293,19 +1327,19 @@ impl Server {
                 }
             },
         };
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let ticket = store.ticket(id)?;
         let mut moving = None;
         if let Some(host) = host {
             let refuse = |why: String| Err(CliError::Service(format!("{id} not marked: {why}")));
-            if !self.config.hosts.contains_key(host) {
+            if !self.config.get().hosts.contains_key(host) {
                 return refuse(format!("host {host} is not in yardd's [hosts]"));
             }
-            moving = dispatcher::pinned(&store.events(id)?, &self.config)
+            moving = dispatcher::pinned(&store.events(id)?, &self.config.get())
                 .filter(|placed| placed != host);
             // A worker's repos and `only_marked` are known once it has sent
             // its `capacity`; a host in this process lists every repo.
-            let heard = !self.config.remote(host)
+            let heard = !self.config.get().remote(host)
                 || self
                     .shared
                     .workers
@@ -1313,10 +1347,11 @@ impl Server {
                     .and_then(|connection| connection.capacity())
                     .is_some();
             if heard {
-                if !dispatcher::serves(&self.config, &self.shared, host, &ticket.repo) {
+                if !dispatcher::serves(&self.config.get(), &self.shared, host, &ticket.repo) {
                     return refuse(format!("{host} does not list {}", ticket.repo));
                 }
-                if ticket.outside && dispatcher::only_marked(&self.config, &self.shared, host) {
+                if ticket.outside && dispatcher::only_marked(&self.config.get(), &self.shared, host)
+                {
                     return refuse(format!(
                         "{host} takes only marked tickets, and {id}'s text came from outside \
                          the team"
@@ -1363,12 +1398,12 @@ impl Server {
                 "not-harness: is not a mark: give not-harness:<name>".to_string(),
             ));
         }
-        if !clear && !self.config.models.carries_harness(harness) {
+        if !clear && !self.config.get().models.carries_harness(harness) {
             return Err(CliError::Service(format!(
                 "{id} not marked: no model list entry has harness {harness}"
             )));
         }
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let row = store.set_not_harness(id, harness, clear, by)?;
         let text = match clear {
             false => format!("{id} marked not-harness:{harness} by {by}"),
@@ -1389,7 +1424,7 @@ impl Server {
     /// record races the mark.
     fn mark_run(&self, id: TicketId, clear: bool, by: &str) -> Result<Output, CliError> {
         let _fence = self.shared.starts.stop(id);
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let row = store.set_run_mark(id, clear, by)?;
         let text = match clear {
             false => format!("{id} marked run by {by}: roles work it by hand, no lane"),
@@ -1415,7 +1450,7 @@ impl Server {
                 "--all clears a not-harness:<name> mark only, not {mark}"
             )));
         };
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let cleared = store.clear_not_harness_all(repo, harness, by)?;
         let names: Vec<String> = cleared.iter().map(ToString::to_string).collect();
         let text = match names.is_empty() {
@@ -1444,7 +1479,7 @@ impl Server {
         // start already past its read of the record has its job started
         // first, and one after reads the park and starts nothing.
         let fence = self.shared.starts.stop(id);
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         if store.ticket(id)?.state == TicketState::Closed {
             return Err(CliError::Service(format!("{id} is closed")));
         }
@@ -1490,7 +1525,7 @@ impl Server {
     }
 
     fn status(&self) -> Result<Output, CliError> {
-        let (value, text) = status(&self.config, &self.clock, &self.shared)?;
+        let (value, text) = status(&self.config.get(), &self.clock, &self.shared)?;
         Ok(Output {
             value,
             text,
@@ -1501,7 +1536,7 @@ impl Server {
     }
 
     fn settings(&self) -> Result<Output, CliError> {
-        let (value, text) = settings(&self.config, &self.shared);
+        let (value, text) = settings(&self.config.get(), &self.shared);
         Ok(Output {
             value,
             text,
@@ -2190,6 +2225,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Host { .. }
         | Command::Alert { .. }
         | Command::Review { .. }
+        | Command::Config { .. }
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken { .. }
@@ -2391,7 +2427,7 @@ struct StoreFacts<'a>(&'a Server);
 
 impl StoreFacts<'_> {
     fn store(&self) -> Result<Store, StoreError> {
-        Store::open_configured(&self.0.config, self.0.clock.clone())
+        Store::open_configured(&self.0.config.get(), self.0.clock.clone())
     }
 }
 
@@ -3156,7 +3192,7 @@ pub(crate) mod tests {
             );
             let config = Config::parse(&text, std::path::Path::new("")).unwrap();
             let server = Server {
-                config,
+                config: config.into(),
                 clock: Arc::new(crate::ports::clock::fake::FakeClock::new(
                     crate::types::Timestamp(0),
                 )),

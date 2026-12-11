@@ -116,6 +116,23 @@ unsafe extern "C" {
 /// refuses a name the system's zone database does not hold. Call it before
 /// any thread starts: it changes the process's environment.
 pub fn set_process_zone(name: Option<&str>) -> Result<(), String> {
+    check_zone(name)?;
+    let Some(name) = name else {
+        return Ok(());
+    };
+    // SAFETY: called from `main` before a thread starts, so nothing else
+    // reads or writes the environment while it changes.
+    unsafe {
+        std::env::set_var("TZ", name);
+        tzset();
+    }
+    Ok(())
+}
+
+/// Refuse a zone name the system's zone database does not hold, changing
+/// nothing: what `set_process_zone` checks before it sets, and a reload
+/// checks alone.
+pub fn check_zone(name: Option<&str>) -> Result<(), String> {
     let Some(name) = name else {
         return Ok(());
     };
@@ -137,12 +154,6 @@ pub fn set_process_zone(name: Option<&str>) -> Result<(), String> {
         return Err(format!(
             "[console] time_zone is {name:?}: the system's zone database holds no such zone"
         ));
-    }
-    // SAFETY: called from `main` before a thread starts, so nothing else
-    // reads or writes the environment while it changes.
-    unsafe {
-        std::env::set_var("TZ", name);
-        tzset();
     }
     Ok(())
 }

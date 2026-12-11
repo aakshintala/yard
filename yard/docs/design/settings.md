@@ -107,7 +107,8 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 
 - The file is loaded and checked, then the set values are applied in the order "A set value the file no longer allows" gives. A file that fails alone changes nothing and prints the load error.
 - The new config replaces the old in one step: every component reads the config in force at each use, not a copy taken at start.
-- Keys that cannot change while running: `database`, `[service] socket`, `worker_listen`, `[console] listen`. A reload whose file changes one is refused, naming the key and saying a restart is needed.
+- Keys that cannot change while running: `database`, `[service] socket`, `worker_listen`, `[console] listen`, `[console] time_zone` (the process's zone is set once, at start). A reload whose file changes one is refused, naming the key and saying a restart is needed.
+- Stored values are the `settings` table's rows (key, TOML value, who, why, when, and the reason the value is ignored). A reload reads them after the file passes: a model list that names a model the new file's `[models]` and roles' lists no longer hold is marked ignored, and `setting.ignored` (an `audit` row of `key` and `reason`) is appended once.
 - `config.reloaded` {`by`, `changed`: the key names that differ, never their values} is appended.
 - A running job keeps what it started with.
 

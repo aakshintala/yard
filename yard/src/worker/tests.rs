@@ -468,7 +468,7 @@ fn listen_with(dir: &Path, shared: Arc<Shared>, silence: Duration) -> (Config, S
     let addr = tcp.local_addr().unwrap().to_string();
     let config = yard_config(dir, &addr);
     let listener = Listener {
-        config: config.clone(),
+        config: crate::config::Live::from(config.clone()),
         yard: yard_binary(),
         shared,
 
@@ -865,7 +865,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         )
         .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
     let console = Console {
-        config: Config::parse(&text, &lane.dir).unwrap(),
+        config: crate::config::Live::from(Config::parse(&text, &lane.dir).unwrap()),
         clock: Arc::new(SystemClock),
         shared: lane.shared.clone(),
         lanes: Arc::new(NoLanes),
@@ -1666,7 +1666,7 @@ impl Lane {
         config.repos.get_mut("example/widgets").unwrap().check = check.to_string();
         let workers = shared.workers.clone();
         let listener = Listener {
-            config: config.clone(),
+            config: crate::config::Live::from(config.clone()),
             yard: yard_binary(),
             shared: shared.clone(),
 
@@ -4918,7 +4918,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = tcp.local_addr().unwrap().to_string();
     let listener = Listener {
-        config: lane.config.clone(),
+        config: crate::config::Live::from(lane.config.clone()),
         yard: yard_binary(),
         shared: shared.clone(),
         silence: crate::service::workers::SILENCE,
@@ -5599,7 +5599,7 @@ fn a_host_alert_goes_to_the_role_when_its_only_waiter_is_on_that_host_and_it_can
     let addr = tcp.local_addr().unwrap().to_string();
     let config = config_with_switchyard_activating(&dir, &addr);
     let listener = Listener {
-        config: config.clone(),
+        config: crate::config::Live::from(config.clone()),
         yard: yard_binary(),
         shared: shared.clone(),
         silence: crate::service::workers::SILENCE,

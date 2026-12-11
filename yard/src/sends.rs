@@ -122,7 +122,7 @@ pub fn deliver_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), St
 
 /// The thread that queues and delivers messages to running jobs.
 pub struct Deliverer {
-    pub config: Config,
+    pub config: crate::config::Live,
     pub clock: Arc<dyn Clock>,
     pub lanes: Arc<dyn crate::service::Lanes>,
     /// The jobs a thread is delivering to now.
@@ -150,7 +150,7 @@ impl Deliverer {
     /// that ended, and start a thread for each job with messages waiting
     /// and none on its way.
     pub fn tick(&self) -> Result<(), StoreError> {
-        let store = Self::store(&self.config, &self.clock)?;
+        let store = Self::store(&self.config.get(), &self.clock)?;
         queue_ticket_sends(&store)?;
         let busy = |job: &str| {
             self.busy
@@ -174,7 +174,7 @@ impl Deliverer {
                 continue;
             }
             let (config, clock, lanes, busy) = (
-                self.config.clone(),
+                self.config.get(),
                 self.clock.clone(),
                 self.lanes.clone(),
                 self.busy.clone(),

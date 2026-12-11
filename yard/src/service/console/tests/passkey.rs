@@ -1006,7 +1006,7 @@ fn a_console_with_no_relying_party_takes_no_writes_and_enrols_nothing() {
 /// [`Admitted::run`](super::super::passkey::Admitted::run) apart.
 fn console(world: &World) -> Console {
     Console {
-        config: world.config.clone(),
+        config: world.config.clone().into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
@@ -1478,7 +1478,7 @@ fn an_app_assertion_with_the_origin_without_a_port_signs_in_for_a_token() {
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
@@ -1516,7 +1516,7 @@ fn app_console(world: &World) -> (SocketAddr, String, Authenticator) {
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
@@ -1632,7 +1632,7 @@ fn a_sign_in_begin_request_differing_only_in_the_port_is_refused() {
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),

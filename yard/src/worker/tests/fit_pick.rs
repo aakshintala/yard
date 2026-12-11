@@ -32,7 +32,7 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
         });
     lane.store.trust_reviews("owner").unwrap();
     let lanes = LiveLanes {
-        config: lane.config.clone(),
+        config: crate::config::Live::from(lane.config.clone()),
         yard: yard_binary(),
         workers: lane.shared.workers.clone(),
         tokens: Default::default(),

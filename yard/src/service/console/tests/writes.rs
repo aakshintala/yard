@@ -1365,7 +1365,7 @@ fn restart_workers_sends_restart_to_each_connected_worker_in_config_order() {
         );
     }
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),

@@ -286,25 +286,35 @@ impl Console {
     fn webauthn(&self) -> Option<Webauthn> {
         // The service checked the config at start, so an error here is none.
         self.config
+            .get()
             .console
             .as_ref()
             .and_then(|console| relying_party(console).ok().flatten())
     }
 
     fn app_webauthn(&self) -> Option<Webauthn> {
-        self.config.console.as_ref().and_then(app_relying_party)
+        self.config
+            .get()
+            .console
+            .as_ref()
+            .and_then(app_relying_party)
     }
 
     fn store(&self) -> Result<Store, StoreError> {
-        Store::open_configured(&self.config, self.clock.clone())
+        Store::open_configured(&self.config.get(), self.clock.clone())
     }
 
     fn session_days(&self) -> u32 {
-        self.config.console.as_ref().map_or(7, |c| c.session_days)
+        self.config
+            .get()
+            .console
+            .as_ref()
+            .map_or(7, |c| c.session_days)
     }
 
     fn signed_writes(&self) -> bool {
         self.config
+            .get()
             .console
             .as_ref()
             .is_some_and(|c| c.signed_writes)
@@ -586,11 +596,8 @@ impl Console {
             answer.allow = Some("GET, HEAD");
             return answer;
         }
-        let origin = self
-            .config
-            .console
-            .as_ref()
-            .and_then(|c| c.origin.as_deref());
+        let config = self.config.get();
+        let origin = config.console.as_ref().and_then(|c| c.origin.as_deref());
         let origin = origin.map(|origin| {
             config::canonical_origin(origin).map_or(origin.to_string(), |(origin, _)| origin)
         });

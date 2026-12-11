@@ -14,8 +14,10 @@ use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 pub mod glob;
+pub mod live;
 
 pub use glob::Glob;
+pub use live::Live;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2983,6 +2985,12 @@ impl Config {
 
     /// Read and check the config file.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        Ok(Config::load_with_file(path)?.0)
+    }
+
+    /// [`Config::load`], with the file's keys as it read them: a reload
+    /// names the keys that changed from them (`docs/design/settings.md`).
+    pub fn load_with_file(path: &Path) -> Result<(Config, toml::Table), ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
             source,
@@ -3001,7 +3009,9 @@ impl Config {
         for warning in config.warnings() {
             eprintln!("yard: config {}: {warning}", path.display());
         }
-        Ok(config)
+        // It parsed as a config, so it parses as a table.
+        let file = text.parse::<toml::Table>().unwrap_or_default();
+        Ok((config, file))
     }
 
     /// Each repo's `milestones`, for the ready list's order.
@@ -3388,6 +3398,25 @@ impl Config {
             .iter()
             .find(|(_, harness)| harness.serves(model))
             .map(|(name, harness)| (name.as_str(), harness))
+    }
+
+    /// The names of every model the file holds, in `[models]` and in the
+    /// roles' lists: the pool a stored model list may name from
+    /// (`docs/design/settings.md`, "`yard set`").
+    pub fn model_pool(&self) -> std::collections::BTreeSet<String> {
+        let roles = self
+            .roles
+            .iter()
+            .flatten()
+            .filter_map(|(_, role)| role.model.as_ref());
+        self.models
+            .steps()
+            .into_iter()
+            .map(|(_, step)| step)
+            .chain(roles)
+            .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
+            .map(|entry| entry.model.clone())
+            .collect()
     }
 
     /// Every model of every list, `[models]` and the roles', is served by

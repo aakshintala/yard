@@ -463,6 +463,11 @@ pub fn authorize(
             Admin => Ok(()),
             _ => refuse("turn review trust on: only admin does"),
         },
+        // The file is the owner's; admin puts it in force (settings.md).
+        Command::Config { .. } => match who {
+            Admin => Ok(()),
+            _ => refuse("reload yardd's config: only admin does"),
+        },
         // The CLI forms of the console's restart and stop-lane buttons.
         Command::Restart { .. } | Command::Lane { .. } => match who {
             Owner | Admin => Ok(()),
@@ -853,6 +858,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Host { .. }
             | Command::Alert { .. }
             | Command::Review { .. }
+            | Command::Config { .. }
             | Command::Check { .. }
             | Command::Restart { .. }
             | Command::Lane { .. }

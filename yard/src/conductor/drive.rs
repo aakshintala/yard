@@ -94,7 +94,12 @@ pub struct Conductor<'a> {
     pub github: &'a dyn GitHub,
     pub jobs: &'a dyn JobRunner,
     pub git: &'a dyn Git,
+    /// What the pass began with.
     pub config: Config,
+    /// The conductor's settings as they are in force now, when a reload can
+    /// change them during the pass; `None` where `config` is all there is.
+    #[allow(clippy::type_complexity)]
+    pub fresh: Option<&'a dyn Fn() -> std::rc::Rc<Config>>,
 }
 
 /// How one pass of the conductor over a ticket ended.
@@ -410,6 +415,14 @@ fn lock_pass(dir: &Path, id: TicketId) -> Result<Option<PassLock>, ConductorErro
 }
 
 impl Conductor<'_> {
+    /// The settings in force now: after a reload, the new file's.
+    fn config(&self) -> std::rc::Rc<Config> {
+        match self.fresh {
+            Some(fresh) => fresh(),
+            None => std::rc::Rc::new(self.config.clone()),
+        }
+    }
+
     /// Run the ticket as far along the common path as it will go now. Safe to
     /// call again at any time: the position is derived afresh on every pass.
     ///
@@ -421,7 +434,7 @@ impl Conductor<'_> {
     /// closed, so the close runs once the first pass has stopped.
     pub fn run(&self, id: TicketId) -> Result<Report, ConductorError> {
         let ticket = self.store.ticket(id)?;
-        let Some(_pass) = lock_pass(&self.config.passes, id)? else {
+        let Some(_pass) = lock_pass(&self.config().passes, id)? else {
             let facts = Facts::fold(&self.events(id)?);
             if facts.close_reason.is_none() {
                 return Err(ConductorError::PassRunning(id));
@@ -434,7 +447,7 @@ impl Conductor<'_> {
                 alerts: Vec::new(),
             });
         };
-        let run = self.store.start_run(id, &self.config.host)?;
+        let run = self.store.start_run(id, &self.config().host)?;
         let result = self.drive(&ticket, run);
         // A failure to keep the conditions is not the pass failing: the next
         // pass keeps them again.
@@ -680,7 +693,7 @@ impl Conductor<'_> {
         let repo = &ticket.repo;
         let outages = ["github".to_string(), format!("github:{repo}")];
         let (checks, queued) = (format!("ci:{repo}"), format!("ci-queued:{repo}"));
-        let waits = self.config.waits;
+        let waits = self.config().waits;
         let now = self.store.now();
         let minutes = |since: Timestamp| u64::try_from(now.0 - since.0).unwrap_or(0) / 60_000;
         // A head that waits on what fails on main holds `main:<repo>`, as a
@@ -830,7 +843,7 @@ impl Conductor<'_> {
         // that starts running ends the stretch (`ci.queued_gone`); a new head
         // has no sighting. The ticket holds `ci-queued:<repo>` only once its
         // own clock has run `ci_minutes`.
-        let required = &self.config.required_checks;
+        let required = &self.config().required_checks;
         let queued_now = matches!(
             outcome,
             Outcome::Wait {
@@ -1036,7 +1049,7 @@ impl Conductor<'_> {
         };
         let log = row.as_ref().and_then(|row| row.log.clone());
         let about = Evidence {
-            host: &self.config.host,
+            host: &self.config().host,
             job: facts.verify_job,
             model: job_model(row.as_ref()),
             head: facts
@@ -1162,7 +1175,7 @@ impl Conductor<'_> {
         &self,
         report: &mut ParkReport,
     ) -> Result<(String, serde_json::Value), StoreError> {
-        *report = report.clone().with_hints(&self.config.environment_hints);
+        *report = report.clone().with_hints(&self.config().environment_hints);
         row(&Event::Parked(report.clone()))
     }
 
@@ -1181,7 +1194,7 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let now = self.store.now();
-        let window = self.config.ci_start;
+        let window = self.config().ci_start;
         if ci_missing_report(&self.store.events(ticket)?, now, commit, window).is_none() {
             return Ok(None);
         }
@@ -1211,7 +1224,8 @@ impl Conductor<'_> {
     /// Fails when another holder has a live claim. A ticket being closed on
     /// request is taken even while it has open blockers.
     fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
-        let Config { holder, lease, .. } = &self.config;
+        let config = self.config();
+        let Config { holder, lease, .. } = &*config;
         let renewed = match closing {
             true => self.store.renew_claim(ticket, holder, *lease)?,
             false => self.store.renew_claim_for_work(ticket, holder, *lease)?,
@@ -1388,7 +1402,7 @@ impl Conductor<'_> {
     /// Take the repo's merge lock for this pass, or the wait on the ticket
     /// that holds it.
     fn merge_lock<'a>(&'a self, ticket: &'a Ticket) -> Result<MergeLock<'a>, Halt> {
-        let lease = self.config.merge_lock_lease;
+        let lease = self.config().merge_lock_lease;
         let holder = &self.config.holder;
         if let Some(other) = self
             .store
@@ -1413,7 +1427,7 @@ impl Conductor<'_> {
         Held {
             ticket,
             holder: &self.config.holder,
-            lease: self.config.lease,
+            lease: self.config().lease,
         }
     }
 
@@ -1665,7 +1679,7 @@ impl Conductor<'_> {
         let Some(resolution) = self.git.resolution(worktree, commit)? else {
             return Ok(None);
         };
-        let measured = measure(&resolution, &self.config.merge);
+        let measured = measure(&resolution, &self.config().merge);
         Ok(Some(Event::MergeResolved {
             commit: commit.clone(),
             conflicted: resolution.conflicted,
@@ -1699,7 +1713,7 @@ impl Conductor<'_> {
                     && snapshot.state == PrState::Open
                     && !snapshot.conflicting
                 {
-                    snapshot.expect(&self.config.required_checks);
+                    snapshot.expect(&self.config().required_checks);
                 }
                 Ok(Some(read))
             }
@@ -1776,7 +1790,7 @@ impl Conductor<'_> {
                 // The host goes in the record before anything touches its
                 // disk, so a pass that dies here runs again on this host
                 // and finds the worktree it made.
-                let host = &self.config.host;
+                let host = &self.config().host;
                 let events = self.store.events(ticket.id)?;
                 match placed(&events) {
                     Some(placed) if placed != host => {
@@ -1810,7 +1824,7 @@ impl Conductor<'_> {
                     }));
                 }
                 Event::Claimed {
-                    holder: self.config.holder.clone(),
+                    holder: self.config().holder.clone(),
                     worktree,
                 }
             }
@@ -1825,7 +1839,7 @@ impl Conductor<'_> {
                 else {
                     return Err(unusable(step, JobKind::Questions, result));
                 };
-                let note = missing_parts_note(ticket, description, self.config.title_max);
+                let note = missing_parts_note(ticket, description, self.config().title_max);
                 let asked = Event::QuestionsAsked {
                     job,
                     questions,
@@ -2069,12 +2083,12 @@ impl Conductor<'_> {
                 // so no other yard merge lands between them (t-473). A
                 // ticket that finds it held waits, and its next pass reads
                 // main and checks again.
-                let lock = match &self.config.merge_check {
+                let lock = match &self.config().merge_check {
                     Some(_) => Some(self.merge_lock(ticket)?),
                     None => None,
                 };
                 let mut checked_base = None;
-                if let Some(command) = &self.config.merge_check {
+                if let Some(command) = &self.config().merge_check {
                     // The merge call guards the PR head only, not the base the
                     // check read. The base is read before the check and again
                     // right before the merge call (below); a move in between
@@ -2110,7 +2124,7 @@ impl Conductor<'_> {
                 if let Some(lock) = &lock
                     && !lock.renew()?
                 {
-                    let lease = self.config.merge_lock_lease;
+                    let lease = self.config().merge_lock_lease;
                     // Nobody else took it: the wait names this ticket, and
                     // the next pass takes it again.
                     let holder = self.store.merge_lock_holder(&ticket.repo)?;
@@ -2143,7 +2157,7 @@ impl Conductor<'_> {
                 }
                 let commit = match merged {
                     Err(PortError::LockLost { .. }) => {
-                        let lease = self.config.merge_lock_lease;
+                        let lease = self.config().merge_lock_lease;
                         return Err(merge_lock_wait(&ticket.repo, ticket.id, lease));
                     }
                     Err(PortError::NotMergeable { message, .. }) => {
@@ -2883,7 +2897,7 @@ impl Conductor<'_> {
              Each title in `titles` is at most {} characters.",
             unmatched_notes(&findings, facts),
             unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
-            self.config.title_max,
+            self.config().title_max,
         );
         // A verify left behind by a pass that died judged the fix on
         // the commit it started on: on another head, such as one
@@ -2940,7 +2954,7 @@ impl Conductor<'_> {
         // A title key that names no pre-existing finding and no
         // `elsewhere` string is ignored, and the verify's event
         // records it (descriptions.md, section 7).
-        let max = self.config.title_max;
+        let max = self.config().title_max;
         let stray: Vec<&str> = titles
             .keys()
             .filter(|key| match title_key(key) {
@@ -3046,7 +3060,7 @@ impl Conductor<'_> {
         );
         if let (Some(worktree), true, None) = (&facts.worktree, launches, facts.raised) {
             let paths = self.git.changed_paths(worktree)?;
-            if touches_deep(&self.config.deep_paths, &paths) {
+            if touches_deep(&self.config().deep_paths, &paths) {
                 let to = Tier::Deep;
                 self.append(ticket, &Event::TierRaised { to, paths })?;
                 return Ok(to);
@@ -3389,7 +3403,7 @@ impl Conductor<'_> {
         let (host, source, place, job) = match seen {
             Seen::Ci => ("ci".to_string(), "ci", "in CI", None),
             Seen::Local(job) => (
-                self.config.host.clone(),
+                self.config().host.clone(),
                 "local",
                 "in the local check",
                 Some(job),
@@ -3468,7 +3482,7 @@ impl Conductor<'_> {
         worktree: &Worktree,
         commit: &CommitSha,
     ) -> Result<Option<ReceiptKey>, ConductorError> {
-        let command = match self.config.receipt_days {
+        let command = match self.config().receipt_days {
             0 => None,
             _ => self.jobs.check_command(),
         };
@@ -3483,13 +3497,13 @@ impl Conductor<'_> {
             // 9, W8). Every receipt holds the empty one until a worker does;
             // record the version here when it is reported.
             tools: String::new(),
-            host: self.config.host.clone(),
+            host: self.config().host.clone(),
         }))
     }
 
     /// How old a receipt may be and still answer a check.
     fn receipt_window(&self) -> Duration {
-        Duration::from_secs(u64::from(self.config.receipt_days) * 24 * 60 * 60)
+        Duration::from_secs(u64::from(self.config().receipt_days) * 24 * 60 * 60)
     }
 
     /// The local check on `commit` ended with no pass. Only a check whose
@@ -4164,10 +4178,9 @@ impl Conductor<'_> {
         if ci == BaseCi::Green {
             return Ok((None, false));
         }
-        let named = crate::ports::github::main_counted(
-            &self.config.main_checks,
-            &self.config.required_checks,
-        );
+        let config = self.config();
+        let named =
+            crate::ports::github::main_counted(&config.main_checks, &config.required_checks);
         let all = github.base_failed(&ticket.repo)?;
         let mut failed: Vec<String> = Vec::new();
         for check in &all {
@@ -4212,7 +4225,7 @@ impl Conductor<'_> {
         };
         format!(
             "the local check timed out{again} at {} s (check_timeout_secs){after}; {running}",
-            self.config.check_timeout.as_secs()
+            self.config().check_timeout.as_secs()
         )
     }
 
@@ -4916,7 +4929,7 @@ impl Conductor<'_> {
     /// the base head, which are logged, then the `rule`. Empty when the
     /// config names nothing.
     fn docs(&self, ticket: TicketId, kind: JobKind) -> Result<String, Halt> {
-        let docs = &self.config.docs;
+        let docs = &self.config().docs;
         let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
             return Ok(String::new());
         };
@@ -5183,7 +5196,7 @@ impl Conductor<'_> {
         // Wait in slices of half the lease, renewing the claim between them.
         // The merge lock is kept by its own keeper, not renewed here.
         let state = loop {
-            let (holder, lease) = (&self.config.holder, self.config.lease);
+            let (holder, lease) = (&self.config().holder, self.config().lease);
             match self.jobs.wait_for(&handle, lease / 2)? {
                 Some(state) => break state,
                 // The host marks are read at every renewal, so a mark set,
@@ -5300,7 +5313,7 @@ impl Conductor<'_> {
                 .and_then(|worktree| self.git.current_head(&worktree).ok())
                 .map_or_else(|| "unknown".to_string(), |head| head.0);
             let about = Evidence {
-                host: &self.config.host,
+                host: &self.config().host,
                 job: Some(job),
                 model,
                 head,
@@ -5386,7 +5399,7 @@ impl Conductor<'_> {
         else {
             return Ok(false);
         };
-        let quota = &self.config.quota;
+        let quota = &self.config().quota;
         // The job's text, and the harness's own error output: a builtin
         // harness writes its limit message to the second alone. A file never
         // written is no output; one that cannot be read is an error, not a

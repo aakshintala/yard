@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use super::*;
+use crate::config::Config;
 use crate::ports::clock::fake::FakeClock;
 use crate::service::holder;
 use crate::store::{NewTicket, TicketKind};
@@ -14,6 +15,8 @@ struct World {
     dir: crate::testing::TempDir,
     /// The console's config, for a test that calls it directly.
     config: Config,
+    /// The config in force, which a test replaces as a reload does.
+    live: crate::config::Live,
     addr: SocketAddr,
     store: Store,
     shared: Arc<Shared>,
@@ -231,8 +234,9 @@ fn world_from(
         });
     }
     let lanes = Arc::new(Stops::default());
+    let live: crate::config::Live = config.clone().into();
     let console = Console {
-        config: config.clone(),
+        config: live.clone(),
         clock,
         shared: shared.clone(),
         lanes: lanes.clone(),
@@ -242,6 +246,7 @@ fn world_from(
     World {
         dir,
         config,
+        live,
         addr,
         store,
         shared,
@@ -1316,7 +1321,7 @@ fn the_app_site_association_lists_app_ids_and_is_404_while_unset() {
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
@@ -1346,7 +1351,7 @@ fn the_app_site_association_is_read_on_the_bare_rp_id_host() {
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
