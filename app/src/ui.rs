@@ -366,6 +366,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             st.due = Some(now + home::EVERY);
             changed |= home::tick(st);
             changed |= channel::tick(st);
+            changed |= system::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}

@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use super::picture::{WriteError, write};
 use super::{Fetch, Method, ReadError, signed};
+use crate::platform::Passkey;
 
 /// `GET <origin>/api/system`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<System, ReadError> {
@@ -22,16 +23,32 @@ pub struct System {
 }
 
 /// `POST <origin>/api/decisions/<decision>/confirm`: the record is what the owner said.
-pub fn confirm(fetch: &dyn Fetch, origin: &str, decision: &str) -> Result<(), WriteError> {
-    decide(fetch, origin, decision, "confirm")
+pub fn confirm(
+    fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
+    origin: &str,
+    decision: &str,
+) -> Result<(), WriteError> {
+    decide(fetch, passkey, origin, decision, "confirm")
 }
 
 /// `POST <origin>/api/decisions/<decision>/retract`: it is not what the owner said.
-pub fn retract(fetch: &dyn Fetch, origin: &str, decision: &str) -> Result<(), WriteError> {
-    decide(fetch, origin, decision, "retract")
+pub fn retract(
+    fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
+    origin: &str,
+    decision: &str,
+) -> Result<(), WriteError> {
+    decide(fetch, passkey, origin, decision, "retract")
 }
 
-fn decide(fetch: &dyn Fetch, origin: &str, decision: &str, what: &str) -> Result<(), WriteError> {
+fn decide(
+    fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
+    origin: &str,
+    decision: &str,
+    what: &str,
+) -> Result<(), WriteError> {
     // A decision is named `D-<ticket>-<n>` or `D-P<topic>-<n>`: anything else is not sent.
     if decision.is_empty()
         || !decision
@@ -44,7 +61,7 @@ fn decide(fetch: &dyn Fetch, origin: &str, decision: &str, what: &str) -> Result
     match what {
         // Confirming approves a keep-list item: signed, as an answer to such a question is
         // (console-api.md, Each signed write). Retracting is a session write.
-        "confirm" => signed::write(fetch, origin, &path, b"{}").map(|_| ()),
+        "confirm" => signed::write(fetch, passkey, origin, &path, b"{}").map(|_| ()),
         _ => write(fetch, Method::Json, &format!("{origin}{path}"), b"{}").map(|_| ()),
     }
 }
@@ -102,7 +119,7 @@ pub struct Trouble {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::Fake;
+    use crate::fixtures::{Fake, Passkeys};
 
     #[test]
     fn system_reads_the_fixture() {
@@ -123,8 +140,8 @@ mod tests {
     #[test]
     fn confirm_and_retract_post_an_empty_body_to_the_decision() {
         let fake = Fake::console();
-        confirm(&fake, "https://y", "D-131-1").unwrap();
-        retract(&fake, "https://y", "D-P412-1").unwrap();
+        confirm(&fake, &Passkeys::signing(), "https://y", "D-131-1").unwrap();
+        retract(&fake, &Passkeys::signing(), "https://y", "D-P412-1").unwrap();
         let written = fake.written();
         assert_eq!(written[0].1, "https://y/api/decisions/D-131-1/confirm");
         assert_eq!(written[1].1, "https://y/api/decisions/D-P412-1/retract");
@@ -149,7 +166,7 @@ mod tests {
     #[test]
     fn a_decision_name_that_is_not_one_is_not_sent() {
         let fake = Fake::console();
-        assert!(confirm(&fake, "https://y", "../x").is_err());
+        assert!(confirm(&fake, &Passkeys::signing(), "https://y", "../x").is_err());
         assert!(fake.written().is_empty());
     }
 }

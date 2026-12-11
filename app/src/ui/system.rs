@@ -2,6 +2,8 @@
 //! a role recorded in the owner's name drawn as the confirm card (console-api.md, Amendment 8,
 //! D-284-1). Needs you opens it when one waits. The rest of the page's System is ticket 12.
 
+use std::sync::Arc;
+
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{Button, ButtonVariant, Kit, Markdown};
@@ -17,7 +19,14 @@ pub struct System {
     /// sheet does: the decision, and whether it confirms.
     asking: Option<(String, bool)>,
     sending: bool,
-    error: Option<String>,
+    /// Why a write was not taken, with the decision it was for.
+    error: Option<(String, String)>,
+    /// A write that got no reply: the console may have it, and the next read says.
+    checking: Option<String>,
+    /// Counts the reads; only the newest one lands.
+    seq: u64,
+    /// The newest read has not landed.
+    reading: bool,
 }
 
 pub enum Read {
@@ -48,6 +57,9 @@ pub fn open(st: &mut State) {
             asking: None,
             sending: false,
             error: None,
+            checking: None,
+            seq: 0,
+            reading: false,
         }),
     );
     refresh(st);
@@ -55,20 +67,66 @@ pub fn open(st: &mut State) {
 
 pub fn refresh(st: &mut State) {
     let Some(s) = find(st) else { return };
-    let origin = s.origin.clone();
+    s.seq += 1;
+    s.reading = true;
+    let (origin, seq) = (s.origin.clone(), s.seq);
     let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin);
-    let started = super::run(st, work, |st, answer, _| landed(st, answer.ok()));
+    let started = super::run(st, work, move |st, answer, _| landed(st, seq, answer.ok()));
     if !started {
-        landed(st, None);
+        landed(st, seq, None);
     }
 }
 
-fn landed(st: &mut State, answer: Option<client::System>) {
+/// The read on the page's schedule while System is open (console-api.md, Refresh): what Home
+/// reads each time it is due. It waits while the last read has not landed. Returns whether a
+/// read started.
+pub(super) fn tick(st: &mut State) -> bool {
+    match find(st) {
+        Some(s) if !s.reading => {
+            refresh(st);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Read `seq` came back, or `None` for none. A read that fails after one that landed keeps
+/// what is drawn. What it shows settles what the owner had open: a card that is no longer
+/// pending loses its second press and its error, and a write that got no reply is known not to
+/// have been taken only when its card still waits.
+fn landed(st: &mut State, seq: u64, answer: Option<client::System>) {
     let Some(s) = find(st) else { return };
+    if s.seq != seq {
+        return;
+    }
+    s.reading = false;
+    let checking = s.checking.take();
     match answer {
-        Some(sys) => s.read = Read::Ready(sys.recorded_answers),
-        None if matches!(s.read, Read::Ready(_)) => {}
-        None => s.read = Read::Failed,
+        Some(sys) => {
+            let pending = |d: &str| {
+                sys.recorded_answers
+                    .iter()
+                    .any(|a| a.decision == d && a.state == "pending")
+            };
+            if s.asking.as_ref().is_some_and(|(d, _)| !pending(d)) {
+                s.asking = None;
+            }
+            if s.error.as_ref().is_some_and(|(d, _)| !pending(d)) {
+                s.error = None;
+            }
+            if let Some(d) = checking.filter(|d| pending(d)) {
+                s.error = Some((d, WriteError::NoAnswer.line()));
+            }
+            s.read = Read::Ready(sys.recorded_answers);
+        }
+        None => {
+            if let Some(d) = checking {
+                s.error = Some((d, WriteError::NoAnswer.line()));
+            }
+            if !matches!(s.read, Read::Ready(_)) {
+                s.read = Read::Failed;
+            }
+        }
     }
 }
 
@@ -91,22 +149,35 @@ fn cancel(st: &mut State) {
 fn send(st: &mut State) {
     let Some(s) = find(st) else { return };
     let Some((decision, confirm)) = s.asking.clone() else { return };
+    submit(st, decision, confirm, false);
+}
+
+/// Sends the write of `decision`; `again` when it is the one sent by itself after sign-in,
+/// which is not sent a third time.
+fn submit(st: &mut State, decision: String, confirm: bool, again: bool) {
+    let Some(s) = find(st) else { return };
     if s.sending {
         return;
     }
     s.sending = true;
+    s.error = None;
     let origin = s.origin.clone();
+    let passkey = Arc::clone(&st.passkey);
+    let on = decision.clone();
     let work = move |fetch: &dyn crate::client::Fetch| match confirm {
-        true => client::confirm(fetch, &origin, &decision),
-        false => client::retract(fetch, &origin, &decision),
+        true => client::confirm(fetch, &*passkey, &origin, &on),
+        false => client::retract(fetch, &*passkey, &origin, &on),
     };
-    let started = super::run(st, work, |st, answer, _: &mut Tx| sent(st, answer));
+    let named = decision.clone();
+    let started = super::run(st, work, move |st, answer, _: &mut Tx| {
+        sent(st, named, confirm, answer, again)
+    });
     if !started {
-        sent(st, Err(WriteError::NoAnswer));
+        sent(st, decision, confirm, Err(WriteError::NoAnswer), again);
     }
 }
 
-fn sent(st: &mut State, answer: Result<(), WriteError>) {
+fn sent(st: &mut State, decision: String, confirm: bool, answer: Result<(), WriteError>, again: bool) {
     let Some(s) = find(st) else { return };
     s.sending = false;
     match answer {
@@ -115,7 +186,26 @@ fn sent(st: &mut State, answer: Result<(), WriteError>) {
             refresh(st);
             home::refresh(st);
         }
-        Err(e) => s.error = Some(e.line()),
+        // Nothing answered: the console may have it. The read that follows says.
+        Err(WriteError::NoAnswer) => {
+            s.error = Some((
+                decision.clone(),
+                "Yard did not answer. Checking whether it took this".into(),
+            ));
+            s.checking = Some(decision);
+            refresh(st);
+        }
+        Err(WriteError::SignIn) if !again => {
+            let then: super::signin::Again = Box::new(move |st, signed| {
+                if signed {
+                    submit(st, decision, confirm, true);
+                } else if let Some(s) = find(st) {
+                    s.error = Some((decision, WriteError::SignIn.line()));
+                }
+            });
+            super::signin::refused(st, then);
+        }
+        Err(e) => s.error = Some((decision, e.line())),
     }
 }
 
@@ -268,7 +358,7 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
             );
         }
     }
-    if let Some(e) = &s.error {
+    if let Some((_, e)) = s.error.as_ref().filter(|(d_, _)| d_ == d) {
         out = out.child(text(e.clone()).font(k.ty.small).color(k.c.danger.fg).wrap().key("confirm-error"));
     }
     out
@@ -344,8 +434,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::fixtures::Fake;
     use crate::fixtures::system::SYSTEM;
+    use crate::fixtures::{Fake, Passkeys};
     use crate::ui_tests::{KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, runtime, texts, until};
 
     fn settled(st: &State) -> bool {
@@ -495,5 +585,185 @@ mod tests {
             assert_eq!(line.as_deref(), Some(*words), "{state}");
             assert!(!has(&rt, &format!("confirm-D-1-{i}-yes")), "{state}");
         }
+    }
+
+    fn system_with(state: &str) -> String {
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        system["recorded_answers"][0]["state"] = json!(state);
+        system.to_string()
+    }
+
+    fn opened(fake: &Arc<Fake>) -> Runtime<State> {
+        let mut rt = home(fake, WIDE);
+        rt.update(|st, _| open(st));
+        until(&mut rt, settled);
+        rt
+    }
+
+    fn error_under(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("confirm-error"))
+            .and_then(|e| e.text)
+    }
+
+    fn state_of(st: &State, decision: &str) -> Option<String> {
+        match st.top() {
+            Screen::System(System { read: Read::Ready(a), .. }) => {
+                a.iter().find(|a| a.decision == decision).map(|a| a.state.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The device's passkey (the one sign-in uses) signs a confirm's challenge when the console
+    /// asks for an assertion, and the write carries the credential it gave.
+    #[test]
+    fn a_confirm_is_signed_by_the_devices_passkey_when_the_console_asks_for_an_assertion() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_challenges(
+            200,
+            r#"{"id":"c-9","assertion":true,"publicKey":{"challenge":"abc","rpId":"yard.example.ts.net"}}"#,
+        );
+        let mut rt = opened(&fake);
+        let passkey = Arc::new(Passkeys::signing());
+        let shared = Arc::clone(&passkey);
+        rt.update(move |st, _| st.passkey = shared);
+        click(&mut rt, "confirm-D-131-1-yes");
+        click(&mut rt, "confirm-send-D-131-1");
+        assert_eq!(passkey.asked(), ["abc"]);
+        assert!(fake.headers()[0].1.starts_with("X-Yard-Assertion: "), "{:?}", fake.headers());
+        assert_eq!(sent(&fake, "/api/decisions/D-131-1/confirm"), [json!({})]);
+        assert!(error_under(&rt).is_none());
+        // Closed on the device's prompt: nothing is sent, and the card says why.
+        let fake = Arc::new(Fake::console());
+        fake.answer_challenges(
+            200,
+            r#"{"id":"c-9","assertion":true,"publicKey":{"challenge":"abc"}}"#,
+        );
+        let mut rt = opened(&fake);
+        rt.update(|st, _| st.passkey = Arc::new(Passkeys::cancelling()));
+        click(&mut rt, "confirm-D-131-1-yes");
+        click(&mut rt, "confirm-send-D-131-1");
+        assert!(error_under(&rt).unwrap().starts_with("Not sent: "));
+        assert!(sent(&fake, "/api/decisions/D-131-1/confirm").is_empty());
+    }
+
+    fn needs_sign_in(fake: &Fake, rt: &mut Runtime<State>) {
+        fake.answer_auth(
+            "/auth/login/options",
+            200,
+            r#"{"publicKey":{"challenge":"c-login","rpId":"yard.example.ts.net"}}"#,
+        );
+        fake.answer_auth(
+            "/auth/login",
+            200,
+            r#"{"ok":true,"text":"Signed in","token":"tok-1","expires_at":1}"#,
+        );
+        fake.require_session("tok-1");
+        rt.update(|st, _| st.passkey = Arc::new(Passkeys::signing()));
+    }
+
+    #[test]
+    fn a_confirm_or_retraction_refused_for_want_of_a_session_opens_the_sheet_and_goes_once_after_sign_in()
+    {
+        for (button, what) in [("yes", "confirm"), ("no", "retract")] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake);
+            needs_sign_in(&fake, &mut rt);
+            rt.click(&format!("confirm-D-131-1-{button}"));
+            rt.frame(1.0 / 60.0);
+            rt.click("confirm-send-D-131-1");
+            until(&mut rt, |st| st.signin.open);
+            assert!(error_under(&rt).is_none(), "the sheet answers it, not a line");
+            rt.click("signin-go");
+            until(&mut rt, |st| !st.signin.open && settled(st));
+            let path = format!("/api/decisions/D-131-1/{what}");
+            assert_eq!(sent(&fake, &path), [json!({}), json!({})], "{what}");
+            let last = fake.heads().last().cloned().unwrap();
+            assert!(last.contains(&("Authorization".into(), "Bearer tok-1".into())));
+            assert!(error_under(&rt).is_none());
+            assert!(read(&mut rt, |st| matches!(st.top(), Screen::System(s) if s.asking.is_none())));
+        }
+        // Cancelled: the card says so and nothing more is sent.
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake);
+        needs_sign_in(&fake, &mut rt);
+        rt.click("confirm-D-131-1-no");
+        rt.frame(1.0 / 60.0);
+        rt.click("confirm-send-D-131-1");
+        until(&mut rt, |st| st.signin.open);
+        rt.click("signin-cancel");
+        until(&mut rt, |st| !st.signin.open && settled(st));
+        assert_eq!(error_under(&rt).as_deref(), Some("Not sent: sign in to Yard first"));
+        assert_eq!(sent(&fake, "/api/decisions/D-131-1/retract").len(), 1);
+    }
+
+    #[test]
+    fn a_confirm_that_was_taken_but_whose_reply_was_lost_shows_its_state_and_not_not_sent() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.after_write("/api/system", system_with("used"));
+        let mut rt = opened(&fake);
+        click(&mut rt, "confirm-D-131-1-yes");
+        click(&mut rt, "confirm-send-D-131-1");
+        until(&mut rt, |st| state_of(st, "D-131-1").as_deref() == Some("used") && settled(st));
+        assert!(error_under(&rt).is_none(), "{:?}", texts(&rt));
+        assert!(shows(&rt, "Confirmed") && !has(&rt, "confirm-D-131-1-yes"));
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::System(s) if s.asking.is_none())));
+        // The same for a retraction.
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.after_write("/api/system", system_with("retracted"));
+        let mut rt = opened(&fake);
+        click(&mut rt, "confirm-D-131-1-no");
+        click(&mut rt, "confirm-send-D-131-1");
+        until(&mut rt, |st| state_of(st, "D-131-1").as_deref() == Some("retracted") && settled(st));
+        assert!(error_under(&rt).is_none());
+    }
+
+    #[test]
+    fn a_confirm_that_never_arrived_says_not_sent_once_the_read_shows_it_still_pending() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        let mut rt = opened(&fake);
+        click(&mut rt, "confirm-D-131-1-yes");
+        click(&mut rt, "confirm-send-D-131-1");
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::System(s) if s.checking.is_none() && !s.reading && s.error.is_some())
+        });
+        assert_eq!(error_under(&rt).as_deref(), Some("Not sent: Yard did not answer"));
+        assert!(has(&rt, "confirm-D-131-1-yes") || has(&rt, "confirm-send-D-131-1"), "still pending");
+    }
+
+    #[test]
+    fn an_open_system_reads_again_and_a_card_answered_elsewhere_loses_its_buttons_and_its_error() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake);
+        click(&mut rt, "confirm-D-131-1-yes");
+        assert!(has(&rt, "confirm-send-D-131-1"));
+        rt.update(|st, _| {
+            if let Some(s) = find(st) {
+                s.error = Some(("D-131-1".into(), "Not sent: Yard did not answer".into()));
+            }
+        });
+        // Another client confirms it. Nothing here asks again: the page's schedule does.
+        fake.serve("/api/system", system_with("used"));
+        rt.update(|st, _| st.due = Some(0.0));
+        until(&mut rt, |st| state_of(st, "D-131-1").as_deref() == Some("used"));
+        assert!(shows(&rt, "Confirmed"));
+        assert!(!has(&rt, "confirm-send-D-131-1") && !has(&rt, "confirm-D-131-1-yes"));
+        assert!(read(&mut rt, |st| {
+            matches!(st.top(), Screen::System(s) if s.asking.is_none() && s.error.is_none())
+        }));
+        // A card that is new since the screen opened appears.
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        let mut fresh = system["recorded_answers"][0].clone();
+        fresh["decision"] = json!("D-500-1");
+        system["recorded_answers"].as_array_mut().unwrap().push(fresh);
+        fake.serve("/api/system", system.to_string());
+        rt.update(|st, _| st.due = Some(0.0));
+        until(&mut rt, |st| state_of(st, "D-500-1").is_some());
+        assert!(has(&rt, "confirm-D-500-1-yes"));
     }
 }

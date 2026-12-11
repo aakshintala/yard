@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use super::picture::{WriteError, write};
 use super::{Fetch, Method, ReadError, signed};
+use crate::platform::Passkey;
 
 /// `GET <origin>/api/topics/<id>`.
 pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Thread, ReadError> {
@@ -45,6 +46,7 @@ pub const CARD_BODY: usize = 24 * 1024;
 /// answered signed ([`signed::write_if_asked`]).
 pub fn answer(
     fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
     origin: &str,
     id: u64,
     option: &str,
@@ -59,13 +61,14 @@ pub fn answer(
         body["files"] = files.into();
     }
     let path = format!("/api/questions/{id}/answer");
-    signed::write_if_asked(fetch, origin, &path, body.to_string().as_bytes()).map(|_| ())
+    signed::write_if_asked(fetch, passkey, origin, &path, body.to_string().as_bytes()).map(|_| ())
 }
 
 /// `POST <origin>/api/questions/<id>/answer` with the button pressed on a form card and its
 /// values. A body over [`CARD_BODY`] is not sent.
 pub fn answer_card(
     fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
     origin: &str,
     id: u64,
     source: &str,
@@ -78,7 +81,7 @@ pub fn answer_card(
         ));
     }
     let path = format!("/api/questions/{id}/answer");
-    signed::write_if_asked(fetch, origin, &path, body.as_bytes()).map(|_| ())
+    signed::write_if_asked(fetch, passkey, origin, &path, body.as_bytes()).map(|_| ())
 }
 
 /// `POST <origin>/api/permissions/<id>`: `allow` or `deny`, with the note a deny may carry.
@@ -93,6 +96,16 @@ pub fn permission(
         serde_json::json!({ "answer": if allow { "allow" } else { "deny" }, "note": note.trim() });
     let url = format!("{origin}/api/permissions/{id}");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
+}
+
+/// `GET <origin>/api/permissions/<id>`: the whole input of a request whose thread read cut it
+/// (`input_more`), secret removal applied.
+pub fn permission_input(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<String, ReadError> {
+    #[derive(Deserialize)]
+    struct Whole {
+        input: String,
+    }
+    super::read::<Whole>(fetch, &format!("{origin}/api/permissions/{id}")).map(|w| w.input)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -340,7 +353,7 @@ pub struct CardButton {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{Fake, thread::THREADS};
+    use crate::fixtures::{Fake, Passkeys, thread::THREADS};
 
     const ORIGIN: &str = "https://yard.example.ts.net";
 
@@ -449,8 +462,17 @@ mod tests {
     #[test]
     fn an_answer_sends_the_option_and_a_note_when_there_is_one() {
         let fake = Fake::console();
-        answer(&fake, ORIGIN, 18, "A", "  ", &[]).unwrap();
-        answer(&fake, ORIGIN, 18, "B", " Only this week. ", &[]).unwrap();
+        answer(&fake, &Passkeys::signing(), ORIGIN, 18, "A", "  ", &[]).unwrap();
+        answer(
+            &fake,
+            &Passkeys::signing(),
+            ORIGIN,
+            18,
+            "B",
+            " Only this week. ",
+            &[],
+        )
+        .unwrap();
         let sent = bodies(&fake);
         assert_eq!(sent[0].0, format!("{ORIGIN}/api/questions/18/answer"));
         assert_eq!(sent[0].1, serde_json::json!({"option": "A"}));
@@ -463,14 +485,14 @@ mod tests {
     #[test]
     fn an_answer_carries_the_files_and_a_keep_list_answer_is_signed_for_its_body() {
         let fake = Fake::console();
-        answer(&fake, ORIGIN, 18, "A", "", &[7, 9]).unwrap();
+        answer(&fake, &Passkeys::signing(), ORIGIN, 18, "A", "", &[7, 9]).unwrap();
         assert_eq!(
             bodies(&fake)[0].1,
             serde_json::json!({"option": "A", "files": [7, 9]})
         );
         let fake = Fake::console();
         fake.require_signing("/api/questions/18/answer");
-        answer(&fake, ORIGIN, 18, "A", "ok", &[]).unwrap();
+        answer(&fake, &Passkeys::signing(), ORIGIN, 18, "A", "ok", &[]).unwrap();
         let asked: serde_json::Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
         assert_eq!(asked["path"], "/api/questions/18/answer");
         assert_eq!(asked["body"], r#"{"option":"A","text":"ok"}"#);
@@ -479,7 +501,7 @@ mod tests {
         values.insert("day".into(), "2026-12-10".into());
         let fake = Fake::console();
         fake.require_signing("/api/questions/40/answer");
-        answer_card(&fake, ORIGIN, 40, "go", &values).unwrap();
+        answer_card(&fake, &Passkeys::signing(), ORIGIN, 40, "go", &values).unwrap();
         assert_eq!(fake.headers().len(), 1);
     }
 
@@ -488,7 +510,7 @@ mod tests {
         let fake = Fake::console();
         let mut values = Map::new();
         values.insert("day".into(), "2026-12-10".into());
-        answer_card(&fake, ORIGIN, 40, "go", &values).unwrap();
+        answer_card(&fake, &Passkeys::signing(), ORIGIN, 40, "go", &values).unwrap();
         let sent = bodies(&fake);
         assert_eq!(sent[0].0, format!("{ORIGIN}/api/questions/40/answer"));
         assert_eq!(
@@ -498,11 +520,12 @@ mod tests {
         // `{"source":"go","values":{"note":""}}` is 36 bytes around the note.
         values.insert("note".into(), "x".repeat(CARD_BODY - 36 - 25).into());
         assert!(
-            answer_card(&fake, ORIGIN, 40, "go", &values).is_ok(),
+            answer_card(&fake, &Passkeys::signing(), ORIGIN, 40, "go", &values).is_ok(),
             "24 KB is sent"
         );
         values.insert("note".into(), "\"".repeat(CARD_BODY / 2).into());
-        let refused = answer_card(&fake, ORIGIN, 40, "go", &values).unwrap_err();
+        let refused =
+            answer_card(&fake, &Passkeys::signing(), ORIGIN, 40, "go", &values).unwrap_err();
         assert!(refused.line().contains("too long"), "{refused:?}");
         assert_eq!(fake.written().len(), 2, "the long one is not sent");
     }

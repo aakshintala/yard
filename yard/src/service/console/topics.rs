@@ -907,6 +907,17 @@ fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
 /// is `input_more` (console-api.md, Amendment 2026-12-05 (8)).
 const INPUT_MAX: usize = 2000;
 
+/// `GET /api/permissions/{id}`: the whole of a permission request's input, secret removal
+/// applied, for the card's "Show all" when the thread's `input_more` is true; `None` for no such
+/// request.
+pub fn permission_input(store: &Store, id: i64) -> Result<Option<Value>, StoreError> {
+    match store.permission_request(id) {
+        Ok(request) => Ok(Some(json!({ "id": request.id, "input": request.input }))),
+        Err(StoreError::NoPermission(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// A permission post's `permission` (console-api.md, Amendment 2026-12-05
 /// (8), Contract changes).
 fn permission_json(store: &Store, request: &PermissionRequest) -> Result<Value, StoreError> {

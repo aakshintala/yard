@@ -84,24 +84,6 @@ pub trait Fetch: Send + Sync {
     /// `None`. An empty one is none.
     fn set_token(&self, _origin: &str, _token: Option<String>) {}
 
-    /// As [`Method::Json`] with one more request header, `(name, value)`: the challenge or the
-    /// assertion that makes a write one-use (console-api.md, Each signed write).
-    fn send_signed(
-        &self,
-        url: &str,
-        body: &[u8],
-        header: (&str, &str),
-    ) -> Result<Answer, NoAnswer> {
-        self.send_with(Method::Json, url, body, &[header])
-    }
-
-    /// The device's passkey assertion over `options`, the WebAuthn request options a challenge
-    /// came with, as the base64 the console reads, or why it gave none. The device's own
-    /// passkey call is sign-in's (app.md, ticket 3): until then none is given.
-    fn assertion(&self, _options: &serde_json::Value) -> Result<String, String> {
-        Err("this device cannot sign with your passkey yet".into())
-    }
-
     /// `POST <url>` with `body` as bytes and `name`, already percent-encoded, in
     /// `X-Yard-File-Name`, and reads the JSON answer. `sent` is told the bytes sent so far.
     fn upload(

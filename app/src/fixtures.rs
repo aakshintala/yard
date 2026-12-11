@@ -63,8 +63,6 @@ pub struct Fake {
     /// Every challenge asked for: the request body, and the answer to each.
     challenges: Mutex<Vec<String>>,
     challenge: Mutex<(u16, String)>,
-    /// The assertion the device gives, or why it gives none.
-    passkey: Mutex<Result<String, String>>,
     /// The header each signed write carried, as `name: value`, by URL.
     headers: Mutex<Vec<(String, String)>>,
     /// The answer to every write.
@@ -107,7 +105,6 @@ impl Fake {
             signing: Mutex::default(),
             challenges: Mutex::default(),
             challenge: Mutex::new((200, r#"{"id":"c-1","assertion":false}"#.into())),
-            passkey: Mutex::new(Err("this device cannot sign with your passkey yet".into())),
             headers: Mutex::default(),
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
@@ -247,11 +244,6 @@ impl Fake {
         *self.challenge.lock().unwrap() = (status, body.to_owned());
     }
 
-    /// From now on, the device signs with `assertion`.
-    pub fn sign_with(&self, assertion: &str) {
-        *self.passkey.lock().unwrap() = Ok(assertion.to_owned());
-    }
-
     /// Every request for a challenge: its body.
     pub fn challenges(&self) -> Vec<String> {
         self.challenges.lock().unwrap().clone()
@@ -389,6 +381,12 @@ impl Fetch for Fake {
             .lock()
             .unwrap()
             .push((method, url.to_owned(), body.to_vec()));
+        for (name, value) in headers.iter().filter(|(n, _)| n.starts_with("X-Yard-")) {
+            self.headers
+                .lock()
+                .unwrap()
+                .push((url.to_owned(), format!("{name}: {value}")));
+        }
         let token = self.token(crate::client::origin_of(url));
         let mut head: Vec<(String, String)> = headers
             .iter()
@@ -441,26 +439,6 @@ impl Fetch for Fake {
         drop(held);
         let (status, body) = self.writes.lock().unwrap().clone();
         Ok(Answer { status, body })
-    }
-
-    fn send_signed(
-        &self,
-        url: &str,
-        body: &[u8],
-        (name, value): (&str, &str),
-    ) -> Result<Answer, NoAnswer> {
-        if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
-            return Err(NoAnswer);
-        }
-        self.headers
-            .lock()
-            .unwrap()
-            .push((url.to_owned(), format!("{name}: {value}")));
-        self.send_with(Method::Json, url, body, &[(name, value)])
-    }
-
-    fn assertion(&self, _options: &serde_json::Value) -> Result<String, String> {
-        self.passkey.lock().unwrap().clone()
     }
 
     fn upload(

@@ -4,6 +4,7 @@
 //! draw shows its text form, and the reply box answers it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::MissingImage;
@@ -36,12 +37,49 @@ pub struct Cards {
     deny: HashMap<u64, TextEdit>,
     /// Permission inputs opened with "Show all".
     all: HashSet<u64>,
+    /// The whole input of a permission whose thread read cut it (`input_more`), by post.
+    whole: HashMap<u64, Whole>,
     /// An answer of a card is out.
     pub sending: bool,
     /// Why a card's answer was not taken, by its post.
     errors: HashMap<u64, String>,
-    /// Cards whose answer got no reply: the console may have it, and the next read says.
-    unsure: HashSet<u64>,
+    /// Cards whose answer got no reply: the console may have it, and the next read says. Each
+    /// holds what the answer sent besides its option, to clear from the reply box once the read
+    /// shows it was taken.
+    unsure: HashMap<u64, Submitted>,
+}
+
+/// The whole input of a permission request, read when "Show all" is pressed.
+enum Whole {
+    Loading,
+    Ready(String),
+    Failed,
+}
+
+/// What an option answer sent besides the option: the reply box's draft as it was, the note
+/// written from it, and the files uploaded for it.
+#[derive(Default, Clone)]
+pub struct Submitted {
+    pub draft: String,
+    pub note: String,
+    pub files: Vec<u64>,
+    /// The device's clock when it was sent, in milliseconds.
+    pub at: i64,
+}
+
+impl Submitted {
+    /// Whether `p`, the post that answered the question, is the answer that was sent.
+    fn made(&self, p: &Post) -> bool {
+        let mut files: Vec<u64> = p.files.iter().map(|f| f.id).collect();
+        let mut mine = self.files.clone();
+        files.sort_unstable();
+        mine.sort_unstable();
+        p.sender == "owner" && p.at >= self.at && p.text.contains(&self.note) && files == mine
+    }
+
+    fn carries(&self) -> bool {
+        !self.draft.is_empty() || !self.files.is_empty()
+    }
 }
 
 impl Cards {
@@ -68,8 +106,9 @@ impl Cards {
     /// A read landed: what the thread now says settles what the owner had open. A card that is
     /// no longer waiting for the owner (answered here or by another client, expired, or its
     /// thread closed) loses its pick and its error, and an answer that got no reply is known
-    /// not to have been taken when its card still waits.
-    pub fn settle(&mut self, thread: &client::Thread) {
+    /// not to have been taken when its card still waits. Gives what the answers the read shows
+    /// taken had sent besides their option: the reply box is done with it.
+    pub fn settle(&mut self, thread: &client::Thread) -> Vec<Submitted> {
         let waits = |post: u64| {
             thread.state == "open"
                 && thread.posts.iter().any(|p| {
@@ -82,11 +121,23 @@ impl Cards {
             self.pick = None;
         }
         self.errors.retain(|post, _| waits(*post));
-        for post in std::mem::take(&mut self.unsure) {
+        let mut taken = Vec::new();
+        for (post, sent) in std::mem::take(&mut self.unsure) {
             if waits(post) {
                 self.errors.insert(post, WriteError::NoAnswer.line());
+                continue;
+            }
+            let answer = thread
+                .posts
+                .iter()
+                .find(|p| p.id == post)
+                .and_then(|p| p.answered)
+                .and_then(|a| thread.posts.iter().find(|p| p.id == a));
+            if sent.carries() && answer.is_some_and(|a| sent.made(a)) {
+                taken.push(sent);
             }
         }
+        taken
     }
 }
 
@@ -149,15 +200,28 @@ impl Form {
                     max: Some(_),
                     ..
                 } => self.value(key),
-                Field::Number { .. } => {
+                Field::Number { min, max, .. } => {
                     let typed = self.value(key);
                     let typed = typed.as_str().unwrap_or("").trim();
-                    match typed.parse::<f64>() {
-                        Ok(n) if n.is_finite() => number(n),
+                    let n = match typed.parse::<f64>() {
+                        Ok(n) if n.is_finite() => n,
                         _ => return Err(format!("{label}: write a number")),
+                    };
+                    if let Some(min) = min.filter(|m| n < *m) {
+                        return Err(format!(
+                            "{label}: write a number of at least {}",
+                            number(min)
+                        ));
                     }
+                    if let Some(max) = max.filter(|m| n > *m) {
+                        return Err(format!(
+                            "{label}: write a number of at most {}",
+                            number(max)
+                        ));
+                    }
+                    number(n)
                 }
-                Field::Date { time, .. } => {
+                Field::Date { time, min, max, .. } => {
                     let typed = self.value(key).as_str().unwrap_or("").trim().to_owned();
                     if !is_date(&typed, *time) {
                         let form = if *time {
@@ -166,6 +230,15 @@ impl Form {
                             "YYYY-MM-DD"
                         };
                         return Err(format!("{label}: write it as {form}"));
+                    }
+                    // `YYYY-MM-DD…` orders as text; a bound with no time covers its whole day.
+                    let before = |bound: &str| typed[..typed.len().min(bound.len())] < *bound;
+                    if let Some(min) = min.as_deref().map(str::trim).filter(|m| before(m)) {
+                        return Err(format!("{label}: write a date of {min} or after"));
+                    }
+                    let after = |bound: &str| typed[..typed.len().min(bound.len())] > *bound;
+                    if let Some(max) = max.as_deref().map(str::trim).filter(|m| after(m)) {
+                        return Err(format!("{label}: write a date of {max} or before"));
                     }
                     Value::String(typed)
                 }
@@ -186,18 +259,34 @@ fn number(n: f64) -> Value {
     }
 }
 
-/// Whether `s` is `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time`.
+/// Whether `s` is a real day as `YYYY-MM-DD`, or a real day and minute as `YYYY-MM-DDTHH:MM`
+/// with `time`.
 fn is_date(s: &str, time: bool) -> bool {
     let shape = if time {
         "dddd-dd-ddTdd:dd"
     } else {
         "dddd-dd-dd"
     };
-    s.len() == shape.len()
+    let fits = s.len() == shape.len()
         && s.bytes().zip(shape.bytes()).all(|(c, m)| match m {
             b'd' => c.is_ascii_digit(),
             _ => c == m,
-        })
+        });
+    if !fits {
+        return false;
+    }
+    let part = |from: usize| s[from..from + 2].parse::<u32>().unwrap_or(u32::MAX);
+    let year = s[..4].parse::<u32>().unwrap_or(0);
+    let (month, day) = (part(5), part(8));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day) && (!time || (part(11) < 24 && part(14) < 60))
 }
 
 /// The cards of thread `id`, in its open screen.
@@ -248,15 +337,22 @@ fn value_of(st: &mut State, id: u64, post: u64, key: &str) -> Value {
         .map_or(Value::Null, |f| f.value(key))
 }
 
+/// What a card's answer writes, and what it does to the card once the console has it. Each
+/// runs again, unchanged, when the owner signs in after a 401 `sign_in`.
+type Work = Arc<dyn Fn(&dyn crate::client::Fetch) -> Result<(), WriteError> + Send + Sync>;
+type Done = Arc<dyn Fn(&mut State, &mut Tx) + Send + Sync>;
+
 /// Sends what `work` writes for a card of thread `id`, and reads the thread again once it is
-/// taken. `done` runs on the answer before that, with the thread's cards.
-fn answer(
-    st: &mut State,
-    id: u64,
-    post: u64,
-    work: impl FnOnce(&dyn crate::client::Fetch) -> Result<(), WriteError> + Send + 'static,
-    done: impl FnOnce(&mut State, &mut Tx) + Send + 'static,
-) {
+/// taken. `done` runs on the answer before that, with the thread's cards. A 401 `sign_in` opens
+/// the sign-in sheet, and once the owner has signed in the same write goes once more
+/// (app.md, Sign-in).
+fn answer(st: &mut State, id: u64, post: u64, work: Work, done: Done) {
+    answer_as(st, id, post, work, done, false);
+}
+
+/// [`answer`]; `again` when it is the one sent by itself after sign-in, which is not sent a
+/// third time.
+fn answer_as(st: &mut State, id: u64, post: u64, work: Work, done: Done, again: bool) {
     let Some(t) = find(st, id) else { return };
     if t.cards.sending {
         return;
@@ -264,20 +360,35 @@ fn answer(
     t.cards.sending = true;
     t.cards.begin(post);
     let uid = t.uid();
-    let started = super::run(st, work, move |st, answer, tx| {
-        let Some(t) = find_uid(st, id, uid) else {
-            return;
-        };
-        t.cards.sending = false;
-        match answer {
-            Ok(()) => {
-                done(st, tx);
-                refresh(st, id);
+    let (sent, kept, then) = (Arc::clone(&work), Arc::clone(&work), Arc::clone(&done));
+    let started = super::run(
+        st,
+        move |fetch| sent(fetch),
+        move |st, answer, tx| {
+            let Some(t) = find_uid(st, id, uid) else {
+                return;
+            };
+            t.cards.sending = false;
+            match answer {
+                Ok(()) => {
+                    done(st, tx);
+                    refresh(st, id);
+                }
+                Err(WriteError::NoAnswer) => unsure(st, id, post, Submitted::default()),
+                Err(WriteError::SignIn) if !again => {
+                    let retry: super::signin::Again = Box::new(move |st, signed| {
+                        if signed {
+                            answer_as(st, id, post, kept, then, true);
+                        } else if let Some(t) = find_uid(st, id, uid) {
+                            t.cards.errors.insert(post, WriteError::SignIn.line());
+                        }
+                    });
+                    super::signin::refused(st, retry);
+                }
+                Err(e) => drop(t.cards.errors.insert(post, e.line())),
             }
-            Err(WriteError::NoAnswer) => unsure(st, id, post),
-            Err(e) => drop(t.cards.errors.insert(post, e.line())),
-        }
-    });
+        },
+    );
     if !started && let Some(c) = cards(st, id) {
         c.sending = false;
         c.errors.insert(post, WriteError::NoAnswer.line());
@@ -285,11 +396,12 @@ fn answer(
 }
 
 /// An answer to `post` of thread `id` got no reply: the console may have taken it, so the card
-/// says it is checking and the thread is read again; that read settles the line.
-pub fn unsure(st: &mut State, id: u64, post: u64) {
+/// says it is checking and the thread is read again; that read settles the line, and clears
+/// from the reply box what `sent` carried when it shows the answer was taken.
+pub fn unsure(st: &mut State, id: u64, post: u64, sent: Submitted) {
     if let Some(c) = cards(st, id) {
         c.sending = false;
-        c.unsure.insert(post);
+        c.unsure.insert(post, sent);
         c.errors.insert(
             post,
             "Yard did not answer. Checking whether it took this".into(),
@@ -327,14 +439,21 @@ fn press_button(st: &mut State, id: u64, post: u64, source: String) {
         }
     };
     let origin = t.origin.clone();
-    let work = move |fetch: &dyn crate::client::Fetch| {
-        client::answer_card(fetch, &origin, post, &source, &values)
-    };
-    answer(st, id, post, work, move |st, _| {
-        if let Some(c) = cards(st, id) {
-            c.forms.remove(&post);
-        }
+    let passkey = Arc::clone(&st.passkey);
+    let work: Work = Arc::new(move |fetch| {
+        client::answer_card(fetch, &*passkey, &origin, post, &source, &values)
     });
+    answer(
+        st,
+        id,
+        post,
+        work,
+        Arc::new(move |st, _| {
+            if let Some(c) = cards(st, id) {
+                c.forms.remove(&post);
+            }
+        }),
+    );
 }
 
 fn answer_permission(st: &mut State, id: u64, post: u64, perm: String, allow: bool) {
@@ -346,14 +465,55 @@ fn answer_permission(st: &mut State, id: u64, post: u64, perm: String, allow: bo
         .map(|e| e.text.clone())
         .unwrap_or_default();
     let origin = t.origin.clone();
-    let work = move |fetch: &dyn crate::client::Fetch| {
-        client::permission(fetch, &origin, &perm, allow, &note)
-    };
-    answer(st, id, post, work, move |st, _| {
-        if let Some(c) = cards(st, id) {
-            c.deny.remove(&post);
-        }
-    });
+    let work: Work = Arc::new(move |fetch| client::permission(fetch, &origin, &perm, allow, &note));
+    answer(
+        st,
+        id,
+        post,
+        work,
+        Arc::new(move |st, _| {
+            if let Some(c) = cards(st, id) {
+                c.deny.remove(&post);
+            }
+        }),
+    );
+}
+
+/// Show all, or Show less, on a permission's input. Opening one the thread read cut
+/// (`input_more`) reads the whole of it from the console once; a read that fails closes it
+/// again, with a line that says so.
+fn show_all(st: &mut State, id: u64, post: u64, perm: &str, more: bool) {
+    let Some(t) = find(st, id) else { return };
+    let c = &mut t.cards;
+    if c.all.remove(&post) {
+        return;
+    }
+    c.all.insert(post);
+    if !more || matches!(c.whole.get(&post), Some(Whole::Loading | Whole::Ready(_))) {
+        return;
+    }
+    c.whole.insert(post, Whole::Loading);
+    let (uid, origin, perm) = (t.uid(), t.origin.clone(), perm.to_owned());
+    let started = super::run(
+        st,
+        move |fetch| client::permission_input(fetch, &origin, &perm),
+        move |st, answer, _| {
+            if let Some(t) = find_uid(st, id, uid) {
+                match answer {
+                    Ok(input) => drop(t.cards.whole.insert(post, Whole::Ready(input))),
+                    Err(_) => failed(&mut t.cards, post),
+                }
+            }
+        },
+    );
+    if !started && let Some(c) = cards(st, id) {
+        failed(c, post);
+    }
+}
+
+fn failed(c: &mut Cards, post: u64) {
+    c.all.remove(&post);
+    c.whole.insert(post, Whole::Failed);
 }
 
 fn flip(
@@ -972,8 +1132,11 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
             .child(line(perm.reason.clone(), k).key(format!("reason-{post}")));
     }
     let open = t.cards.all.contains(&post);
-    let input = match super::thread::cut_at(&perm.input, INPUT) {
-        Some(head) if !open => head,
+    let whole = t.cards.whole.get(&post);
+    let cut = super::thread::cut_at(&perm.input, INPUT);
+    let input = match (open, whole) {
+        (true, Some(Whole::Ready(all))) => all.as_str(),
+        (false, _) => cut.unwrap_or(&perm.input),
         _ => perm.input.as_str(),
     };
     out = out.child(
@@ -998,13 +1161,26 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     .key(format!("input-{post}")),
             ),
     );
-    if super::thread::cut_at(&perm.input, INPUT).is_some() {
+    // The thread read cuts a long input and says so (`input_more`): the rest is read when the
+    // owner asks, so Allow once is never pressed on a command the owner could not read.
+    if perm.input_more || cut.is_some() {
+        let (perm_id, more) = (perm.key(), perm.input_more);
         out = out.child(row().child(ghost(
             if open { "Show less" } else { "Show all" },
             format!("show-all-{post}"),
             k,
-            flip(|c| &mut c.all, id, post),
+            move |st: &mut State| show_all(st, id, post, &perm_id, more),
         )));
+        let note = match whole {
+            Some(Whole::Loading) if open => Some("Reading the rest of the command"),
+            Some(Whole::Failed) => {
+                Some("Could not read the rest of the command. Show all tries again")
+            }
+            _ => None,
+        };
+        if let Some(note) = note {
+            out = out.child(small(note.to_owned(), k).key(format!("input-note-{post}")));
+        }
     }
     if perm.hidden > 0 {
         let n = perm.hidden;
@@ -1615,5 +1791,341 @@ mod tests {
             read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
             None
         );
+    }
+
+    /// A console that wants a session: sign-in gives `tok-1`, a write without it is 401
+    /// `sign_in`, and the app's device passkey signs.
+    fn needs_sign_in(fake: &Fake, rt: &mut Runtime<State>) -> Arc<crate::fixtures::Passkeys> {
+        fake.answer_auth(
+            "/auth/login/options",
+            200,
+            r#"{"publicKey":{"challenge":"c-login","rpId":"yard.example.ts.net"}}"#,
+        );
+        fake.answer_auth(
+            "/auth/login",
+            200,
+            r#"{"ok":true,"text":"Signed in","token":"tok-1","expires_at":1}"#,
+        );
+        fake.require_session("tok-1");
+        let passkey = Arc::new(crate::fixtures::Passkeys::signing());
+        let shared = Arc::clone(&passkey);
+        rt.update(move |st, _| st.passkey = shared);
+        passkey
+    }
+
+    fn signing_in(st: &State) -> bool {
+        st.signin.open
+    }
+
+    #[test]
+    fn a_form_answer_refused_for_want_of_a_session_opens_the_sheet_and_sends_the_same_values_once_more()
+     {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, with_card(every_field()));
+        let mut rt = opened(&fake, TALL, 10);
+        needs_sign_in(&fake, &mut rt);
+        typed(&mut rt, "field-18-why", "the review lane");
+        rt.click("button-18-go");
+        until(&mut rt, signing_in);
+        assert!(
+            !has(&rt, "card-error-18"),
+            "the sheet answers it, not a line"
+        );
+        // What the owner changes while the sheet is up is not what is sent: the submission is.
+        rt.update(|st, _| set_value(st, 10, 18, "warn", Value::Bool(true)));
+        rt.click("signin-go");
+        until(&mut rt, |st| !signing_in(st) && settled(st));
+        let answers = sent(&fake, "/api/questions/18/answer");
+        assert_eq!(
+            answers.len(),
+            2,
+            "the refused write, then the one sent by itself"
+        );
+        assert_eq!(answers[0], answers[1]);
+        assert_eq!(answers[1]["values"]["why"], "the review lane");
+        assert_eq!(answers[1]["values"]["warn"], false);
+        assert!(!has(&rt, "card-error-18"));
+        let last = fake.heads().last().cloned().unwrap();
+        assert!(last.contains(&("Authorization".into(), "Bearer tok-1".into())));
+    }
+
+    #[test]
+    fn a_permission_answer_refused_for_want_of_a_session_is_sent_once_after_sign_in_or_says_not_sent()
+     {
+        let fake = Arc::new(Fake::console());
+        permission_thread(&fake, "waiting");
+        let mut rt = opened(&fake, TALL, 10);
+        needs_sign_in(&fake, &mut rt);
+        rt.click("allow-19");
+        until(&mut rt, signing_in);
+        rt.click("signin-go");
+        until(&mut rt, |st| !signing_in(st) && settled(st));
+        let want = json!({"answer": "allow", "note": ""});
+        assert_eq!(sent(&fake, "/api/permissions/7"), [want.clone(), want]);
+        assert!(!has(&rt, "card-error-19"));
+
+        // Cancelled: the card says it was not sent, and nothing more is sent.
+        let fake = Arc::new(Fake::console());
+        permission_thread(&fake, "waiting");
+        let mut rt = opened(&fake, TALL, 10);
+        needs_sign_in(&fake, &mut rt);
+        rt.click("allow-19");
+        until(&mut rt, signing_in);
+        rt.click("signin-cancel");
+        until(&mut rt, |st| !signing_in(st) && settled(st));
+        assert!(
+            shows(&rt, "Not sent: sign in to Yard first"),
+            "{:?}",
+            texts(&rt)
+        );
+        assert_eq!(sent(&fake, "/api/permissions/7").len(), 1);
+
+        // A second refusal after signing in is not sent a third time.
+        let fake = Arc::new(Fake::console());
+        permission_thread(&fake, "waiting");
+        let mut rt = opened(&fake, TALL, 10);
+        needs_sign_in(&fake, &mut rt);
+        fake.answer_auth(
+            "/auth/login",
+            200,
+            r#"{"ok":true,"text":"Signed in","token":"tok-2","expires_at":1}"#,
+        );
+        rt.click("allow-19");
+        until(&mut rt, signing_in);
+        rt.click("signin-go");
+        until(&mut rt, |st| !signing_in(st) && settled(st));
+        assert_eq!(sent(&fake, "/api/permissions/7").len(), 2);
+        assert!(
+            shows(&rt, "Not sent: sign in to Yard first"),
+            "{:?}",
+            texts(&rt)
+        );
+    }
+
+    /// What `GET /api/topics/{id}` gives for a request whose input is over 2,000 bytes, and
+    /// `GET /api/permissions/{id}` for the whole of it: the server's own test wrote both.
+    const SERVER_LONG: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../yard/console/fixtures/server/permission-long.json"
+    ));
+    const SERVER_WHOLE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../yard/console/fixtures/server/permission-input.json"
+    ));
+
+    fn input_of(rt: &Runtime<State>, post: u64) -> String {
+        let key = format!("input-{post}");
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+            .and_then(|e| e.text)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_long_permission_input_the_server_cut_is_read_whole_with_show_all() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/1", SERVER_LONG);
+        fake.serve("/api/permissions/1", SERVER_WHOLE);
+        let whole: Value = serde_json::from_str(SERVER_WHOLE).unwrap();
+        let whole = whole["input"].as_str().unwrap().to_owned();
+        let mut rt = opened(&fake, TALL, 1);
+        // The server's cut is at 2,000 bytes: the app draws it, and offers the rest.
+        assert_eq!(input_of(&rt, 1).len(), 2000);
+        assert!(has(&rt, "show-all-1") && shows(&rt, "Show all"));
+        click(&mut rt, "show-all-1");
+        until(&mut rt, |st| {
+            matches!(
+                shown(st).unwrap().cards.whole.get(&1),
+                Some(Whole::Ready(_))
+            )
+        });
+        assert_eq!(input_of(&rt, 1), whole);
+        assert!(whole.len() > 2000 && whole.ends_with("git push origin v1.2"));
+        assert!(shows(&rt, "Show less") && !shows(&rt, "Show all"));
+        click(&mut rt, "show-all-1");
+        assert_eq!(input_of(&rt, 1).len(), 2000, "Show less puts the cut back");
+    }
+
+    #[test]
+    fn show_all_that_cannot_read_the_rest_says_so_and_can_be_pressed_again() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/1", SERVER_LONG);
+        let mut rt = opened(&fake, TALL, 1);
+        click(&mut rt, "show-all-1");
+        until(&mut rt, |st| {
+            matches!(shown(st).unwrap().cards.whole.get(&1), Some(Whole::Failed))
+        });
+        assert!(
+            shows(&rt, "Could not read the rest of the command"),
+            "{:?}",
+            texts(&rt)
+        );
+        assert_eq!(input_of(&rt, 1).len(), 2000);
+        assert!(shows(&rt, "Show all"), "pressed again, it tries again");
+        fake.serve("/api/permissions/1", SERVER_WHOLE);
+        click(&mut rt, "show-all-1");
+        until(&mut rt, |st| {
+            matches!(
+                shown(st).unwrap().cards.whole.get(&1),
+                Some(Whole::Ready(_))
+            )
+        });
+        assert!(input_of(&rt, 1).len() > 2000);
+    }
+
+    /// Thread 10 with question 18 answered, by the owner, in the words an option answer with a
+    /// note is written as.
+    fn answered_with_note(t: &mut Value) {
+        answered_elsewhere(t);
+        let answer = t["posts"].as_array_mut().unwrap().last_mut().unwrap();
+        answer["text"] = json!("B. Only on the box\nOnly for approvals");
+        answer["at"] = json!(i64::MAX / 2);
+    }
+
+    #[test]
+    fn an_option_answer_taken_whose_reply_was_lost_clears_the_note_it_sent_from_the_reply_box() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", edited(10, answered_with_note));
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
+        });
+        assert_eq!(sent(&fake, "/api/questions/18/answer").len(), 1);
+        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
+        assert_eq!(
+            draft, "",
+            "the note was sent with the answer: it is not a reply to send again"
+        );
+        assert!(!has(&rt, "card-error-18"));
+    }
+
+    #[test]
+    fn an_option_answer_not_taken_after_a_lost_reply_keeps_its_note_and_a_different_answer_does_not_clear_it()
+     {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "send");
+        assert!(
+            shows(&rt, "Not sent: Yard did not answer"),
+            "{:?}",
+            texts(&rt)
+        );
+        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
+        assert_eq!(draft, "Only for approvals");
+
+        // Another client answered it, in other words: the owner's note was not sent.
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", edited(10, answered_elsewhere));
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
+        });
+        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
+        assert_eq!(draft, "Only for approvals");
+    }
+
+    /// Each of `typed` in a form with `field` as its lanes field, pressed with Schedule it.
+    fn lanes_with(field: Value, typed_in: &str) -> (Arc<Fake>, Runtime<State>) {
+        let fake = Arc::new(Fake::console());
+        let mut card = every_field();
+        card["fields"][3] = field;
+        serve(&fake, 10, with_card(card));
+        let mut rt = opened(&fake, TALL, 10);
+        rt.update(|st, _| {
+            if let Some(f) = cards(st, 10).and_then(|c| c.forms.get_mut(&18)) {
+                f.edits.insert("lanes".into(), TextEdit::new(""));
+            }
+        });
+        typed(&mut rt, "field-18-lanes", typed_in);
+        click(&mut rt, "button-18-go");
+        (fake, rt)
+    }
+
+    #[test]
+    fn a_number_outside_the_one_bound_it_has_is_not_sent() {
+        let min = json!({"key": "lanes", "type": "number", "label": "Lanes to hold", "min": 1});
+        let (fake, rt) = lanes_with(min.clone(), "0");
+        assert!(
+            shows(&rt, "Lanes to hold: write a number of at least 1"),
+            "{:?}",
+            texts(&rt)
+        );
+        assert!(sent(&fake, "/answer").is_empty());
+        let (fake, _) = lanes_with(min, "1");
+        assert_eq!(sent(&fake, "/answer")[0]["values"]["lanes"], 1);
+        let max = json!({"key": "lanes", "type": "number", "label": "Lanes to hold", "max": 5});
+        let (fake, rt) = lanes_with(max.clone(), "6");
+        assert!(
+            shows(&rt, "Lanes to hold: write a number of at most 5"),
+            "{:?}",
+            texts(&rt)
+        );
+        assert!(sent(&fake, "/answer").is_empty());
+        let (fake, _) = lanes_with(max, "5");
+        assert_eq!(sent(&fake, "/answer")[0]["values"]["lanes"], 5);
+    }
+
+    #[test]
+    fn a_date_that_is_not_on_the_calendar_or_outside_its_bounds_is_not_sent() {
+        for (day, ok) in [
+            ("2026-12-10", true),
+            ("2026-99-99", false),
+            ("2026-02-29", false),
+            ("2028-02-29", true),
+            ("2026-04-31", false),
+            ("2026-00-10", false),
+        ] {
+            assert_eq!(is_date(day, false), ok, "{day}");
+        }
+        assert!(is_date("2026-12-10T23:59", true));
+        assert!(!is_date("2026-12-10T24:00", true));
+        assert!(!is_date("2026-12-10T12:60", true));
+        let fake = Arc::new(Fake::console());
+        let mut card = every_field();
+        card["values"]["day"] = json!("2026-99-99");
+        serve(&fake, 10, with_card(card));
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "button-18-go");
+        assert!(
+            shows(&rt, "Day: write it as YYYY-MM-DD"),
+            "{:?}",
+            texts(&rt)
+        );
+        assert!(sent(&fake, "/answer").is_empty());
+        // Inside its bounds, a day is sent; outside, it is not.
+        for (day, ok) in [
+            ("2026-12-10", true),
+            ("2026-11-30", false),
+            ("2027-01-01", false),
+        ] {
+            let fake = Arc::new(Fake::console());
+            let mut card = every_field();
+            card["fields"][4]["min"] = json!("2026-12-01");
+            card["fields"][4]["max"] = json!("2026-12-31");
+            card["values"]["day"] = json!(day);
+            serve(&fake, 10, with_card(card));
+            let mut rt = opened(&fake, TALL, 10);
+            click(&mut rt, "button-18-go");
+            assert_eq!(sent(&fake, "/answer").len(), usize::from(ok), "{day}");
+            if !ok {
+                assert!(
+                    shows(&rt, "Day: write a date of 2026-1"),
+                    "{day}: {:?}",
+                    texts(&rt)
+                );
+            }
+        }
     }
 }

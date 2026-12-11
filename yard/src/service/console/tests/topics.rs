@@ -413,6 +413,48 @@ fn a_permission_thread_is_read_with_its_request_and_rebuilds_its_fixture() {
     rebuilt("server/permission.json", &read);
 }
 
+/// A request whose input is over 2,000 bytes: the thread carries the first 2,000 and
+/// `input_more`, and `GET /api/permissions/{id}` the whole. The app's tests read both files.
+#[test]
+fn a_long_permission_input_is_cut_in_the_thread_and_whole_at_its_own_read() {
+    use crate::store::{Asked, PermissionAsk};
+    let world = world("permission-long", Duration::from_secs(5));
+    let activation =
+        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
+    at(&world, 1_796_188_000_000);
+    let input = format!("echo {} && git push origin v1.2", "x".repeat(2400));
+    let Asked::Waiting(request) = world
+        .store
+        .ask_permission(
+            &PermissionAsk {
+                activation,
+                tool: "Bash".to_string(),
+                input: input.clone(),
+                removed: 0,
+                reason: "The release needs the tag pushed.".to_string(),
+                session: None,
+                input_hash: "h".to_string(),
+            },
+            600_000,
+            5,
+        )
+        .unwrap()
+    else {
+        panic!("over the limit");
+    };
+    at(&world, 1_796_188_200_000);
+    let read = json_of(&world, &format!("/api/topics/{}", request.post.unwrap()));
+    let card = &read["posts"][0]["permission"];
+    assert_eq!(card["input_more"], true);
+    assert_eq!(card["input"].as_str().unwrap().len(), 2000);
+    let whole = json_of(&world, &format!("/api/permissions/{}", request.id));
+    assert_eq!(whole["input"], input.as_str());
+    assert_eq!(status(&get(world.addr, "/api/permissions/999")), "404");
+    assert_eq!(status(&get(world.addr, "/api/permissions/x")), "404");
+    rebuilt("server/permission-long.json", &read);
+    rebuilt("server/permission-input.json", &whole);
+}
+
 #[test]
 fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies() {
     let world = world("topics-owes", Duration::from_secs(5));

@@ -256,14 +256,21 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
             Some(_) => Check::Missing,
         };
     }
-    match answer {
+    let answered = match answer {
         Some(thread) => land(t, thread),
-        None if matches!(t.read, Read::Ready(_)) => {}
-        None => t.read = Read::Failed,
-    }
+        None if matches!(t.read, Read::Ready(_)) => Vec::new(),
+        None => {
+            t.read = Read::Failed;
+            Vec::new()
+        }
+    };
     let origin = t.origin.clone();
     if sent && let Some(u) = t.unsure.take() {
         taken(st, id, &u.draft, &u.files, tx);
+    }
+    // An option answer that got no reply is shown taken: its note and files are done with.
+    for sent in answered {
+        taken(st, id, &sent.draft, &sent.files, tx);
     }
     if find(st, id).is_some_and(|t| !t.checking()) {
         let _ = st.prefs.remove(&unsure_key(&origin, id));
@@ -283,7 +290,8 @@ impl Unsure {
 }
 
 /// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
-fn land(t: &mut Thread, thread: client::Thread) {
+/// Gives what the option answers it shows taken had sent besides their option.
+fn land(t: &mut Thread, thread: client::Thread) -> Vec<cards::Submitted> {
     let posts = &thread.posts;
     if t.first.is_none() {
         t.first = posts.get(posts.len().saturating_sub(WINDOW)).map(|p| p.id);
@@ -294,8 +302,9 @@ fn land(t: &mut Thread, thread: client::Thread) {
     }
     t.title = thread.title.clone();
     t.cards.start(&thread);
-    t.cards.settle(&thread);
+    let answered = t.cards.settle(&thread);
     t.read = Read::Ready(thread);
+    answered
 }
 
 /// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
@@ -446,12 +455,14 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let kept = origin.clone();
     let sent = words.clone();
     let picked = pick.clone();
+    let passkey = std::sync::Arc::clone(&st.passkey);
     let work = move |fetch: &dyn crate::client::Fetch| {
         let up = attach::upload(fetch, &origin, dir.as_deref(), &files, now, &wake);
         let wrote = match (&up.failed, &pick) {
             (Some(_), _) => None,
             (None, Some((post, key))) => Some(client::answer(
                 fetch,
+                &*passkey,
                 &origin,
                 *post,
                 key,
@@ -486,12 +497,17 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                 taken(st, id, &draft, &ids, tx)
             }
             // An answer nothing answered: the console may have it. The read that follows says.
+            // Its files keep their ids: if it was taken they are its files, and if not they
+            // are still unused.
             Some(Err(WriteError::NoAnswer)) if picked.is_some() => {
                 if let Some(post) = picked.as_ref().map(|(post, _)| *post) {
-                    if open {
-                        attach::forget_ids(st, to);
-                    }
-                    cards::unsure(st, id, post);
+                    let sent = cards::Submitted {
+                        draft,
+                        note: words,
+                        files: ids,
+                        at: now,
+                    };
+                    cards::unsure(st, id, post, sent);
                 }
             }
             // Nothing answered: the console may have it. The next read says.
