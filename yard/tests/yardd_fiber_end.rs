@@ -118,6 +118,7 @@ fn runner(root: &Path) -> LiveJobRunner {
             refuse: Vec::new(),
             session_log: Default::default(),
         },
+        cache_max_gb: None,
     })
 }
 

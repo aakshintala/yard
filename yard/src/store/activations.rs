@@ -209,6 +209,9 @@ pub struct Activation {
     /// stand-up's topic.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub standup: Option<i64>,
+    /// Permission requests refused at once because too many were waiting
+    /// for the owner (harness.md, Amendment 2026-12-05; D-283-1, 2).
+    pub permissions_refused: i64,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -232,7 +235,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
      model, family, brief_bytes, stable_bytes, stable_hash, lessons_applied, lessons_left_out, \
      queued_at, started_at, ended_at, tokens, usage_unknown, log, retry_of, again, uncapped, \
      started_by, stop_requested_at, resumes, resumed, tokens_in, cache_read, cache_write, \
-     tokens_out, wall_ms, cost_usd, cost_per_session, session_id, standup, \
+     tokens_out, wall_ms, cost_usd, cost_per_session, session_id, standup, permissions_refused, \
      (SELECT COUNT(*) FROM jobs WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT SUM(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
@@ -300,15 +303,16 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         cost_per_session: row.get(35)?,
         session_id: row.get(36)?,
         standup: row.get(37)?,
+        permissions_refused: row.get(38)?,
         delegated: {
-            let jobs: i64 = row.get(38)?;
+            let jobs: i64 = row.get(39)?;
             super::Delegated {
                 jobs,
                 tokens: match jobs {
                     0 => Some(0),
-                    _ => row.get(39)?,
+                    _ => row.get(40)?,
                 },
-                unknown: row.get(40)?,
+                unknown: row.get(41)?,
             }
         },
     })
@@ -1250,6 +1254,9 @@ impl Store {
             ],
         )?;
         self.revoke_activation_tokens(id)?;
+        // A request its session put to the owner can no longer be answered
+        // (D-283-1, 1).
+        self.expire_permissions(Some(id), super::ExpiredWhy::SessionEnded)?;
         self.session_ended(row.session_id, now)?;
         let subject = row.subject()?;
         // A compacted session lost its state: the subject starts again

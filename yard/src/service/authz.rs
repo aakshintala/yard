@@ -3,8 +3,9 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, FileCommand, JobCommand, JournalCommand,
-    LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand,
+    ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
+    JournalCommand, LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs,
+    WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -426,6 +427,17 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("stop, move or show a ticket's jobs"),
         },
+        // A lane takes and frees a build slot for its own ticket's job;
+        // yardd checks the job is the lane's.
+        Command::Build(BuildCommand::Slot { .. }) => match who {
+            Lane(_) => Ok(()),
+            _ => refuse("take a build slot: only a lane does, for its own job"),
+        },
+        Command::Build(BuildCommand::Cache { .. }) => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("clear a repo's build cache"),
+        },
         // Any role may deploy the tools it uses; no grant.
         Command::Tools { .. } => match who {
             Admin => Ok(()),
@@ -612,6 +624,15 @@ pub fn authorize(
             }
             _ => refuse("set a ledger measure or outcome: only the stand-up's chair does"),
         },
+        // A tool call put to the owner (harness.md, H12): only a role's
+        // activation asks, which the store checks; no token answers here,
+        // the owner answers on the console.
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } if role => Ok(()),
+        Command::Activation {
+            command: ActivationCommand::Permission { .. },
+        } => refuse("ask the owner for a permission: only a role's activation does"),
         // A read of what a role's activation would be told.
         Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
@@ -881,6 +902,8 @@ pub fn always_applied(command: &Command) -> bool {
                     | ActivationCommand::CompactNote
                     | ActivationCommand::Restore
                     | ActivationCommand::Restored { .. }
+                    // New with permission prompts (harness.md, H12).
+                    | ActivationCommand::Permission { .. }
             }
     )
 }

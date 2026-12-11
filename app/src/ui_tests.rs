@@ -1113,21 +1113,110 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     assert!(!has(&rt, "rail") && has(&rt, "needs"));
 }
 
+/// The colours rendered at each text drawn inside its span of points across, one text each, as
+/// the kept drawings write them: `bg=#… ink=#…`.
+fn inks(rt: &mut Runtime<State>, texts: &[(&str, (f32, f32))]) -> Vec<String> {
+    let screen = rect(rt, "kit-root");
+    let (w, h, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let all = rt.elements();
+    texts
+        .iter()
+        .map(|&(text, (x0, x1))| {
+            let found: Vec<_> = all
+                .iter()
+                .filter(|e| !e.exiting && e.text.as_deref() == Some(text))
+                .filter(|e| e.rect[0] >= x0 && e.rect[0] + e.rect[2] <= x1)
+                .collect();
+            assert_eq!(found.len(), 1, "one {text:?} between {x0} and {x1}");
+            colours(w, h, &rgba, w as f32 / screen[2], found[0].rect)
+        })
+        .collect()
+}
+
+/// The thread on top has had its read land and the owner's newest post told to the console as
+/// seen, and the answer to that tell applied: `fake` recorded the `seen` write with the newest
+/// post, and nothing is out for the thread (D-299-5).
+fn seen_told(fake: &Fake, st: &State) -> bool {
+    let Screen::Thread(t) = st.top() else {
+        return false;
+    };
+    let ThreadRead::Ready(thread) = &t.read else {
+        return false;
+    };
+    let newest = thread.posts.last().map(|p| p.id);
+    let tail = format!("/api/topics/{}/seen", t.id);
+    let told = fake.written().into_iter().any(|(_, url, body)| {
+        url.ends_with(&tail)
+            && serde_json::from_slice::<serde_json::Value>(&body).unwrap()["post"].as_u64()
+                == newest
+    });
+    told && t.idle()
+}
+
 #[test]
 fn under_1100_the_rail_covers_the_main_column() {
-    let mut rt = home_ready((1000.0, 800.0));
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), (1000.0, 800.0));
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    // The tell's answer is held, to show the wait does not end before it.
+    fake.hold_writes();
     rt.click("owed-1");
-    // The home column's rows are drawn once the open's two requests are over: the thread's read
-    // and the tell of the post it has seen.
-    until(
-        &mut rt,
-        |st| matches!(st.top(), Screen::Thread(t) if t.idle() && matches!(t.read, ThreadRead::Ready(_))),
-    );
+    let told = |fake: &Fake| {
+        fake.written()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/seen"))
+    };
+    let start = Instant::now();
+    while !told(&fake) {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the tell never went"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            !read(&mut rt, |st| seen_told(&fake, st)),
+            "the wait ends while the tell's answer is out"
+        );
+    }
+    fake.release_writes();
+    // The drawing is taken once the open's two requests are over: the thread's read, and the
+    // tell of the post it has seen, its write recorded by the console and its answer applied.
+    until(&mut rt, |st| seen_told(&fake, st));
     let [x, _, w, _] = rect(&rt, "rail");
     let main = rect(&rt, "main");
     assert_eq!((x, w), (main[0], main[2]));
     assert!(has(&rt, "home"), "the left column stays");
     compare(&mut rt, "home-1000-rail");
+    // The drawing leaves out the words under the rail, so the settled ink is checked on text it
+    // keeps: a channel row of the left column, still unread, and the day line and writer of the
+    // thread's post in the rail.
+    let left = (0.0, x);
+    let rail = (x, x + w);
+    assert_eq!(
+        inks(
+            &mut rt,
+            &[
+                ("General", left),
+                ("Coordinator", rail),
+                ("Wed 2 Dec 2026", rail)
+            ]
+        ),
+        [
+            "bg=#e0e0e0 ink=#202020",
+            "bg=#e0e0e0 ink=#202020",
+            "bg=#e0e0e0 ink=#606060",
+        ]
+    );
 }
 
 #[test]

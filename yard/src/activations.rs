@@ -512,7 +512,9 @@ fn start(
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
             compact_window_tokens: role.compact_window_tokens,
+            permission_wait_secs: Some(config.owner.permission_wait_secs),
         }),
+        slot: None,
     };
     // A resume that fails starts fresh, from the full brief.
     let resumed = match resume {
@@ -730,6 +732,7 @@ pub fn run_helper(
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        slot: None,
         builds: None,
         // No ticket: the key names ticket 0, as an activation's does.
         ticket: TicketId(0),
@@ -755,6 +758,7 @@ pub fn run_helper(
             token: String::new(),
             // Nor does it compact: its environment carries no window.
             compact_window_tokens: 0,
+            permission_wait_secs: None,
         }),
     };
     let handle = match jobs.start(&helper.key, &spec) {

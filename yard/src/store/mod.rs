@@ -45,6 +45,8 @@ mod owner;
 mod owner_said;
 mod parks;
 mod pause;
+mod permissions;
+pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
 mod pickups;
 mod pictures;
 mod posts;
@@ -184,7 +186,7 @@ pub use sends::{
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
-pub use slots::Caps;
+pub use slots::{Caps, SlotHold};
 pub use tickets::{
     Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
     TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED,
@@ -304,6 +306,13 @@ pub enum StoreError {
     ParkByPost,
     #[error("only the console writes a post of kind action, when the owner presses a button")]
     ActionByPost,
+    #[error("only yardd writes a post of kind permission, when a role's session asks the owner")]
+    PermissionByPost,
+    #[error("permission request {0} does not exist")]
+    NoPermission(i64),
+    /// The request was answered or expired already (D-283-1, 3).
+    #[error("permission request {0} is answered or expired already")]
+    PermissionAnswered(i64),
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),

@@ -483,82 +483,6 @@ impl Store {
         Ok(())
     }
 
-    /// The owner's alert that `ticket` can merge only past a failing check
-    /// on `head`, written after the `ci_failed` park that needs it: once for
-    /// each park (D-356-1). Nothing while an alert for this ticket and head
-    /// is open, since it already asks for the same decision. A park that
-    /// ended and came back on the same head is a new park: its alert is a
-    /// new one that says so and names the closed one, which keeps its
-    /// answer. Returns the post when it wrote.
-    pub fn red_check_alert(
-        &self,
-        ticket: TicketId,
-        head: &str,
-        card: Card,
-    ) -> Result<Option<Post>, StoreError> {
-        let tx = self.join()?;
-        let base = red_check_key(ticket, head);
-        let open = self.open_cards(&base)?;
-        if open.iter().any(|(key, _)| red_check_of(key, ticket, head)) {
-            return Ok(None);
-        }
-        let events = self.events(ticket)?;
-        let Some((last, reason)) = events.iter().rev().find_map(|event| {
-            Some((
-                event,
-                super::parks::stop_reason(&event.name, &event.payload)?,
-            ))
-        }) else {
-            return Ok(None);
-        };
-        let park = super::parks::run_start(&events, last, &reason).seq;
-        let card = match self.last_red_check(ticket, head)? {
-            Some(earlier) => Card {
-                means: format!(
-                    "{} The check failed again on this commit after the earlier alert, \
-                     post {earlier}, was closed.",
-                    card.means
-                ),
-                ..card
-            },
-            None => card,
-        };
-        let post = self.card_once(
-            PostKind::Alert,
-            super::OWNER,
-            Some(ticket),
-            &red_check_park_key(ticket, head, park),
-            card,
-        )?;
-        if let Some(tx) = tx {
-            tx.commit()?;
-        }
-        Ok(post)
-    }
-
-    /// The latest failing-check alert of `ticket` at `head`, open or closed.
-    fn last_red_check(&self, ticket: TicketId, head: &str) -> Result<Option<i64>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT r.id, r.detail FROM posts r
-             WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
-               AND r.kind = ?1 AND instr(r.detail, ?2) > 0
-             ORDER BY r.id DESC",
-        )?;
-        let rows: Vec<(i64, String)> = statement
-            .query_map(
-                params![
-                    PostKind::Alert.word(),
-                    key_line(&red_check_key(ticket, head))
-                ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?
-            .collect::<Result<_, _>>()?;
-        Ok(rows.into_iter().find_map(|(id, detail)| {
-            let key = detail.lines().last()?.strip_prefix("card: ")?;
-            red_check_of(key, ticket, head).then_some(id)
-        }))
-    }
-
     /// The open cards from `yardd` to the owner whose key starts with
     /// `prefix`, each as its key and root id.
     pub fn open_cards(&self, prefix: &str) -> Result<Vec<(String, i64)>, StoreError> {
@@ -785,49 +709,9 @@ pub fn wait_cleared(name: &str, open_ms: i64) -> String {
     }
 }
 
-/// A failed check, by name, linked when GitHub has a page for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailedCheck {
-    pub name: String,
-    pub url: Option<String>,
-}
-
-/// A pull request can merge only past a failing check. `role` has the
-/// failure.
-pub fn red_check_card(
-    title: &str,
-    id: TicketId,
-    pr: (i64, &str),
-    checks: &[FailedCheck],
-    role: &str,
-    seen: &str,
-) -> Card {
-    let [name, id_part] = ticket_parts(title, id);
-    let (number, url) = pr;
-    Card {
-        first: first_line(&[name, id_part, words(" can merge only past a failing check")]),
-        means: "Yard will not merge it.".to_string(),
-        act: vec![
-            format!(
-                "{} has the failure. Merging past it is yours alone, on GitHub: \
-                 [pull request #{number}]({url})",
-                cap(role)
-            ),
-            ask(role),
-        ],
-        evidence: checks
-            .iter()
-            .map(|check| match &check.url {
-                Some(url) => format!("[{}]({url}) failed", check.name),
-                None => format!("{} failed", check.name),
-            })
-            .collect(),
-        detail: Some(seen.to_string()),
-        key: None,
-    }
-}
-
-/// The key of the failing-check card of `ticket` at head `head`.
+/// The key of the failing-check card of `ticket` at head `head`. `yardd`
+/// no longer writes that card (a `ci_failed` park goes to its role alone);
+/// the key finds the ones written before, so they still close themselves.
 pub fn red_check_key(ticket: TicketId, head: &str) -> String {
     format!("{}{head}", red_check_prefix(ticket))
 }
@@ -1164,13 +1048,6 @@ mod tests {
         }
     }
 
-    fn checks() -> Vec<FailedCheck> {
-        vec![FailedCheck {
-            name: "test (ubuntu-latest)".into(),
-            url: Some("https://github.com/o/r/actions/runs/41822".into()),
-        }]
-    }
-
     /// Every card each builder makes, by name, fed the `seen` text, a full
     /// commit id and command lines wherever it takes them.
     fn every_card() -> Vec<(&'static str, Card)> {
@@ -1240,17 +1117,6 @@ mod tests {
             (
                 "queued",
                 queued_card("Fix it", TicketId(5), 45 * 60_000, 1, Some(SEEN)),
-            ),
-            (
-                "failing check",
-                red_check_card(
-                    "Fix it",
-                    TicketId(5),
-                    (42, "https://github.com/o/r/pull/42"),
-                    &checks(),
-                    "flywheel",
-                    &format!("head {SHA}\n{SEEN}"),
-                ),
             ),
             (
                 "token cap",
@@ -1425,40 +1291,6 @@ mod tests {
         assert_eq!(
             queued.act,
             vec![nothing_needed("Yard carries on when it starts.")]
-        );
-    }
-
-    #[test]
-    fn the_failing_check_card_names_the_role_and_links_the_pull_request() {
-        let long = "A title long enough that the first line cannot hold it whole ".repeat(4);
-        let card = red_check_card(
-            &long,
-            TicketId(5),
-            (42, "https://github.com/o/r/pull/42"),
-            &checks(),
-            "flywheel",
-            "head x",
-        );
-        assert!(
-            card.first
-                .ends_with("… (t-5) can merge only past a failing check"),
-            "{}",
-            card.first
-        );
-        assert_eq!(card.means, "Yard will not merge it.");
-        assert_eq!(
-            card.act,
-            vec![
-                "Flywheel has the failure. Merging past it is yours alone, on GitHub: [pull request #42](https://github.com/o/r/pull/42)".to_string(),
-                ask("flywheel"),
-            ]
-        );
-        assert_eq!(
-            card.evidence,
-            vec![
-                "[test (ubuntu-latest)](https://github.com/o/r/actions/runs/41822) failed"
-                    .to_string()
-            ]
         );
     }
 
