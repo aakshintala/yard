@@ -149,6 +149,9 @@ impl Store {
                 expires_at,
             });
         }
+        // A claim is taken only once the last one lapsed: the pass that
+        // wrote a merge call's record is gone, and the record with it.
+        tx.execute("DELETE FROM merge_attempts WHERE ticket_id = ?1", [ticket.0])?;
         let generation = tx.query_row(
             "UPDATE counters SET value = value + 1 WHERE name = 'claim_gen' RETURNING value",
             [],

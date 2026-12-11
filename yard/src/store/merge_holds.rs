@@ -46,7 +46,7 @@ impl Store {
         }
         if set && self.merge_under_way(id)? {
             return Err(refuse(
-                "the merge call is under way, a few seconds; set the hold when it ends".to_string(),
+                "the merge call is under way; set the hold when it ends".to_string(),
             ));
         }
         match (set, why) {
@@ -81,17 +81,18 @@ impl Store {
 
     /// Begin the merge call under the claim, as one transaction: the ticket's
     /// merge hold when it has one (nothing is begun), else a record that the
-    /// call is under way until the lease ends, which a hold set meanwhile is
-    /// refused for. Pair it with [`Store::end_merge`].
+    /// call is under way, which a hold set meanwhile is refused for. The
+    /// record has no expiry, as the call can outlast the lease: it ends with
+    /// [`Store::end_merge`], the ticket's close, or the next claim of the
+    /// ticket (which a pass whose lease ran out does not stop).
     pub fn begin_merge(&self, held: Held<'_>) -> Result<Option<MergeHold>, StoreError> {
         self.while_held(held, || {
             if let Some(hold) = self.merge_hold(held.ticket)? {
                 return Ok(Some(hold));
             }
             self.conn.execute(
-                "INSERT INTO merge_attempts (ticket_id, until) VALUES (?1, ?2)
-                 ON CONFLICT (ticket_id) DO UPDATE SET until = excluded.until",
-                params![held.ticket.0, self.now().plus(held.lease).0],
+                "INSERT OR IGNORE INTO merge_attempts (ticket_id) VALUES (?1)",
+                [held.ticket.0],
             )?;
             Ok(None)
         })
@@ -104,17 +105,13 @@ impl Store {
         Ok(())
     }
 
-    /// Whether a merge call began and its lease has not run out.
+    /// Whether a merge call began and has not ended.
     fn merge_under_way(&self, id: TicketId) -> Result<bool, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT until > ?2 FROM merge_attempts WHERE ticket_id = ?1",
-                params![id.0, self.now().0],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(false))
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM merge_attempts WHERE ticket_id = ?1)",
+            [id.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// The ticket's merge hold, or `None`.
@@ -275,10 +272,18 @@ mod tests {
             .set_merge_hold(id, true, "flywheel", Some("late"))
             .unwrap();
 
-        // A call whose pass died stops refusing when the lease runs out.
+        // A call that outlasts its lease still refuses a hold: the pass can
+        // be alive, and its call would land past the hold.
         store.set_merge_hold(id, false, "flywheel", None).unwrap();
         assert_eq!(store.begin_merge(held).unwrap(), None);
         clock.advance(lease + std::time::Duration::from_secs(1));
+        assert!(matches!(
+            store.set_merge_hold(id, true, "flywheel", Some("too late")),
+            Err(StoreError::Refused { .. })
+        ));
+        // The next pass claims the ticket only once the pass is gone: that
+        // clears the record.
+        store.claim(id, "lane-b", lease).unwrap();
         store
             .set_merge_hold(id, true, "flywheel", Some("after a death"))
             .unwrap();
