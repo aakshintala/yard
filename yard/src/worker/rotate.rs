@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn next_keeps_the_token_files_mode() {
-        let dir = std::env::temp_dir().join(format!("yard-rotate-mode-{}", std::process::id()));
+        let dir = crate::testing::temp_path("yard-rotate-mode");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("worker.token");
@@ -267,7 +267,7 @@ mod tests {
     /// whose token file is mode 0400, does not stop the next try.
     #[test]
     fn a_read_only_next_left_by_a_failed_write_is_replaced() {
-        let dir = std::env::temp_dir().join(format!("yard-rotate-retry-{}", std::process::id()));
+        let dir = crate::testing::temp_path("yard-rotate-retry");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("worker.token");
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn a_dir_the_worker_cannot_write_says_it_cannot_rotate() {
-        let dir = std::env::temp_dir().join(format!("yard-rotate-dir-{}", std::process::id()));
+        let dir = crate::testing::temp_path("yard-rotate-dir");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("worker.token");

@@ -34,6 +34,7 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 0 700 800 bg=#e0e0e0 ink=#202020
 needs "" 300 0 700 800 bg=#e0e0e0 ink=#202020
+needs-recorded "" 300 48 700 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 rail "" 300 0 700 800 bg=#e0e0e0 ink=#202020
 thread "" 300 0 700 800 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 0 700 48 bg=#e0e0e0 ink=#202020
@@ -41,13 +42,38 @@ back "" 316 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 328 14 31 20 bg=#e0e0e0 ink=#202020
 thread-title "Create the 22 eval repos now?" 379 14 605 21 bg=#e0e0e0 ink=#202020
 thread-posts "" 300 48 700 680 bg=#e0e0e0 ink=#202020
-thread-top "" 316 48 668 53 bg=#e0e0e0 ink=#202020
-thread-whole-title "Create the 22 eval repos now?" 316 60 668 21 bg=#e0e0e0 ink=#202020
-thread-members "Coordinator, You" 316 85 668 12 bg=#e0e0e0 ink=#606060
-- "Wed 2 Dec 2026" 606 113 88 12 bg=#e0e0e0 ink=#606060
-- "Coordinator" 354 141 74 20 bg=#e0e0e0 ink=#202020
-- "12:10" 434 145 26 12 bg=#e0e0e0 ink=#808080
-- "Create the 22 eval repos now?" 354 163 630 22 bg=#e0e0e0 ink=#202020
+thread-top "" 316 -181 668 53 empty
+thread-whole-title "Create the 22 eval repos now?" 316 -169 668 21 empty
+thread-members "Coordinator, You" 316 -144 668 12 empty
+- "Wed 2 Dec 2026" 606 -116 88 12 empty
+- "Coordinator" 354 -88 74 20 empty
+- "12:10" 434 -84 26 12 empty
+- "Asks you" 366 -54 606 12 empty
+- "Create the 22 eval repos now?" 366 -34 606 20 empty
+- "•" 366 -6 10 22 bg=#e0e0e0 ink=#e0e0e0
+- "The eval needs one private repo per task, 22 in all." 382 -6 590 22 bg=#e0e0e0 ink=#e0e0e0
+- "•" 366 25 10 22 bg=#e0e0e0 ink=#e0e0e0
+- "Each repo is empty until a run writes to it." 382 25 590 22 bg=#e0e0e0 ink=#202020
+- "A" 372 59 8 12 bg=#202020 ink=#e0e0e0
+- "Create them now" 394 55 578 20 bg=#e0e0e0 ink=#202020
+- "Coordinator recommends this." 394 79 578 20 bg=#e0e0e0 ink=#202020
+- "The run tonight is the point, and empty repos cost nothing." 394 103 578 22 bg=#e0e0e0 ink=#202020
+- "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 394 130 578 45 bg=#e0e0e0 ink=#202020
+- "The run tonight is the point: it is the first full pass over every task, and \u{2066}tomorrow's\u{2069} work reads its results." 394 178 578 45 bg=#e0e0e0 ink=#202020
+- "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped." 394 227 578 45 bg=#e0e0e0 ink=#202020
+- "B" 372 284 7 12 bg=#202020 ink=#e0e0e0
+- "Create each repo when its task first runs" 394 280 578 20 bg=#e0e0e0 ink=#202020
+- "The eval creates a \u{2066}task's\u{2069} repo the first time that task runs, so no repo exists before it is used." 394 304 578 45 bg=#e0e0e0 ink=#202020
+- "No empty repos sit in the account, and a task that never runs never gets one." 394 353 578 22 bg=#e0e0e0 ink=#202020
+- "The first run waits on 22 creations, one after another, and a failed creation stops that \u{2066}task's\u{2069} run partway." 394 379 578 45 bg=#e0e0e0 ink=#202020
+- "C" 372 436 8 12 bg=#202020 ink=#e0e0e0
+- "Create the first 5 now and the rest later" 394 432 578 20 bg=#e0e0e0 ink=#202020
+- "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled." 394 456 578 45 bg=#e0e0e0 ink=#202020
+- "\u{2066}Tonight's\u{2069} run starts on time, and fewer empty repos wait." 394 505 578 22 bg=#e0e0e0 ink=#202020
+- "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one." 394 531 578 45 bg=#e0e0e0 ink=#202020
+- "A, Create them now" 378 592 582 20 bg=#e0e0e0 ink=#202020
+- "B, Create each repo when its task first runs" 378 634 582 20 bg=#e0e0e0 ink=#202020
+- "C, Create the first 5 now and the rest later" 378 676 582 20 bg=#e0e0e0 ink=#202020
 - "Attach" 328 757 41 20 bg=#e0e0e0 ink=#202020
 reply "" 389 741 532 51 bg=#e0e0e0 ink=#808080
 send "" 928 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"

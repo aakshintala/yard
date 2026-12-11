@@ -86,9 +86,9 @@ impl CallError {
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
-            PortError::NotImplemented { .. } | PortError::HostDown { .. } => {
-                ("failed", error.to_string(), None)
-            }
+            PortError::NotImplemented { .. }
+            | PortError::HostDown { .. }
+            | PortError::LockLost { .. } => ("failed", error.to_string(), None),
         };
         CallError {
             kind: kind.to_string(),
