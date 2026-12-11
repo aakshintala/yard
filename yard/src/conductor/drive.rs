@@ -547,77 +547,6 @@ impl Conductor<'_> {
         }
     }
 
-    /// A CI park with a PR open and a required check red on its head leaves a
-    /// check no rerun can clear: merging past it is the owner's call. The
-    /// park means the conductor has no rerun left (refused or used). One
-    /// alert per park on a head sha (`docs/design/console-api.md`, the
-    /// Activity row; D-356-1). A failed check that is not required is not
-    /// that: when the repo names its required checks, only those count.
-    /// Returns the head and the alert's body, or `None` when the park needs
-    /// no alert.
-    fn red_check_alert(
-        &self,
-        ticket: &Ticket,
-        report: &ParkReport,
-        facts: &Facts,
-        pr: Option<&PrRead>,
-    ) -> Option<(String, crate::store::cards::Card)> {
-        if report.reason != ParkReason::CiFailed {
-            return None;
-        }
-        let (Some(number), Some(head), Some(PrRead::Ready(snapshot))) =
-            (facts.pr, &facts.pushed, pr)
-        else {
-            return None;
-        };
-        let required = &self.config.required_checks;
-        let red: Vec<Check> = snapshot
-            .checks
-            .iter()
-            .filter(|check| {
-                check.state == CheckState::Failed
-                    && (required.is_empty() || required.contains(&check.name))
-            })
-            .cloned()
-            .collect();
-        if snapshot.head != *head || red.is_empty() {
-            return None;
-        }
-        // The park may come from an optional check that cannot be rerun while
-        // a required one has its rerun still to come: that is no alert yet.
-        // GitHub's refusal is the end of reruns whatever else is red.
-        let (_, fresh, stale) = failed_checks(facts, &red);
-        if (fresh || stale) && !report.seen.contains(RERUN_REFUSED) {
-            return None;
-        }
-        let checks: Vec<crate::store::cards::FailedCheck> = red
-            .iter()
-            .map(|check| crate::store::cards::FailedCheck {
-                name: check.name.clone(),
-                url: check.run.map(|run| {
-                    format!(
-                        "https://github.com/{}/actions/runs/{}",
-                        ticket.repo, run.run
-                    )
-                }),
-            })
-            .collect();
-        let url = format!("https://github.com/{}/pull/{}", ticket.repo, number.0);
-        let role = self
-            .store
-            .park_taker("ci_failed", ticket.id)
-            .unwrap_or_else(|_| "flywheel".to_string());
-        let card = crate::store::cards::red_check_card(
-            &ticket.title,
-            ticket.id,
-            (number.0, &url),
-            &checks,
-            &role,
-            &format!("head {}\n{}", head.0, report.seen),
-        );
-        Some((head.0.clone(), card))
-    }
-
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
     /// 1; D-148-1). A ticket whose GitHub calls wait on an outage holds
     /// `github` (switchyard's) and `github:<repo>` (the owner's), each
@@ -1025,10 +954,10 @@ impl Conductor<'_> {
     /// open findings, which a role settles without the claim: the record is
     /// read again inside the write transaction, and the park is written only
     /// when it is still what the record places. Returns whether it was
-    /// written; when not, the caller places the ticket again. The owner's
-    /// red-check alert, when the park needs one, is written in the same
-    /// transaction: a pass that stops mid-write leaves neither, and the next
-    /// pass writes both.
+    /// written; when not, the caller places the ticket again. A `ci_failed`
+    /// park sends the owner nothing: it goes to the role that takes it, and
+    /// only that role may ask the owner to merge past the failing check
+    /// (console-api.md, the cards table).
     fn append_park(
         &self,
         ticket: &Ticket,
@@ -1049,10 +978,9 @@ impl Conductor<'_> {
         ) || (report.reason == ParkReason::Environment
             && report.step == Step::Fix
             && !facts.environment_findings().is_empty());
-        let alert = self.red_check_alert(ticket, report, facts, pr);
         let mut written = true;
         let mut failure = None;
-        self.store.append_held_if_then(self.held(ticket.id), |rows| {
+        self.store.append_held_if(self.held(ticket.id), |rows| {
             if from_findings {
                 let mut events = Vec::with_capacity(rows.len());
                 for row in rows {
@@ -1093,12 +1021,6 @@ impl Conductor<'_> {
             }
             self.spec_gap_alert(ticket, report)?;
             Ok(Some((name, payload)))
-        }, |_| {
-            // After the park: the alert is once for each park (D-356-1).
-            if let Some((head, card)) = alert {
-                self.store.red_check_alert(ticket.id, &head, card)?;
-            }
-            Ok(())
         })?;
         failure.map_or(Ok(written), Err)
     }
