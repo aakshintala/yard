@@ -433,6 +433,11 @@ pub enum Command {
         #[command(subcommand)]
         command: OwnerCommand,
     },
+    /// Notifications to the owner's devices. Admin only.
+    Push {
+        #[command(subcommand)]
+        command: PushCommand,
+    },
     /// Add, list, mark done and drop a role's commitments: "when <trigger>
     /// then <text>". yardd posts a `due` post to the role when one fires.
     Commitment {
@@ -1039,6 +1044,15 @@ pub enum HostCommand {
         #[arg(long)]
         by: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushCommand {
+    /// Make a new key pair for notifications and remove every subscribed
+    /// device: the answer to a leaked key. Each device turns notifications
+    /// on again.
+    Rotate,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -3622,6 +3636,7 @@ pub fn execute_store_on(
         Command::Settings => Err(CliError::NeedsService("settings")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
+        Command::Push { .. } => Err(CliError::NeedsService("push")),
         Command::GhToken { .. } => Err(CliError::NeedsService("gh-token")),
         Command::Credential { .. } => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
