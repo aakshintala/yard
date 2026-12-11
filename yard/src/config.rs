@@ -589,6 +589,31 @@ pub struct Role {
     /// sum within it.
     #[serde(default = "default_improve_brief_max_bytes")]
     pub improve_brief_max_bytes: usize,
+    /// The context size at which the harness compacts a session (section
+    /// 10), set on each activation job. Claude Code takes no less than
+    /// [`MIN_COMPACT_WINDOW_TOKENS`], so config load refuses less.
+    #[serde(default = "default_compact_window_tokens")]
+    pub compact_window_tokens: u64,
+    /// Whether the harness runs `yard activation compact-note` and
+    /// `restore` at a compaction. Without them a session whose last turn
+    /// read more than half the window is not resumed (section 10).
+    #[serde(default = "default_activations")]
+    pub compaction_hooks: bool,
+    /// Budget for the subject's newest posts `yard activation restore`
+    /// prints after the subject header.
+    #[serde(default = "default_restore_posts_max_bytes")]
+    pub restore_posts_max_bytes: usize,
+}
+
+/// The smallest `compact_window_tokens` Claude Code accepts.
+pub const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
+
+fn default_compact_window_tokens() -> u64 {
+    150_000
+}
+
+fn default_restore_posts_max_bytes() -> usize {
+    12_000
 }
 
 /// Any value: the key is there.
@@ -649,6 +674,9 @@ impl Default for Role {
             attach_stale_secs: default_attach_stale_secs(),
             improve_every_hours: default_improve_every_hours(),
             improve_brief_max_bytes: default_improve_brief_max_bytes(),
+            compact_window_tokens: default_compact_window_tokens(),
+            compaction_hooks: default_activations(),
+            restore_posts_max_bytes: default_restore_posts_max_bytes(),
         }
     }
 }
@@ -822,6 +850,13 @@ impl Role {
                 "[roles.{name}] max_parallel is 0: no activation could run"
             ));
         }
+        if self.compact_window_tokens < MIN_COMPACT_WINDOW_TOKENS {
+            return Err(format!(
+                "[roles.{name}] compact_window_tokens is {}, less than the \
+                 {MIN_COMPACT_WINDOW_TOKENS} Claude Code accepts",
+                self.compact_window_tokens
+            ));
+        }
         if let Some(path) = &self.charter {
             let size = std::fs::metadata(path)
                 .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?
@@ -920,6 +955,9 @@ pub enum Enforce {
 fn default_role_token_days() -> u32 {
     90
 }
+
+/// The shortest `[identity] worker_token_days` a config may set.
+pub const MIN_WORKER_TOKEN_DAYS: u32 = 14;
 
 fn default_worker_token_days() -> u32 {
     30
@@ -1522,6 +1560,11 @@ pub struct Repo {
     /// `yard ticket return` put back for a ticket's state (move.md section 8).
     #[serde(default)]
     pub export: Export,
+    /// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09): the
+    /// workflow whose newest counting run, while red, holds the repo's
+    /// merges. Absent: no release run holds anything, and none is read.
+    #[serde(default)]
+    pub release_hold: Option<ReleaseHold>,
     /// Optional: this repo's most lanes on any one host, under the host's
     /// own cap (repos.md section 5). Unset, it may use the whole host.
     #[serde(default)]
@@ -1563,6 +1606,46 @@ pub enum JobBuildDir {
 
 fn default_receipt_days() -> u32 {
     3
+}
+
+/// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseHold {
+    /// The workflow's file name, such as `release.yml`. Required.
+    pub workflow: String,
+    /// The run events that may count. A run of any other event never does.
+    #[serde(default = "default_release_events")]
+    pub events: Vec<String>,
+    /// Job names: a run counts only when, for each, it has a job whose name
+    /// is that name or begins with it and whose conclusion is not `skipped`.
+    /// Empty: every run of a listed event counts.
+    #[serde(default)]
+    pub jobs: Vec<String>,
+}
+
+fn default_release_events() -> Vec<String> {
+    vec!["schedule".to_string(), "workflow_dispatch".to_string()]
+}
+
+impl ReleaseHold {
+    /// Why the setting cannot be used, naming the key: a blank `workflow`,
+    /// an empty `events`, or an empty name in `events` or `jobs`.
+    fn check(&self) -> Result<(), String> {
+        if self.workflow.trim().is_empty() {
+            return Err("workflow is empty: name the workflow's file, such as release.yml".into());
+        }
+        if self.events.is_empty() {
+            return Err("events is empty: no run could count".into());
+        }
+        if self.events.iter().any(|event| event.trim().is_empty()) {
+            return Err("events holds an empty name".into());
+        }
+        if self.jobs.iter().any(|job| job.trim().is_empty()) {
+            return Err("jobs holds an empty name".into());
+        }
+        Ok(())
+    }
 }
 
 /// `[repos.<repo>] quiet_close` (move.md section 4a). `days` is required;
@@ -2936,6 +3019,11 @@ impl Config {
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
+            if let Some(hold) = &repo.release_hold {
+                hold.check().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}.release_hold] {error}"))
+                })?;
+            }
             if let Some(patterns) = &repo.failed_test_pattern {
                 patterns.compile().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
@@ -3119,6 +3207,15 @@ impl Config {
             .hosts
             .get(&config.service.host)
             .is_none_or(|host| host.worker_token.is_none());
+        // A worker rotates its token with fewer than 7 days left: a token of
+        // under 14 would rotate within a week of each rotate.
+        if config.identity.worker_token_days < MIN_WORKER_TOKEN_DAYS {
+            return Err(serde::de::Error::custom(format!(
+                "[identity] worker_token_days = {} is under {MIN_WORKER_TOKEN_DAYS}: a worker \
+                 rotates its token with 7 days left",
+                config.identity.worker_token_days
+            )));
+        }
         if config.identity.enforce == Enforce::On && in_process {
             return Err(serde::de::Error::custom(format!(
                 "[identity] enforce = \"on\" while yardd runs jobs and checks as its own \
@@ -3743,6 +3840,65 @@ mod tests {
         );
     }
 
+    /// Order O7: `release_hold` loads with its defaults, and each bad form
+    /// fails the load naming the key.
+    #[test]
+    fn release_hold_loads_with_its_defaults_and_a_bad_form_names_its_key() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].release_hold, None);
+
+        let with =
+            |table: &str| format!("{text}\n[repos.\"example/widgets\".release_hold]\n{table}");
+        let config = Config::parse(&with("workflow = \"release.yml\"\n"), Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].release_hold,
+            Some(ReleaseHold {
+                workflow: "release.yml".to_string(),
+                events: vec!["schedule".to_string(), "workflow_dispatch".to_string()],
+                jobs: Vec::new(),
+            })
+        );
+        let config = Config::parse(
+            &with("workflow = \"release.yml\"\nevents = [\"schedule\"]\njobs = [\"preflight\"]\n"),
+            Path::new(""),
+        )
+        .unwrap();
+        let hold = config.repos["example/widgets"]
+            .release_hold
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (hold.events, hold.jobs),
+            (vec!["schedule".to_string()], vec!["preflight".to_string()])
+        );
+
+        for (table, names) in [
+            ("events = [\"schedule\"]\n", "workflow"),
+            ("workflow = \"\"\n", "workflow"),
+            ("workflow = \"release.yml\"\nevents = []\n", "events"),
+            ("workflow = \"release.yml\"\nevents = [\"\"]\n", "events"),
+            (
+                "workflow = \"release.yml\"\njobs = [\"build\", \"\"]\n",
+                "jobs",
+            ),
+        ] {
+            let error = Config::parse(&with(table), Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(names), "{table}: {error}");
+            assert!(error.contains("release_hold"), "{table}: {error}");
+        }
+        // A key the table does not have is refused by name, with its line.
+        let error = Config::parse(
+            &with("workflow = \"release.yml\"\nbranch = \"main\"\n"),
+            Path::new(""),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("unknown field `branch`"), "{error}");
+    }
+
     #[test]
     fn ci_start_minutes_is_read_defaults_to_fifteen_and_rejects_zero() {
         let text = testing::text("yard.db");
@@ -4051,6 +4207,7 @@ mod tests {
             milestones: Vec::new(),
             import: Import::default(),
             export: Export::default(),
+            release_hold: None,
             lanes: None,
             builds: None,
             build_mem_gb: 0,
@@ -4467,6 +4624,37 @@ mod tests {
     }
 
     #[test]
+    fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
+        let full = testing::text("yard.db");
+        let role = Role::default();
+        assert_eq!(
+            (
+                role.compact_window_tokens,
+                role.compaction_hooks,
+                role.restore_posts_max_bytes
+            ),
+            (150_000, true, 12_000)
+        );
+        let table = |more: &str| format!("{full}\n[roles.flywheel]\n{more}");
+        let config = Config::parse(
+            &table("compact_window_tokens = 100000\ncompaction_hooks = false\n"),
+            Path::new(""),
+        )
+        .unwrap();
+        let role = config.role("flywheel");
+        assert_eq!(
+            (role.compact_window_tokens, role.compaction_hooks),
+            (100_000, false)
+        );
+        let error =
+            Config::parse(&table("compact_window_tokens = 99999\n"), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("compact_window_tokens is 99999"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
         let full = testing::text("yard.db");
         let dir = crate::testing::TempDir::new("charter", "cap");
@@ -4829,10 +5017,15 @@ mod tests {
         let warn = with("[identity]\nenforce = \"warn\"\nrole_token_days = 7\n").unwrap();
         assert_eq!(warn.identity.enforce, Enforce::Warn);
         assert_eq!(warn.identity.role_token_days, 7);
+        let fortnight = with("[identity]\nworker_token_days = 14\n").unwrap();
+        assert_eq!(fortnight.identity.worker_token_days, 14);
+        let short = with("[identity]\nworker_token_days = 13\n").unwrap_err();
+        assert!(short.to_string().contains("under 14"), "{short}");
         for bad in [
             "enforce = \"strict\"",
             "enforce = \"Off\"",
             "token_days = 3",
+            "worker_token_days = 13",
         ] {
             assert!(with(&format!("[identity]\n{bad}\n")).is_err(), "{bad}");
         }

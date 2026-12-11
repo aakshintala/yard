@@ -1406,6 +1406,16 @@ test("System shows the cards, today's merges from nav, and held workers at the t
   assert.doesNotMatch(none.el("#thread").innerHTML, /holding a worker/);
 });
 
+test("System's Workers card gives a host's worker token one line, the expired one in the warning colour", async () => {
+  const soon = await systemAt(() => {});
+  assert.match(soon.el("#thread").innerHTML, /<dt>Mac, worker token<\/dt><dd class="">Worker token expires in 3 days<\/dd>/);
+  assert.doesNotMatch(soon.el("#thread").innerHTML, /Box, worker token/, "a token with more than 7 days left says nothing");
+  const unissued = await systemAt(j => { j.hosts[1].worker_token = { state: "not_issued" }; });
+  assert.match(unissued.el("#thread").innerHTML, /<dd class="">Worker token not issued<\/dd>/);
+  const expired = await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; });
+  assert.match(expired.el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
+});
+
 test("System states each role with no daily budget whose posts started nothing, at the top", async () => {
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
