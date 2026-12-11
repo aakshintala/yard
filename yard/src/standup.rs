@@ -71,7 +71,7 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             | Command::Read(_)
             | Command::Status { .. }
             | Command::Wait { .. }
-            | Command::Search { .. }
+            | Command::Search(crate::cli::SearchArgs { .. })
             | Command::Query { .. }
             | Command::Improve { .. }
             | Command::Ticket {

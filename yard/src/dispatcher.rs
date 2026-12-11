@@ -77,7 +77,7 @@ pub const PLACED: &str = "placed";
 /// section 3, "Moving a placed ticket").
 pub const PLACEMENT_MOVED: &str = "placement.moved";
 /// The spend brake stops a ticket past this many times the median.
-pub const SPEND_FACTOR: i64 = 3;
+pub const SPEND_FACTOR: i64 = 8;
 /// The brake needs this many merged tickets before a median means anything.
 pub const MIN_MERGED: usize = 3;
 /// A ticket parks with `pass_failed` after this many passes in a row end in
