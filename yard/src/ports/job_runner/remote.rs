@@ -1070,6 +1070,11 @@ impl JobRunner for RemoteJobRunner {
         for file in &ended.files {
             copy(&connection, key, file, &dir)?;
         }
+        // Last, so a copy made in part is not taken as whole: the mark that
+        // the job ended, as its own dir has one, which the tick's removal of
+        // a closed ticket's job dirs reads (D21).
+        let exit = dir.join("exit");
+        fs::write(&exit, &ended.exit).map_err(|e| failed(format!("{}: {e}", exit.display())))?;
         // A worker that predates the check's `exit` still sends it here.
         let mut output = ended.output;
         if let JobOutput::Check { exit, .. } = &mut output

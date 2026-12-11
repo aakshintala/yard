@@ -835,6 +835,7 @@ mod tests {
                     key: key.to_string(),
                     state: JobDirState::Running,
                     tools: None,
+                    closed: false,
                 })
                 .collect(),
             pinned: false,
@@ -960,6 +961,7 @@ mod tests {
             key: key.clone(),
             state,
             tools: None,
+            closed: false,
         };
         let register = Message::Register {
             host: "review".to_string(),

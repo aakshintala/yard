@@ -10991,6 +10991,7 @@ fn after_a_restart_a_pending_job_holds_its_job_slot_until_stopped() {
         key: pending.key.clone(),
         state: yard::worker::protocol::JobDirState::Pending,
         tools: None,
+        closed: false,
     }];
     yard::service::reserve_unfinished(
         &world.store,
@@ -11032,11 +11033,13 @@ fn after_a_restart_a_job_listed_lost_holds_no_slot() {
             key: running_key,
             state: JobDirState::Running,
             tools: None,
+            closed: false,
         },
         JobEntry {
             key: lost_key.clone(),
             state: JobDirState::Lost,
             tools: None,
+            closed: false,
         },
     ];
     yard::service::reserve_unfinished(

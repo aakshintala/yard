@@ -75,17 +75,34 @@ const SOURCES: [&str; 7] = [
     "Cargo.lock",
 ];
 
+/// The variables that choose which repository `git` works on (`git rev-parse
+/// --local-env-vars`, less the config ones).
+const REPOSITORY_SELECTORS: [&str; 11] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+];
+
 impl Version {
     /// The version of the package in `dir`.
     pub fn of(dir: &Path) -> Version {
         let package = env!("CARGO_PKG_VERSION");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(args)
-                .output()
-                .ok()?;
+            let mut command = std::process::Command::new("git");
+            // `-C` does not override these: a build run from a git hook has
+            // them set to the repository being committed to, not this one.
+            for name in REPOSITORY_SELECTORS {
+                command.env_remove(name);
+            }
+            let out = command.arg("-C").arg(dir).args(args).output().ok()?;
             let text = String::from_utf8(out.stdout).ok()?;
             (out.status.success() && !text.trim().is_empty()).then(|| text.trim().to_string())
         };

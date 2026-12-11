@@ -3566,6 +3566,42 @@ mod tests {
         assert_eq!(store.session_events(run.id).unwrap().len(), 2);
     }
 
+    /// A job that ended with an unterminated last event keeps it: the tick
+    /// stores it as an `unreadable` event before it removes the directory,
+    /// so the removal never discards an event not yet stored (D21).
+    #[test]
+    fn the_tick_stores_a_torn_last_event_before_it_removes_the_directory() {
+        let (config, _dir) = config("job-dirs-torn");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let closed = ticket(&store, "closed", &[]).id;
+        store.close_ticket(closed).unwrap();
+        let key = format!("t-{}-build-1000-1", closed.0);
+        let dir = config.jobs.state.join(&key);
+        std::fs::create_dir_all(&dir).unwrap();
+        let said = serde_json::json!({"kind": "said", "at": 1_000, "text": "kept"});
+        std::fs::write(dir.join("events.jsonl"), format!("{said}\n{{\"kind\":\"sa")).unwrap();
+        std::fs::write(dir.join("exit"), "lost").unwrap();
+        let dispatcher = Dispatcher::new(
+            config.clone(),
+            clock,
+            Arc::new(Failing),
+            Arc::new(Shared::new(1)),
+        )
+        .unwrap();
+        dispatcher.keep_session_log();
+        assert!(!dir.exists());
+        let run = store.session_run(&key).unwrap().unwrap();
+        let kinds: Vec<String> = store
+            .session_events(run.id)
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(kinds, ["said", "unreadable"]);
+    }
+
     /// Once a day the dispatcher deletes the GitHub calls older than
     /// `[store] github_call_days` (D21).
     #[test]

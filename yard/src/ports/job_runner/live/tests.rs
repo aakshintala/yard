@@ -1849,24 +1849,32 @@ fn a_dead_supervisors_token_removal_is_retried_every_poll() {
     let token = dir.join(super::builtin::TOKEN_FILE);
     fs::create_dir_all(token.join("held")).unwrap();
 
-    // The first poll finds the supervisor dead and stops its session, which
-    // starts `ps`: how long that takes depends on the host's load, so the
-    // retries are counted from the first failed removal.
+    // No clock: the wait runs until the removal has failed `RETRIES` more
+    // times, and counts its own asks of the host. A removal tried once a
+    // [`super::LIVENESS`] would follow an ask each time, so its asks would
+    // reach the removals; tried at every poll, only the first poll asks.
+    const RETRIES: u64 = 6;
     let first = super::builtin::failed_removals(&dir);
-    std::thread::scope(|scope| {
-        let waiting = scope.spawn(|| runner.wait(&job));
-        wait_until("a first failed removal", || {
-            super::builtin::failed_removals(&dir) > first
+    let (state, asks) = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let before = super::ALIVE_ASKS.with(|asks| asks.get());
+            let state = runner.wait(&job);
+            (state, super::ALIVE_ASKS.with(|asks| asks.get()) - before)
         });
-        let before = super::builtin::failed_removals(&dir);
-        std::thread::sleep(Duration::from_millis(400));
-        let tries = super::builtin::failed_removals(&dir) - before;
+        wait_until("the removal retried", || {
+            super::builtin::failed_removals(&dir) >= first + RETRIES
+        });
         // Let the wait end: the removal works once the directory is gone.
         fs::remove_dir_all(&token).unwrap();
         fs::write(&token, "yard_lane_left").unwrap();
-        assert_eq!(waiting.join().unwrap().unwrap(), JobState::Failed);
-        assert!(tries > 5, "{tries} removals tried in 400 ms");
+        waiting.join().unwrap()
     });
+    assert_eq!(state.unwrap(), JobState::Failed);
+    let tries = super::builtin::failed_removals(&dir) - first;
+    assert!(
+        (asks as u64) < tries,
+        "{asks} liveness asks for {tries} removals"
+    );
 }
 
 /// A token file the supervisor could not remove when its run ended holds
