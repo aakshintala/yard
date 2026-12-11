@@ -131,6 +131,10 @@ pub struct Outcome {
     pub api_error_status: Option<u16>,
     /// This run's own usage.
     pub usage: Usage,
+    /// The newest turn's counts whole, as its message last showed them: its
+    /// input and cache counts are the context the turn read. Zero when the
+    /// stream showed no turn.
+    pub last_turn: Usage,
     /// This run's own cost as the harness reported it.
     pub cost_usd: Option<f64>,
     /// The harness reported the cost as its own estimate, not a charge.

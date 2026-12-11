@@ -162,6 +162,11 @@ fn world_from(
 ) -> World {
     let dir = crate::testing::TempDir::new("console", name);
     let mut config = Config::parse(text, &dir).unwrap();
+    // A `[console] push_contact` in `text` is kept by the consoles below.
+    let push_contact = config
+        .console
+        .as_ref()
+        .and_then(|console| console.push_contact.clone());
     // An upload here takes any disk: a test machine may have little free.
     for host in config.hosts.values_mut() {
         host.disks.push(crate::gauges::DiskFloor {
@@ -186,6 +191,11 @@ fn world_from(
         file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
         time_zone: None,
         app_ids: Vec::new(),
+        push_hosts: crate::config::DEFAULT_PUSH_HOSTS
+            .iter()
+            .map(|h| h.to_string())
+            .collect(),
+        push_contact: push_contact.clone(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -213,6 +223,11 @@ fn world_from(
             file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
             time_zone: None,
             app_ids: Vec::new(),
+            push_hosts: crate::config::DEFAULT_PUSH_HOSTS
+                .iter()
+                .map(|h| h.to_string())
+                .collect(),
+            push_contact,
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -508,6 +523,42 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 /// marked, and each says whether it holds; one recorded 31 days ago that
 /// still holds, and so replaces an answer the owner said before it, is
 /// listed too.
+/// Order O7: `mains[].note` names a red release run, alone and with a red
+/// main.
+#[test]
+fn api_system_mains_note_names_the_release_hold() {
+    let world = world("system-release", Duration::from_secs(5));
+    let note = || {
+        let answer = get(world.addr, "/api/system");
+        let value: Value = serde_json::from_str(body(&answer)).unwrap();
+        value["mains"].clone()
+    };
+    let red = crate::service::hold::Release::Red(crate::service::hold::RedRun {
+        run: 7,
+        url: String::new(),
+        failed: Vec::new(),
+        since: Timestamp(1),
+    });
+    world
+        .shared
+        .lock()
+        .release
+        .insert("example/widgets".to_string(), red);
+    assert_eq!(
+        note(),
+        json!([{"repo": "widgets", "state": "green", "note": "the release run is red, so merges are held"}])
+    );
+    world
+        .shared
+        .lock()
+        .red
+        .insert("example/widgets".to_string());
+    assert_eq!(
+        note(),
+        json!([{"repo": "widgets", "state": "red", "note": "main is red and the release run is red, so merges are held"}])
+    );
+}
+
 #[test]
 fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
     let world = world("system-answers", Duration::from_secs(5));
@@ -1206,6 +1257,7 @@ mod files;
 mod parks;
 mod passkey;
 mod pictures;
+mod push;
 mod roles;
 mod rounds;
 mod sessions;
