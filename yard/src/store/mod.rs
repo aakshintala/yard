@@ -106,7 +106,7 @@ pub use activations::{
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
-pub use claims::{Claim, Held};
+pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
     days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,

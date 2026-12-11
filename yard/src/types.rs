@@ -2,6 +2,8 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -165,6 +167,53 @@ impl Timestamp {
     pub fn plus(self, duration: Duration) -> Timestamp {
         let millis = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
         Timestamp(self.0.saturating_add(millis))
+    }
+}
+
+/// What a merge call knows of the merge lock its caller holds: whether the
+/// lock's keeper has given up on it, and until when the lease it last wrote
+/// runs (`Store::keep_merge_lock`). The keeper and the holder write it, the
+/// merge call reads it before it sends a request (`GitHub::merge_unless_lost`).
+#[derive(Debug)]
+pub struct LockWatch {
+    lost: AtomicBool,
+    expires_at: AtomicI64,
+}
+
+impl LockWatch {
+    /// A watch on a lock whose lease ends at `expires_at`.
+    pub fn new(expires_at: Timestamp) -> Arc<LockWatch> {
+        Arc::new(LockWatch {
+            lost: AtomicBool::new(false),
+            expires_at: AtomicI64::new(expires_at.0),
+        })
+    }
+
+    /// A watch on a lock nothing renews and nothing can take: never lost,
+    /// its lease never ends.
+    pub fn unbounded() -> Arc<LockWatch> {
+        LockWatch::new(Timestamp(i64::MAX))
+    }
+
+    /// The keeper cannot keep the lock.
+    pub fn lose(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+    }
+
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    /// The lease was written to end at `to`. A write that ends earlier than
+    /// one already known changes nothing.
+    pub fn extend(&self, to: Timestamp) {
+        self.expires_at.fetch_max(to.0, Ordering::SeqCst);
+    }
+
+    /// True when the lock is not lost and its lease has more than `span`
+    /// left at `now`: a request that takes up to `span` ends under the lock.
+    pub fn holds_for(&self, now: Timestamp, span: Duration) -> bool {
+        !self.lost() && self.expires_at.load(Ordering::SeqCst) > now.plus(span).0
     }
 }
 
