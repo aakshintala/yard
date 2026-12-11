@@ -455,6 +455,7 @@ impl Server {
         Ok(())
     }
 
+    #[allow(clippy::large_stack_frames)] // the stored-settings read grew the frame past the lint; it runs once on a big thread stack
     fn execute(
         &self,
         request: &Request,
@@ -471,6 +472,24 @@ impl Server {
             Command::Token { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 token_command(command, caller, &store, &self.config)
+            }
+            // As the caller, never a name it typed.
+            Command::Set(_) | Command::Settings => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let mut out = crate::cli::settings_command(
+                    &request.command,
+                    &store,
+                    &self.config,
+                    &caller.actor.name(),
+                )?;
+                if matches!(request.command, Command::Settings) {
+                    let hosts = self.settings()?;
+                    let mut value = hosts.value;
+                    value["settings"] = out.value;
+                    out.value = value;
+                    out.text = format!("{}\n{}", out.text.trim_end(), hosts.text);
+                }
+                Ok(out)
             }
             Command::Owner { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
@@ -524,7 +543,6 @@ impl Server {
             Command::Resume { .. } => self.resume_command(&request.command, caller),
             Command::Caps { .. } => self.caps_command(&request.command),
             Command::Status { role: None, .. } => self.status(),
-            Command::Settings => self.settings(),
             Command::Job {
                 command: JobCommand::End { .. },
             } => self.job_end(&request.command, request, caller),
@@ -2161,6 +2179,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Pause { .. }
         | Command::Resume { .. }
         | Command::Caps { .. }
+        | Command::Set(_)
         | Command::Settings
         | Command::Status { .. }
         | Command::Read(crate::cli::ReadArgs { .. })
