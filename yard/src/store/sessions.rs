@@ -386,7 +386,7 @@ impl Store {
             return Err(StoreError::Activation("--why is blank".to_string()));
         }
         let session = self.role_session(id)?;
-        if !matches!(by, "owner" | "admin") && by != session.role {
+        if !matches!(by, super::OWNER | "admin") && by != session.role {
             return Err(StoreError::Activation(format!(
                 "S-{id} is {}'s session: only that role or the owner resets it",
                 session.role
@@ -433,7 +433,7 @@ impl Store {
         let reader = self
             .caller
             .as_deref()
-            .filter(|name| !matches!(*name, "owner" | "admin"));
+            .filter(|name| !matches!(*name, super::OWNER | "admin"));
         Ok(writes
             .into_iter()
             .filter(|write| {

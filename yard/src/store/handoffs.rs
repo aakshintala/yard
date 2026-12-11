@@ -274,7 +274,7 @@ pub fn node_of(kind: JobKind) -> Option<&'static str> {
         JobKind::Questions => Some("questions"),
         JobKind::Review | JobKind::Behaviour => Some("review"),
         JobKind::Verify => Some("verify"),
-        JobKind::Check | JobKind::Activation | JobKind::Summarise => None,
+        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise => None,
     }
 }
 
@@ -492,8 +492,27 @@ fn reproduce_faults(value: &Value) -> Vec<String> {
                 .to_string(),
         );
     }
+    // A test the diagnosis wrote (review-rounds.md, section 2e): named in
+    // `test`, and the only reproduction.
+    match map.get("written") {
+        None => {}
+        Some(Value::Bool(true)) => {
+            if !given("test") {
+                faults.push(
+                    "`reproduce.test`: required with `written`: the test you wrote".to_string(),
+                );
+            }
+            if !map.get("command").is_none_or(Value::is_null) {
+                faults.push(
+                    "`reproduce.command`: must be null with `written`: the test you wrote is the reproduction"
+                        .to_string(),
+                );
+            }
+        }
+        Some(_) => faults.push("`reproduce.written`: true, or absent".to_string()),
+    }
     for key in map.keys() {
-        if !["test", "command", "local", "ci_job"].contains(&key.as_str()) {
+        if !["test", "command", "local", "ci_job", "written"].contains(&key.as_str()) {
             faults.push(format!("`reproduce.{key}`: not a field of `reproduce`"));
         }
     }
@@ -1324,6 +1343,9 @@ mod tests {
         let not_found =
             json!({"verdict": "not_found", "symptoms": "x", "ruled_out": ["the parser"]});
         assert!(validate("diagnose", "done", &not_found.to_string()).is_ok());
+        let mut written = confirmed.clone();
+        written["reproduce"]["written"] = json!(true);
+        assert!(validate("diagnose", "done", &written.to_string()).is_ok());
         let without = |key: &str| {
             let mut form = confirmed.clone();
             form.as_object_mut().unwrap().remove(key);
@@ -1351,6 +1373,23 @@ mod tests {
                 json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "  ",
                        "line": 1, "reproduce": {"test": "t", "local": true}}),
                 "`file`: empty",
+            ),
+            (
+                json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "a.rs",
+                       "line": 1, "reproduce": {"test": "t", "command": "cargo test t",
+                                                "local": true, "written": true}}),
+                "`reproduce.command`: must be null with `written`: the test you wrote is the reproduction",
+            ),
+            (
+                json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "a.rs",
+                       "line": 1, "reproduce": {"test": null, "command": "cargo test",
+                                                "local": true, "written": true}}),
+                "`reproduce.test`: required with `written`: the test you wrote",
+            ),
+            (
+                json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "a.rs",
+                       "line": 1, "reproduce": {"test": "t", "local": true, "written": false}}),
+                "`reproduce.written`: true, or absent",
             ),
             (
                 json!({"verdict": "not_found", "symptoms": "x", "ruled_out": []}),

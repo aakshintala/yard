@@ -885,7 +885,7 @@ impl Store {
         key: &str,
         body: &str,
     ) -> Result<bool, StoreError> {
-        self.alert_once("owner", ticket, key, body)
+        self.alert_once(OWNER, ticket, key, body)
     }
 
     /// Write `body` as an alert from `yardd` to `addressee` unless an
@@ -2187,8 +2187,8 @@ impl Store {
             .prepare(&format!(
                 "SELECT r.id FROM posts r
                  WHERE r.topic IS NULL
-                   AND (r.sender = 'owner'
-                        OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = 'owner'))
+                   AND (r.sender = ?3
+                        OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = ?3))
                    AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                    AND NOT EXISTS (SELECT 1 FROM role_alerts a
@@ -2204,7 +2204,7 @@ impl Store {
                    AND (?2 IS NULL OR r.id = ?2)
                  ORDER BY r.id"
             ))?
-            .query_map(params![cutoff, only], |row| row.get(0))?
+            .query_map(params![cutoff, only, OWNER], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
     }
 
@@ -2238,13 +2238,13 @@ impl Store {
             .prepare(&format!(
                 "SELECT r.id FROM posts r
                  WHERE r.topic IS NULL AND r.kind = 'alert' AND r.sender = 'yardd'
-                   AND r.addressee = 'owner'
+                   AND r.addressee = ?2
                    AND (r.body = ?1 OR substr(r.body, 1, length(?1) + 1) = ?1 || char(10))
                    AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.id LIMIT 1"
             ))?
-            .query_map([&title], |row| row.get(0))?
+            .query_map([title.as_str(), OWNER], |row| row.get(0))?
             .next()
             .transpose()?;
         let Some(root) = root else {
@@ -2401,12 +2401,17 @@ impl Store {
                     .as_ref()
                     .map(|tokens| tokens.held(self.now()))
                     .unwrap_or_default();
-                redactor.redact(text, &held, &|word| {
-                    matches!(
-                        self.token_by_hash(&crate::service::actor::hash(word)),
-                        Ok(Some(_))
-                    )
-                })
+                redactor.redact_hosts(
+                    text,
+                    &held,
+                    &|word| {
+                        matches!(
+                            self.token_by_hash(&crate::service::actor::hash(word)),
+                            Ok(Some(_))
+                        )
+                    },
+                    !self.keep_hosts.get(),
+                )
             }
             None => text.to_string(),
         }
@@ -3633,6 +3638,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -3687,6 +3693,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4504,6 +4511,7 @@ mod thread_tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4552,6 +4560,7 @@ mod thread_tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,

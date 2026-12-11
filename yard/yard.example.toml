@@ -184,10 +184,11 @@ job_timeout_secs = 14400
 # Optional: environment names the check inherits besides PATH, HOME, USER,
 # LANG, CARGO_HOME and RUSTUP_HOME. Default none.
 check_env = []
-# Optional: the PATH model jobs and the check run with, and a bare harness
-# program is looked up on. Default yardd's own, which under systemd has neither
-# rustup's cargo nor anything outside the system directories.
-# path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+# The PATH model jobs and the check run with, and a bare harness program is
+# looked up on. Required: nothing of yardd's own PATH reaches a job, and a
+# config without it does not load. Name every directory a check's programs
+# (cargo, gh) and the harnesses live in.
+path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # Optional: how long a model job's harness may give no output
 # before it is stopped and fails, in seconds. Default 300.
 # idle_secs = 300
@@ -279,8 +280,12 @@ family = "family-b"
 # today or what changes after it, when the ticket's filer is not a configured
 # role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
 # role since removed. Required; it must name a role.
+# `title_max` is the longest title, in characters, that `yard ticket create`
+# and `yard ticket edit --title` take; an imported issue keeps a longer one.
+# At least 2.
 [tickets]
 unknown_filer = "surveyor"
+title_max = 80
 
 # yardd: the service that owns the database and runs passes.
 [service]

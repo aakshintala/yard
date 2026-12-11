@@ -231,6 +231,9 @@ impl Listener {
         let connection = Arc::new(Connection::new(&host, writer));
         // The deployer sends a worker that registers behind the newest deploy.
         connection.set_tools(pinned, tools);
+        // What `yard settings` prints of the host (settings.md, "Worker
+        // files").
+        connection.set_version(&version);
         let refuse = |reason: String| {
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
@@ -436,7 +439,11 @@ impl Listener {
             }
             // An activation belongs to no ticket: the engine ends it, at its
             // limit or on a stop, so a register never stops it for ticket 0.
-            if key_kind(&job.key) == Some(JobKind::Activation) {
+            // Nor a helper job, which the engine stops with its activation.
+            if matches!(
+                key_kind(&job.key),
+                Some(JobKind::Activation | JobKind::Helper)
+            ) {
                 continue;
             }
             let ticket = key_ticket(&job.key).and_then(|ticket| ticket.parse::<TicketId>().ok());
@@ -494,11 +501,17 @@ impl Listener {
             loop {
                 match read_message(reader, MAX_LINE).map_err(|e| e.to_string())? {
                     None => return Err("the worker closed the connection".to_string()),
-                    Some(Message::Heartbeat { seq, .. }) => {
+                    Some(Message::Heartbeat { seq, gauges, .. }) => {
                         connection
                             .send(&Message::HeartbeatAck { seq })
                             .map_err(|e| e.to_string())?;
                         self.shared.workers.ack(host);
+                        // As the main loop does: the worker's first reading
+                        // often comes now, and the host takes no work
+                        // until it is read.
+                        if gauges.is_some() {
+                            self.shared.slots(host).set_gauges(gauges);
+                        }
                     }
                     Some(Message::Reply { id: got, .. }) if got == id => break,
                     Some(Message::Error { id: got, error }) if got == id => {
@@ -979,6 +992,9 @@ mod tests {
         wait_until("the review worker to be in the table", || {
             shared.workers.get(REVIEW_WORKER).is_some()
         });
+        // The version its `register` gave, which `yard settings` prints.
+        let connection = shared.workers.get(REVIEW_WORKER).unwrap();
+        assert_eq!(connection.version().as_deref(), Some(VERSION));
         let slots = shared.slots(REVIEW_WORKER);
         assert_eq!(slots.jobs_in_use(), 2);
         assert_eq!(slots.job_tickets(), std::collections::BTreeSet::from([id]));
@@ -1052,10 +1068,14 @@ mod tests {
     }
 
     #[test]
-    fn a_register_stops_a_job_of_no_ticket_but_not_a_running_activation() {
+    fn a_register_stops_a_job_of_no_ticket_but_not_a_running_activation_or_helper() {
         let stop = stopped_of(
             "activation-keep",
-            &["t-0-activation-1000-9", "t-0-build-1000-1"],
+            &[
+                "t-0-activation-1000-9",
+                "t-0-helper-1000-4",
+                "t-0-build-1000-1",
+            ],
         );
         assert_eq!(stop, ["t-0-build-1000-1"]);
     }
