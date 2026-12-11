@@ -1,6 +1,6 @@
 home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 14 283 21 bg=#e0e0e0 ink=#202020
-- "Settings" 311 14 51 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 14 325 21 bg=#e0e0e0 ink=#202020
+- "⚙" 353 14 9 20 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 38 358 12 bg=#e0e0e0 ink=#806000
 profile-warning "" 16 66 163 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 14 days"
 - "Profile ends in 14 days" 28 68 139 20 bg=#e0e0e0 ink=#806000

@@ -287,10 +287,11 @@ fn header(home: &Home, settings: bool, k: &Kit) -> El {
         .key("home-title");
     let top = match settings {
         true => row().w_full().center_y().child(title.grow(1.0)).child(
-            Button::new("Settings")
+            Button::new("⚙")
                 .variant(ButtonVariant::Ghost)
                 .on_press(super::settings::open)
                 .build(k)
+                .label("Settings")
                 .key("home-settings"),
         ),
         false => title,

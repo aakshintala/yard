@@ -1,6 +1,6 @@
 home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 14 283 21 bg=#e0e0e0 ink=#202020
-- "Settings" 311 14 51 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 14 325 21 bg=#e0e0e0 ink=#202020
+- "⚙" 353 14 9 20 bg=#e0e0e0 ink=#202020
 home-list "" 0 44 390 734 bg=#e0e0e0 ink=#202020
 home-error "Could not reach Yard at https://yard.example.ts.net" 16 52 358 20 bg=#e0e0e0 ink=#202020
 try-again "" 16 84 82 24 bg=#e0e0e0 ink=#202020 label="Try again"

@@ -1320,6 +1320,9 @@ mod tests {
         let title = crate::ui_tests::rect(&rt, "home-title");
         assert!(gear[0] > PHONE.0 / 2.0 && gear[1] < 60.0, "top right: {gear:?}");
         assert!(gear[0] > title[0], "{gear:?} {title:?}");
+        // The control is the gear glyph, as the bar's tab is, not the word.
+        let glyphs = crate::ui_tests::texts(&rt).iter().filter(|t| *t == "⚙").count();
+        assert_eq!(glyphs, 2, "the header's gear and the bar's");
         click(&mut rt, "home-settings");
         until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
         assert!(has(&rt, "settings"));

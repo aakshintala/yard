@@ -1,6 +1,6 @@
 home "" 0 0 899 734 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 14 792 21 bg=#e0e0e0 ink=#202020
-- "Settings" 820 14 51 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 14 834 21 bg=#e0e0e0 ink=#202020
+- "⚙" 862 14 9 20 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 38 867 12 bg=#e0e0e0 ink=#806000
 home-list "" 0 58 899 676 bg=#e0e0e0 ink=#202020
 needs-you "" 12 62 875 194 bg=#e0e0e0 ink=#202020
