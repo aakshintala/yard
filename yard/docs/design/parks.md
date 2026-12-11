@@ -73,7 +73,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `no_progress` | flywheel | A brake |
 | `branch_missing` (move.md section 4) | flywheel | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
 | `spend.stopped` | flywheel | A brake: the ticket's cost passed three times the upper median cost of its repo's merged tickets. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
-| `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who. Flywheel takes it whatever a role's `parks` list says, and the stop's `report` goes to flywheel too |
+| `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who. A role whose `parks` list holds `stopped` takes it, as for any reason; with none, flywheel. The stop's `report` goes to the same role, and none is sent when that role is the stopper |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |
 | `environment` (review-rounds.md) | switchyard | The host or a tool failed, not the change |
 | `denied` | switchyard | A guard refused a command the job needed. Rules below |
@@ -174,7 +174,7 @@ What a role does to a ticket that is not parked. A job is one run with one brief
 | Move | Command |
 |---|---|
 | Leave guidance for the next job | `yard note <ticket> --text <text> [--replaces <note>]`: a `ticket` decision post (roles.md section 2b), so it is in every later brief's Amendments. It is addressed to the ticket's taker when the ticket is parked, and otherwise to the caller's own role, so nobody is woken. `--replaces` withdraws an earlier note that was wrong, and briefs then leave the withdrawn one out |
-| Stop a job that is going wrong | `yard job cancel <ticket> --why <text>` (another name for `yard job stop`), then a note; the ticket parks `stopped` for flywheel, which gets a `report` with the reason unless flywheel stopped it |
+| Stop a job that is going wrong | `yard job cancel <ticket> --why <text>` (another name for `yard job stop`), then a note; the ticket parks `stopped` for flywheel (or the role whose `parks` list holds `stopped`), which gets a `report` with the reason unless it stopped the job itself |
 | Run it on another host | `yard ticket mark <ticket> host:<name>` (identities.md section 3), the command that already sets the mark. On a ticket not yet placed that is all it takes. A placed ticket runs only on the host its `placed` event names (worker.md section 5), so the mark then moves the placement, by the rules below |
 | Hold it for another ticket or PR | `yard ticket block <ticket> --on <ticket>`: a blocker edge, removed with `--remove`. A hold that is a guess is still an edge, with the reason in a note |
 
