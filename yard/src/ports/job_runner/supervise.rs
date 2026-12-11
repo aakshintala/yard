@@ -177,6 +177,12 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
 
 /// Run `yard supervise <args>` and return its exit code.
 pub fn main(args: &[OsString]) -> i32 {
+    // The permission prompt tool's MCP server (harness.md, H12).
+    if let [flag, socket] = args
+        && flag == "--permission-mcp"
+    {
+        return super::permission::serve_mcp(Path::new(socket));
+    }
     let args = match parse(args) {
         Ok(args) => args,
         Err(message) => {
