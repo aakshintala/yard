@@ -81,7 +81,7 @@ pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<Brief, StoreError> 
     let left_out = posts().count() - newest.len();
     // A post left out whole at the newest end, or a root cut short, leaves
     // the summary short of `upto`: it is not current and a press runs again.
-    let covered = if root_whole && (newest.len() > 0 || posts().next().is_none()) {
+    let covered = if root_whole && (!newest.is_empty() ||posts().next().is_none()) {
         upto
     } else {
         topic.root.id
