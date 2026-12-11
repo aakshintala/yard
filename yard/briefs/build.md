@@ -2,7 +2,7 @@
 
 You are building one ticket in this worktree. Do not delegate further.
 
-Read the repo's own docs first: its README, contributing or workflow docs, and any spec the ticket names. Make the change the ticket asks for and nothing else, with tests. Run only the tests for the code you changed, in the foreground until they pass, as evidence it works: for example `cargo test <module>`, `cargo test --test <file>`, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Run every build and test command through `yard slot run -- <command>`: it waits for one of the host's build slots and runs the command with the repo's build settings. The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite. New behaviour gets a new or changed test. If a test for your change also fails on main, say so in `check` and do not try to fix it. Leave your changes uncommitted: yard commits them.
+Read the repo's own docs first: its README, contributing or workflow docs, and any spec the ticket names. Make the change the ticket asks for and nothing else, with tests. Run only the tests for the code you changed, in the foreground until they pass, or fail only in a test that also fails on main, as evidence it works: for example `cargo test <module>`, `cargo test --test <file>`, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Run every build and test command through `yard slot run -- <command>`: it waits for one of the host's build slots and runs the command with the repo's build settings. The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite. New behaviour gets a new or changed test. If a test for your change also fails on main, say so in `check` and do not try to fix it. Leave your changes uncommitted: yard commits them.
 
 {{docs}}
 ## Ticket
@@ -13,7 +13,7 @@ Read the repo's own docs first: its README, contributing or workflow docs, and a
 
 End by running `yard job end <outcome> --form <file>` once, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
-`done`, when the change is in place and its tests pass. Each text field is plain words a reader who has not seen the code follows:
+`done`, when the change is in place and its tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows:
 
 - `changed`: at most 5 lines, one change per line: what a user of it sees or can do now.
 - `check`: at most 5 lines, each a command with the result to expect (`cargo test widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour; a test that also fails on main is named with that said.

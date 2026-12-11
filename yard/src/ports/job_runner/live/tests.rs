@@ -1411,7 +1411,9 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     ));
     assert!(!brief.contains("until it passes"));
     assert!(!brief.contains("committed and the check passes."));
-    assert!(brief.contains("or fail only in code identical to main's, named in `traps`."));
+    assert!(brief.contains(
+        "the check (fmt and clippy) and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`."
+    ));
 }
 
 /// t-553: `reproduce.local` means reproduced on the job's own host, and
@@ -4443,6 +4445,7 @@ fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
             "New behaviour gets a new or changed test.",
             "If a test for your change also fails on main, say so in `check` and do not try to fix it.",
             "It names each test you ran, with its command and result, and the test for any new behaviour",
+            "or fail only in a test that also fails on main, named in `check`.",
         ] {
             assert!(brief.contains(part), "{name}: {part}");
         }

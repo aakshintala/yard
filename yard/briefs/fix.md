@@ -21,7 +21,7 @@ The ticket ends with its amendments, which override its text.
 
 End by running `yard job end <outcome> --form <file>` once, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
-`done`, when every finding is fixed, refuted or proposed and the tests pass. Each text field is plain words a reader who has not seen the code follows, for the branch as it now stands (they replace the build's):
+`done`, when every finding is fixed, refuted or proposed and the tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows, for the branch as it now stands (they replace the build's):
 
 - `changed`: at most 5 lines, one change per line: what a user of it sees or can do now.
 - `check`: at most 5 lines, each a command with the result to expect (`cargo test widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour; a test that also fails on main is named with that said.

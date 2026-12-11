@@ -20,7 +20,7 @@ The ticket ends with its amendments, which override its text.
 
 End by running `yard job end <outcome> --form <file>` once, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
-`done`, when the merge is committed, the check (fmt and clippy) passes and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`. The form may be `{}`, or give `traps` (what misled you, for the next job) and `state` (anything left half done).
+`done`, when the merge is committed, the check (fmt and clippy) and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`. The form may be `{}`, or give `traps` (what misled you, for the next job) and `state` (anything left half done).
 
 `question`, when you cannot go on without an answer no doc gives: `question` (the question, with what you would do under each answer), `kind` (`design`, `process` or `tools`) and `checked` (what you read before asking).
 
