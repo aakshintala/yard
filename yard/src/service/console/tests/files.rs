@@ -661,7 +661,7 @@ type Found = Result<PathBuf, String>;
 /// then in the usual install places. An error names what is missing and
 /// where it was looked for.
 fn browser_tools() -> ([(&'static str, Found); 2], Found) {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::testing::opt_in("HOME").map(PathBuf::from);
     let chrome = find_tool(
         "CHROME",
         &[
@@ -736,10 +736,10 @@ fn find_tool(
     places: &[&str],
     home: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let named = std::env::var_os(var)
+    let named = crate::testing::opt_in(var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = crate::testing::opt_in("PATH").unwrap_or_default();
     let on_path =
         std::env::split_paths(&path).flat_map(|dir| names.iter().map(move |name| dir.join(name)));
     let usual = places
@@ -779,7 +779,7 @@ fn find_tool(
 fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     use std::io::Write;
     let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
-    let required = std::env::var("YARD_REQUIRE_BROWSERS").is_ok_and(|v| v == "1");
+    let required = crate::testing::opt_in("YARD_REQUIRE_BROWSERS").is_some_and(|v| v == "1");
     let (browsers, node) = browser_tools();
     for (browser, chrome) in browsers {
         match (chrome, &node) {
@@ -840,7 +840,7 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
     )
     .unwrap();
     let base = format!("http://{}", world.addr);
-    let child = std::process::Command::new(node)
+    let child = crate::testing::command(node)
         .arg(&script)
         .arg(chrome)
         .args([&base, &session, &files.join(",")])
@@ -984,7 +984,7 @@ fn an_answer_with_a_refused_file_is_refused_whole_and_leaves_the_question_open()
 #[test]
 fn tool_discovery_skips_a_file_that_is_not_executable() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("yard-find-tool-{}", std::process::id()));
+    let dir = crate::testing::temp_path("find-tool");
     std::fs::create_dir_all(&dir).unwrap();
     let plain = dir.join("plain");
     let runs = dir.join("runs");
@@ -1003,7 +1003,7 @@ fn tool_discovery_skips_a_file_that_is_not_executable() {
 fn a_tool_path_that_is_not_utf8_is_passed_over() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("yard-find-tool-{}", std::process::id()));
+    let dir = crate::testing::temp_path("find-tool");
     std::fs::create_dir_all(&dir).unwrap();
     // Never created: macOS refuses a non-UTF-8 file name, and find_tool
     // must pass the candidate over before it asks the filesystem anything.
@@ -1024,7 +1024,7 @@ fn a_tool_path_that_is_not_utf8_is_passed_over() {
 fn a_chrome_path_that_is_not_utf8_is_passed_over() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("yard-find-chrome-{}", std::process::id()));
+    let dir = crate::testing::temp_path("find-chrome");
     std::fs::create_dir_all(&dir).unwrap();
     // Never created, as above.
     let bad = dir.join(std::ffi::OsStr::from_bytes(b"chrome\xff"));

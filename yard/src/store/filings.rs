@@ -737,8 +737,7 @@ mod tests {
         use crate::ports::clock::SystemClock;
 
         static WAITING: AtomicBool = AtomicBool::new(false);
-        let path =
-            std::env::temp_dir().join(format!("yard-filings-race-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("filings-race.db");
         let _ = std::fs::remove_file(&path);
         let earlier = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let one = ticket(&earlier, "one", &[]).id;
