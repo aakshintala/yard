@@ -39,12 +39,12 @@ class FakeGitHub:
             "edits": edits or [], "last_edited": last_edited,
         }
 
-    def pull(self, k, closes=(), names=(), branch="lane-x", merged=MERGED, lines=30, files=("src/a.rs",), title="A fix", body="", commits=1, parents=1, tip_lines=None):
+    def pull(self, k, closes=(), names=(), branch="lane-x", merged=MERGED, lines=30, files=("src/a.rs",), title="A fix", body="", commits=1, parents=1, tip_lines=None, tip_files=None):
         """`commits` is the pull request's own commit count; `parents` and `tip_lines` shape
         the commit GitHub reports as its merge commit (a merge commit, or a rebase merge's
         last commit, which holds only `tip_lines` of the diff)."""
         self.pulls[k] = {
-            "_parents": parents, "_tip_lines": lines if tip_lines is None else tip_lines, "commits": commits,
+            "_parents": parents, "_tip_lines": lines if tip_lines is None else tip_lines, "_tip_files": list(files if tip_files is None else tip_files), "commits": commits,
             "number": k, "title": title, "body": body, "merged_at": merged, "merge_commit_sha": "%040x" % (k * 7919) if merged else None,
             "head": {"ref": branch}, "additions": lines - lines // 3, "deletions": lines // 3, "changed_files": len(files), "files": list(files),
             "closes": list(closes), "names": list(names),
@@ -52,7 +52,7 @@ class FakeGitHub:
 
     def fixed(self, n, branch=None, **kw):
         """Issue n closed by its own merged pull request 1000+n from its lane's branch."""
-        pr = {k: kw.pop(k) for k in ("lines", "files", "names", "commits", "parents", "tip_lines") if k in kw}
+        pr = {k: kw.pop(k) for k in ("lines", "files", "names", "commits", "parents", "tip_lines", "tip_files") if k in kw}
         self.issue(n, **kw)
         self.pull(1000 + n, closes=[n], branch=branch or "lane-%d" % n, **pr)
 
@@ -92,7 +92,7 @@ class FakeGitHub:
         if tail[:1] == ["commits"]:
             p = next(p for p in self.pulls.values() if p["merge_commit_sha"] == tail[1])
             tip = p["_tip_lines"]
-            return {"sha": tail[1], "parents": [{"sha": "%040x" % (int(tail[1], 16) - 1 - k)} for k in range(p["_parents"])], "stats": {"additions": tip - tip // 3, "deletions": tip // 3}}
+            return {"sha": tail[1], "parents": [{"sha": "%040x" % (int(tail[1], 16) - 1 - k)} for k in range(p["_parents"])], "stats": {"additions": tip - tip // 3, "deletions": tip // 3}, "files": [{"filename": f} for f in p["_tip_files"]]}
         raise AssertionError("fake GitHub: no route %s" % (args,))
 
 
@@ -274,11 +274,13 @@ class Pool(unittest.TestCase):
         self.good(2, commits=3, lines=60)  # squash merge of three commits: the commit holds the whole diff
         self.good(3, parents=2)  # a merge commit
         self.good(4, commits=1, lines=60)
+        self.good(5, commits=2, files=("src/a.rs", "src/b.rs"), tip_files=("src/b.rs",))  # rebase of two commits whose last has the same line counts
         pool = self.build()
-        self.assertEqual(self.left(pool), {1: ["fix shape"], 3: ["fix shape"]})
+        self.assertEqual(self.left(pool), {1: ["fix shape"], 3: ["fix shape"], 5: ["fix shape"]})
         why = {e["issue"]: e["rules"][0]["why"] for e in pool["left_out"]}
         self.assertIn("rebase merge", why[1])
         self.assertIn("2 parents", why[3])
+        self.assertIn("rebase merge", why[5])
         self.assertEqual([i["number"] for i in pool["issues"]], [2, 4])
 
     def test_a_connection_cut_short_leaves_the_issue_out_rather_than_guessing(self):

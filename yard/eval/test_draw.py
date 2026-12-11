@@ -463,6 +463,18 @@ class FrozenText(Base):
             with self.assertRaises(m.SetupFault):
                 m.after_pin(self.repo, "1234567", self.pin)
 
+    def test_a_cat_file_failure_after_a_successful_disambiguation_is_a_fault_not_a_pass(self):
+        self.drawn_with_real_pins()
+
+        def git(repo_dir, *a):
+            if a[0] == "rev-parse":
+                return subprocess.CompletedProcess([], 0, "%040x\n" % 1, "")
+            return subprocess.CompletedProcess([], 128, "", "fatal: cat-file broke")
+
+        with mock.patch.object(m, "git_run", side_effect=git):
+            with self.assertRaisesRegex(m.SetupFault, "cat-file"):
+                m.after_pin(self.repo, "1234567", self.pin)
+
     def test_a_number_of_another_repository_is_let_through_and_the_products_is_not(self):
         out = self.drawn_with_real_pins()[1]
         with open(os.path.join(self.dir, "04.md"), "a") as f:

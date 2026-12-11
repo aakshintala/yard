@@ -303,7 +303,10 @@ def after_pin(repo_dir, token, pin):
     if found.returncode:
         raise SetupFault("git rev-parse failed in %s: %s" % (repo_dir, found.stderr.strip()))
     for oid in found.stdout.split():
-        if git_run(repo_dir, "cat-file", "-t", oid).stdout.strip() != "commit":
+        kind = git_run(repo_dir, "cat-file", "-t", oid)
+        if kind.returncode:
+            raise SetupFault("git cat-file failed in %s: %s" % (repo_dir, kind.stderr.strip()))
+        if kind.stdout.strip() != "commit":
             continue
         up = git_run(repo_dir, "merge-base", "--is-ancestor", oid, pin)
         if up.returncode == 1:

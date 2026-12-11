@@ -224,15 +224,14 @@ def judge(repo, cfg, issue, lane, hand):
         pr = repo.pull(fix["number"])
         if lane is not None and pr["head"]["ref"] != lane["branch"]:
             leave("from a lane", "its fix #%d came from %s, not the lane's branch %s" % (fix["number"], pr["head"]["ref"], lane["branch"]))
-        # The pin is the parent of the fix's commit, so the fix must be one commit on the
-        # base branch that holds its whole diff: a squash merge (or a one-commit pull
-        # request). A merge commit has two parents; a rebase merge reports its last
+        # The pin is the parent of the fix's commit, so the fix must be one squash commit:
+        # a single parent whose additions, deletions and changed files equal the pull
+        # request's own. A merge commit has two parents; a rebase merge reports its last
         # commit, whose parent already holds the earlier ones.
         commit = repo.commit(pr["merge_commit_sha"])
-        if len(commit["parents"]) != 1:
-            leave("fix shape", "its fix #%d landed as a merge commit with %d parents, not one squash commit" % (fix["number"], len(commit["parents"])))
-        elif pr["commits"] > 1 and (commit["stats"]["additions"], commit["stats"]["deletions"]) != (pr["additions"], pr["deletions"]):
-            leave("fix shape", "its fix #%d has %d commits and the merged commit holds only part of its diff: a rebase merge, not one squash commit" % (fix["number"], pr["commits"]))
+        whole = (commit["stats"]["additions"], commit["stats"]["deletions"], sorted(f["filename"] for f in commit.get("files", []))) == (pr["additions"], pr["deletions"], sorted(repo.files(pr["number"])))
+        if len(commit["parents"]) != 1 or not whole:
+            leave("fix shape", "its fix #%d is not one squash commit (%s)" % (fix["number"], "a merge commit with %d parents" % len(commit["parents"]) if len(commit["parents"]) != 1 else "the merged commit holds %d commits' diff only in part: a rebase merge" % pr["commits"] if pr["commits"] > 1 else "the merged commit does not hold the pull request's whole diff"))
     started = lane["started"] if lane else None
     labels = labels_at(timeline, started) if started else set()
     if started:
