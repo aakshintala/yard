@@ -12,10 +12,13 @@ use crate::store::testing::ticket;
 struct FakeLanes {
     bytes: u64,
     cleared: Mutex<Vec<TicketId>>,
+    /// Each ticket a pass started for.
+    passes: Mutex<Vec<TicketId>>,
 }
 
 impl Lanes for FakeLanes {
-    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+    fn pass(&self, ticket: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        self.passes.lock().unwrap().push(ticket);
         // A pass that waits: a tick launches it, and the test settles it.
         Ok(Report {
             outcome: Outcome::Wait {
@@ -63,6 +66,7 @@ fn rig(name: &str, bytes: u64) -> Rig {
     let lanes = Arc::new(FakeLanes {
         bytes,
         cleared: Mutex::new(Vec::new()),
+        passes: Mutex::new(Vec::new()),
     });
     let shared = Arc::new(Shared::new(1));
     let dispatcher = Dispatcher::new(config, clock.clone(), lanes.clone(), shared.clone()).unwrap();
@@ -85,6 +89,11 @@ impl Rig {
     /// dispatcher tick runs them before its launches.
     fn clear(&self) -> Vec<TicketId> {
         self.dispatcher.clear_builds(self.clock.now());
+        assert_eq!(
+            *self.lanes.passes.lock().unwrap(),
+            Vec::<TicketId>::new(),
+            "cleanup started a pass"
+        );
         std::mem::take(&mut *self.lanes.cleared.lock().unwrap())
     }
 

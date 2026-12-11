@@ -247,6 +247,24 @@ fn a_clear_below_gb_under_the_lanes_floor_is_a_note_not_a_refusal() {
 }
 
 #[test]
+fn a_worker_toml_clear_below_gb_under_its_floor_is_a_note() {
+    let dir = temp_dir("worker-clear-below");
+    let mut worker = crate::worker::tests::worker_config(&dir, "127.0.0.1:1", "t");
+    worker.disks = vec![crate::gauges::DiskFloor {
+        path: worker.worktrees.clone(),
+        min_free_gb: 50,
+    }];
+    worker.clear_below_gb = 30;
+    let checks = super::worker_checks(&worker);
+    let note = checks[0].note.as_deref().unwrap();
+    assert_eq!(checks[0].problem, None);
+    assert!(note.contains("no effect") && note.contains("30") && note.contains("50"));
+    worker.clear_below_gb = 50;
+    assert_eq!(super::worker_checks(&worker)[0].note, None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_empty_briefs_directory_fails_the_start_checks() {
     let dir = temp_dir("briefs");
     let path = install(&dir);

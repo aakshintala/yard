@@ -155,37 +155,61 @@ fn files_check(database: &Path) -> Check {
     }
 }
 
-/// A host whose `clear_below_gb` is under its lanes disk's `min_free_gb`
-/// clears at the floor instead, so the lower value has no effect
-/// (repos.md section 5; D-438-2). Only hosts that run in process are
-/// checked: a worker host's guards come from its own `worker.toml`.
+/// The note for a host whose `clear_below_gb` is under its lanes disk's
+/// `min_free_gb`: it clears at the floor instead, so the lower value has no
+/// effect (repos.md section 5; D-438-2).
+fn clear_below_check(
+    name: String,
+    disks: &[crate::gauges::DiskFloor],
+    worktrees: &Path,
+    clear_below_gb: u64,
+) -> Check {
+    let floor = disks
+        .iter()
+        .find(|disk| disk.path == worktrees)
+        .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+            disk.min_free_gb
+        });
+    let note = (clear_below_gb < floor).then(|| {
+        format!(
+            "clear_below_gb of {clear_below_gb} GB is below the lanes disk's {floor} GB floor, \
+             so it has no effect: the host clears below {floor} GB"
+        )
+    });
+    Check {
+        name,
+        problem: None,
+        note,
+    }
+}
+
+/// [`clear_below_check`] for each host that runs in process, from its
+/// `[hosts.<name>]`. A worker's host takes its values from `worker.toml`,
+/// which `yard doctor --worker` reads ([`worker_checks`]).
 fn clear_below_checks(config: &Config) -> Vec<Check> {
     config
         .hosts
         .iter()
         .filter(|(name, _)| !config.remote(name))
         .map(|(name, host)| {
-            let floor = host
-                .disks
-                .iter()
-                .find(|disk| disk.path == config.worktrees)
-                .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
-                    disk.min_free_gb
-                });
-            let note = (host.clear_below_gb < floor).then(|| {
-                format!(
-                    "clear_below_gb of {} GB is below the lanes disk's {} GB floor, \
-                     so it has no effect: the host clears below {} GB",
-                    host.clear_below_gb, floor, floor
-                )
-            });
-            Check {
-                name: format!("[hosts.{name}] clear_below_gb"),
-                problem: None,
-                note,
-            }
+            clear_below_check(
+                format!("[hosts.{name}] clear_below_gb"),
+                &host.disks,
+                &config.worktrees,
+                host.clear_below_gb,
+            )
         })
         .collect()
+}
+
+/// The `clear_below_gb` check for a worker's `worker.toml`.
+pub fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> {
+    vec![clear_below_check(
+        format!("[worker {}] clear_below_gb", worker.host),
+        &worker.disks,
+        &worker.worktrees,
+        worker.clear_below_gb,
+    )]
 }
 
 /// Every check: [`start_checks`], the App key files, each repo's clone and
@@ -519,6 +543,10 @@ struct Args {
     /// The config file.
     #[arg(long, env = "YARD_CONFIG")]
     config: PathBuf,
+    /// A worker's `worker.toml`, to check its guards too; repeat for each
+    /// worker. Run on the host that has the file.
+    #[arg(long)]
+    worker: Vec<PathBuf>,
 }
 
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
@@ -533,7 +561,13 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
             return 1;
         }
     };
-    let checks = all_checks(&config);
+    let mut checks = all_checks(&config);
+    for file in &args.worker {
+        match crate::worker::WorkerConfig::load(file) {
+            Ok(worker) => checks.extend(worker_checks(&worker)),
+            Err(error) => checks.push(Check::new("worker.toml", Err(error.to_string()))),
+        }
+    }
     for check in &checks {
         let _ = match &check.problem {
             None => match &check.note {
