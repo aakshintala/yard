@@ -374,6 +374,7 @@ impl WorkerConfig {
             api_url: None,
             own_uid_sends: false,
             send_dir: Some(self.send_dir()),
+            cache_max_gb: None,
             test_threads: self.test_threads,
         }
     }
@@ -1670,7 +1671,7 @@ impl Worker {
                     self.answer(number, Message::Error { id, error });
                     return;
                 }
-                self.launch(link, id, key, order, token)
+                self.launch(link, id, key, *order, token)
             }
             Message::Tools {
                 sha,
@@ -1764,6 +1765,7 @@ impl Worker {
             | Message::Tokens { .. }
             | Message::Fetch { .. }
             | Message::Cancel { .. }
+            | Message::Cache { .. }
             | Message::Git { .. }) => self.forward(link, call),
             Message::HeartbeatAck { .. } | Message::Capacity { .. } => return,
             other => {
@@ -1833,7 +1835,7 @@ impl Worker {
         let call = || Message::Launch {
             id,
             key: key.clone(),
-            order: order.clone(),
+            order: Box::new(order.clone()),
             token: token.clone(),
         };
         let _picking = self
