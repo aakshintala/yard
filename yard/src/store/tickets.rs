@@ -415,6 +415,11 @@ impl Store {
             "UPDATE tickets SET labels = ?2 WHERE id = ?1",
             params![id.0, labels_text(&ticket.labels)?],
         )?;
+        let action = match remove {
+            true => format!("label {label} removed"),
+            false => format!("label {label} added"),
+        };
+        self.note_ticket_action(id, &action)?;
         let ticket = self.ticket(id)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -434,6 +439,7 @@ impl Store {
             "UPDATE tickets SET milestone = ?2 WHERE id = ?1",
             params![id.0, milestone],
         )?;
+        self.note_ticket_action(id, "milestone set")?;
         let ticket = self.ticket(id)?;
         tx.commit()?;
         Ok(ticket)
@@ -484,6 +490,7 @@ impl Store {
                 expires_at,
             });
         }
+        self.note_ticket_action(id, "hold set")?;
         self.insert_hold(id, hold)
     }
 
@@ -508,6 +515,7 @@ impl Store {
     /// Removing a hold the ticket lacks changes nothing.
     pub fn clear_hold(&self, id: TicketId, hold: Option<&Hold>) -> Result<(), StoreError> {
         self.ticket(id)?;
+        self.note_ticket_action(id, "hold cleared")?;
         match hold {
             None => self
                 .conn
@@ -1657,6 +1665,7 @@ impl Store {
             [ticket.0, by.0],
         )?;
         self.open_block(ticket, by)?;
+        self.note_ticket_action(ticket, &format!("blocked by {by}"))?;
         // A blocked ticket waits on no limit (worker.md section 6b).
         if blocker.state == TicketState::Open {
             self.end_open_wait(ticket)?;
@@ -1675,7 +1684,9 @@ impl Store {
                 "DELETE FROM deps WHERE ticket_id = ?1 AND blocked_by = ?2",
                 [ticket.0, by.0],
             )?;
-            self.end_block(ticket, by)
+            self.end_block(ticket, by)?;
+            self.note_ticket_action(ticket, &format!("unblocked from {by}"))?;
+            Ok(())
         })
     }
 

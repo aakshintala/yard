@@ -26,6 +26,13 @@ pub struct Config {
     /// every step, so it must outlast the longest job.
     #[serde(default = "default_lease_secs")]
     pub lease_secs: u64,
+    /// How long a repo's merge lock lasts without renewal (contracts.md,
+    /// the merge step; t-473). Its holder renews it at a third of this, so
+    /// a dead holder frees the repo within one lease. From 60 to 600: a merge
+    /// request, bounded at 30 seconds, must end inside the lease left when
+    /// the keeper first fails (`MIN_MERGE_LOCK_LEASE_SECS`).
+    #[serde(default = "default_merge_lock_lease_secs")]
+    pub merge_lock_lease_secs: u64,
     /// Root of the clones, one per repo at `<clones>/owner/name`, each with
     /// an `origin` remote.
     pub clones: PathBuf,
@@ -589,6 +596,31 @@ pub struct Role {
     /// sum within it.
     #[serde(default = "default_improve_brief_max_bytes")]
     pub improve_brief_max_bytes: usize,
+    /// The context size at which the harness compacts a session (section
+    /// 10), set on each activation job. Claude Code takes no less than
+    /// [`MIN_COMPACT_WINDOW_TOKENS`], so config load refuses less.
+    #[serde(default = "default_compact_window_tokens")]
+    pub compact_window_tokens: u64,
+    /// Whether the harness runs `yard activation compact-note` and
+    /// `restore` at a compaction. Without them a session whose last turn
+    /// read more than half the window is not resumed (section 10).
+    #[serde(default = "default_activations")]
+    pub compaction_hooks: bool,
+    /// Budget for the subject's newest posts `yard activation restore`
+    /// prints after the subject header.
+    #[serde(default = "default_restore_posts_max_bytes")]
+    pub restore_posts_max_bytes: usize,
+}
+
+/// The smallest `compact_window_tokens` Claude Code accepts.
+pub const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
+
+fn default_compact_window_tokens() -> u64 {
+    150_000
+}
+
+fn default_restore_posts_max_bytes() -> usize {
+    12_000
 }
 
 /// Any value: the key is there.
@@ -649,6 +681,9 @@ impl Default for Role {
             attach_stale_secs: default_attach_stale_secs(),
             improve_every_hours: default_improve_every_hours(),
             improve_brief_max_bytes: default_improve_brief_max_bytes(),
+            compact_window_tokens: default_compact_window_tokens(),
+            compaction_hooks: default_activations(),
+            restore_posts_max_bytes: default_restore_posts_max_bytes(),
         }
     }
 }
@@ -820,6 +855,13 @@ impl Role {
         if self.max_parallel == 0 {
             return Err(format!(
                 "[roles.{name}] max_parallel is 0: no activation could run"
+            ));
+        }
+        if self.compact_window_tokens < MIN_COMPACT_WINDOW_TOKENS {
+            return Err(format!(
+                "[roles.{name}] compact_window_tokens is {}, less than the \
+                 {MIN_COMPACT_WINDOW_TOKENS} Claude Code accepts",
+                self.compact_window_tokens
             ));
         }
         if let Some(path) = &self.charter {
@@ -2519,6 +2561,17 @@ fn default_lease_secs() -> u64 {
     2 * 60 * 60
 }
 
+/// The shortest merge lock lease. The keeper renews at a third of it, and
+/// can fail for up to its 5 second busy wait after that tick, so a request
+/// sent just before it reports failure has two thirds of the lease less 5
+/// seconds left: more than the merge request's 30 second timeout only from
+/// 60 seconds.
+pub const MIN_MERGE_LOCK_LEASE_SECS: u64 = 60;
+
+fn default_merge_lock_lease_secs() -> u64 {
+    60
+}
+
 /// Why a config with no `PATH` for its jobs does not load: `key` names
 /// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
 /// message gives this process's own `PATH` as a line to copy in, since
@@ -3126,6 +3179,12 @@ impl Config {
                 serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
             })?;
         }
+        if !(MIN_MERGE_LOCK_LEASE_SECS..=600).contains(&config.merge_lock_lease_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
+                config.merge_lock_lease_secs
+            )));
+        }
         if !(1..=90).contains(&config.store.wait_days) {
             return Err(serde::de::Error::custom(format!(
                 "[store] wait_days is {}: it is from 1 to 90",
@@ -3303,6 +3362,10 @@ impl Config {
 
     pub fn lease(&self) -> Duration {
         Duration::from_secs(self.lease_secs)
+    }
+
+    pub fn merge_lock_lease(&self) -> Duration {
+        Duration::from_secs(self.merge_lock_lease_secs)
     }
 
     /// The roles a tools deploy's note and alerts go to: `[tools] notify`,
@@ -4573,6 +4636,37 @@ mod tests {
     }
 
     #[test]
+    fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
+        let full = testing::text("yard.db");
+        let role = Role::default();
+        assert_eq!(
+            (
+                role.compact_window_tokens,
+                role.compaction_hooks,
+                role.restore_posts_max_bytes
+            ),
+            (150_000, true, 12_000)
+        );
+        let table = |more: &str| format!("{full}\n[roles.flywheel]\n{more}");
+        let config = Config::parse(
+            &table("compact_window_tokens = 100000\ncompaction_hooks = false\n"),
+            Path::new(""),
+        )
+        .unwrap();
+        let role = config.role("flywheel");
+        assert_eq!(
+            (role.compact_window_tokens, role.compaction_hooks),
+            (100_000, false)
+        );
+        let error =
+            Config::parse(&table("compact_window_tokens = 99999\n"), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("compact_window_tokens is 99999"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
         let full = testing::text("yard.db");
         let dir = crate::testing::TempDir::new("charter", "cap");
@@ -4799,6 +4893,34 @@ mod tests {
         let zero = full.replace("absent_minutes = 30", "absent_minutes = 0");
         let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
         assert!(error.contains("absent_minutes"), "{error}");
+    }
+
+    #[test]
+    fn merge_lock_lease_secs_defaults_to_60_and_takes_60_to_600() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.merge_lock_lease(), Duration::from_secs(60));
+        for (secs, ok) in [
+            (15, false),
+            (59, false),
+            (60, true),
+            (600, true),
+            (601, false),
+        ] {
+            let text = full.replace(
+                "merge_lock_lease_secs = 60",
+                &format!("merge_lock_lease_secs = {secs}"),
+            );
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.merge_lock_lease_secs == secs, "{secs}"),
+                Err(error) => {
+                    assert!(
+                        !ok && error.to_string().contains("merge_lock_lease_secs"),
+                        "{secs}"
+                    )
+                }
+            }
+        }
     }
 
     #[test]

@@ -260,6 +260,15 @@ fn every_wait_maps_to_its_reason() {
         ),
         (held(HeldBy::MainRed), false, Reason::MainRed, None),
         (
+            held(HeldBy::MergeLock {
+                repo: "example/widgets".into(),
+                holder: t(12),
+            }),
+            false,
+            Reason::MergeLock,
+            Some("t-12"),
+        ),
+        (
             held(HeldBy::ReleaseRed),
             false,
             Reason::Merge,

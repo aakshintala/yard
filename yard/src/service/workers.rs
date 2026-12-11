@@ -1150,7 +1150,7 @@ mod tests {
     /// A listener for `name` with its shared state and config. Without
     /// `file`, yardd's host holds no token file for the lane host.
     fn issued_listener(name: &str, file: bool) -> (PathBuf, String, Arc<Shared>, Config) {
-        let dir = std::env::temp_dir().join(format!("yard-issued-{}-{name}", std::process::id()));
+        let dir = crate::testing::temp_path(&format!("yard-issued-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
