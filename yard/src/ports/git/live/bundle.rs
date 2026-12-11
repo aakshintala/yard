@@ -434,12 +434,11 @@ impl LiveGit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     const TICKET: TicketId = TicketId(1);
 
     fn run(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = crate::testing::command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -473,8 +472,7 @@ mod tests {
 
     impl Stand {
         fn new(name: &str) -> Stand {
-            let dir =
-                std::env::temp_dir().join(format!("yard-bundle-{}-{name}", std::process::id()));
+            let dir = crate::testing::temp_path(&format!("bundle-{name}"));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             let remote = dir.join("remote.git");
@@ -552,7 +550,7 @@ mod tests {
 
         fn remote_branch(&self) -> String {
             let remote = self.dir.join("remote.git");
-            let output = Command::new("git")
+            let output = crate::testing::command("git")
                 .arg("-C")
                 .arg(remote)
                 .args([
@@ -645,8 +643,7 @@ mod tests {
 
     #[test]
     fn a_bare_repository_a_stopped_start_left_without_an_origin_gets_one() {
-        let dir =
-            std::env::temp_dir().join(format!("yard-bundle-{}-no-origin", std::process::id()));
+        let dir = crate::testing::temp_path("bundle-no-origin");
         let _ = fs::remove_dir_all(&dir);
         let repo = dir.join("example/widgets");
         fs::create_dir_all(&repo).unwrap();

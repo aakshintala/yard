@@ -2700,6 +2700,28 @@ pub fn pass(
     };
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| lanes.pass(id, shared)))
         .unwrap_or_else(|panic| Err(ConductorError::Panicked(said(&*panic).to_string())));
+    // The pass is gone, so no merge call of it is under way, whatever it
+    // ended with (a panic inside the call leaves its record). A pass that
+    // never held the pass lock (a pass-lock refusal, as an error or a wait)
+    // began no call: clearing here would delete another pass's in-flight
+    // fence and let a merge hold land while its GitHub call can still merge.
+    let never_ran = matches!(
+        &result,
+        Err(ConductorError::PassRunning(_))
+            | Ok(Report {
+                outcome: Outcome::Wait {
+                    on: Wait::PassRunning,
+                    ..
+                },
+                ..
+            })
+    );
+    if !never_ran
+        && let Err(error) =
+            Store::open_configured(config, clock.clone()).and_then(|s| s.end_merge(id))
+    {
+        eprintln!("yardd: ending {id}'s merge record: {error}");
+    }
     let stored = match &result {
         Err(error) if uncounted(error) => None,
         Ok(_) => None,
@@ -3591,6 +3613,88 @@ mod tests {
         }
         assert!(reasons(&store, id).is_empty());
         assert!(!shared.lock().errors.contains_key(&id));
+    }
+
+    /// A pass that never held the pass lock began no merge call, so its
+    /// cleanup must keep another pass's in-flight merge fence: a merge
+    /// hold stays refused while the first pass's GitHub call can land.
+    struct WaitingOnPass;
+
+    impl Lanes for WaitingOnPass {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Ok(Report {
+                outcome: Outcome::Wait {
+                    step: Step::Merge,
+                    on: Wait::PassRunning,
+                },
+                alerts: Vec::new(),
+            })
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    #[test]
+    fn a_pass_lock_refusal_keeps_another_pass_in_flight_merge_fence() {
+        let (config, _dir) = config("pass-running-fence");
+        let shared = Shared::new(1);
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let lease = Duration::from_secs(60);
+        let holder = "lane-a";
+        store.claim(id, holder, lease).unwrap();
+        let held = crate::store::Held {
+            ticket: id,
+            holder,
+            lease,
+        };
+        // Another pass's merge call is under way: a hold is refused.
+        assert_eq!(store.begin_merge(held).unwrap(), None);
+        let refused = || {
+            matches!(
+                store.set_merge_hold(id, true, "flywheel", Some("wait")),
+                Err(StoreError::Refused { .. })
+            )
+        };
+        assert!(refused());
+
+        // A second pass refused by the pass lock owns no call: the fence
+        // stays, as an error and as a wait.
+        shared.lock().running.insert(id);
+        assert!(matches!(
+            pass(
+                &Losing(ConductorError::PassRunning),
+                &shared,
+                &clock,
+                &config,
+                id
+            ),
+            Err(ConductorError::PassRunning(_))
+        ));
+        assert!(refused(), "an error refusal cleared the fence");
+        assert!(pass(&WaitingOnPass, &shared, &clock, &config, id).is_ok());
+        assert!(refused(), "a wait refusal cleared the fence");
+
+        // A pass that ran still ends the fence when it ends.
+        shared.lock().running.insert(id);
+        assert!(pass(&Failing, &shared, &clock, &config, id).is_err());
+        store
+            .set_merge_hold(id, true, "flywheel", Some("wait"))
+            .unwrap();
     }
 
     #[test]

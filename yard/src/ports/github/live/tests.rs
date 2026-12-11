@@ -57,8 +57,18 @@ fn key_file_with(
     test: &str,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> KeyFile {
-    let path =
-        std::env::temp_dir().join(format!("yard-github-key-{}-{test}.pem", std::process::id()));
+    key_file_at(
+        crate::testing::temp_path(&format!("github-key-{test}.pem")),
+        write,
+    )
+}
+
+/// [`key_file_with`] at `path`, which a test that checks what is left there
+/// names itself.
+fn key_file_at(
+    path: PathBuf,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> KeyFile {
     // The guard first, so the path is owned before the write begins; a write
     // that fails part way removes its partial file before the test fails.
     let file = KeyFile(path);
@@ -70,10 +80,9 @@ fn key_file_with(
 /// leaves no partial key file behind.
 #[test]
 fn a_failed_key_write_leaves_no_partial_file() {
-    let path =
-        std::env::temp_dir().join(format!("yard-github-key-{}-failed.pem", std::process::id()));
+    let path = crate::testing::temp_path("github-key-failed.pem");
     let failed = std::panic::catch_unwind(|| {
-        key_file_with("failed", |file| {
+        key_file_at(path.clone(), |file| {
             std::io::Write::write_all(file, b"-----BEGIN RSA PRIV")?;
             Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
         })
@@ -2063,7 +2072,7 @@ fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() 
 fn a_key_that_cannot_be_read_names_the_app_and_not_the_path() {
     let stub = Stub::start(vec![]);
     let h = harness(&stub, "no-key");
-    let missing = std::env::temp_dir().join(format!("yard-no-such-key-{}.pem", std::process::id()));
+    let missing = crate::testing::temp_path("no-such-key.pem");
     let config = live_config(&stub, missing.clone());
     let github = LiveGitHub::new(config, h.clock.clone(), Box::new(|_| Ok(())));
 

@@ -320,6 +320,7 @@ impl Runner {
                 call,
                 token,
             } => (id, self.git(peer, ticket, &base_branch, call, token)),
+            Message::Cache { id, call } => (id, self.cache(call)),
             Message::Jobs { id } => (
                 id,
                 serde_json::to_value(self.jobs())
@@ -362,6 +363,24 @@ impl Runner {
             },
         };
         peer.send(&reply);
+    }
+
+    /// A call on the host's repo caches, which the runner's user owns.
+    fn cache(&self, call: super::protocol::CacheCall) -> Result<Answer, PortError> {
+        use crate::ports::job_runner::slots;
+        let value = match call {
+            super::protocol::CacheCall::Clear { repo } => {
+                let removed = slots::clear_cache(&self.config.worktrees, Path::new(&repo))
+                    .map_err(|error| failed(format!("removing {repo}'s cache: {error}")))?;
+                serde_json::to_value(removed)
+            }
+            super::protocol::CacheCall::SlotDirs => {
+                serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
+            }
+        };
+        value
+            .map(Answer::Value)
+            .map_err(|error| failed(error.to_string()))
     }
 
     /// Every job dir under the state root and how it stands.
@@ -1532,7 +1551,7 @@ mod tests {
     /// user's `~/.gitconfig`; the runner's own git commands must not read it.
     #[test]
     fn the_runners_git_ignores_the_users_global_config() {
-        let home = std::env::temp_dir().join(format!("yard-gitcfg-{}", std::process::id()));
+        let home = crate::testing::temp_path("gitcfg");
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&home).unwrap();
         fs::write(
@@ -1545,7 +1564,7 @@ mod tests {
             String::from_utf8(output.output().unwrap().stdout).unwrap()
         };
         // The control: plain git, with this HOME, sees the planted setting.
-        let mut plain = std::process::Command::new("git");
+        let mut plain = crate::testing::command("git");
         plain.args(["config", "--get", "core.hooksPath"]);
         plain.env_remove("GIT_CONFIG_GLOBAL");
         assert!(ask(plain).contains("evil-hooks"));
