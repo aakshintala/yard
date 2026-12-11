@@ -156,6 +156,63 @@ fn files_check(database: &Path) -> Check {
     }
 }
 
+/// The note for a host whose `clear_below_gb` is under its lanes disk's
+/// `min_free_gb`: it clears at the floor instead, so the lower value has no
+/// effect (repos.md section 5; D-438-2).
+fn clear_below_check(
+    name: String,
+    disks: &[crate::gauges::DiskFloor],
+    worktrees: &Path,
+    clear_below_gb: u64,
+) -> Check {
+    let floor = disks
+        .iter()
+        .find(|disk| disk.path == worktrees)
+        .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+            disk.min_free_gb
+        });
+    let note = (clear_below_gb < floor).then(|| {
+        format!(
+            "clear_below_gb of {clear_below_gb} GB is below the lanes disk's {floor} GB floor, \
+             so it has no effect: the host clears below {floor} GB"
+        )
+    });
+    Check {
+        name,
+        problem: None,
+        note,
+    }
+}
+
+/// [`clear_below_check`] for each host that runs in process, from its
+/// `[hosts.<name>]`. A worker's host takes its values from `worker.toml`,
+/// which `yard doctor --worker` reads ([`worker_checks`]).
+fn clear_below_checks(config: &Config) -> Vec<Check> {
+    config
+        .hosts
+        .iter()
+        .filter(|(name, _)| !config.remote(name))
+        .map(|(name, host)| {
+            clear_below_check(
+                format!("[hosts.{name}] clear_below_gb"),
+                &host.disks,
+                &config.worktrees,
+                host.clear_below_gb,
+            )
+        })
+        .collect()
+}
+
+/// The `clear_below_gb` check for a worker's `worker.toml`.
+pub fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> {
+    vec![clear_below_check(
+        format!("[worker {}] clear_below_gb", worker.host),
+        &worker.disks,
+        &worker.worktrees,
+        worker.clear_below_gb,
+    )]
+}
+
 /// Every check: [`start_checks`], the App key files, each repo's clone and
 /// the programs each harness and the check start, looked up on the jobs'
 /// `PATH`.
@@ -174,6 +231,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         Ok(()),
     ));
     checks.push(job_api_check(config));
+    checks.extend(clear_below_checks(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
     git.credential_socket = true;
@@ -625,6 +683,10 @@ struct Args {
     /// The config file.
     #[arg(long, env = "YARD_CONFIG")]
     config: PathBuf,
+    /// A worker's `worker.toml`, to check its guards too; repeat for each
+    /// worker. Run on the host that has the file.
+    #[arg(long)]
+    worker: Vec<PathBuf>,
     /// This host's worker config, for the worker token's lines. Absent, the
     /// installed `/etc/yard/worker.toml` when there is one; else they are
     /// left out.
@@ -660,6 +722,12 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
     };
     let mut checks = all_checks(&config);
     checks.extend(token_checks(&config, worker.as_ref()));
+    for file in &args.worker {
+        match crate::worker::WorkerConfig::load(file) {
+            Ok(worker) => checks.extend(worker_checks(&worker)),
+            Err(error) => checks.push(Check::new("worker.toml", Err(error.to_string()))),
+        }
+    }
     for check in &checks {
         let _ = match &check.problem {
             None => match &check.note {
