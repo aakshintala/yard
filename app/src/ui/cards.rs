@@ -263,7 +263,7 @@ pub fn send_answer(st: &mut State, id: u64) {
         if let Some(c) = cards(st, id) {
             c.pick = None;
         }
-        taken(st, id, &draft, tx);
+        taken(st, id, &draft, &[], tx);
     });
 }
 

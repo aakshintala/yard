@@ -4,29 +4,35 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 thread-title "Touch ID on every answer" 79 14 295 21 bg=#e0e0e0 ink=#202020
 thread-posts "" 0 48 390 724 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -1148 358 53 empty
-thread-whole-title "Touch ID on every answer" 16 -1136 358 21 empty
-thread-members "You, Surveyor, Design, Switchyard, Flywheel, Coordinator" 16 -1111 358 12 empty
-- "Wed 2 Dec 2026" 151 -1083 88 12 empty
-mark-owner "" 16 -1055 28 28 empty
-- "Y" 26 -1047 8 12 empty
-- "You" 54 -1055 24 20 empty
-- "11:10" 84 -1051 24 12 empty
-- "✓" 115 -1054 11 18 empty
-- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -1033 320 45 empty
-- "Surveyor put this in Identities and added design." 16 -982 358 12 empty
-- "Design" 54 -954 43 20 empty
-- "11:14" 103 -950 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -932 320 112 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -808 320 90 empty
-- "a diagram" 54 -694 66 22 empty
-- ", run it or open it." 54 -648 320 22 empty
-mark-owner "" 16 -613 28 28 empty
-- "Y" 26 -605 8 12 empty
-- "You" 54 -613 24 20 empty
-- "11:21" 84 -609 23 12 empty
-- "✓" 115 -612 11 18 empty
-- "Yes, drop the \u{2066}per-answer\u{2069} touch." 54 -591 320 22 empty
+thread-top "" 16 -1774 358 53 empty
+thread-whole-title "Touch ID on every answer" 16 -1762 358 21 empty
+thread-members "You, Surveyor, Design, Switchyard, Flywheel, Coordinator" 16 -1737 358 12 empty
+- "Wed 2 Dec 2026" 151 -1709 88 12 empty
+mark-owner "" 16 -1681 28 28 empty
+- "Y" 26 -1673 8 12 empty
+- "You" 54 -1681 24 20 empty
+- "11:10" 84 -1677 24 12 empty
+- "✓" 115 -1680 11 18 empty
+- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -1659 320 45 empty
+- "Surveyor put this in Identities and added design." 16 -1609 358 12 empty
+- "Design" 54 -1581 43 20 empty
+- "11:14" 103 -1577 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -1559 320 112 empty
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -1435 320 90 empty
+- "a diagram" 54 -1321 66 22 empty
+- ", run it or open it." 54 -1275 320 22 empty
+- "PDF" 64 -697 35 22 empty
+- "rollout-plan.pdf" 109 -696 95 20 empty
+- "182.0 KB" 214 -692 46 12 empty
+mark-owner "" 16 -655 28 28 empty
+- "Y" 26 -647 8 12 empty
+- "You" 54 -655 24 20 empty
+- "11:21" 84 -651 23 12 empty
+- "✓" 115 -654 11 18 empty
+- "Yes, drop the \u{2066}per-answer\u{2069} touch." 54 -633 320 22 empty
+- "HTML" 64 -599 46 22 empty
+- "timeline.html" 120 -598 78 20 empty
+- "6.1 KB" 208 -594 31 12 empty
 - "Design" 54 -557 43 20 empty
 - "11:40" 103 -553 26 12 empty
 - "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 54 -535 320 67 empty
@@ -78,11 +84,13 @@ question-18 "" 54 176 320 584 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 94 577 268 45 bg=#e0e0e0 ink=#202020
 - "A, Keep it off, and use the console in a browser no agent drives" 78 638 272 40 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 78 700 272 40 bg=#e0e0e0 ink=#202020
-reply "" 16 785 294 51 bg=#e0e0e0 ink=#808080
+- "Photo" 28 801 36 20 bg=#e0e0e0 ink=#202020
+- "File" 92 801 22 20 bg=#e0e0e0 ink=#202020
+reply "" 172 785 138 51 bg=#e0e0e0 ink=#808080
 send "" 318 785 56 24 bg=#e0e0e0 ink=#808080 label="Send"
 - "Send" 330 787 32 20 bg=#e0e0e0 ink=#808080
-- "https://example.invalid/x.png" 90 -785 192 23 empty label="https://example.invalid/x.png"
-- "run it" 62 -648 34 23 empty label="run it"
-- "open it" 117 -648 45 23 empty label="open it"
+- "https://example.invalid/x.png" 90 -1412 192 23 empty label="https://example.invalid/x.png"
+- "run it" 62 -1275 34 23 empty label="run it"
+- "open it" 117 -1275 45 23 empty label="open it"
 - "https://example.com/pull/118" 141 -117 190 23 empty label="https://example.com/pull/118"
 - "https://example.com/notes" 54 85 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"

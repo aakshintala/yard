@@ -85,6 +85,7 @@ thread-members "Coordinator, You" 776 -368 408 12 empty
 - "A, Create them now" 838 592 322 20 bg=#e0e0e0 ink=#202020
 - "B, Create each repo when its task first runs" 838 634 322 20 bg=#e0e0e0 ink=#202020
 - "C, Create the first 5 now and the rest later" 838 676 322 20 bg=#e0e0e0 ink=#202020
-reply "" 776 741 344 51 bg=#e0e0e0 ink=#808080
+- "Attach" 788 757 41 20 bg=#e0e0e0 ink=#202020
+reply "" 849 741 272 51 bg=#e0e0e0 ink=#808080
 send "" 1128 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
 - "Send" 1140 743 32 20 bg=#e0e0e0 ink=#808080

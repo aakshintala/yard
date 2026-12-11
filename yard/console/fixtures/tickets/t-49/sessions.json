@@ -1,0 +1,39 @@
+{
+  "ticket": "t-49",
+  "runs": [
+    {
+      "id": 14,
+      "job": "t-49-review-1",
+      "session_id": "9a7d",
+      "ticket": "t-49",
+      "role": null,
+      "kind": "review",
+      "side": "review",
+      "outside": false,
+      "harness": "fiber",
+      "model": "codex/gpt-6-luna",
+      "started_at": 1765380600000,
+      "ended_at": null,
+      "removed": 0,
+      "events": 3,
+      "pruned_at": null
+    },
+    {
+      "id": 12,
+      "job": "t-49-build-1",
+      "session_id": "5b1f0c2e",
+      "ticket": "t-49",
+      "role": null,
+      "kind": "build",
+      "side": "author",
+      "outside": false,
+      "harness": "claude",
+      "model": "claude-opus-5-5",
+      "started_at": 1765380000000,
+      "ended_at": 1765380540000,
+      "removed": 1,
+      "events": 6,
+      "pruned_at": null
+    }
+  ]
+}

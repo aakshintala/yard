@@ -54,6 +54,8 @@ pub struct Connection {
     capacity: Mutex<Option<Capacity>>,
     /// What the worker said of its tools.
     tools: Mutex<HostTools>,
+    /// The version the worker's `register` gave; empty until set.
+    version: Mutex<String>,
     /// `tools_ok` and `tools_failed` not yet read by the deployer.
     answers: Mutex<Vec<Message>>,
 }
@@ -99,8 +101,20 @@ impl Connection {
             changed: Condvar::new(),
             capacity: Mutex::new(None),
             tools: Mutex::new(HostTools::default()),
+            version: Mutex::new(String::new()),
             answers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Keep the version the worker's `register` gave.
+    pub fn set_version(&self, version: &str) {
+        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = version.to_string();
+    }
+
+    /// The version the worker's `register` gave, `None` before it is set.
+    pub fn version(&self) -> Option<String> {
+        let version = self.version.lock().unwrap_or_else(PoisonError::into_inner);
+        (!version.is_empty()).then(|| version.clone())
     }
 
     /// The address the worker connected from, without its port.
@@ -644,6 +658,10 @@ impl JobRunner for ReviewRouter<'_> {
         self.lanes.ends_through_tool(kind)
     }
 
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.lanes.reads_result(kind)
+    }
+
     /// A check runs on the ticket's host, so its receipt key is the lane
     /// runner's: isolating reviews leaves check receipts as they were.
     fn check_command(&self) -> Option<Vec<String>> {
@@ -864,7 +882,7 @@ impl JobRunner for RemoteJobRunner {
         self.started(connection.call(|id| Message::Launch {
             id,
             key,
-            order,
+            order: Box::new(order),
             token,
         })?)
     }
@@ -924,7 +942,7 @@ impl JobRunner for RemoteJobRunner {
         self.started(connection.call(|id| Message::Launch {
             id,
             key,
-            order,
+            order: Box::new(order),
             token,
         })?)
     }
