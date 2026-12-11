@@ -227,6 +227,9 @@ pub enum GitCall {
     Uncommitted {
         worktree: Worktree,
     },
+    WorktreeDiff {
+        worktree: Worktree,
+    },
     OnMain {
         worktree: Worktree,
         paths: Vec<String>,
@@ -310,6 +313,7 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::Uncommitted { worktree }
+            | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }
@@ -934,6 +938,7 @@ mod tests {
             env: Vec::new(),
             start_within_secs: Some(60),
             harness: None,
+            permission: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),

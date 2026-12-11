@@ -2,7 +2,8 @@
 /* Runs the real page in headless Chrome against fixtures, with no dependency. Run by check.sh; skipped, with a
    line saying so, when no Chrome is found (set CHROME to its path). Two things only a browser can show:
    - a post that tries to load things (raw HTML, an image, a script) makes no request, to any origin;
-   - at 390px a wide table and a long code line scroll inside the post and the page does not scroll sideways;
+   - at 390px a wide table and a long code line scroll inside the post, a long word outside code wraps inside it, and the
+     page does not scroll sideways;
    - a thread, and a Direct page, opens at its newest post and follows new ones, at 390px and at 1280px; scrolled up, a new
      post moves nothing and "New messages" shows and goes to the newest; scrolled up, a row added at the top, the bottom
      row removed, or a row above the screen growing leaves the first row on screen where it was;
@@ -26,7 +27,9 @@
      and the recommendation first on the recommended option; an answered card is one row, and Show unfolds it into Hide;
    - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
-     typing @ opens the roles above the box, inside the page, and a press on one writes @<name>;
+     typing @ opens the roles above the box, inside the page, and a press on one writes @<name>; in the Direct composer
+     and a Direct thread's box it lists the thread's role only, with a line of text under it, and letters of another role
+     show the line alone; "Direct" in the left column has no "+";
    - at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, and a post that
      arrives while it has focus is drawn and leaves its text, cursor and selection as they were. */
 const http = require("node:http");
@@ -124,6 +127,7 @@ const measure = () => {
   document.getElementById("result").textContent = JSON.stringify({
     found: !!post, page: { scroll: de.scrollWidth, client: de.clientWidth }, body: d.body.scrollWidth, thread: { scroll: thread.scrollWidth, client: thread.clientWidth },
     tables: over("#post-99 .md table"), pres: over("#post-99 .md pre"),
+    rule: [...post.querySelectorAll(".md p")].filter(e => e.textContent.includes("─".repeat(65))).map(e => ({ scroll: e.scrollWidth, client: e.clientWidth, right: e.getBoundingClientRect().right, post: post.getBoundingClientRect().right, wrap: getComputedStyle(e).overflowWrap })),
     card: { closed, font: pre && getComputedStyle(pre).fontFamily, md: !!(det && det.querySelector(".md")), opened: over("#post-98 pre.detail") },
     loaders: d.querySelectorAll("#thread .md img, #thread .md iframe, #thread .md script, #thread .md link, #thread .md object, #thread .md embed, #thread .md svg, #thread .md source, #thread .md video, #thread .md audio").length
   });
@@ -343,7 +347,7 @@ wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => 
 /* The thread's header and a post's menu at width w (Amendment 2026-12-07 (16)). Thread 10 is served with a 120-byte title. */
 const TITLE = "A title of exactly one hundred and twenty bytes, written to be longer than one line of the header at any width of it, ok";
 /* The box of a reply, a new thread or Direct, at one width (Amendment 2026-12-07 (17)). */
-const boxHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+const boxHarness = (w, hash, role) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
 const f = document.getElementById("f"), out = {};
@@ -360,13 +364,32 @@ wait("the box and the roles", () => D().querySelector("#thread .composer textare
   out.placeholder = ta.placeholder;
   ta.focus(); ta.value += "@"; ta.setSelectionRange(ta.value.length, ta.value.length);
   ta.dispatchEvent(new (W().InputEvent)("input", { data: "@", inputType: "insertText", bubbles: true }));
-  wait("the panel", () => form.querySelector(".picker [data-tag='design']"), () => {
+  // "Direct" in the left column: its heading and its rows, up to the column's foot, hold no "+" (Amendment 2026-12-09 (24)).
+  const h = [...D().querySelectorAll("#nav h2")].find(e => e.textContent.trim() === "Direct");
+  let direct = "";
+  for (let e = h; e && !e.matches(".foot"); e = e.nextElementSibling) direct += e.textContent + (e.getAttribute("aria-label") || "");
+  out.direct = { found: !!h, plus: direct.includes("+") };
+  const pick = "${role}", note = () => form.querySelector(".picker .note");
+  wait("the panel", () => form.querySelector(".picker [data-tag='" + pick + "']"), () => {
     const panel = form.querySelector(".picker"), de = D().documentElement;
+    const shown = e => e.checkVisibility() && R(e).width > 0;
     out.panel = { shown: panel.checkVisibility(), above: R(panel).bottom <= R(ta).top + 1, left: R(panel).left, right: R(panel).right, width: de.clientWidth, scroll: de.scrollWidth,
-      rows: [...panel.querySelectorAll("[data-tag]")].map(b => b.dataset.tag), copy: [...panel.querySelectorAll("[data-cc]")].map(b => b.textContent.trim()) };
-    panel.querySelector("[data-tag='design']").click();
-    out.after = { text: ta.value, panel: !!form.querySelector(".picker") };
-    done();
+      rows: [...panel.querySelectorAll("[data-tag]")].map(b => b.dataset.tag), copy: [...panel.querySelectorAll("[data-cc]")].map(b => b.textContent.trim()),
+      note: note() ? { text: note().textContent, shown: shown(note()), under: R(note()).top >= R(panel.querySelector("[data-tag]")).bottom - 1, control: note().matches("button, a, [tabindex]") || !!note().querySelector("button, a, [tabindex]") } : null };
+    // Letters that match only another role: the line alone, and nothing in the panel a pointer or Tab reaches.
+    const before = ta.value;
+    ta.value += "des"; ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.dispatchEvent(new (W().InputEvent)("input", { data: "s", inputType: "insertText", bubbles: true }));
+    const p2 = form.querySelector(".picker");
+    out.other = { rows: p2.querySelectorAll("li").length, note: note() ? note().textContent : null, shown: !!note() && shown(note()),
+      reach: [...p2.querySelectorAll("button, a, input, [tabindex]")].filter(shown).length };
+    ta.value = before; ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.dispatchEvent(new (W().InputEvent)("input", { inputType: "deleteContentBackward", bubbles: true }));
+    wait("the roles again", () => form.querySelector(".picker [data-tag='" + pick + "']"), () => {
+      form.querySelector(".picker [data-tag='" + pick + "']").click();
+      out.after = { text: ta.value, panel: !!form.querySelector(".picker") };
+      done();
+    });
   });
 }, done));
 </script>`;
@@ -906,7 +929,7 @@ function olderPage(d) {
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
     if (url.pathname === "/files.html") return res.writeHead(200, { "content-type": "text/html" }).end(filesHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
-    if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
+    if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("role") || "design"));
     if (url.pathname === "/question.html") return res.writeHead(200, { "content-type": "text/html" }).end(questionHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/confirm.html") return res.writeHead(200, { "content-type": "text/html" }).end(confirmHarness);
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
@@ -932,7 +955,7 @@ function olderPage(d) {
         `![a diagram](${farUrl}/md-img.png)`, `[run it](javascript:fetch('${farUrl}/js-link'))`, `[open it](data:text/html,<script src="${farUrl}/data-link"></script>)`].join("\n");
       d.posts.find(p => p.id === 12).text += "\n\n" + hostile;
       d.title = TITLE;
-      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}`, headline: "A wide table and a long code line." });
+      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}\n\n${"─".repeat(65)}`, headline: "A wide table and a long code line." });
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 98, sender: "yardd", kind: "alert", card: true, headline: "Fix it (t-5) is stopped: CI failed",
         text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
       body = JSON.stringify(d);
@@ -1025,6 +1048,9 @@ function olderPage(d) {
     assert.ok(r.pres.length === 1 && r.pres[0].scroll > r.pres[0].client, "the long code line scrolls inside the post: " + JSON.stringify(r.pres));
     for (const e of r.tables.concat(r.pres)) assert.ok(/^(auto|scroll)$/.test(e.overflowX), "it scrolls on its own, not through its container: " + JSON.stringify(e));
     for (const e of r.tables.concat(r.pres)) assert.ok(e.right <= 390, "a post's table or code ends inside the 390px page: " + JSON.stringify(e));
+    // A 65-character run of ─ outside code wraps inside its post rather than widening it (t-361).
+    assert.ok(r.rule.length === 1 && r.rule[0].wrap === "anywhere" && r.rule[0].scroll <= r.rule[0].client && r.rule[0].right <= r.rule[0].post,
+      "a long word outside code is no wider than its post: " + JSON.stringify(r.rule));
     assert.ok(r.page.scroll <= r.page.client && r.body <= r.page.client, "the page does not scroll sideways: " + JSON.stringify(r));
     assert.ok(r.thread.scroll <= r.thread.client, "the thread does not scroll sideways: " + JSON.stringify(r.thread));
     // A card at 390px: its text is open, its detail closed under "Show the detail"; opened, it is fixed-width text, not
@@ -1301,8 +1327,10 @@ function olderPage(d) {
     console.log("ok   headless Chrome: text selected in a post shows Quote below it at 390px and above it at 1280px, none over two posts; Quote writes it into the box, and the menu key offers it from 900px");
     // The box at both widths: the text and Send, no role control or chip; @ opens the roles above it (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
-      for (const [what, hash, holder] of [["a reply", "needs/topic/10", "Message, or @ a role"], ["a new thread", "needs/new/thread", "Message, # a channel, or @ a role"], ["Direct", "dm/coordinator", "Message, or @ a role"]]) {
-        const o = await dump(`${base}/box.html?w=${w}&hash=${encodeURIComponent(hash)}`, BUDGET);
+      for (const [what, hash, holder, direct] of [["a reply", "needs/topic/10", "Message, or @ a role"], ["a new thread", "needs/new/thread", "Message, # a channel, or @ a role"],
+        ["Direct", "dm/coordinator", "Message, or @ a role", "coordinator"], ["a Direct thread", "dm/coordinator/topic/90", "Message, or @ a role", "coordinator"]]) {
+        const role = direct || "design";
+        const o = await dump(`${base}/box.html?w=${w}&hash=${encodeURIComponent(hash)}&role=${role}`, BUDGET);
         const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
         assert.ok(m, `${what} at ${w}px: the box harness wrote a result`);
         const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
@@ -1312,8 +1340,19 @@ function olderPage(d) {
         assert.equal(v.placeholder, holder, at + show);
         assert.ok(v.panel.shown && v.panel.above, at + "@ opens the roles above the box" + show);
         assert.ok(v.panel.left >= 0 && v.panel.right <= v.panel.width && v.panel.scroll <= v.panel.width, at + "inside the page" + show);
-        assert.ok(v.panel.rows.includes("design") && v.panel.copy.every(c => c === "Copy"), at + "each row ends in Copy" + show);
-        assert.ok(v.after.text.endsWith("@design ") && !v.after.panel, at + "a press writes @design and closes the panel" + show);
+        assert.ok(v.panel.copy.every(c => c === "Copy") && v.panel.copy.length === v.panel.rows.length, at + "each row ends in Copy" + show);
+        assert.ok(v.direct.found && !v.direct.plus, at + "\"Direct\" has no +" + show);
+        const LINE = "For another role, start a thread in a channel.";
+        if (direct) {
+          // A Direct box (Amendment 2026-12-09 (24)): its own role only, the line under it, and the line alone for another.
+          assert.deepEqual(v.panel.rows, [direct], at + "the thread's role only" + show);
+          assert.ok(v.panel.note && v.panel.note.text === LINE && v.panel.note.shown && v.panel.note.under && !v.panel.note.control, at + "the line of text is under the role" + show);
+          assert.ok(v.other.rows === 1 && v.other.note === LINE && v.other.shown && v.other.reach === 0, at + "letters of another role show the line alone, with nothing to press" + show);
+        } else {
+          assert.deepEqual(v.panel.rows, ["surveyor", "flywheel", "switchyard", "coordinator", "design"], at + "every role" + show);
+          assert.equal(v.panel.note, null, at + show);
+        }
+        assert.ok(v.after.text.endsWith(`@${role} `) && !v.after.panel, at + `a press writes @${role} and closes the panel` + show);
       }
     }
     // Files (ticket 44): images within the post and 360px, their space reserved from width and height, loaded lazily and
