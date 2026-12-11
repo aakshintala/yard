@@ -1412,6 +1412,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             merge: Default::default(),
             receipt_days: 0,
             check_timeout: std::time::Duration::from_secs(1800),
+            title_max: 80,
         },
     };
 

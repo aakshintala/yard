@@ -21,6 +21,8 @@
   "members": [
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": 2,
   "last_id": 58,
   "last_from": "coordinator",
@@ -49,6 +51,7 @@
   ],
   "summary": null,
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "Fixed by pinning the time zone.",

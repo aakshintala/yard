@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::topics::OWNER;
+use crate::store::OWNER;
 use crate::store::{
     DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError, check_title,
 };
