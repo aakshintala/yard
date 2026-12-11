@@ -117,6 +117,7 @@ const PARSER_STACK_TEST_VAR: &str = "YARD_TEST_PARSER_STACK";
 /// [`PARSER_STACK_TEST_VAR`] names.
 fn parser_stack() -> usize {
     #[cfg(test)]
+    // hermetic: a test sets it for the child test process it runs
     if let Some(bytes) = std::env::var(PARSER_STACK_TEST_VAR)
         .ok()
         .and_then(|bytes| bytes.parse().ok())
@@ -6630,12 +6631,12 @@ mod tests {
             "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
         ];
         let run = |test: &str, stack: usize| {
-            std::process::Command::new(std::env::current_exe().unwrap())
+            crate::testing::command(std::env::current_exe().unwrap())
                 .args(["--exact", test, "--test-threads", "1"])
                 .env(PARSER_STACK_TEST_VAR, stack.to_string())
                 .env(
-                    crate::worker::tests::YARD_TEST_BINARY,
-                    crate::worker::tests::yard_binary(),
+                    crate::testing::YARD_TEST_BINARY,
+                    crate::testing::handed(crate::testing::yard_binary()),
                 )
                 .output()
                 .unwrap()

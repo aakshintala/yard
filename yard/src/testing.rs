@@ -698,6 +698,21 @@ mod tests {
         assert!(!scan(&std::fs::read_to_string(&support).unwrap(), true).is_empty());
     }
 
+    /// The repo's own `src/test_wait.rs`, which the test-only `src/testing.rs`
+    /// loads by `#[path]`, is test code whole, so its host read needs the
+    /// `hermetic:` line it has.
+    #[test]
+    fn the_wait_module_testing_loads_is_scanned_whole() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(test_files(&files).contains(&src.join("test_wait.rs")));
+        let text = std::fs::read_to_string(src.join("test_wait.rs")).unwrap();
+        assert!(scan(&text, true).is_empty());
+        let bare = text.replace("hermetic:", "excuse:");
+        assert!(!scan(&bare, true).is_empty());
+    }
+
     /// Reading the host is caught however it is spelled: an import of the
     /// function, spaces in the path, a renamed module, a glob.
     #[test]
