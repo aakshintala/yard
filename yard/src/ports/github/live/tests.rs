@@ -1413,6 +1413,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
             check_timeout: std::time::Duration::from_secs(1800),
+            title_max: 80,
         },
     };
 

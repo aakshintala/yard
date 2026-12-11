@@ -265,6 +265,7 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 /* The recommendation, on the recommended option: one line in the accent colour. */
 .opt .rec { color: var(--owner); margin: 0 0 6px; }
 .recw { font-size: 14px; margin: 0 0 8px; }
+.mergepast { font-size: 14px; margin: 0 0 8px; max-width: 68ch; }
 .question .qshow { margin-left: auto; background: none; border: 1px solid var(--rule); border-radius: 6px; padding: 2px 10px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
 /* Answered, folded to one row: a tick, the question, the option chosen in a green chip, and Show. */
 .question.folded { padding: 8px 14px; }
