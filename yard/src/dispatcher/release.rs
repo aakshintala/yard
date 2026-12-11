@@ -24,6 +24,9 @@ const RED: [&str; 3] = ["failure", "timed_out", "startup_failure"];
 #[derive(Default)]
 pub struct Reads {
     last: HashMap<String, Duration>,
+    /// The repos whose last read failed, whose `github` conditions this
+    /// read opened.
+    failing: std::collections::HashSet<String>,
     jobs: HashMap<(String, i64, u32), Vec<RunJob>>,
 }
 
@@ -131,8 +134,44 @@ impl Dispatcher {
         for (repo, branch, hold) in due {
             self.releases.last.insert(repo.clone(), now);
             match self.read_release(&repo, &branch, &hold) {
-                Ok(release) => self.keep_release(&repo, release),
-                Err(error) => eprintln!("yardd: reading the release runs of {repo}: {error}"),
+                Ok(release) => {
+                    self.keep_release(&repo, release);
+                    self.read_answered(&repo);
+                }
+                Err(error) => {
+                    eprintln!("yardd: reading the release runs of {repo}: {error}");
+                    self.read_failed(&repo);
+                }
+            }
+        }
+    }
+
+    /// A failed read is the `github` condition's, as any read's: `github`
+    /// (switchyard's) and `github:<repo>` (the owner's) open, each alerted
+    /// once open `[waits] alert_after_minutes`. The last state read stands.
+    fn read_failed(&mut self, repo: &str) {
+        let after = self.config.waits.alert_after_minutes;
+        for name in ["github".to_string(), format!("github:{repo}")] {
+            let kept = self
+                .store
+                .condition_open(&name, None)
+                .and_then(|()| self.store.condition_alert(&name, after, None));
+            if let Err(error) = kept {
+                eprintln!("yardd: the {name} condition: {error}");
+            }
+        }
+        self.releases.failing.insert(repo.to_string());
+    }
+
+    /// A read answered: the outage this repo's failed read opened is over.
+    fn read_answered(&mut self, repo: &str) {
+        if !self.releases.failing.remove(repo) {
+            return;
+        }
+        for name in ["github".to_string(), format!("github:{repo}")] {
+            if let Err(error) = self.store.condition_close(&name) {
+                eprintln!("yardd: the {name} condition: {error}");
+                self.releases.failing.insert(repo.to_string());
             }
         }
     }

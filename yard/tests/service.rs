@@ -11090,6 +11090,17 @@ fn before_the_first_read_no_unmarked_ticket_merges_and_a_failed_read_keeps_the_l
     );
     let status = world.ask(&["status"]).text;
     assert!(status.contains("release: not read yet"), "{status}");
+    // The failed read is the `github` condition's.
+    let open_names = |world: &World| -> Vec<String> {
+        let open = world.store.open_conditions().unwrap();
+        open.into_iter().map(|c| c.name).collect()
+    };
+    let names = open_names(&world);
+    assert!(
+        names.contains(&"github:example/widgets".to_string()),
+        "{names:?}"
+    );
+    assert!(names.contains(&"github".to_string()), "{names:?}");
 
     // The first read succeeds and finds the nightly green.
     world
@@ -11108,6 +11119,12 @@ fn before_the_first_read_no_unmarked_ticket_merges_and_a_failed_read_keeps_the_l
     world.clock.advance(RELEASE_READ);
     world.tick();
     assert_eq!(world.last_event(a), "after_merge.done");
+    let names = open_names(&world);
+    assert!(
+        !names.contains(&"github:example/widgets".to_string()),
+        "{names:?}"
+    );
+    assert!(!names.contains(&"github".to_string()), "{names:?}");
 
     // The next nightly fails; a read that fails after it keeps it red,
     // though a later run has passed meanwhile.
