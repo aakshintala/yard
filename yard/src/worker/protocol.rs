@@ -93,9 +93,9 @@ impl CallError {
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
-            PortError::NotImplemented { .. } | PortError::HostDown { .. } => {
-                ("failed", error.to_string(), None)
-            }
+            PortError::NotImplemented { .. }
+            | PortError::HostDown { .. }
+            | PortError::LockLost { .. } => ("failed", error.to_string(), None),
         };
         CallError {
             kind: kind.to_string(),
@@ -695,10 +695,7 @@ pub enum Message {
     /// ended, whose ticket is closed here and whose session log yardd has
     /// stored. The reply carries whether it was removed: the runner refuses a
     /// job that has not ended or whose ticket is not closed.
-    RemoveJob {
-        id: u64,
-        key: String,
-    },
+    RemoveJob { id: u64, key: String },
     /// yardd: re-exec yourself, with your own binary and argv, once every
     /// call in flight has written what it writes. Carries nothing the worker
     /// executes. Not answered: the connection drops and the new process

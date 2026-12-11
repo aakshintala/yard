@@ -20,7 +20,7 @@ use yard::cli::{Cli, run};
 
 /// Prints the result on stdout, as text or with `--json` as one JSON value,
 /// and exits with the command's code. An error goes to stderr, as
-/// `{"error": ...}` with `--json`, and exits 1.
+/// `{"error": ...}` with `--json`, and exits with its code, 1 for most.
 fn main() -> ExitCode {
     // The job supervisor the live job runner starts; not a user command.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -97,7 +97,7 @@ fn main() -> ExitCode {
                 false => format!("yard: {error}"),
             };
             let _ = writeln!(std::io::stderr(), "{message}");
-            ExitCode::FAILURE
+            ExitCode::from(error.code())
         }
     }
 }

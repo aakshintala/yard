@@ -3,10 +3,12 @@
 //!
 //! A worktree with no job running is idle. Its build output goes at once
 //! when its ticket is closing or closed, and a day after the ticket parked.
-//! Before a build takes its slot, a host whose lanes disk is under
-//! `clear_below_gb` clears idle worktrees, closing first, then parked, then
-//! waiting, each oldest first, until it is back above; the disk guard then
-//! decides as before.
+//! Each tick, before its launches, and again before a build takes its
+//! slot, a host whose lanes disk is under the higher of `clear_below_gb`
+//! and its `min_free_gb` clears idle worktrees, closing first, then
+//! parked, then waiting, each oldest first, until it is back above; the
+//! disk guard then decides as before. A held host therefore always clears
+//! what it can before it is held (D-438-2).
 //!
 //! A clear holds the ticket's start fence ([`Shared::starts`]) and looks at
 //! the ticket again under it, so a job that starts meanwhile either is seen
@@ -200,7 +202,8 @@ impl Clearing<'_> {
         }
     }
 
-    /// While `host`'s lanes disk is under `clear_below_gb`, clear its idle
+    /// While `host`'s lanes disk is under the higher of `clear_below_gb`
+    /// and its `min_free_gb`, clear its idle
     /// worktrees, closing first, then parked, then waiting, each oldest
     /// first. Each clear counts its bytes in the host's reading, which a
     /// heartbeat replaces, so it stops as soon as the disk is back above.
@@ -262,20 +265,26 @@ impl Clearing<'_> {
 }
 
 impl Dispatcher {
-    /// Clear the build output the timed rule says is due. The low-disk
-    /// clear runs before each build takes its slot ([`Clearing::low_disk`]).
+    /// Clear the build output the timed rule says is due, then run the
+    /// low-disk clear ([`Clearing::low_disk`]) on each host, before the
+    /// tick's launches: a host held by its disk guard admits nothing, so
+    /// no build would reach the clear that also runs before each build
+    /// takes its slot.
     pub(super) fn clear_builds(&self, now: Timestamp) {
         let clear = |ticket| {
             self.lanes
                 .clear_build(ticket)
                 .map_err(|error| error.to_string())
         };
-        Clearing {
+        let clearing = Clearing {
             store: &self.store,
             config: &self.config,
             shared: &self.shared,
             clear: &clear,
+        };
+        clearing.timed(now);
+        for host in self.config.hosts.keys() {
+            clearing.low_disk(host);
         }
-        .timed(now);
     }
 }

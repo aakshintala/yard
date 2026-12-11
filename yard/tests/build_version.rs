@@ -110,7 +110,7 @@ fn a_build_with_git_dir_set_to_another_repository_names_its_own_sources() {
         "a_packed_branch_that_advances_is_seen_by_what_the_script_watches",
         "a_build_with_no_git_names_its_sources",
     ] {
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
+        let out = hermetic::command(std::env::current_exe().unwrap())
             .args(["--exact", name, "--test-threads=1"])
             .env("GIT_DIR", other.0.join(".git"))
             .env("GIT_WORK_TREE", &other.0)
