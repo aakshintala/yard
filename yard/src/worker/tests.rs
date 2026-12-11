@@ -4508,7 +4508,10 @@ fn a_heartbeat_during_forgotten_worktree_cleanup_sets_the_hosts_gauges() {
         gauges: Some(reading.clone()),
     });
     let ack = worker.recv("heartbeat_ack");
-    assert!(matches!(ack, Message::HeartbeatAck { seq: 1, .. }), "{ack:?}");
+    assert!(
+        matches!(ack, Message::HeartbeatAck { seq: 1, .. }),
+        "{ack:?}"
+    );
     worker.send(&Message::Reply {
         id,
         ok: serde_json::Value::Null,
