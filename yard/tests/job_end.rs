@@ -1736,6 +1736,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
         running_test_pattern: None,
+        cache_max_gb: None,
         job_timeout: Some(Duration::from_secs(600)),
         harness,
     });
