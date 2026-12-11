@@ -162,6 +162,9 @@ pub const TICKET_EDITED: &str = "ticket.edited";
 /// section 6, D-166-1).
 pub const RETURNED: &str = "returned";
 
+/// The event a ticket's close appends, marking where it falls in the record.
+pub const TICKET_CLOSED: &str = "ticket.closed";
+
 /// The event `yard ticket return` appends beside its `close.requested`:
 /// `by`, `why` and the process label it put back.
 pub const TICKET_RETURNED: &str = "ticket.returned";
@@ -583,6 +586,7 @@ impl Store {
                 "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
                 [ticket.id.0, blocker.0],
             )?;
+            self.open_block(ticket.id, *blocker)?;
         }
         // Made in yard and not internal: it gets an issue on the next sync
         // (`docs/design/move.md`, section 5).
@@ -1599,6 +1603,7 @@ impl Store {
             "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
             [ticket.0, by.0],
         )?;
+        self.open_block(ticket, by)?;
         // A blocked ticket waits on no limit (worker.md section 6b).
         if blocker.state == TicketState::Open {
             self.end_open_wait(ticket)?;
@@ -1610,13 +1615,15 @@ impl Store {
     /// Remove the edge "`ticket` is blocked by `by`". Removing an edge that
     /// does not exist changes nothing.
     pub fn unblock(&self, ticket: TicketId, by: TicketId) -> Result<(), StoreError> {
-        self.ticket(ticket)?;
-        self.ticket(by)?;
-        self.conn.execute(
-            "DELETE FROM deps WHERE ticket_id = ?1 AND blocked_by = ?2",
-            [ticket.0, by.0],
-        )?;
-        Ok(())
+        self.joined(|| {
+            self.ticket(ticket)?;
+            self.ticket(by)?;
+            self.conn.execute(
+                "DELETE FROM deps WHERE ticket_id = ?1 AND blocked_by = ?2",
+                [ticket.0, by.0],
+            )?;
+            self.end_block(ticket, by)
+        })
     }
 
     /// Finish a merged ticket: close it, append the event `event` builds from
@@ -1652,6 +1659,11 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NoTicket(id));
         }
+        // Where a flake ticket's close falls among the events: its later
+        // sightings count from here (`file_seen_before`).
+        if self.ticket(id)?.title.starts_with(super::FLAKY_TITLE) {
+            self.append_event(id, TICKET_CLOSED, &serde_json::json!({}))?;
+        }
         // The `fixes_main` mark ends with the ticket (order.md, section 4).
         tx.execute(
             "UPDATE tickets SET fixes_main_by = NULL, fixes_main_why = NULL, fixes_main_at = NULL
@@ -1662,6 +1674,7 @@ impl Store {
         // no `unparked`) has no park left to take.
         self.close_park(id, "closed: the ticket closed")?;
         self.end_open_wait(id)?;
+        self.end_blocks_of(id)?;
         let unblocked = {
             let mut statement = tx.prepare(
                 "SELECT deps.ticket_id FROM deps

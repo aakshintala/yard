@@ -1,0 +1,192 @@
+//! Files on a post (console-api.md, Amendment 2026-12-06 (12)): what a read lists of each,
+//! `POST /api/files` to upload one, `GET /api/files/{id}` for an image's bytes, and the viewer's
+//! address for any other kind.
+
+use serde::Deserialize;
+
+use super::picture::WriteError;
+use super::{Fetch, NoAnswer, ReadError};
+
+/// At most this many files go on a post.
+pub const MOST: usize = 10;
+
+/// A file on a post, as `posts[].files[]` lists it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct File {
+    pub id: u64,
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    /// Only on an image.
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default)]
+    pub missing: bool,
+}
+
+impl File {
+    /// Its width and height when it is an image drawn in the post.
+    pub fn image(&self) -> Option<(u32, u32)> {
+        match (self.width, self.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+            _ => None,
+        }
+    }
+}
+
+/// The viewer's address for file `id`: a page from `yardd` the system's browser opens.
+pub fn viewer(origin: &str, id: u64) -> String {
+    format!("{origin}/files/{id}")
+}
+
+/// `GET <origin>/api/files/<id>`: the file's bytes, to a signed-in session.
+pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Vec<u8>, ReadError> {
+    let answer = fetch
+        .get_bytes(&format!("{origin}/api/files/{id}"))
+        .map_err(|NoAnswer| ReadError::NoAnswer)?;
+    if answer.status != 200 || answer.body.is_empty() {
+        return Err(ReadError::NotYard);
+    }
+    Ok(answer.body)
+}
+
+/// `name` as `X-Yard-File-Name` carries it: UTF-8, percent-encoded.
+pub fn encode(name: &str) -> String {
+    name.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct Uploaded {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct Refused {
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+/// `POST <origin>/api/files` with the file's bytes: the id it is stored under, to put on a
+/// post. `sent` is told how many bytes have gone so far.
+pub fn upload(
+    fetch: &dyn Fetch,
+    origin: &str,
+    name: &str,
+    bytes: &[u8],
+    sent: &(dyn Fn(u64) + Sync),
+) -> Result<u64, WriteError> {
+    let answer = fetch
+        .upload(&format!("{origin}/api/files"), &encode(name), bytes, sent)
+        .map_err(|NoAnswer| WriteError::NoAnswer)?;
+    if answer.status == 401 {
+        return Err(WriteError::SignIn);
+    }
+    if answer.status == 200
+        && let Ok(up) = serde_json::from_str::<Uploaded>(&answer.body)
+    {
+        return Ok(up.id);
+    }
+    let refused: Option<Refused> = serde_json::from_str(&answer.body).ok();
+    let why = refused.and_then(|r| r.detail.or(r.error));
+    Err(WriteError::Refused(match (answer.status, why.as_deref()) {
+        (413, _) | (_, Some("size")) => "this file is too large for Yard".into(),
+        (_, Some("kind")) => "Yard does not take this kind of file".into(),
+        (_, Some(why)) => why.to_owned(),
+        (status, None) => format!("Yard answered {status}"),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::Fake;
+
+    const ORIGIN: &str = "https://yard.example.ts.net";
+
+    #[test]
+    fn a_name_outside_ascii_is_percent_encoded() {
+        assert_eq!(encode("chart.png"), "chart.png");
+        assert_eq!(encode("plan é 1.pdf"), "plan%20%C3%A9%201.pdf");
+    }
+
+    #[test]
+    fn an_upload_sends_the_bytes_and_the_name_and_gives_the_id() {
+        let fake = Fake::console();
+        fake.answer_uploads(Some((
+            200,
+            r#"{"id":7,"name":"a b.png","kind":"png","size":3}"#,
+        )));
+        let id = upload(&fake, ORIGIN, "a b.png", b"abc", &|_| {}).unwrap();
+        assert_eq!(id, 7);
+        assert_eq!(
+            fake.uploads(),
+            [(
+                format!("{ORIGIN}/api/files"),
+                "a%20b.png".to_owned(),
+                b"abc".to_vec()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_refused_upload_says_why() {
+        let fake = Fake::console();
+        fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
+        assert_eq!(
+            upload(&fake, ORIGIN, "big.pdf", b"x", &|_| {}),
+            Err(WriteError::Refused(
+                "this file is too large for Yard".into()
+            ))
+        );
+        fake.answer_uploads(Some((400, r#"{"error":"kind"}"#)));
+        assert_eq!(
+            upload(&fake, ORIGIN, "a.exe", b"x", &|_| {}),
+            Err(WriteError::Refused(
+                "Yard does not take this kind of file".into()
+            ))
+        );
+        fake.answer_uploads(Some((401, "{}")));
+        assert_eq!(
+            upload(&fake, ORIGIN, "a.png", b"x", &|_| {}),
+            Err(WriteError::SignIn)
+        );
+        fake.lose_writes(false);
+        assert_eq!(
+            upload(&fake, ORIGIN, "a.png", b"x", &|_| {}),
+            Err(WriteError::NoAnswer)
+        );
+    }
+
+    #[test]
+    fn the_viewer_s_address_is_the_origin_s() {
+        assert_eq!(viewer(ORIGIN, 4), format!("{ORIGIN}/files/4"));
+    }
+
+    #[test]
+    fn a_file_s_bytes_are_asked_for_by_id() {
+        let fake = Fake::console();
+        fake.file(3, b"png");
+        assert_eq!(get(&fake, ORIGIN, 3).unwrap(), b"png");
+        assert_eq!(get(&fake, ORIGIN, 4), Err(ReadError::NotYard));
+        assert_eq!(
+            fake.asked(),
+            [
+                format!("{ORIGIN}/api/files/3"),
+                format!("{ORIGIN}/api/files/4")
+            ]
+        );
+    }
+}

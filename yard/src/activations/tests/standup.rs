@@ -87,7 +87,6 @@ fn propose(h: &mut Harness, run: i64, role: &str, text: &str) -> i64 {
 }
 
 fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
-    use clap::Parser;
     let args = ["yard", "--config", "unused.toml"]
         .into_iter()
         .chain(args.iter().copied());
@@ -562,7 +561,6 @@ fn the_cost_table_counts_the_standups_tokens_apart_from_the_improve_runs() {
 
 #[test]
 fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
-    use clap::Parser;
     let mut h = two("");
     let (_, _, root) = opened(&mut h);
     let standup = h.store.standup_of_topic(root.id).unwrap().unwrap();

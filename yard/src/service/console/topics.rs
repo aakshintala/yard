@@ -11,12 +11,10 @@ use serde_json::{Value, json};
 use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
-    Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic, Work,
-    WorkKind,
+    OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic,
+    Work, WorkKind,
 };
 use crate::types::{TicketId, Timestamp};
-
-pub(super) const OWNER: &str = "owner";
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
@@ -954,11 +952,43 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         "continued_in": continued_in,
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
+        "ci_failed": ci_failed(store, &topic)?,
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
     }
     Ok(Some(value))
+}
+
+/// `{pr, pr_url}` of the topic's ticket while its last record is a
+/// `ci_failed` park, else null. The console adds its line on merging past
+/// a failing check under a question to the owner in such a thread
+/// (console-api.md, the cards table): the words are the console's.
+fn ci_failed(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
+    let Some(id) = topic.root.ticket else {
+        return Ok(Value::Null);
+    };
+    let rows = store.events(id)?;
+    let parked = crate::store::last_record(&rows)
+        .is_some_and(|row| row.name == "parked" && row.payload["reason"] == "ci_failed");
+    if !parked {
+        return Ok(Value::Null);
+    }
+    let events: Vec<Event> = rows
+        .iter()
+        .map(|row| {
+            Event::from_row(row).unwrap_or_else(|_| Event::Other {
+                name: row.name.clone(),
+                payload: row.payload.clone(),
+            })
+        })
+        .collect();
+    let pr = Facts::fold(&events).pr.map(|pr| pr.0);
+    let repo = store.ticket(id)?.repo;
+    Ok(json!({
+        "pr": pr,
+        "pr_url": pr.map(|n| format!("https://github.com/{repo}/pull/{n}")),
+    }))
 }
 
 /// `GET /api/direct/{role}`: every Direct thread with `role`, open or
@@ -1418,6 +1448,67 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_names_the_pull_request_while_its_ticket_is_parked_on_a_failing_check() {
+        let (store, _) = store();
+        let ticket = crate::store::testing::ticket(&store, "one", &[]);
+        let id = ticket.id;
+        store
+            .append_event(id, "open_pr.done", &json!({"pr": 42}))
+            .unwrap();
+        let ask = |body: &str| NewPost {
+            sender: "flywheel".to_string(),
+            addressee: Some(OWNER.to_string()),
+            kind: PostKind::Question,
+            ticket: Some(id),
+            reply_to: None,
+            body: body.to_string(),
+        };
+        // Before the park: nothing to add.
+        let before = store.new_post(&ask("Merge past it?")).unwrap().id;
+        assert_eq!(
+            one(&store, &ROLES, before).unwrap().unwrap()["ci_failed"],
+            Value::Null
+        );
+
+        let payload = json!({"step": "wait_ci", "reason": "ci_failed", "seen": "red", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        let root = store
+            .new_post(&ask("Merge past the failing check?"))
+            .unwrap()
+            .id;
+        let url = format!("https://github.com/{}/pull/42", ticket.repo);
+        assert_eq!(
+            one(&store, &ROLES, root).unwrap().unwrap()["ci_failed"],
+            json!({"pr": 42, "pr_url": url})
+        );
+        // An annotation after the park leaves it the last record.
+        store
+            .append_event(id, "ticket.marked", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert_eq!(
+            one(&store, &ROLES, root).unwrap().unwrap()["ci_failed"]["pr"],
+            42
+        );
+
+        // The park ends: the line goes.
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert_eq!(
+            one(&store, &ROLES, root).unwrap().unwrap()["ci_failed"],
+            Value::Null
+        );
+
+        // Another reason does not count.
+        let payload = json!({"step": "build", "reason": "round_limit", "seen": "", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        assert_eq!(
+            one(&store, &ROLES, root).unwrap().unwrap()["ci_failed"],
+            Value::Null
+        );
+    }
+
+    #[test]
     fn the_owners_post_lists_who_picked_it_up_and_whether_all_it_names_did() {
         let (store, clock) = store();
         let both = post(&store, OWNER, "all", None, &["flywheel", "switchyard"]).id;
@@ -1452,6 +1543,28 @@ mod tests {
             .find(|post| post["id"] == reply)
             .unwrap();
         assert_eq!(reply["picked_up"], json!([]));
+    }
+
+    #[test]
+    fn an_admin_wait_for_a_role_turns_the_owners_post_picked_up_by_that_role() {
+        let (store, clock) = store();
+        let note = post(&store, OWNER, "flywheel", None, &[]).id;
+        let store = store.with_caller("admin");
+        let pace = crate::cli::Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let waited =
+            crate::cli::wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
+        assert_eq!(waited.value[0]["id"], note);
+        let thread = one(&store, &ROLES, note).unwrap().unwrap();
+        assert_eq!(
+            (
+                &thread["posts"][0]["picked_up"],
+                &thread["posts"][0]["picked_up_by_all"]
+            ),
+            (&json!([{"role": "flywheel", "at": 1_000}]), &json!(true))
+        );
     }
 
     #[test]

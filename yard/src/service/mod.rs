@@ -15,6 +15,7 @@ pub mod hosts;
 mod lines;
 pub mod owner;
 pub mod server;
+pub mod slot;
 pub mod tokens;
 pub mod tools;
 pub mod workers;
@@ -70,11 +71,15 @@ pub struct Shared {
     /// One `BuildSlots` per host, made on first use with the cap
     /// [`Shared::new`] was given; the dispatcher sets each host's cap.
     slots: Mutex<HashMap<String, Arc<BuildSlots>>>,
+    /// Where the hosts' slot holds are kept for a restart, once set.
+    holds: Mutex<Option<Arc<dyn gate::HoldLedger>>>,
     first_cap: u32,
     /// Held while a host's caps are read and set on its slots.
     caps: Mutex<()>,
     /// The workers' connections, by host.
     pub workers: Arc<Workers>,
+    /// The hosts' slot directories as last read, for `yard status`.
+    pub sizes: slot::SlotSizes,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     /// The GitHub tokens, kept across passes and main reads, and the values
@@ -267,9 +272,11 @@ impl Shared {
             admission: Mutex::new(()),
             starts: Starts::default(),
             slots: Mutex::new(HashMap::new()),
+            holds: Mutex::new(None),
             first_cap: build_cap,
             caps: Mutex::new(()),
             workers: Arc::new(Workers::default()),
+            sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
             tokens: TokenCache::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
@@ -292,13 +299,36 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The state if no one holds it now, for a test that checks the lock is
+    /// held across a read.
+    #[cfg(test)]
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+        self.state.try_lock().ok()
+    }
+
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let ledger = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
         slots
             .entry(host.to_string())
-            .or_insert_with(|| Arc::new(BuildSlots::new(self.first_cap)))
+            .or_insert_with(|| {
+                let made = Arc::new(BuildSlots::new(self.first_cap));
+                if let Some(ledger) = ledger.as_ref() {
+                    made.keep_in(host, ledger.clone());
+                }
+                made
+            })
             .clone()
+    }
+
+    /// Keep every host's slot holds in `ledger` from now on.
+    pub fn keep_holds(&self, ledger: Arc<dyn gate::HoldLedger>) {
+        let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        for (host, held) in slots.iter() {
+            held.keep_in(host, ledger.clone());
+        }
+        *self.holds.lock().unwrap_or_else(PoisonError::into_inner) = Some(ledger);
     }
 
     /// The host a pass over `id` runs on: the one `admit` let it in on, else
@@ -387,8 +417,9 @@ pub trait Lanes: Send + Sync {
 
     /// Whether `host` can run no harness entry of `ticket`'s `kind` job at
     /// `tier` under the ticket's `not-harness` marks now (D-164-1), read the
-    /// way a pick reads it. `None` where it cannot be read: lanes with no job
-    /// runner, or one that fails.
+    /// way a pick reads it. Lanes with no job runner refuse no harness, so
+    /// there is no gap; `None` is a read that failed, which no caller takes
+    /// for a fit.
     fn harness_gap(
         &self,
         _ticket: TicketId,
@@ -396,7 +427,21 @@ pub trait Lanes: Send + Sync {
         _kind: crate::ports::job_runner::JobKind,
         _tier: crate::types::Tier,
     ) -> Option<bool> {
-        None
+        Some(false)
+    }
+
+    /// [`Lanes::pick`] as placement reads it: on `host`'s own job runner,
+    /// whatever review routing sends the job elsewhere (models.md M6: fit is
+    /// the candidate host's refusals alone).
+    fn fit_pick(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.pick(ticket, host, kind, tier, quota)
     }
 
     /// The pick `host` makes for `ticket`'s `kind` job at `tier` with the
@@ -732,6 +777,49 @@ pub fn reserve_unfinished(
     // What it asks includes whether it is its repo's fix of a red main, so
     // the exemption a fix that ran over a role's cap used is still used.
     let ask = |job: &UnfinishedJob| gate::job_ask_of(store, job.ticket);
+    // The slots the store kept for this host (repos.md section 3). A `yard
+    // slot run`'s hold comes back as it was, for as long as its guard may
+    // still be running the command: yardd's restart does not free its slot.
+    // A check keeps the number it was given, so it keeps its checkout. A hold
+    // whose guard has not claimed it keeps its deadline; one past its end is
+    // dropped unless, on a host yardd runs, its guard is still running.
+    let kept = store.slot_holds(host)?;
+    let now_ms = crate::ports::job_runner::remote::now_ms();
+    for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
+        let unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
+        let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+        if unclaimed_for.is_some_and(|left| left <= 0)
+            || (ended && !(slot::guard_runs(config, host, hold)))
+        {
+            store.drop_slot_hold(&hold.key)?;
+            continue;
+        }
+        if ended {
+            let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
+            store.extend_slot_hold(&hold.key, now_ms.saturating_add(grace))?;
+        }
+        let need = gate::Need {
+            ticket: hold.ticket.map(TicketId),
+            repo: hold.repo.clone(),
+            builds: hold.builds,
+            mem_mb: hold.mem_mb,
+            disk_gb: hold.disk_gb,
+            hold_secs: None,
+            claim_within: None,
+        };
+        slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
+        if let Some(left) = unclaimed_for {
+            slots.lend(
+                &hold.key,
+                Duration::from_millis(u64::try_from(left).unwrap_or(0)),
+            );
+        }
+    }
+    let slot = |job: &UnfinishedJob| -> Option<u32> {
+        kept.iter()
+            .find(|hold| hold.key == job.key)
+            .map(|hold| hold.slot)
+    };
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
         // A job sent to the review worker is its, not this host's: the pass
@@ -748,7 +836,7 @@ pub fn reserve_unfinished(
             continue;
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
-                slots.reserve_with(&job.key, Some(&handle), need(&job)?);
+                slots.reserve_numbered(&job.key, Some(&handle), need(&job)?, slot(&job));
             }
             if gate::takes_a_job(job.kind) {
                 slots.reserve_job(&job.key, Some(&handle), ask(&job)?);
@@ -768,13 +856,20 @@ pub fn reserve_unfinished(
             Err(error) => {
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
                 if gate::takes_a_slot(job.kind) {
-                    slots.reserve_with(&job.key, None, need(&job)?);
+                    slots.reserve_numbered(&job.key, None, need(&job)?, slot(&job));
                 }
                 if gate::takes_a_job(job.kind) {
                     slots.reserve_job(&job.key, None, ask(&job)?);
                 }
                 shared.lock().unstopped.insert(job.key, job.ticket);
             }
+        }
+    }
+    // A kept hold nothing took up again is of a job that ended while yardd
+    // was down.
+    for hold in &kept {
+        if slots.number(&hold.key).is_none() {
+            store.drop_slot_hold(&hold.key)?;
         }
     }
     Ok(())
@@ -1067,7 +1162,7 @@ impl Lanes for LiveLanes {
         tier: crate::types::Tier,
     ) -> Option<bool> {
         // The gap reads the list, the host's refusals and the marks only.
-        self.pick(ticket, host, kind, tier, &Default::default())
+        self.pick_via(ticket, host, kind, tier, &Default::default(), false)
             .map(|pick| pick.harness_gap)
     }
 
@@ -1079,42 +1174,18 @@ impl Lanes for LiveLanes {
         tier: crate::types::Tier,
         quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock)).ok()?;
-        let ticket = store.ticket(ticket).ok()?;
-        let live = live_ports(&self.config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
-        let jobs = self.jobs(host, live.jobs).ok()?;
-        // Read through the router the passes launch by, so a review or
-        // verify the review worker serves is judged on its list.
-        let routed = ReviewRouter {
-            lanes: &*jobs,
-            review: self.review_jobs(&ticket.repo).ok()?,
-            store: &store,
-        };
-        let jobs = &routed as &dyn JobRunner;
-        let spec = crate::ports::job_runner::JobSpec {
-            command: None,
-            ticket: ticket.id,
-            ticket_kind: ticket.kind,
-            kind,
-            worktree: std::path::PathBuf::new(),
-            brief: String::new(),
-            revision: ticket.revision,
-            findings: Vec::new(),
-            authors: Vec::new(),
-            builder: None,
-            tier,
-            repair: None,
-            conflict: None,
-            merge_review: None,
-            activation: None,
-            docs: String::new(),
-            not_harness: ticket.not_harness,
-            quota: quota.clone(),
-            head: None,
-            builds: None,
-            token: None,
-        };
-        jobs.pick(&spec)
+        self.pick_via(ticket, host, kind, tier, quota, true)
+    }
+
+    fn fit_pick(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        self.pick_via(ticket, host, kind, tier, quota, false)
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
@@ -1289,6 +1360,61 @@ fn live_ports(
 }
 
 impl LiveLanes {
+    /// The pick on `host`'s own job runner, or through the router the passes
+    /// launch by when `by_trust`: a review the review worker serves is then
+    /// judged on its list. Fit is the host's alone (models.md M6).
+    fn pick_via(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+        by_trust: bool,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock)).ok()?;
+        let ticket = store.ticket(ticket).ok()?;
+        let live = live_ports(&self.config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
+        let jobs = self.jobs(host, live.jobs).ok()?;
+        let routed = match by_trust {
+            true => Some(ReviewRouter {
+                lanes: &*jobs,
+                review: self.review_jobs(&ticket.repo).ok()?,
+                store: &store,
+            }),
+            false => None,
+        };
+        let jobs = match &routed {
+            Some(routed) => routed as &dyn JobRunner,
+            None => &*jobs,
+        };
+        let spec = crate::ports::job_runner::JobSpec {
+            command: None,
+            ticket: ticket.id,
+            ticket_kind: ticket.kind,
+            kind,
+            worktree: std::path::PathBuf::new(),
+            brief: String::new(),
+            revision: ticket.revision,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            not_harness: ticket.not_harness,
+            quota: quota.clone(),
+            head: None,
+            builds: None,
+            token: None,
+            slot: None,
+        };
+        jobs.pick(&spec)
+    }
+
     /// The store a pass writes through. An alert it raises (GitHub down, a
     /// check queued too long) is routed by whether the job runner on
     /// `[service] host` is connected, so it is told as the dispatcher's is.
@@ -1559,6 +1685,33 @@ struct Args {
     config: PathBuf,
 }
 
+/// The slot holds kept in the store the config names.
+struct StoreHolds {
+    config: Config,
+}
+
+impl gate::HoldLedger for StoreHolds {
+    fn kept(&self, hold: &crate::store::SlotHold) -> Result<(), String> {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.keep_slot_hold(hold))
+            .map_err(|error| error.to_string())
+    }
+
+    fn claimed(&self, key: &str, pid: Option<u32>) -> Result<(), String> {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.claim_slot_hold(key, pid.map(i64::from)))
+            .map_err(|error| error.to_string())
+    }
+
+    fn dropped(&self, key: &str) {
+        let dropped = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.drop_slot_hold(key));
+        if let Err(error) = dropped {
+            eprintln!("yardd: dropping the slot hold {key}: {error}");
+        }
+    }
+}
+
 /// The state `yardd` starts with: its keys and, from `store`, a pause given
 /// before a restart, which still holds: nothing launches until `yard resume`.
 pub fn started(
@@ -1567,11 +1720,17 @@ pub fn started(
     keys: Vec<String>,
 ) -> Result<Arc<Shared>, ServiceError> {
     let shared = Arc::new(Shared::new(configured_build_cap(config)?));
+    shared.keep_holds(Arc::new(StoreHolds {
+        config: config.clone(),
+    }));
     shared.read_local_gauges();
     shared.lock().keys = keys;
     shared.lock().restore_pause(store)?;
     // No wait of an earlier run is still open.
     store.waiters_reset()?;
+    // No session from before the start can take an owner's answer
+    // (D-283-1, 1).
+    store.expire_permissions(None, crate::store::ExpiredWhy::Restart)?;
     Ok(shared)
 }
 
@@ -1589,6 +1748,13 @@ pub fn main() -> Result<(), ServiceError> {
             .and_then(|console| console.time_zone.as_deref()),
     )
     .map_err(ServiceError::TimeZone)?;
+    // `yardd`'s own git, and anything it starts, find their programs on
+    // `[jobs] path` and on nothing of the PATH it was started with
+    // (settings.md, "What a check runs with"). Jobs and checks are given
+    // it explicitly as well.
+    // SAFETY: called from `main` before a thread starts, so nothing else
+    // reads or writes the environment while it changes.
+    unsafe { std::env::set_var("PATH", &config.jobs.path) };
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;

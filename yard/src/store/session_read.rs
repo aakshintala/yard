@@ -71,7 +71,9 @@ pub struct SessionHit {
 const READABLE: &str = "(:all = 1
     OR (:role IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM activations a JOIN sessions s ON s.id = a.session_id
-            WHERE a.key = r.job AND s.kind = 'dm' AND s.role != :role))
+            WHERE (a.key = r.job
+                   OR a.id = (SELECT j.parent FROM jobs j WHERE j.key = r.job))
+              AND s.kind = 'dm' AND s.role != :role))
     OR (:own IS NOT NULL AND r.ticket = :own AND r.side = 'author' AND r.outside = 0
         AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.id = r.ticket AND t.outside != 0)))";
 
@@ -149,7 +151,7 @@ impl Store {
     /// other job, a worker or a stranger is refused.
     pub fn session_reader(&self) -> Result<SessionReader, StoreError> {
         let name = match self.caller.as_deref() {
-            None | Some("owner" | "admin") => return Ok(SessionReader::All),
+            None | Some(super::OWNER | "admin") => return Ok(SessionReader::All),
             Some(name) => name,
         };
         let Some(lane) = name.strip_prefix("lane:") else {
@@ -506,6 +508,63 @@ mod tests {
                 1
             );
         }
+    }
+
+    /// A helper job started in a role's standing topic with the owner is
+    /// read as its parent activation is: another role is refused it.
+    #[test]
+    fn a_helper_in_a_standing_topic_is_read_as_its_parent_is() {
+        let (mut store, _) = store();
+        let parent = standing_topic_run(&store, "surveyor", "t-0-activation-5-9");
+        let parent_id: i64 = store
+            .conn
+            .query_row(
+                "SELECT id FROM activations WHERE key = 't-0-activation-5-9'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let key = "t-0-helper-7-3";
+        store
+            .conn
+            .execute(
+                "INSERT INTO jobs (parent, kind, key, started_at) VALUES (?1, 'helper', ?2, 0)",
+                params![parent_id, key],
+            )
+            .unwrap();
+        store
+            .log_append(
+                key,
+                0,
+                &[json!({"kind": "said", "at": 1_000, "text": "the owner's private matter"})],
+            )
+            .unwrap();
+        let helper = store.session_run(key).unwrap().unwrap();
+        assert_eq!(helper.role.as_deref(), Some("surveyor"));
+        caller(&mut store, "flywheel", None);
+        for run in [parent, helper.id] {
+            let why = refused(store.show_session_run(run, 0, None));
+            assert!(why.contains("standing topic"), "{why}");
+        }
+        assert!(
+            store
+                .list_session_runs(&RunFilter::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .search_session_log("private matter", &RunFilter::default())
+                .unwrap()
+                .is_empty()
+        );
+        caller(&mut store, "surveyor", None);
+        assert!(
+            store
+                .show_session_run(helper.id, 0, None)
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// A build job reads its ticket's earlier build run, with each tool's
