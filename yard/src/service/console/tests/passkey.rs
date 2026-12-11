@@ -1654,7 +1654,11 @@ fn enrolment_from_the_origin_without_a_port_is_refused_while_app_ids_is_set() {
     let before = world.store.owner_credentials().unwrap().len();
     let tablet = Authenticator::new(9);
     code(&world, "fghjk-23456", "tablet");
-    let options = post(addr, "/auth/enrol/options", &json!({ "code": "fghjk-23456" }));
+    let options = post(
+        addr,
+        "/auth/enrol/options",
+        &json!({ "code": "fghjk-23456" }),
+    );
     assert_eq!(status(&options), "200", "{options}");
     let credential = tablet.create(&json_body(&options), "https://localhost");
     let body = json!({ "code": "fghjk-23456", "credential": credential });
@@ -1662,7 +1666,11 @@ fn enrolment_from_the_origin_without_a_port_is_refused_while_app_ids_is_set() {
     assert!(status(&answer).starts_with('4'), "{answer}");
     assert_eq!(world.store.owner_credentials().unwrap().len(), before);
     // The code is not spent by the refusal: the console's origin succeeds.
-    let options = post(addr, "/auth/enrol/options", &json!({ "code": "fghjk-23456" }));
+    let options = post(
+        addr,
+        "/auth/enrol/options",
+        &json!({ "code": "fghjk-23456" }),
+    );
     assert_eq!(status(&options), "200", "{options}");
     let credential = tablet.create(&json_body(&options), &page);
     let body = json!({ "code": "fghjk-23456", "credential": credential });
