@@ -1319,6 +1319,7 @@ mod tests {
             | ParkReason::Environment
             | ParkReason::Denied
             | ParkReason::HostLost
+            | ParkReason::HostFit
             | ParkReason::WorkflowEdit
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound

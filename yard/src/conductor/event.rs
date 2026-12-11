@@ -326,6 +326,19 @@ pub enum Event {
         finding: FindingId,
         text: String,
     },
+    /// A sign the pipeline is going round in a circle, recorded for a reader
+    /// and read by no step. `smell` `why_not_quoted` (t-292): fix job `job`
+    /// answered `finding`, which a verify kept open with the reason `why`,
+    /// as not fixed or already fixed, with the claim line `line`, which
+    /// quotes none of `why` (D-292-1). Appended with the job's `fix.done`.
+    #[serde(rename = "pipeline.smell")]
+    PipelineSmell {
+        job: JobId,
+        finding: FindingId,
+        smell: String,
+        line: String,
+        why: String,
+    },
     #[serde(rename = "verify.done")]
     Verified {
         job: JobId,
@@ -441,6 +454,11 @@ pub enum Event {
     /// appends this.
     #[serde(rename = "job.started")]
     JobStarted { job: JobId, revision: i64 },
+    /// The check `job` holds build slot `slot`, numbered from 1, and runs
+    /// in that slot's checkout (repos.md section 3). Appended once the check
+    /// has started, after its `job.started`.
+    #[serde(rename = "check.started")]
+    CheckStarted { job: JobId, slot: u32 },
     /// The entry the job `job` starts on, and each entry of its list passed
     /// over before it with why (`docs/design/models.md`, section 3): the
     /// job's start. `revision` is the ticket revision its brief was built

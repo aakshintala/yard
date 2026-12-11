@@ -62,6 +62,8 @@ pub struct Fake {
     lost: Mutex<Option<bool>>,
     /// What a stored write changes: each body is served at its path from then on.
     after: Mutex<Vec<(String, String)>>,
+    /// While set, a write is recorded but its answer is held back.
+    writes_held: (Mutex<bool>, Condvar),
     /// Every upload: its URL, its `X-Yard-File-Name` and its bytes.
     uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
     /// The answer to every upload, or `None` to store each under the next id.
@@ -83,6 +85,7 @@ impl Fake {
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
             after: Mutex::default(),
+            writes_held: (Mutex::new(false), Condvar::new()),
             uploads: Mutex::default(),
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
@@ -153,6 +156,17 @@ impl Fake {
     /// else it never arrives. Either way the sender hears nothing.
     pub fn lose_writes(&self, stored: bool) {
         *self.lost.lock().unwrap() = Some(stored);
+    }
+
+    /// Holds back the answer to every write, once it is recorded, until `release_writes`.
+    pub fn hold_writes(&self) {
+        *self.writes_held.0.lock().unwrap() = true;
+    }
+
+    /// Lets the held answers go.
+    pub fn release_writes(&self) {
+        *self.writes_held.0.lock().unwrap() = false;
+        self.writes_held.1.notify_all();
     }
 
     /// From now on, when a write is stored serve `body` at `path`, as the console's list would
@@ -274,6 +288,11 @@ impl Fetch for Fake {
         if lost.is_some() {
             return Err(NoAnswer);
         }
+        let mut held = self.writes_held.0.lock().unwrap();
+        while *held {
+            held = self.writes_held.1.wait(held).unwrap();
+        }
+        drop(held);
         let (status, body) = self.writes.lock().unwrap().clone();
         Ok(Answer { status, body })
     }
