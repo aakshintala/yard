@@ -1654,7 +1654,9 @@ function olderPage(d) {
           rows: [...m.querySelectorAll('[role="menuitem"]')].map(b => [b.querySelector(".ml").textContent, (b.querySelector("kbd") || {}).textContent || "", !!b.querySelector("svg")]),
           focus: document.activeElement && document.activeElement.closest && document.activeElement.closest("#pmenu") ? document.activeElement.querySelector(".ml").textContent : null,
           active: document.activeElement && document.activeElement.id, dialog: document.getElementById("sheet").open }; })()`);
-        const open = async (hash, w, h = 800, mobile = false) => {
+        // The page picks the shortcut's key from the browser's platform, so the test sets it and never reads the host's.
+        const open = async (hash, w, h = 800, mobile = false, platform = "Linux x86_64") => {
+          await send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome", platform });
           await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile });
           await send("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: mobile ? 1 : 0 });
           await send("Page.navigate", { url: "about:blank" });
@@ -1668,8 +1670,7 @@ function olderPage(d) {
         };
         await send("Page.enable");
 
-        // The Copy text row shows the platform's key: ⌘C on macOS, Ctrl+C elsewhere.
-        const copyKey = process.platform === "darwin" ? "⌘C" : "Ctrl+C";
+        // The browser opens on a non-Mac platform, so the copy row shows Ctrl+C.
         // 1280px: the bar on hover and on focus.
         await open("#needs/topic/10", 1280);
         await ev(`document.getElementById("post-14").scrollIntoView({ block: "center" }); true`);
@@ -1698,7 +1699,7 @@ function olderPage(d) {
         let m = await menu();
         assert.ok(m.open && !m.dialog, "1280px: a right click opens the menu, not a dialog " + JSON.stringify(m));
         assert.ok(Math.abs(m.left - (p.left + 240)) <= 1 && Math.abs(m.top - p.y) <= 1, "1280px: at the pointer " + JSON.stringify([m, p]));
-        assert.deepEqual(m.rows, [["Reply", "R", true], ["Copy text", copyKey, true], ["Copy link", "", true]], "1280px: with nothing selected, no Quote; each row an icon, a label and its key");
+        assert.deepEqual(m.rows, [["Reply", "R", true], ["Copy text", "Ctrl+C", true], ["Copy link", "", true]], "1280px, a non-Mac platform: with nothing selected, no Quote; each row an icon, a label and its key");
         assert.equal(m.focus, "Reply", "the first row has focus");
         const seq = [];
         for (const [k, c] of [["ArrowDown", "ArrowDown"], ["ArrowDown", "ArrowDown"], ["ArrowDown", "ArrowDown"], ["ArrowUp", "ArrowUp"], ["End", "End"], ["Home", "Home"]]) { await press(k, c); seq.push((await menu()).focus); }
@@ -1759,7 +1760,7 @@ function olderPage(d) {
           const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 12); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, text: String(s) }; })()`);
         await click(sel.x, sel.y, "right");
         m = await menu();
-        assert.deepEqual(m.rows.map(r => r[0] + " " + r[1]), ["Quote Q", "Reply R", "Copy text " + copyKey, "Copy link "], "a right click on selected text offers Quote first " + JSON.stringify(m));
+        assert.deepEqual(m.rows.map(r => r[0] + " " + r[1]), ["Quote Q", "Reply R", "Copy text Ctrl+C", "Copy link "], "a right click on selected text offers Quote first " + JSON.stringify(m));
         await press("q", "KeyQ", { text: "q" });
         await until(`/^> /.test(document.getElementById("reply-text").value)`, "Q to quote");
         assert.equal(await ev(`document.getElementById("reply-text").value`), `> ${sel.text}\n\n`, "Q writes the selection into the box as a quote");
@@ -1801,6 +1802,14 @@ function olderPage(d) {
         assert.ok(at12, "opening the address scrolls the thread to the post, a post taller than the thread at its top, and not to the newest");
         assert.equal(await ev(`document.querySelectorAll("#posts .marked").length`), 1, "only that post is marked");
         await until(`!document.querySelector("#post-12.marked")`, "the mark to go");
+        // The copy row names its key by the browser's platform (D-364-3): ⌘C for a Mac, Ctrl+C for any other.
+        for (const [platform, key] of [["MacIntel", "⌘C"], ["iPhone", "⌘C"], ["Win32", "Ctrl+C"], ["Linux x86_64", "Ctrl+C"]]) {
+          await open("#needs/topic/10", 1280, 800, false, platform);
+          await ev(`document.getElementById("post-14").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 400, clientY: 300, button: 2 })); true`);
+          m = await menu();
+          assert.deepEqual(m.rows.map(r => r[0] + " " + r[1]), ["Reply R", "Copy text " + key, "Copy link "], `platform ${platform}: the copy row's key ` + JSON.stringify(m));
+          await press("Escape", "Escape");
+        }
         // A post the thread does not hold, and a thread not found (D-389-1).
         await open("#needs/topic/10/post/9999", 1280);
         await until(`document.getElementById("toast").textContent === "That post is not in this thread."`, "the toast");

@@ -304,6 +304,17 @@ pub enum StoreError {
     NotInTopic(i64),
     #[error("topic {0} is closed")]
     TopicClosed(i64),
+    /// A post into a topic written against a stale read: `newer` are the
+    /// topic's posts after `seen`, `newest` the topic's newest post.
+    #[error("newer posts since {seen}; read them and post again with --seen {newest}")]
+    Stale {
+        seen: i64,
+        newest: i64,
+        newer: Vec<Post>,
+    },
+    /// A `--seen` that names no post of the topic, or is on a root post.
+    #[error("{0}")]
+    BadSeen(String),
     #[error("topic {0} is open: only a closed topic is reopened")]
     TopicOpen(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]

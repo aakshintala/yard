@@ -1619,7 +1619,7 @@ mod tests {
         };
         let waited =
             crate::cli::wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
-        assert_eq!(waited.value[0]["id"], note);
+        assert_eq!(waited.value["posts"][0]["id"], note);
         let thread = one(&store, &ROLES, note).unwrap().unwrap();
         assert_eq!(
             (

@@ -1096,14 +1096,24 @@ impl Store {
         asked: Option<&super::reach::NewReach>,
         quiet: bool,
     ) -> Result<Post, StoreError> {
-        self.write_post_files(new, tags, cc, headline, (work, key), asked, quiet, &[])
+        self.write_post_seen(
+            new,
+            tags,
+            cc,
+            headline,
+            (work, key),
+            asked,
+            quiet,
+            None,
+            &[],
+        )
     }
 
     /// [`Store::new_post_tagged`] with the uploads `files` put on the post
-    /// in the same transaction (console-api.md, Amendment 2026-12-06 (12)).
-    /// A post that carries files may have a blank body, as a reply of a
-    /// screenshot alone does (D-319-1, 1); without files a blank body is
-    /// refused as ever.
+    /// in the same transaction (console-api.md, Amendment 2026-12-06 (12)),
+    /// and `seen` checked as [`Store::write_post_seen`] does. A post that
+    /// carries files may have a blank body, as a reply of a screenshot alone
+    /// does (D-319-1, 1); without files a blank body is refused as ever.
     pub fn new_post_files(
         &self,
         new: &NewPost,
@@ -1111,19 +1121,26 @@ impl Store {
         cc: &[String],
         files: &[i64],
         by: &str,
+        seen: Option<i64>,
     ) -> Result<Post, StoreError> {
         self.joined(|| {
             let post =
-                self.write_post_files(new, tags, cc, None, (None, None), None, false, files)?;
+                self.write_post_seen(new, tags, cc, None, (None, None), None, false, seen, files)?;
             self.attach_files(post.id, files, by)?;
             Ok(post)
         })
     }
 
-    /// [`Store::write_post`]; a blank body is taken when `files` is not
-    /// empty, as the caller puts them on the post.
+    /// [`Store::write_post`], refused with [`StoreError::Stale`] when the
+    /// post goes into a topic that holds a post after `seen` that is not an
+    /// `event` and not the writer's own (`yard post --seen`, contracts.md,
+    /// Board). With no `seen`, a post from an activation is checked against
+    /// what its session was shown ([`Store::activation_seen`]). A root post
+    /// is never refused as stale, and `seen` on one is refused. A blank body
+    /// is taken when `files` is not empty, as the caller puts them on the
+    /// post.
     #[allow(clippy::too_many_arguments)]
-    fn write_post_files(
+    pub fn write_post_seen(
         &self,
         new: &NewPost,
         tags: &[String],
@@ -1132,6 +1149,7 @@ impl Store {
         (work, key): (Option<&str>, Option<&str>),
         asked: Option<&super::reach::NewReach>,
         quiet: bool,
+        seen: Option<i64>,
         files: &[i64],
     ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
@@ -1207,12 +1225,12 @@ impl Store {
             }
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer, Some(id)) => {
-                let (addressee, root) = self.answer_rules(new, id)?;
+                let (addressee, root) = self.answer_rules(new, id, seen)?;
                 (addressee, Some(root))
             }
             (PostKind::Reply, Some(id)) if let Some(standup) = standup => {
                 let root = self.topic_root(id)?;
-                self.refuse_closed(root.id)?;
+                self.refuse_closed_seen(root.id, seen)?;
                 self.may_write(&root, &new.sender)?;
                 if let Some(said) = &standup_word {
                     let said = said.clone().map_err(StoreError::Board)?;
@@ -1235,13 +1253,16 @@ impl Store {
                 let root = self.topic_root(id)?;
                 let derived = self.verdict_addressee(new, &root, said, quiet)?;
                 check_given(new.addressee.as_deref(), &derived, root.id)?;
+                // Before the reopening event: a refusal rolls it back, and
+                // its id must not be offered as the retry's `--seen`.
+                self.check_seen(&new.sender, Some(root.id), seen)?;
                 self.reopen_for_verdict(&root, &new.sender, said.0)?;
                 verdict = Some(said.0);
                 (derived, Some(root.id))
             }
             (PostKind::Reply, Some(id)) => {
                 let root = self.topic_root(id)?;
-                self.refuse_closed(root.id)?;
+                self.refuse_closed_seen(root.id, seen)?;
                 self.may_write(&root, &new.sender)?;
                 let derived = match quiet {
                     true => {
@@ -1265,7 +1286,7 @@ impl Store {
             }
             (PostKind::Question, Some(id)) if self.topic_root(id).is_ok() => {
                 let root = self.topic_root(id)?;
-                self.refuse_closed(root.id)?;
+                self.refuse_closed_seen(root.id, seen)?;
                 self.may_write(&root, &new.sender)?;
                 let addressee = new.addressee.clone().ok_or(StoreError::NoAddressee)?;
                 if addressee == "all" {
@@ -1300,6 +1321,7 @@ impl Store {
                 .flatten();
             self.guard_decision(&new.sender, new.ticket, repo)?;
         }
+        self.check_seen(&new.sender, topic, seen)?;
 
         let at = match new.kind {
             PostKind::Decision => self.decision_at()?,
@@ -1427,13 +1449,18 @@ impl Store {
     /// it is refused. An answer naming a question inside a topic answers
     /// that question: its addressee or the owner answers it, once. Any
     /// other answer answers the root's question, and closes the topic.
-    fn answer_rules(&self, new: &NewPost, id: i64) -> Result<(String, i64), StoreError> {
+    fn answer_rules(
+        &self,
+        new: &NewPost,
+        id: i64,
+        seen: Option<i64>,
+    ) -> Result<(String, i64), StoreError> {
         let target = self.post(id)?;
         let root = match self.topic_root(id) {
             Err(StoreError::NotInTopic(_)) => return Err(StoreError::NotAQuestion(id)),
             root => root?,
         };
-        self.refuse_closed(root.id)?;
+        self.refuse_closed_seen(root.id, seen)?;
         let inner = target.kind == PostKind::Question && target.topic.is_some();
         let question = match (inner, root.kind) {
             (true, _) => target,
@@ -1868,10 +1895,24 @@ impl Store {
     /// appends the event "<Role> marked this thread done". Fails, writing nothing, on a closed topic and on a
     /// post in no topic.
     pub fn close_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
+        self.close_topic_seen(id, by, text, None)
+    }
+
+    /// [`Store::close_topic`], refused with [`StoreError::Stale`] when the
+    /// topic holds a post after `seen` that is not an `event` and not
+    /// `by`'s own. With no `seen`, an activation's close is checked against
+    /// what its session has read ([`Store::activation_seen`]).
+    pub fn close_topic_seen(
+        &self,
+        id: i64,
+        by: &str,
+        text: Option<&str>,
+        seen: Option<i64>,
+    ) -> Result<Post, StoreError> {
         check_sender(by)?;
         let tx = self.join()?;
         let root = self.topic_root(id)?;
-        self.refuse_closed(root.id)?;
+        self.refuse_closed_seen(root.id, seen)?;
         let yardd = by == super::commitments::YARDD;
         // A park's topic lives as long as the park: only `yardd` closes it.
         if root.kind == PostKind::Park && !yardd {
@@ -1892,6 +1933,8 @@ impl Store {
             None => self.check_may_close(&root, by)?,
         }
         self.check_alert_close(&root, by)?;
+        // An activation closes only what it has read, as it replies.
+        self.check_seen(by, Some(root.id), seen)?;
         let addressee = self
             .addressee_in(&root, by, &[])
             .unwrap_or_else(|_| root.sender.clone());
@@ -2151,6 +2194,136 @@ impl Store {
         ))?;
         let rows = statement.query_map([root], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The `--seen` given for a post into the topic of root `root`, or why it
+    /// is refused: it names no post, or a post of another topic.
+    fn given_seen(&self, root: i64, seen: Option<i64>) -> Result<Option<i64>, StoreError> {
+        let Some(id) = seen else {
+            return Ok(None);
+        };
+        let post = self.post(id).map_err(|error| match error {
+            StoreError::NoPost(_) => StoreError::BadSeen(format!("--seen {id} names no post")),
+            error => error,
+        })?;
+        if post.id != root && post.topic != Some(root) {
+            return Err(StoreError::BadSeen(format!(
+                "--seen {id} is not a post in topic {root}"
+            )));
+        }
+        Ok(Some(id))
+    }
+
+    /// [`Store::refuse_closed`], after a bad `seen` is refused: a usage
+    /// error is the same on a closed topic as on an open one.
+    fn refuse_closed_seen(&self, root: i64, seen: Option<i64>) -> Result<(), StoreError> {
+        self.given_seen(root, seen)?;
+        self.refuse_closed(root)
+    }
+
+    /// Refuse a post by `sender` into the topic of root `topic` when the
+    /// topic holds a post after `seen` that is not an `event` and not
+    /// `sender`'s own. With no `seen`, an activation's post is checked
+    /// against [`Store::activation_seen`], and any other is not checked. A
+    /// `seen` on a root post, or naming no post of the topic, is refused.
+    fn check_seen(
+        &self,
+        sender: &str,
+        topic: Option<i64>,
+        seen: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let Some(root) = topic else {
+            return match seen {
+                Some(_) => Err(StoreError::BadSeen(
+                    "--seen is for a post into a thread: a reply, an answer or a question \
+                     in one; a new topic is never stale"
+                        .into(),
+                )),
+                None => Ok(()),
+            };
+        };
+        let seen = match self.given_seen(root, seen)? {
+            Some(id) => id,
+            None => match self.activation_seen(sender, root)? {
+                Some(id) => id,
+                None => return Ok(()),
+            },
+        };
+        // The root counts when the session was not shown it.
+        let mut newer = self.topic_replies(root)?;
+        newer.insert(0, self.post(root)?);
+        newer.retain(|post| post.id > seen);
+        if newer
+            .iter()
+            .any(|post| post.kind != PostKind::Event && post.sender != sender)
+        {
+            let newest = newer.last().map_or(seen, |post| post.id);
+            return Err(StoreError::Stale {
+                seen,
+                newest,
+                newer,
+            });
+        }
+        Ok(())
+    }
+
+    /// The newest post of topic `root` that the session of `role`'s
+    /// activation, when this store writes for one, has read: the larger of
+    /// the newest written at or before the session's `shown_seq`
+    /// (roles.md section 10) and the newest with a `message.delivered` for
+    /// the session (harness.md section 2), or 0 when it has neither: a topic
+    /// the session was never shown counts its root and every reply as unread.
+    /// `None` outside an activation: only then is nothing checked.
+    pub(super) fn activation_seen(&self, role: &str, root: i64) -> Result<Option<i64>, StoreError> {
+        let Some(activation) = self.activation_of(role) else {
+            return Ok(None);
+        };
+        let shown: Option<i64> = self.conn.query_row(
+            "SELECT MAX(p.id) FROM posts AS p
+             JOIN writes AS w ON w.kind = 'post' AND w.ref = p.id
+             WHERE (p.id = ?2 OR p.topic = ?2)
+               AND w.seq <= (SELECT s.shown_seq FROM sessions AS s
+                             JOIN activations AS a ON a.session_id = s.id
+                             WHERE a.id = ?1)",
+            params![activation, root],
+            |row| row.get(0),
+        )?;
+        // A delivery names the job it went to: the key of any activation of
+        // this session.
+        let delivered: Option<i64> = self.conn.query_row(
+            "SELECT MAX(p.id) FROM events AS e
+             JOIN posts AS p ON p.id = json_extract(e.payload, '$.post')
+             WHERE e.name = 'message.delivered'
+               AND (p.id = ?2 OR p.topic = ?2)
+               AND json_extract(e.payload, '$.job') IN (
+                   SELECT 't-0-activation-' || b.queued_at || '-' || b.id
+                   FROM activations AS a
+                   JOIN activations AS b ON b.session_id = a.session_id
+                   WHERE a.id = ?1)",
+            params![activation, root],
+            |row| row.get(0),
+        )?;
+        // An activation without a ticket has no event: its delivery is the
+        // `sent` or `held` row of `sends` (answer_send), for any activation
+        // of the session.
+        let sent: Option<i64> = self.conn.query_row(
+            "SELECT MAX(p.id) FROM sends AS s
+             JOIN posts AS p ON s.item = 'P-' || p.id
+             WHERE s.kind = 'post' AND s.state IN ('sent', 'held')
+               AND (p.id = ?2 OR p.topic = ?2)
+               AND s.activation IN (
+                   SELECT b.id FROM activations AS a
+                   JOIN activations AS b ON b.session_id = a.session_id
+                   WHERE a.id = ?1)",
+            params![activation, root],
+            |row| row.get(0),
+        )?;
+        Ok(Some(
+            shown
+                .unwrap_or(0)
+                .max(delivered.unwrap_or(0))
+                .max(sent.unwrap_or(0)),
+        ))
     }
 
     /// Record that `post` quotes `quoted` (console-cards.md, A quoted post):
