@@ -2396,7 +2396,7 @@ Rejected: the hover bar alone. A right click is the habit of every chat app, and
 |---|---|
 | Section headings | In the left column, the lists, the channel and the rail: 13px, weight 600, the quiet colour, 14px above and 6px below. This replaces the 16px headings with 26px above |
 | Day lines | 12px, a hairline each side, 14px above and 4px below |
-| A channel entry | 10px above and below. The mark 34px. The root text 15px, cut at three lines when the channel is at least 560px wide and at two below |
+| A channel entry | 10px above and below. The mark 34px. The root text 15px, cut at eight lines at every width (Amendment 2026-12-09 (23), "An entry") |
 
 ### Contract changes
 
