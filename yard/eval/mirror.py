@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The eval's mirrors (docs/design/eval.md, section 3 and ticket E2).
 
-  mirror.py make     make a pair's two mirrors from one pinned commit, with closed placeholders
+  mirror.py make     make a pair's two mirrors from its pin (the draw's, or config's for an undrawn pair), with closed placeholders
   mirror.py check    the pair's first checks: green on both, same required checks, a shared cache key
   mirror.py file     file the pair's ticket (the draw's NN.md) on both mirrors; a setup fault unless it is issue NN on both
   mirror.py archive  archive a pair's two mirrors
@@ -53,6 +53,19 @@ def gh(*args, data=None):
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout
+
+
+def pin(cfg, pair, d):
+    """The pair's pinned commit: the draw's (section 4) when the pair is drawn, else the
+    one config's `pins` gives for a pair no draw holds (the smoke pair, a check pair)."""
+    if d:
+        with open(os.path.join(d, "draw.json")) as f:
+            drawn = json.load(f)["pairs"].get(pair)
+        if drawn:
+            return drawn["pin"]
+    if cfg.get("pins", {}).get(pair):
+        return cfg["pins"][pair]
+    raise SystemExit("pair %s has no pin: it is not in the draw%s and config's pins do not name it" % (pair, " at " + d if d else " (no --dir)"))
 
 
 def mirrors(cfg, product, pair, owner=None):
@@ -216,14 +229,15 @@ def placeholders(repo, pair):
 
 def cmd_make(cfg, args):
     pair = mirrors(cfg, args.product, args.pair, args.owner)
+    commit = pin(cfg, args.pair, args.dir)
     rulesets = base_rulesets(args.product, args.branch)
     out = {}
     for arm, repo in pair.items():
         create(repo)
-        disabled = fill(repo, args.clone, args.commit, args.branch, "eval-%s-stage" % args.pair, args.git_base, args.pair)
+        disabled = fill(repo, args.clone, commit, args.branch, "eval-%s-stage" % args.pair, args.git_base, args.pair)
         ids = copy_rulesets(repo, rulesets)
         placeholders(repo, args.pair)
-        out[arm] = {"repo": repo, "commit": args.commit, "rulesets": ids, "disabled": disabled}
+        out[arm] = {"repo": repo, "commit": commit, "rulesets": ids, "disabled": disabled}
     print(json.dumps(out, indent=2))
     print("Install the agents and reviewer Apps on %s only." % pair["yard"], file=sys.stderr)
 
@@ -249,22 +263,23 @@ def cmd_check(cfg, args):
     """A pair starts only when its first checks finished green on both mirrors with the
     product's required checks, every workflow that runs on the first push has run, and
     both saved a build cache under one key (section 3)."""
+    commit = pin(cfg, args.pair, args.dir)
     want = required_checks(base_rulesets(args.product, args.branch))
-    expected = {p for p, text in workflows(args.clone, args.commit).items() if runs_on_push(text) and not needs_secrets(text)}
+    expected = {p for p, text in workflows(args.clone, commit).items() if runs_on_push(text) and not needs_secrets(text)}
     keys = []
     for arm, repo in mirrors(cfg, args.product, args.pair, args.owner).items():
         mine = [r for r in (gh("api", "repos/%s/rulesets/%d" % (repo, s["id"])) for s in gh("api", "repos/%s/rulesets" % repo) or []) if covers(r, args.branch)]
         if required_checks(mine) != want:
             raise SetupFault("%s requires %s, the product %s" % (repo, required_checks(mine), want))
-        pages = gh("api", "--paginate", "--slurp", "repos/%s/commits/%s/check-runs?per_page=100" % (repo, args.commit))
+        pages = gh("api", "--paginate", "--slurp", "repos/%s/commits/%s/check-runs?per_page=100" % (repo, commit))
         runs = [r for page in pages for r in page["check_runs"]]
-        pages = gh("api", "--paginate", "--slurp", "repos/%s/actions/runs?head_sha=%s&event=push&per_page=100" % (repo, args.commit))
+        pages = gh("api", "--paginate", "--slurp", "repos/%s/actions/runs?head_sha=%s&event=push&per_page=100" % (repo, commit))
         wf = [r for page in pages for r in page["workflow_runs"]]
         unstarted = sorted(expected - {r["path"] for r in wf})
         if unstarted:
             raise SetupFault("%s: no first-push run yet of %s" % (repo, unstarted))
         if not runs or any(r["status"] != "completed" for r in runs + wf):
-            raise SetupFault("%s: the first checks at %s have not finished" % (repo, args.commit))
+            raise SetupFault("%s: the first checks at %s have not finished" % (repo, commit))
         bad = sorted([r["name"] for r in runs if r["conclusion"] not in ("success", "skipped", "neutral")] + [r["path"] for r in wf if r["conclusion"] not in ("success", "skipped", "neutral")])
         missing = [c[0] for c in green(want, runs)]
         if bad or missing:
@@ -319,7 +334,7 @@ def main(argv=None):
         s.add_argument("--pair", required=True, help="two digits, one of config's pairs")
         s.add_argument("--owner", help="the mirrors' owner; the product's by default")
         if name in ("make", "check"):
-            s.add_argument("--commit", required=True, help="the pinned commit, a full id")
+            s.add_argument("--dir", help="the draw's directory: a drawn pair's pin is its draw.json's; a pair no draw holds takes config's pins")
             s.add_argument("--branch", default="main", help="the product's base branch")
             s.add_argument("--clone", required=True, help="a clone of the product repo holding the commit")
         if name == "make":
