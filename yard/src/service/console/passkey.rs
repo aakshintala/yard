@@ -327,6 +327,11 @@ impl Console {
     /// is one-use; opening a piece of work, a thread, placing, muting and
     /// renaming are not.
     fn signed_tier(store: &Store, path: &str, body: &[u8]) -> Result<bool, StoreError> {
+        // Notifications (Amendment (9)) change what reaches the owner's
+        // devices, like a mute: a session's write.
+        if super::push::routed(path) {
+            return Ok(false);
+        }
         let id = match Target::of(path) {
             Some(
                 Target::Reply(_)

@@ -92,6 +92,9 @@ pub struct Shared {
     /// Whether the dispatcher reads the disks and memory of each host that
     /// runs in this process. Set by `yardd`; tests set readings themselves.
     read_local_gauges: std::sync::atomic::AtomicBool,
+    /// What the console tells the notification sender: which device's
+    /// console is in view, and the tests asked for.
+    pub push: Arc<crate::push::Hub>,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -284,6 +287,7 @@ impl Shared {
             waits: AtomicUsize::new(0),
             tokens: TokenCache::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
+            push: Arc::default(),
         }
     }
 
@@ -2062,6 +2066,16 @@ pub fn main() -> Result<(), ServiceError> {
         busy: Default::default(),
     };
     std::thread::spawn(move || deliverer.run());
+    // Notifications to the owner's devices, on a thread of their own so a
+    // push service that never answers delays nothing else.
+    let pusher = crate::push::Pusher::new(
+        config.clone(),
+        clock.clone(),
+        shared.push.clone(),
+        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT)),
+        &Store::open_configured(&config, clock.clone())?,
+    )?;
+    std::thread::spawn(move || pusher.run());
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
     std::thread::spawn(move || dispatcher.run());
     let server = server::Server {

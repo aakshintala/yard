@@ -1507,6 +1507,11 @@ Each of the three kinds has a switch in the console, under More, "Notifications"
 - The push service is told a contact for the sender. It is `[console] push_contact`, a kept setting with no default, holding a `mailto:` address or an `https` URL, which need not be personal. It goes to Apple, Google and Mozilla, so setting it is the owner's step: no role fills it in. Notifications cannot be turned on until it is set, and the console's own host name is never sent in its place.
 - A push service's "gone" answer removes the subscription. Another failure is retried three times over five minutes. System shows a trouble line while a device's sends are failing.
 
+Ruling D-287-1 (ticket 36) settles two points the rules above left open:
+
+- The payload is the role, the title and the thread's id, and nothing else. The id is an identifier, not content: it is the notification's tag, so a newer one for a thread replaces the older, and its link, so a press opens the thread. An alert to all, which is in no thread, is sent with its headline and no id. So is a record to confirm that names no thread: its title names its ticket, never the owner's words. A record in a thread is sent with the title that thread was opened with.
+- "Send a test" sends one notification to every listed device and skips every rule: the switches, mute, the 60-second rule and the in-view rule. Its role is `yard`, its title "Test notification", and it has no thread id.
+
 Rejected: an outside notification service. Thread titles would pass through a third party in the clear. Rejected: the post's text in the notification. A lock screen is read by whoever holds the phone. Rejected: waiting for a native app. A permission card, and every question, expires or sits unseen until the console is opened.
 
 ### Contract changes
@@ -1530,7 +1535,7 @@ Done when:
 - [ ] The subscription writes store and remove a device, refuse an unlisted host and refuse while `push_contact` is unset (tests).
 - [ ] Each sent case sends and each not-sent case does not, by the switches, mute, the 60-second rule and the in-view rule, which skips only the device in view (tests against a fake push service that decrypts).
 - [ ] An endpoint on another host, a suffix of a listed host, plain `http` or another port is refused, and a redirect is not followed; `TTL`, `Urgency` and `Retry-After` are as ruled (tests).
-- [ ] The payload holds the role and the title only and is encrypted to the device's key; a permission card's command is not in it (tests).
+- [ ] The payload holds the role, the title and the thread's id, and nothing else, and is encrypted to the device's key; a permission card's command is not in it (tests).
 - [ ] A push endpoint that never answers leaves posting and the console's reads unaffected, and the send ends at its limit (test).
 - [ ] The key pair is created once, as a 0600 file outside the database, and its private half appears in no read, log, event or store row (test). `yard push rotate` makes a new pair and removes every subscription (test). A "gone" answer removes the device; other failures retry and raise the trouble line (tests).
 

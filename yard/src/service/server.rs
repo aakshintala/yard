@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::actor::{self, Caller, Presented};
 use super::authz::{self, Facts};
 use super::lines::{Deadline, read_line_max};
-use super::owner::owner_command;
+use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
@@ -453,6 +453,10 @@ impl Server {
             Command::Owner { command } => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 owner_command(command, caller, &store)
+            }
+            Command::Push { command } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                push_command(command, caller, &store, &self.config.get())
             }
             Command::GhToken {
                 repo,
@@ -2009,6 +2013,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         }
         | Command::Token { .. }
         | Command::Owner { .. }
+        | Command::Push { .. }
         | Command::Commitment { .. }
         | Command::Lesson { .. }
         | Command::Archive { .. }
