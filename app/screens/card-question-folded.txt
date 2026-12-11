@@ -1,0 +1,43 @@
+thread "" 0 0 390 2400 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+thread-title "Moving the merge queue to the box" 79 14 295 21 bg=#e0e0e0 ink=#202020
+thread-posts "" 0 48 390 2280 bg=#e0e0e0 ink=#202020
+thread-top "" 16 48 358 53 bg=#e0e0e0 ink=#202020
+thread-whole-title "Moving the merge queue to the box" 16 60 358 21 bg=#e0e0e0 ink=#202020
+thread-members "You, Surveyor, Flywheel, Switchyard, Coordinator, Design" 16 85 358 12 bg=#e0e0e0 ink=#606060
+- "Wed 2 Dec 2026" 151 113 88 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 141 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 149 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 141 24 20 bg=#e0e0e0 ink=#202020
+- "10:00" 84 145 28 12 bg=#e0e0e0 ink=#808080
+- "✓" 120 142 11 18 bg=#2060c0 ink=#e0e0e0
+- "Can the merge queue run on the box now, or is the box still too small?" 54 163 320 45 bg=#e0e0e0 ink=#202020
+- "Surveyor put this in Fiber cutover and added flywheel." 16 214 358 12 bg=#e0e0e0 ink=#808080
+- "Flywheel" 54 242 56 20 bg=#e0e0e0 ink=#202020
+- "10:09" 116 246 28 12 bg=#e0e0e0 ink=#808080
+- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 54 264 320 45 bg=#e0e0e0 ink=#202020
+- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 16 315 358 48 bg=#e0e0e0 ink=#808080
+- "Flywheel" 54 379 56 20 bg=#e0e0e0 ink=#202020
+- "10:15" 116 383 26 12 bg=#e0e0e0 ink=#808080
+question-34 "" 54 401 320 277 bg=#e0e0e0 ink=#202020
+- "✓" 66 503 11 20 bg=#e0e0e0 ink=#008020 label="Answered"
+- "Move the queue now, or after the third box worker?" 85 413 39 200 bg=#e0e0e0 ink=#202020
+- "A. Move now with 2 workers" 140 507 147 12 bg=#e0e0e0 ink=#008020
+- "Show" 315 503 35 20 bg=#e0e0e0 ink=#202020
+- "The \u{2066}box's\u{2069} disk is fast enough that 2 workers keep up with a normal day." 66 621 296 45 bg=#e0e0e0 ink=#202020
+- "Switchyard copied in design." 16 683 358 12 bg=#e0e0e0 ink=#808080
+- "Coordinator" 54 711 74 20 bg=#e0e0e0 ink=#202020
+- "10:40" 134 715 29 12 bg=#e0e0e0 ink=#808080
+- "Same cause as \u{2066}#50\u{2069}: the run \u{2066}folder's\u{2069} path was too long. The config fix is in." 54 733 320 45 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 790 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 798 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 790 24 20 bg=#e0e0e0 ink=#202020
+- "10:52" 84 794 28 12 bg=#e0e0e0 ink=#808080
+- "✓" 119 791 11 18 bg=#e0e0e0 ink=#808080
+- "A third slower is fine for a week. Go ahead, \u{2066}@flywheel\u{2069}." 54 812 320 45 bg=#e0e0e0 ink=#202020
+- "Attach" 28 2357 41 20 bg=#e0e0e0 ink=#202020
+reply "" 89 2341 222 51 bg=#e0e0e0 ink=#808080
+send "" 318 2341 56 24 bg=#e0e0e0 ink=#808080 label="Send"
+- "Send" 330 2343 32 20 bg=#e0e0e0 ink=#808080

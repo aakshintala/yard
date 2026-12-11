@@ -4,14 +4,14 @@ use super::*;
 use crate::config::testing;
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("yard-doctor-{}-{name}", std::process::id()));
+    let dir = crate::testing::temp_path(&format!("doctor-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = crate::testing::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -198,8 +198,7 @@ fn a_check_program_on_the_doctors_own_path_but_not_on_the_jobs_path_is_named() {
     let config = Config::load(&path).unwrap();
     assert_eq!(config.jobs.path, bin.to_str().unwrap());
     assert!(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .any(|dir| dir.join("sh").is_file()),
+        crate::testing::find_tool("sh").is_some(),
         "the test's own PATH holds sh"
     );
     let checks = all_checks(&config);
@@ -207,6 +206,60 @@ fn a_check_program_on_the_doctors_own_path_but_not_on_the_jobs_path_is_named() {
         problems(&checks).contains(&"example/widgets check: sh"),
         "{checks:?}"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_clear_below_gb_under_the_lanes_floor_is_a_note_not_a_refusal() {
+    let dir = temp_dir("clear-below");
+    let path = install(&dir);
+    let mut config = Config::load(&path).unwrap();
+    let worktrees = config.worktrees.clone();
+    let host = config.hosts.get_mut("lane-host").unwrap();
+    host.disks = vec![crate::gauges::DiskFloor {
+        path: worktrees,
+        min_free_gb: 50,
+    }];
+    host.clear_below_gb = 30;
+    // The config still loads: the setting is harmless, so refusing it
+    // would stop a running install.
+    let checks = all_checks(&config);
+    assert_eq!(failures(&checks), None);
+    let check = checks
+        .iter()
+        .find(|check| check.name == "[hosts.lane-host] clear_below_gb")
+        .unwrap();
+    let note = check.note.as_deref().unwrap();
+    assert!(note.contains("no effect"), "{note}");
+    assert!(note.contains("30"), "{note}");
+    assert!(note.contains("50"), "{note}");
+    // At or above the floor there is nothing to say.
+    config.hosts.get_mut("lane-host").unwrap().clear_below_gb = 50;
+    let checks = all_checks(&config);
+    let check = checks
+        .iter()
+        .find(|check| check.name == "[hosts.lane-host] clear_below_gb")
+        .unwrap();
+    assert_eq!(check.problem, None);
+    assert_eq!(check.note, None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_worker_toml_clear_below_gb_under_its_floor_is_a_note() {
+    let dir = temp_dir("worker-clear-below");
+    let mut worker = crate::worker::tests::worker_config(&dir, "127.0.0.1:1", "t");
+    worker.disks = vec![crate::gauges::DiskFloor {
+        path: worker.worktrees.clone(),
+        min_free_gb: 50,
+    }];
+    worker.clear_below_gb = 30;
+    let checks = super::worker_checks(&worker);
+    let note = checks[0].note.as_deref().unwrap();
+    assert_eq!(checks[0].problem, None);
+    assert!(note.contains("no effect") && note.contains("30") && note.contains("50"));
+    worker.clear_below_gb = 50;
+    assert_eq!(super::worker_checks(&worker)[0].note, None);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -621,4 +674,163 @@ fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
     assert_eq!(skipped.problem, None);
     assert!(skipped.note.unwrap().starts_with("not applicable"));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Identities 22: doctor gives each worker host's token a line from the
+/// store, and with this host's worker config names a worker and runner
+/// that share a user and a token directory the worker cannot write.
+#[test]
+fn doctor_says_how_each_worker_token_stands_and_who_can_read_it() {
+    let dir = temp_dir("worker-token");
+    let text = testing::text("yard.db")
+        .replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
+            1,
+        )
+        .replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    let config = Config::parse(&text, &dir).unwrap();
+    let line = |checks: &[Check]| {
+        let check = checks
+            .iter()
+            .find(|check| check.name == "worker token (host lane-host)")
+            .unwrap();
+        (check.problem.clone(), check.note.clone())
+    };
+    // No store yet: nothing is opened or made.
+    let (problem, note) = line(&token_checks(&config, None));
+    assert_eq!(problem, None);
+    assert!(note.unwrap().contains("no store"));
+    assert!(!config.database.exists());
+
+    let store = crate::store::Store::open_configured(
+        &config,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
+    assert_eq!(
+        line(&token_checks(&config, None)).0.as_deref(),
+        Some("worker token not issued: its pushes are refused")
+    );
+    let now = store.now().0;
+    store
+        .issue_token(
+            &crate::store::NewToken {
+                identity: "worker:lane-host".to_string(),
+                hash: crate::service::actor::hash("yard_worker_doctor-test-token"),
+                scope: serde_json::json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                expires_at: Some(crate::types::Timestamp(now + 3 * 86_400_000 + 3_600_000)),
+            },
+            "admin",
+        )
+        .unwrap();
+    let (problem, note) = line(&token_checks(&config, None));
+    assert_eq!(problem, None);
+    assert_eq!(note.as_deref(), Some("worker token expires in 3 days"));
+
+    // This test's user owns the token, the runner's socket and the
+    // directory: jobs can read the token, and the worker can rotate it.
+    fs::create_dir_all(dir.join("worker")).unwrap();
+    fs::write(dir.join("worker/worker.token"), "token").unwrap();
+    fs::write(dir.join("runner.sock"), "").unwrap();
+    let worker = crate::worker::WorkerConfig::parse(
+        "yardd = \"127.0.0.1:7979\"\nhost = \"lane-host\"\ntoken_file = \"worker/worker.token\"\n\
+         path = \"/usr/bin:/bin\"\nrunner = \"runner.sock\"\nyard = \"yard\"\nstate = \"lane/jobs\"\n\
+         check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\n",
+        &dir,
+    )
+    .unwrap();
+    let checks = token_checks(&config, Some(&worker));
+    let shared = checks
+        .iter()
+        .find(|check| check.name == "worker and runner users")
+        .unwrap();
+    assert!(
+        shared
+            .problem
+            .as_deref()
+            .unwrap()
+            .starts_with("jobs on this host can read the worker's token")
+    );
+    let rotates = checks
+        .iter()
+        .find(|check| check.name.starts_with("worker token directory"))
+        .unwrap();
+    assert_eq!(rotates.problem, None);
+
+    // The same owner is not enough: a directory the owner cannot write is
+    // not the worker's to rotate in.
+    fs::set_permissions(dir.join("worker"), fs::Permissions::from_mode(0o500)).unwrap();
+    let checks = token_checks(&config, Some(&worker));
+    fs::set_permissions(dir.join("worker"), fs::Permissions::from_mode(0o700)).unwrap();
+    let rotates = checks
+        .iter()
+        .find(|check| check.name.starts_with("worker token directory"))
+        .unwrap();
+    // Root writes anywhere.
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(
+            rotates
+                .problem
+                .as_deref()
+                .unwrap()
+                .starts_with("cannot rotate:"),
+            "{:?}",
+            rotates.problem
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A directory is the worker's to write by its mode for the worker's own
+/// user, group and others, not by who owns it.
+#[test]
+fn a_directory_is_writable_by_the_mode_the_user_has_on_it() {
+    let dir = temp_dir("dir-mode");
+    let me = unsafe { libc::geteuid() };
+    if me == 0 {
+        return;
+    }
+    let at = |mode: u32| {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        (can_write_dir(&dir, me), can_write_dir(&dir, me + 4_000_000))
+    };
+    // Owner: needs write and search, whatever the others have.
+    assert_eq!(at(0o700), (true, false));
+    assert_eq!(at(0o500), (false, false));
+    assert_eq!(at(0o600), (false, false));
+    assert_eq!(at(0o077), (false, true));
+    // Another user, in neither owner nor group: the others' bits.
+    assert_eq!(at(0o707), (true, true));
+    assert_eq!(at(0o770), (true, false));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!can_write_dir(&dir.join("missing"), me));
+    // The user's own groups include its primary group.
+    assert!(!groups_of(me).is_empty());
+}
+
+/// A plain `yard doctor` on a lane host reads the installed worker config,
+/// so the worker and runner check is not left out for want of a flag.
+#[test]
+fn a_plain_doctor_reads_the_installed_worker_config() {
+    let dir = temp_dir("worker-config-path");
+    let installed = dir.join("worker.toml");
+    let named = dir.join("other.toml");
+    assert_eq!(worker_config_path(None, &installed), None);
+    fs::write(&installed, "").unwrap();
+    assert_eq!(
+        worker_config_path(None, &installed),
+        Some(installed.as_path())
+    );
+    assert_eq!(
+        worker_config_path(Some(&named), &installed),
+        Some(named.as_path())
+    );
 }

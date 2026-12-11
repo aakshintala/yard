@@ -92,6 +92,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_EDITED,
         super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
+        super::TICKET_MERGE_HOLD,
         super::TICKET_MARKED,
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,

@@ -1,6 +1,9 @@
 //! A job that runs longer than the claim's lease: the conductor waits in
 //! slices of half the lease and renews its claim between them.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,7 +71,7 @@ impl JobRunner for Slow<'_> {
 fn passes_dir(name: &str) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("yard-{name}-{}-{n}", std::process::id()));
+    let dir = hermetic::temp_path(&format!("{name}-{n}"));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -149,6 +152,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
                 title_max: 80,
             },

@@ -441,7 +441,7 @@ fn an_answer_is_refused_with_the_status_the_table_names() {
         );
     }
     assert_eq!(topic(&world, note).replies.len(), 0);
-    world.store.close_topic(question, "surveyor", None).unwrap();
+    world.store.close_topic(question, "owner", None).unwrap();
     assert_eq!(
         refused(world.addr, &phone, &path, r#"{"option": "A"}"#),
         "409"

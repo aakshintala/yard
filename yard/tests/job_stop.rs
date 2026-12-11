@@ -1,6 +1,9 @@
 //! `yard job stop` (#181): a job stopped while its pass waits on it parks the
 //! ticket `stopped` for flywheel, with no retry and no check repair.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,7 +78,7 @@ struct World {
 impl World {
     fn new(name: &str) -> World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        let passes = std::env::temp_dir().join(format!("yard-stop-{name}-{}", std::process::id()));
+        let passes = hermetic::temp_path(&format!("stop-{name}"));
         let _ = std::fs::remove_dir_all(&passes);
         World {
             clock: clock.clone(),
@@ -151,6 +154,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
                 title_max: 80,
             },
@@ -375,7 +379,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
-        path: std::env::var_os("PATH").unwrap(),
+        path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
         briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
         models,

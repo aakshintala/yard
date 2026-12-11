@@ -11,7 +11,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -45,6 +44,7 @@ echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
 printf '%s' "${YARD_DELEGATED-unset}" > "$dir/run-$n.delegated"
 printf '%s' "${YARD_JOB-unset}" > "$dir/run-$n.job"
 printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
+printf '%s' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" > "$dir/run-$n.window"
 printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
 printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
 printf '%s' "${RUST_TEST_THREADS-unset}" > "$dir/run-$n.threads"
@@ -73,8 +73,10 @@ impl Setup {
     fn new(name: &str) -> Setup {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::SeqCst);
-        let root =
-            std::env::temp_dir().join(format!("yard-live-{}-{n}-{name}", std::process::id()));
+        Setup::at(crate::testing::temp_path(&format!("live-{n}-{name}")))
+    }
+
+    fn at(root: PathBuf) -> Setup {
         let _ = fs::remove_dir_all(&root);
         crate::testing::remove_at_exit(&root);
         fs::create_dir_all(root.join("bin")).unwrap();
@@ -114,10 +116,10 @@ impl Setup {
                 vec![model("example/reviewer", Some("medium"))],
             ),
         ]);
-        // The fake first, then the real `PATH` for the check's own commands.
-        let real = std::env::var_os("PATH").unwrap_or_default();
+        // The fake first, then the system's tools for the check's own commands.
         let path = std::env::join_paths(
-            std::iter::once(self.root.join("bin")).chain(std::env::split_paths(&real)),
+            std::iter::once(self.root.join("bin"))
+                .chain(std::env::split_paths(crate::testing::SYSTEM_PATH)),
         );
         LiveConfig {
             builds: None,
@@ -319,11 +321,7 @@ impl Drop for Setup {
     }
 }
 
-/// The `yard` binary, which runs the supervisor, built if a filtered test
-/// run left it out.
-fn yard_binary() -> PathBuf {
-    crate::testing::yard_binary()
-}
+use crate::testing::yard_binary;
 
 /// A watch on a directory, taken before the caller looks, so an entry made
 /// after it is never missed. `wait` blocks in the kernel, with no sleeping.
@@ -503,7 +501,7 @@ fn p(path: &Path) -> &str {
 
 /// Run `git -C dir args` with a fixed identity, returning trimmed stdout.
 fn run_git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = crate::testing::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -561,6 +559,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 120_000,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
@@ -585,6 +584,9 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     assert_eq!(activation, "9\n");
     let token = fs::read_to_string(setup.bin("run-1.token")).unwrap();
     assert_eq!(token, "role-token-for-9");
+    // The harness compacts at the role's window (roles.md section 10).
+    let window = fs::read_to_string(setup.bin("run-1.window")).unwrap();
+    assert_eq!(window, "120000");
 }
 
 /// A helper job (`docs/design/harness.md`, section 1) runs its prompt on
@@ -607,6 +609,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
             model: "example/reader".to_string(),
             timeout_ms: 60_000,
             token: String::new(),
+            compact_window_tokens: 0,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Helper)
@@ -925,13 +928,13 @@ fn no_live_check_test_starts_the_machines_sccache_server() {
         ),
     )
     .unwrap();
-    let real = std::env::var_os("PATH").unwrap_or_default();
     let path = std::env::join_paths(
-        std::iter::once(stub.parent().unwrap().to_path_buf()).chain(std::env::split_paths(&real)),
+        std::iter::once(stub.parent().unwrap().to_path_buf())
+            .chain(std::env::split_paths(crate::testing::SYSTEM_PATH)),
     )
     .unwrap();
 
-    let output = Command::new(std::env::current_exe().unwrap())
+    let output = crate::testing::command(std::env::current_exe().unwrap())
         .args([
             "cli::tests::run_wires_the_live_adapters_from_the_config",
             "worker::tests::",
@@ -942,12 +945,15 @@ fn no_live_check_test_starts_the_machines_sccache_server() {
         .env("PATH", path)
         .env("HOME", &home)
         .env("RUSTC_WRAPPER", &stub)
-        .env_remove("CARGO_HOME")
+        // What cargo sets for every test process, which the tests run here
+        // check the job does not inherit.
+        .env("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"))
+        .env("CARGO_PKG_NAME", env!("CARGO_PKG_NAME"))
         // The child's cargo would run the stub as its rustc wrapper, so the
         // `yard` binary its tests need is built here and handed to it.
         .env(
-            crate::worker::tests::YARD_TEST_BINARY,
-            crate::worker::tests::yard_binary(),
+            crate::testing::YARD_TEST_BINARY,
+            crate::testing::handed(crate::testing::yard_binary()),
         )
         .output()
         .unwrap();
@@ -1448,6 +1454,7 @@ fn the_check_does_not_inherit_the_runners_environment() {
         .filter_map(|l| l.split_once('='))
         .map(|l| l.0)
         .collect();
+    // hermetic: cargo sets it for every test process; the check must not see it.
     assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
     assert!(!names.contains(&"CARGO_MANIFEST_DIR"), "{names:?}");
     assert!(names.contains(&"CARGO_PKG_NAME"), "{names:?}");
@@ -1515,7 +1522,7 @@ fn a_check_reaches_the_credential_helper_with_its_config() {
 fn second_supervisor_is_refused(setup: &Setup, key: &str) {
     let dir = setup.root.join("state").join(key);
     let marker = setup.root.join("second-ran");
-    let status = Command::new(yard_binary())
+    let status = crate::testing::command(yard_binary())
         .args(["supervise", "--dir"])
         .arg(&dir)
         .args(["--", "/bin/sh", "-c"])
@@ -1623,7 +1630,10 @@ fn a_check_times_out_and_its_temp_dir_goes_with_no_runner_waiting() {
 fn kill_supervisor(setup: &Setup, key: &str) {
     let lock = fs::read_to_string(setup.root.join(format!("state/{key}/lock"))).unwrap();
     let pid = lock.split(' ').next().unwrap();
-    Command::new("kill").args(["-KILL", pid]).status().unwrap();
+    crate::testing::command("kill")
+        .args(["-KILL", pid])
+        .status()
+        .unwrap();
 }
 
 /// Whether the process `pid` runs and is not a zombie.
@@ -1634,7 +1644,7 @@ fn running(pid: &str) -> bool {
 /// `wait_gone` blocks while the process runs and returns once it ends.
 #[test]
 fn wait_gone_returns_only_once_the_process_has_ended() {
-    let mut child = Command::new("/bin/sh")
+    let mut child = crate::testing::command("/bin/sh")
         .args(["-c", "read line"])
         .stdin(Stdio::piped())
         .spawn()
@@ -1862,7 +1872,7 @@ fn a_supervisor_killed_right_after_the_spawn_leaves_nothing_running() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("kind"), "check").unwrap();
     fs::write(dir.join("findings"), "[]").unwrap();
-    let status = Command::new(yard_binary())
+    let status = crate::testing::command(yard_binary())
         .args(["supervise", "--dir"])
         .arg(&dir)
         .args(["--", "/bin/sh", "-c", "sleep 300"])
@@ -1935,7 +1945,7 @@ fn a_supervisor_refuses_a_job_dir_without_its_inputs() {
             let text = if *name == "kind" { "build" } else { "[]" };
             fs::write(dir.join(name), text).unwrap();
         }
-        let status = Command::new(yard_binary())
+        let status = crate::testing::command(yard_binary())
             .args(["supervise", "--dir"])
             .arg(&dir)
             .args(["--", "/bin/sh", "-c"])
@@ -1974,7 +1984,7 @@ struct Unlock {
 
 impl Drop for Unlock {
     fn drop(&mut self) {
-        let _ = Command::new(self.command[0])
+        let _ = crate::testing::command(self.command[0])
             .arg(self.command[1])
             .arg(&self.path)
             .status();
@@ -4460,10 +4470,14 @@ fn in_process_job_gets_yard_url_and_no_yard_config() {
     let exe = std::env::current_exe().unwrap();
     let module = module_path!().split_once("::").unwrap().1;
     let child = format!("{module}::in_process_jobs_under_a_yard_config");
-    let out = Command::new(&exe)
+    let out = crate::testing::command(&exe)
         .args(["--exact", child.as_str(), "--test-threads=1"])
         .env(YARD_CONFIG_CHILD, "1")
         .env("YARD_CONFIG", "/etc/yard/yard.toml")
+        .env(
+            crate::testing::YARD_TEST_BINARY,
+            crate::testing::handed(yard_binary()),
+        )
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
@@ -4479,10 +4493,12 @@ fn in_process_job_gets_yard_url_and_no_yard_config() {
 /// once.
 #[test]
 fn in_process_jobs_under_a_yard_config() {
+    // hermetic: the test above sets both for this child.
     if std::env::var_os(YARD_CONFIG_CHILD).is_none() {
         return;
     }
     assert_eq!(
+        // hermetic: set by the test above.
         std::env::var_os("YARD_CONFIG").as_deref(),
         Some(std::ffi::OsStr::new("/etc/yard/yard.toml"))
     );
@@ -4506,6 +4522,7 @@ fn in_process_jobs_under_a_yard_config() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 150_000,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
@@ -4555,6 +4572,7 @@ fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 150_000,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
@@ -4727,6 +4745,7 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 150_000,
             permission_wait_secs: None,
         }),
         ..setup.spec(JobKind::Activation)
@@ -4941,6 +4960,9 @@ fn a_builtin_job_is_held_by_the_supervisor() {
             model_reported: Some("claude-haiku-5-5".to_string()),
             retries: Some(0),
             sends_refused: Some(0),
+            // No compaction; the last turn's input, cache read and write.
+            compactions: Some(0),
+            last_context: Some(30_094),
             ..Usage::default()
         }
     );
@@ -5044,7 +5066,11 @@ fn a_builtin_jobs_events_are_written_with_secrets_removed() {
     let setup = Setup::new("removed");
     let lane = format!("lane-{}", "q7".repeat(16));
     let github = format!("ghp_{}", "Zx9Yw8".repeat(7));
-    let home = std::env::var("HOME").unwrap();
+    // The supervisor removes the home its own environment names: the order
+    // gives it this one, not the host's.
+    let home = crate::testing::temp_path("removed-home")
+        .display()
+        .to_string();
     let line = |value: serde_json::Value| value.to_string() + "\n";
     let mut stream = String::new();
     stream += &line(serde_json::json!({"type": "system", "subtype": "init",
@@ -5071,7 +5097,9 @@ fn a_builtin_jobs_events_are_written_with_secrets_removed() {
     let key = "t-3-build-1-1";
     let mut spec = setup.spec(JobKind::Build);
     spec.token = Some(LaneToken(lane.clone()));
-    let job = runner.start(key, &spec).unwrap();
+    let mut order = runner.prepare(&spec).unwrap();
+    order.env.push(("HOME".to_string(), home.clone()));
+    let job = runner.launch(key, &order).unwrap();
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
@@ -5819,6 +5847,7 @@ fn an_activation_puts_its_permission_prompts_to_the_owner() {
             model: "example/role".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 0,
             permission_wait_secs: Some(600),
         }),
         ..setup.spec(JobKind::Activation)
@@ -5919,6 +5948,7 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
             model: "example/role".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 0,
             permission_wait_secs: Some(600),
         }),
         ..setup.spec(JobKind::Activation)
@@ -5961,7 +5991,9 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
 /// never runs.
 #[test]
 fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
-    let setup = Setup::new(&"x".repeat(100));
+    // The test's own root is long, whatever the temp root is: `temp_path`
+    // cuts a long name, so the length comes from a dir below it.
+    let setup = Setup::at(crate::testing::temp_path("live-long").join("x".repeat(100)));
     let runner = setup.runner();
     setup.record("DONE", "Asked.");
     let key = "t-0-activation-1-9";
@@ -5974,6 +6006,7 @@ fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
             model: "example/role".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 0,
             permission_wait_secs: Some(600),
         }),
         ..setup.spec(JobKind::Activation)
@@ -6078,6 +6111,68 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
         );
         assert!(!end.contains("--form <file>"), "{name}");
     }
+}
+
+/// A timed-out check's group is gone when `kill_group` returns, not only its
+/// leader. A member that cannot go yet is forced here: a zombie in the group,
+/// whose parent (this test) has not reaped it, stays a member however often it
+/// is killed, so `kill_group` must still be waiting after the leader is
+/// reaped, and return once the member is reaped.
+#[test]
+fn kill_group_waits_for_a_member_that_outlives_the_leader() {
+    use std::os::unix::process::CommandExt;
+    let mut leader = crate::testing::command("sleep")
+        .arg("100")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = leader.id();
+    let mut member = crate::testing::command("true")
+        .process_group(pid as i32)
+        .spawn()
+        .unwrap();
+    // Wait without reaping, so `member` stays a zombie in the group.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !member_is_zombie(member.id()) {
+        assert!(Instant::now() < until, "the member never exited");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(group_alive(pid as i32), "no group to kill");
+    let (done, returned) = std::sync::mpsc::channel();
+    let killer = thread::spawn(move || {
+        kill_group(pid, Some(&mut leader));
+        done.send(()).unwrap();
+    });
+    assert!(
+        returned.recv_timeout(Duration::from_millis(1500)).is_err(),
+        "kill_group returned while a member of the group remained"
+    );
+    member.wait().unwrap();
+    returned
+        .recv_timeout(Duration::from_secs(30))
+        .expect("kill_group did not return once the group was empty");
+    killer.join().unwrap();
+    assert!(!group_alive(pid as i32), "group still alive");
+}
+
+fn member_is_zombie(pid: u32) -> bool {
+    let out = crate::testing::command("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
+}
+
+/// The wait for a group to empty does not give up at `STOP_WAIT`: a member
+/// that stays past it must still be waited for.
+#[test]
+fn wait_until_gone_outlasts_the_stop_wait() {
+    let gone_at = Instant::now() + STOP_WAIT + Duration::from_millis(300);
+    wait_until_gone(|| Instant::now() < gone_at);
+    assert!(
+        Instant::now() >= gone_at,
+        "returned while a member remained"
+    );
 }
 
 /// t-292: the fix brief asks a fixer that answers "already fixed" to quote

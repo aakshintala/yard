@@ -155,6 +155,63 @@ fn files_check(database: &Path) -> Check {
     }
 }
 
+/// The note for a host whose `clear_below_gb` is under its lanes disk's
+/// `min_free_gb`: it clears at the floor instead, so the lower value has no
+/// effect (repos.md section 5; D-438-2).
+fn clear_below_check(
+    name: String,
+    disks: &[crate::gauges::DiskFloor],
+    worktrees: &Path,
+    clear_below_gb: u64,
+) -> Check {
+    let floor = disks
+        .iter()
+        .find(|disk| disk.path == worktrees)
+        .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+            disk.min_free_gb
+        });
+    let note = (clear_below_gb < floor).then(|| {
+        format!(
+            "clear_below_gb of {clear_below_gb} GB is below the lanes disk's {floor} GB floor, \
+             so it has no effect: the host clears below {floor} GB"
+        )
+    });
+    Check {
+        name,
+        problem: None,
+        note,
+    }
+}
+
+/// [`clear_below_check`] for each host that runs in process, from its
+/// `[hosts.<name>]`. A worker's host takes its values from `worker.toml`,
+/// which `yard doctor --worker` reads ([`worker_checks`]).
+fn clear_below_checks(config: &Config) -> Vec<Check> {
+    config
+        .hosts
+        .iter()
+        .filter(|(name, _)| !config.remote(name))
+        .map(|(name, host)| {
+            clear_below_check(
+                format!("[hosts.{name}] clear_below_gb"),
+                &host.disks,
+                &config.worktrees,
+                host.clear_below_gb,
+            )
+        })
+        .collect()
+}
+
+/// The `clear_below_gb` check for a worker's `worker.toml`.
+pub fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> {
+    vec![clear_below_check(
+        format!("[worker {}] clear_below_gb", worker.host),
+        &worker.disks,
+        &worker.worktrees,
+        worker.clear_below_gb,
+    )]
+}
+
 /// Every check: [`start_checks`], the App key files, each repo's clone and
 /// the programs each harness and the check start, looked up on the jobs'
 /// `PATH`.
@@ -173,6 +230,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         Ok(()),
     ));
     checks.push(job_api_check(config));
+    checks.extend(clear_below_checks(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
     git.credential_socket = true;
@@ -346,9 +404,148 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
     }
 }
 
+/// Each worker host's token, as the store holds it, and with `worker`, the
+/// worker config of this host: whether its jobs can read the worker's
+/// token, and whether the worker can rotate it (identities.md, amendment
+/// 2026-12-06).
+pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig>) -> Vec<Check> {
+    use crate::service::workers::{TokenState, token_state};
+    let mut checks = Vec::new();
+    // Opened only once yardd has made it: doctor writes no store.
+    let store = match config.database.exists() {
+        true => crate::store::Store::open_configured(
+            config,
+            std::sync::Arc::new(crate::ports::clock::SystemClock),
+        )
+        .map_err(|e| e.to_string()),
+        false => Err("yardd has made no store yet".to_string()),
+    };
+    for name in config.hosts.keys().filter(|name| config.remote(name)) {
+        let check = format!("worker token (host {name})");
+        let state = store
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|store| token_state(store, name).map_err(|e| e.to_string()));
+        checks.push(match state {
+            Ok(None) => Check::new(check, Ok(())),
+            Ok(Some(state @ TokenState::ExpiresSoon { .. })) => Check {
+                note: Some(state.line(name)),
+                ..Check::new(check, Ok(()))
+            },
+            Ok(Some(state)) => Check::new(check, Err(state.line(name))),
+            Err(error) => Check {
+                note: Some(format!("cannot check: {error}")),
+                ..Check::new(check, Ok(()))
+            },
+        });
+    }
+    let Some(worker) = worker else {
+        return checks;
+    };
+    use std::os::unix::fs::MetadataExt;
+    let owner = |path: &Path| fs::metadata(path).map(|meta| meta.uid());
+    let token = &worker.token_file;
+    let dir = token.parent().unwrap_or(Path::new("/"));
+    let shared = match (owner(token), owner(&worker.runner)) {
+        (Ok(worker_uid), Ok(runner_uid)) if worker_uid == runner_uid => Err(
+            "jobs on this host can read the worker's token: the worker and the runner \
+                 share a user"
+                .to_string(),
+        ),
+        _ => Ok(()),
+    };
+    checks.push(Check::new("worker and runner users", shared));
+    // The worker is the token file's owner (INSTALL.md): it can rotate when
+    // that user can create and rename files in the directory, whether it
+    // owns the directory or has the mode through the directory's group or
+    // everyone.
+    let rotates = match owner(token) {
+        Ok(worker_uid) if !can_write_dir(dir, worker_uid) => Err(format!(
+            "cannot rotate: {} is not the worker's to write",
+            dir.display()
+        )),
+        _ => Ok(()),
+    };
+    checks.push(Check::new(
+        format!("worker token directory {}", dir.display()),
+        rotates,
+    ));
+    checks
+}
+
 /// Whether an App key file is a regular file this process can open and no
 /// other user can read or write. Opened, never read: yardd reads it only to
 /// sign.
+/// Where INSTALL.md puts a lane host's worker config.
+const INSTALLED_WORKER_CONFIG: &str = "/etc/yard/worker.toml";
+
+/// The worker config the doctor reads: the one named, else the installed one
+/// when there is one.
+fn worker_config_path<'a>(named: Option<&'a Path>, installed: &'a Path) -> Option<&'a Path> {
+    named.or_else(|| installed.exists().then_some(installed))
+}
+
+/// Whether the user `uid` can create, rename and remove files in `dir`: write
+/// and search permission through the directory's owner, group or others.
+pub fn can_write_dir(dir: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::metadata(dir) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    let mode = meta.mode();
+    match uid {
+        0 => true,
+        _ if meta.uid() == uid => mode & 0o300 == 0o300,
+        _ if groups_of(uid).contains(&meta.gid()) => mode & 0o030 == 0o030,
+        _ => mode & 0o003 == 0o003,
+    }
+}
+
+/// The groups `uid` is in: its primary group and the others the system
+/// lists for it. Empty when the user is unknown.
+fn groups_of(uid: u32) -> Vec<u32> {
+    // SAFETY: getpwuid returns null or a pointer to a passwd entry that
+    // stays valid until the next getpw call; it is read at once, and no
+    // other thread of this process calls getpw meanwhile in doctor.
+    let (name, primary) = unsafe {
+        let entry = libc::getpwuid(uid);
+        if entry.is_null() {
+            return Vec::new();
+        }
+        ((*entry).pw_name, (*entry).pw_gid)
+    };
+    let mut count: libc::c_int = 64;
+    let mut groups: Vec<libc::gid_t> = vec![0; count as usize];
+    // SAFETY: `groups` holds `count` entries, which getgrouplist fills and
+    // sets `count` to the number it needs; `name` is a valid C string.
+    let found = unsafe {
+        libc::getgrouplist(
+            name,
+            primary as _,
+            groups.as_mut_ptr() as *mut _,
+            &mut count,
+        )
+    };
+    if found < 0 {
+        groups = vec![0; count.max(0) as usize];
+        // SAFETY: as above, with the size it asked for.
+        unsafe {
+            libc::getgrouplist(
+                name,
+                primary as _,
+                groups.as_mut_ptr() as *mut _,
+                &mut count,
+            )
+        };
+    }
+    groups.truncate(count.max(0) as usize);
+    groups.push(primary);
+    groups
+}
+
 /// The check of one App's key. A `key_path` is checked here. A
 /// `key_credential` is readable only by `yardd`'s unit, so `yardd` is asked
 /// which keys it loaded; `loaded` answers that, or why it cannot.
@@ -485,6 +682,15 @@ struct Args {
     /// The config file.
     #[arg(long, env = "YARD_CONFIG")]
     config: PathBuf,
+    /// A worker's `worker.toml`, to check its guards too; repeat for each
+    /// worker. Run on the host that has the file.
+    #[arg(long)]
+    worker: Vec<PathBuf>,
+    /// This host's worker config, for the worker token's lines. Absent, the
+    /// installed `/etc/yard/worker.toml` when there is one; else they are
+    /// left out.
+    #[arg(long, env = "YARD_WORKER_CONFIG")]
+    worker_config: Option<PathBuf>,
 }
 
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
@@ -499,7 +705,28 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
             return 1;
         }
     };
-    let checks = all_checks(&config);
+    // A lane host's unit sets `YARD_WORKER_CONFIG`; a plain `yard doctor`
+    // there reads the config the install puts at the same place.
+    let worker_path = worker_config_path(
+        args.worker_config.as_deref(),
+        Path::new(INSTALLED_WORKER_CONFIG),
+    );
+    let worker = match worker_path.map(crate::worker::WorkerConfig::load) {
+        None => None,
+        Some(Ok(worker)) => Some(worker),
+        Some(Err(error)) => {
+            let _ = writeln!(out, "FAIL worker config: {error}");
+            return 1;
+        }
+    };
+    let mut checks = all_checks(&config);
+    checks.extend(token_checks(&config, worker.as_ref()));
+    for file in &args.worker {
+        match crate::worker::WorkerConfig::load(file) {
+            Ok(worker) => checks.extend(worker_checks(&worker)),
+            Err(error) => checks.push(Check::new("worker.toml", Err(error.to_string()))),
+        }
+    }
     for check in &checks {
         let _ = match &check.problem {
             None => match &check.note {

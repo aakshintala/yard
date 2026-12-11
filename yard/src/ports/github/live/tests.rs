@@ -57,8 +57,18 @@ fn key_file_with(
     test: &str,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> KeyFile {
-    let path =
-        std::env::temp_dir().join(format!("yard-github-key-{}-{test}.pem", std::process::id()));
+    key_file_at(
+        crate::testing::temp_path(&format!("github-key-{test}.pem")),
+        write,
+    )
+}
+
+/// [`key_file_with`] at `path`, which a test that checks what is left there
+/// names itself.
+fn key_file_at(
+    path: PathBuf,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> KeyFile {
     // The guard first, so the path is owned before the write begins; a write
     // that fails part way removes its partial file before the test fails.
     let file = KeyFile(path);
@@ -70,10 +80,9 @@ fn key_file_with(
 /// leaves no partial key file behind.
 #[test]
 fn a_failed_key_write_leaves_no_partial_file() {
-    let path =
-        std::env::temp_dir().join(format!("yard-github-key-{}-failed.pem", std::process::id()));
+    let path = crate::testing::temp_path("github-key-failed.pem");
     let failed = std::panic::catch_unwind(|| {
-        key_file_with("failed", |file| {
+        key_file_at(path.clone(), |file| {
             std::io::Write::write_all(file, b"-----BEGIN RSA PRIV")?;
             Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
         })
@@ -1411,6 +1420,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             docs: Default::default(),
             merge: Default::default(),
             receipt_days: 0,
+            merge_lock_lease: std::time::Duration::from_secs(60),
             check_timeout: std::time::Duration::from_secs(1800),
             title_max: 80,
         },
@@ -1445,6 +1455,133 @@ fn the_retries_of_one_call_never_sleep_longer_than_a_minute_in_total() {
     let limited = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
     assert!(limited.to_string().contains("rate limited"), "{limited}");
     assert_eq!(*h.slept.borrow(), [Duration::from_secs(40)]);
+}
+
+/// A lease with `left` to run, as the keeper last wrote it.
+fn lease_left(h: &Harness, left: Duration) -> Arc<LockWatch> {
+    LockWatch::new(h.clock.now().plus(left))
+}
+
+const MERGE_PUT: &str = "PUT /repos/example/widgets/pulls/72/merge";
+
+fn merge_ok() -> Reply {
+    reply(
+        MERGE_PUT,
+        200,
+        r#"{"sha": "m1", "merged": true, "message": "ok"}"#,
+    )
+}
+
+fn merge_puts(stub: &Stub) -> usize {
+    stub.lines().into_iter().filter(|l| l == MERGE_PUT).count()
+}
+
+/// t-473 (D-473-3): a merge call asleep for a rate limit does not send again
+/// once the merge lock's keeper reports the lock lost; the call is not made
+/// after the lease could have run out.
+#[test]
+fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(MERGE_PUT, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        merge_ok(),
+    ]);
+    let h = harness(&stub, "lock-lost");
+    let watch = lease_left(&h, Duration::from_secs(60));
+    let flag = watch.clone();
+    let github = h.github.with_sleep(Box::new(move |_| flag.lose()));
+
+    let error = github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
+    assert_eq!(merge_puts(&stub), 1, "{:?}", stub.lines());
+}
+
+/// t-473 (D-473-5): a merge request already sent and still pending when the
+/// keeper reports the lock lost is waited for, not given up: it cannot be
+/// taken back, and the caller still holds the lock while it is pending, so
+/// its answer is the call's answer and it is not sent a second time.
+#[test]
+fn a_merge_request_pending_when_the_lock_is_lost_is_waited_for() {
+    let watch = LockWatch::new(Timestamp(i64::MAX));
+    let flag = watch.clone();
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        merge_ok().before_send(move || flag.lose()),
+    ]);
+    let h = harness(&stub, "lock-lost-pending");
+
+    let merged = h
+        .github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .unwrap();
+
+    assert_eq!(merged, CommitSha("m1".to_string()));
+    assert_eq!(merge_puts(&stub), 1, "{:?}", stub.lines());
+}
+
+/// t-473 (D-473-7): a merge request is not sent when the lease has no more
+/// than the request's 30 seconds left, though the keeper has not given up
+/// the lock (it was late, or the process was suspended): nothing goes out.
+#[test]
+fn a_merge_is_not_sent_when_the_lease_has_no_more_than_the_request_timeout_left() {
+    let stub = Stub::start(vec![installation(), token(1), merge_ok()]);
+    let h = harness(&stub, "lease-short");
+    let watch = lease_left(&h, Duration::from_secs(30));
+
+    let error = h
+        .github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
+    assert!(!watch.lost());
+    assert!(stub.lines().is_empty(), "{:?}", stub.lines());
+}
+
+/// t-473 (D-473-7): the lease is read again before a retry: one that had
+/// more than the timeout left at the first send and has no more after the
+/// rate limit's wait is not sent again.
+#[test]
+fn a_merge_is_not_sent_again_when_the_wait_leaves_the_lease_short() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(MERGE_PUT, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        merge_ok(),
+    ]);
+    let h = harness(&stub, "lease-short-after-wait");
+    let watch = lease_left(&h, Duration::from_secs(40));
+    let clock = h.clock.clone();
+    let github = h
+        .github
+        .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(20))));
+
+    let error = github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
+    assert_eq!(merge_puts(&stub), 1, "{:?}", stub.lines());
+}
+
+/// A lease with more than the timeout left lets the merge go.
+#[test]
+fn a_merge_is_sent_when_the_lease_has_more_than_the_request_timeout_left() {
+    let stub = Stub::start(vec![installation(), token(1), merge_ok()]);
+    let h = harness(&stub, "lease-enough");
+    let watch = lease_left(&h, Duration::from_secs(31));
+
+    let merged = h
+        .github
+        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .unwrap();
+
+    assert_eq!(merged, CommitSha("m1".to_string()));
 }
 
 /// Page `page` of the Actions runs on c1: (id, attempt, status, conclusion).
@@ -2063,7 +2200,7 @@ fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() 
 fn a_key_that_cannot_be_read_names_the_app_and_not_the_path() {
     let stub = Stub::start(vec![]);
     let h = harness(&stub, "no-key");
-    let missing = std::env::temp_dir().join(format!("yard-no-such-key-{}.pem", std::process::id()));
+    let missing = crate::testing::temp_path("no-such-key.pem");
     let config = live_config(&stub, missing.clone());
     let github = LiveGitHub::new(config, h.clock.clone(), Box::new(|_| Ok(())));
 
@@ -2432,4 +2569,78 @@ fn the_poll_cursor_is_sent_one_second_early_across_a_year_boundary() {
         Some("2028-02-29T23:59:59Z")
     );
     assert_eq!(stamp_before("000000000012", 1), None);
+}
+
+/// Order O7: a workflow's runs on a branch, each at its newest attempt, and
+/// one attempt's jobs with their conclusions.
+#[test]
+fn workflow_runs_and_run_jobs_read_the_runs_of_a_workflow_on_a_branch_and_their_jobs() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/actions/workflows/release.yml/runs?branch=main&per_page=20",
+            200,
+            r#"{"total_count": 2, "workflow_runs": [
+                {"id": 9, "run_attempt": 2, "event": "schedule", "head_branch": "main",
+                 "status": "completed", "conclusion": "success",
+                 "created_at": "2026-12-09T02:00:00Z",
+                 "html_url": "https://github.com/example/widgets/actions/runs/9"},
+                {"id": 8, "run_attempt": 1, "event": "workflow_dispatch", "head_branch": "main",
+                 "status": "in_progress", "conclusion": null,
+                 "created_at": "2026-12-08T02:00:00Z",
+                 "html_url": "https://github.com/example/widgets/actions/runs/8"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/9/attempts/2/jobs?per_page=100&page=1",
+            200,
+            r#"{"total_count": 2, "jobs": [
+                {"id": 91, "name": "preflight", "status": "completed", "conclusion": "success"},
+                {"id": 92, "name": "publish (linux)", "status": "completed", "conclusion": "skipped"}]}"#,
+        ),
+    ]);
+    let h = harness(&stub, "workflow-runs");
+    let runs = h.github.workflow_runs(REPO, "release.yml", "main").unwrap();
+    assert_eq!(
+        runs,
+        [
+            super::super::WorkflowRun {
+                id: 9,
+                attempt: 2,
+                event: "schedule".to_string(),
+                branch: "main".to_string(),
+                status: "completed".to_string(),
+                conclusion: Some("success".to_string()),
+                created_at: crate::store::parse_stamp("2026-12-09T02:00:00Z").unwrap(),
+                url: "https://github.com/example/widgets/actions/runs/9".to_string(),
+            },
+            super::super::WorkflowRun {
+                id: 8,
+                attempt: 1,
+                event: "workflow_dispatch".to_string(),
+                branch: "main".to_string(),
+                status: "in_progress".to_string(),
+                conclusion: None,
+                created_at: crate::store::parse_stamp("2026-12-08T02:00:00Z").unwrap(),
+                url: "https://github.com/example/widgets/actions/runs/8".to_string(),
+            },
+        ]
+    );
+    let jobs = h
+        .github
+        .run_jobs(REPO, RunAttempt { run: 9, attempt: 2 })
+        .unwrap();
+    assert_eq!(
+        jobs,
+        [
+            super::super::RunJob {
+                name: "preflight".to_string(),
+                conclusion: Some("success".to_string()),
+            },
+            super::super::RunJob {
+                name: "publish (linux)".to_string(),
+                conclusion: Some("skipped".to_string()),
+            },
+        ]
+    );
 }

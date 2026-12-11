@@ -3,6 +3,9 @@
 //! stream-json and replays each message it reads, as the real one does
 //! with `--replay-user-messages`. No model is started.
 
+#[path = "../../src/testing/hermetic.rs"]
+mod hermetic;
+
 use harness::{Driver, Handle, Sent, Spec};
 use std::path::{Path, PathBuf};
 
@@ -22,14 +25,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 /// `result <text>`, `mark <name>` and `wait_for <name>`. Every step is
 /// appended to `trace`.
 fn fake() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "harness-send-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let dir = hermetic::temp_path("harness-send");
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("fake-claude");
     std::fs::write(
@@ -417,8 +413,8 @@ fn live_claude_reads_a_message_sent_during_a_tool_call() {
     let dir = fake();
     let started = dir.join("started");
     let spec = Spec {
-        program: std::env::var("HARNESS_CLAUDE").unwrap_or_else(|_| "claude".into()),
-        model: std::env::var("HARNESS_MODEL").unwrap_or_else(|_| "claude-opus-5-5".into()),
+        program: hermetic::opt_in("HARNESS_CLAUDE").unwrap_or_else(|| "claude".into()),
+        model: hermetic::opt_in("HARNESS_MODEL").unwrap_or_else(|| "claude-opus-5-5".into()),
         prompt: format!(
             "Run exactly this one shell command with your Bash tool and wait for it: \
              `touch {} && sleep 20`. When it returns, reply with one line: the code \

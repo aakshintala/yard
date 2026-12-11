@@ -400,8 +400,7 @@ mod tests {
 
     #[test]
     fn a_parked_line_always_names_its_taker_while_another_connection_parks() {
-        let dir =
-            std::env::temp_dir().join(format!("yard-factory-snapshot-{}", std::process::id()));
+        let dir = crate::testing::temp_path("factory-snapshot");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let template = dir.join("template.db");

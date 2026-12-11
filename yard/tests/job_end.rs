@@ -5,6 +5,9 @@
 //! `question` that parks for the role its kind names, and `blocked` raising
 //! today's parks (P3).
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,7 +58,7 @@ impl Drop for World {
 
 impl World {
     fn new(name: &str) -> World {
-        let dir = std::env::temp_dir().join(format!("yard-job-end-{name}-{}", std::process::id()));
+        let dir = hermetic::temp_path(&format!("job-end-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
@@ -143,6 +146,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
                 title_max: 80,
             },
@@ -1143,7 +1147,7 @@ fn a_written_test_whose_wip_save_fails_fails_the_diagnosis() {
 
 /// Run `git` in `dir`, panicking when it fails.
 fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = hermetic::command("git")
         .args(args)
         .current_dir(dir)
         .output()
@@ -1721,7 +1725,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
-        path: std::env::var_os("PATH").unwrap(),
+        path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
         briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
         models,

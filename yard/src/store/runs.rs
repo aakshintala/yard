@@ -218,6 +218,8 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             // The jobs table keeps neither: a ticket's spend sums its jobs.
             cost_per_session: None,
             duration_ms: None,
+            compactions: None,
+            last_context: None,
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -743,7 +745,7 @@ mod tests {
 
         use crate::ports::clock::SystemClock;
 
-        let path = std::env::temp_dir().join(format!("yard-runs-stop-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("runs-stop.db");
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let id = ticket(&store, "work", &[]).id;

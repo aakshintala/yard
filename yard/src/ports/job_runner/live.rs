@@ -51,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::builtin;
+use super::compactions;
 use super::reading::host_reading;
 use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
@@ -1845,6 +1846,10 @@ impl LiveJobRunner {
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
                 ("YARD_TOKEN".to_string(), job.token.clone()),
+                (
+                    "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                    job.compact_window_tokens.to_string(),
+                ),
             ];
             order.permission = job.permission_wait_secs.map(|wait_secs| {
                 Box::new(super::permission::PermissionOrder {
@@ -2507,7 +2512,12 @@ pub(crate) fn process_start(pid: u32) -> Option<String> {
         .then(|| start.to_string())
 }
 
-/// Kill the process group `pid` leads, then reap its leader when it is ours.
+/// Kill the process group `pid` leads, reap its leader when it is ours, and
+/// wait for the group to empty, however long that takes: SIGKILL arrives
+/// asynchronously, so members can outlive the leader for a while. When this
+/// process leads its own session, as the supervisor does, every other member
+/// of that session is killed too, which reaches a descendant that moved to a
+/// process group of its own.
 pub(super) fn kill_group(pid: u32, child: Option<&mut std::process::Child>) {
     let group = format!("-{pid}");
     let killed = Command::new("kill")
@@ -2521,6 +2531,38 @@ pub(super) fn kill_group(pid: u32, child: Option<&mut std::process::Child>) {
         }
         let _ = child.wait();
     }
+    let me = std::process::id() as i32;
+    // SAFETY: getsid takes a plain integer and touches no memory.
+    if unsafe { getsid(0) } == me {
+        let _ = end_session(me, SIGKILL, true, STOP_WAIT);
+    }
+    wait_until_gone(|| {
+        let alive = group_alive(pid as i32);
+        if alive {
+            // SAFETY: kill takes plain integers and touches no memory.
+            unsafe { kill(-(pid as i32), SIGKILL) };
+        }
+        alive
+    });
+}
+
+/// Poll `alive` until it answers `false`. There is no deadline: a member stuck
+/// in the kernel still holds the checkout, so the caller, and the slot behind
+/// it, stays held until the member is gone rather than count a wait that ran
+/// out as a clean exit.
+fn wait_until_gone(mut alive: impl FnMut() -> bool) {
+    while alive() {
+        thread::sleep(POLL / 4);
+    }
+}
+
+/// Whether the process group `pgid` has any member, a dying one included:
+/// macOS answers EPERM for a member that is still being torn down.
+fn group_alive(pgid: i32) -> bool {
+    // SAFETY: kill takes plain integers and touches no memory; signal 0 only
+    // asks whether the group exists.
+    let answer = unsafe { kill(-pgid, 0) };
+    answer == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 unsafe extern "C" {
@@ -2809,6 +2851,11 @@ fn usage(record: &Value) -> Usage {
         // session's earlier runs, and times no run: these were `delegate`'s.
         cost_per_session: None,
         duration_ms: None,
+        compactions: record
+            .pointer("/yard/compactions")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        last_context: count("/yard/lastContext"),
     }
 }
 
@@ -3204,6 +3251,20 @@ impl JobRunner for LiveJobRunner {
             Some(record) => tokens(&record).ok().flatten(),
             None => builtin::tokens_so_far(&dir),
         })
+    }
+
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if self.kind(key)? == JobKind::Check {
+            return Ok(None);
+        }
+        let events = read(&self.dir(key).join(builtin::EVENTS))?.unwrap_or_default();
+        Ok(Some(compactions::in_events(&events, ended)))
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

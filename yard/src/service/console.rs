@@ -181,6 +181,9 @@ struct Request<'a> {
     fetch: (Option<&'a str>, Option<&'a str>),
     /// `X-Yard-File-Name`: an upload's name, percent-encoded UTF-8.
     file_name: Option<&'a str>,
+    /// `X-Yard-Visible`: the push subscription whose console polls while
+    /// in view (console-api.md, Amendment 2026-12-05 (9)).
+    visible: Option<&'a str>,
     /// Whether the session came as a bearer token. Its request was not
     /// held to the `Origin` rule, and no answer to it sets a cookie.
     bearer: bool,
@@ -262,8 +265,14 @@ enum Incoming {
         session: Option<String>,
         /// The `Authorization` header.
         authorization: Option<String>,
-        /// `Sec-Fetch-Dest`, `Sec-Fetch-Site` and `X-Yard-File-Name`.
-        fetch: (Option<String>, Option<String>, Option<String>),
+        /// `Sec-Fetch-Dest`, `Sec-Fetch-Site`, `X-Yard-File-Name` and
+        /// `X-Yard-Visible`.
+        fetch: (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
         /// The body's bytes that came with the head.
         start: Vec<u8>,
         /// The body's bytes still to read.
@@ -341,7 +350,7 @@ impl Console {
             rest,
             host,
             origin,
-            (fetch_dest, fetch_site, file_name),
+            (fetch_dest, fetch_site, file_name, visible),
         ) = match read_request(&mut request, self.config.file_limits().max_bytes) {
             Incoming::Request {
                 method,
@@ -485,6 +494,7 @@ impl Console {
                 bearer: bearer.is_some(),
                 fetch: (fetch_dest.as_deref(), fetch_site.as_deref()),
                 file_name: file_name.as_deref(),
+                visible: visible.as_deref(),
                 body: &body,
             })
         };
@@ -503,6 +513,9 @@ impl Console {
         } = *request;
         let api = path.starts_with("/api/");
         let read = method == "GET" || method == "HEAD";
+        if api && read {
+            self.in_view(request);
+        }
         // A report needs no session: the sealed page that sends it has none.
         if path == FILES_BLOCKED {
             return self.file_blocked(method, body);
@@ -560,9 +573,13 @@ impl Console {
         if path == FILES || path.starts_with(FILES_ONE) {
             return self.files(request, by.as_ref());
         }
-        // `GET /api/topics` reads; `POST` to the same path starts a thread.
+        if push::routed(path) {
+            return self.push(request, by.as_ref());
+        }
+        // `GET /api/topics` reads; `POST` to the same path starts a thread. `GET
+        // /api/permissions/{id}` reads the request `POST` to it answers.
         if let Some(write) = writes::Target::of(path)
-            && !(read && write == writes::Target::Open)
+            && !(read && matches!(write, writes::Target::Open | writes::Target::Permission(_)))
         {
             // `by` is there only for a write past the tiers.
             return match (&by, method) {
@@ -696,6 +713,13 @@ impl Console {
                     self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix(VIEWER) {
                     self.viewer(request, id)
+                } else if let Some(id) = path.strip_prefix("/api/permissions/") {
+                    match id.parse::<i64>() {
+                        Ok(id) => self.read("/api/permissions/{id}", |store| {
+                            topics::permission_input(store, id)
+                        }),
+                        Err(_) => Answer::error(404, true),
+                    }
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let roles = self.config.role_names();
                     match id.parse::<i64>() {
@@ -988,6 +1012,10 @@ impl Console {
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
                 "past": guards["past"],
+                "worker_token": match self.config.remote(name) {
+                    true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
+                    false => Value::Null,
+                },
             }));
         }
         let mains: Vec<Value> = self
@@ -995,10 +1023,17 @@ impl Console {
             .repos
             .keys()
             .map(|repo| {
-                // A red main holds merges only: work goes on.
-                let (state, note) = match state.red.contains(repo) {
-                    true => ("red", Some("main is red, so merges are held")),
-                    false => ("green", None),
+                // A red main holds merges only: work goes on. A red release
+                // run holds them too (order.md, Amendment 2026-12-09).
+                let release = state.release_red(repo).is_some();
+                let (state, note) = match (state.red.contains(repo), release) {
+                    (true, false) => ("red", Some("main is red, so merges are held")),
+                    (true, true) => (
+                        "red",
+                        Some("main is red and the release run is red, so merges are held"),
+                    ),
+                    (false, true) => ("green", Some("the release run is red, so merges are held")),
+                    (false, false) => ("green", None),
                 };
                 let name = repo.rsplit('/').next().unwrap_or(repo);
                 json!({ "repo": name, "state": state, "note": note })
@@ -1083,6 +1118,22 @@ impl Console {
                 "topic": untriaged.topic,
             })
         }));
+        // Devices whose notifications are failing: one line while any is
+        // (console-api.md, Amendment 2026-12-05 (9)).
+        let failing: Vec<_> = store
+            .push_devices()?
+            .into_iter()
+            .filter_map(|device| device.failing_since)
+            .collect();
+        if let Some(since) = failing.iter().min() {
+            trouble.push(json!({
+                "kind": "push",
+                "role": null,
+                "count": failing.len(),
+                "since": since.0,
+                "topic": null,
+            }));
+        }
         Ok(json!({
             "hosts": hosts,
             "launching": {
@@ -1146,6 +1197,7 @@ fn routed(path: &str) -> bool {
     writes::Target::of(path).is_some()
         || sessions::Route::of(path).is_some()
         || path == PICTURE
+        || push::routed(path)
         || READS.contains(&path)
         || path
             .strip_prefix("/api/actions/")
@@ -1327,6 +1379,7 @@ fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
     let mut session = None;
     let mut authorization = None;
     let (mut fetch_dest, mut fetch_site, mut file_name) = (None, None, None);
+    let mut visible = None;
     let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -1360,6 +1413,8 @@ fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
             fetch_site = Some(value.to_ascii_lowercase());
         } else if name.eq_ignore_ascii_case("x-yard-file-name") {
             file_name = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case(push::VISIBLE_HEADER) {
+            visible = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
@@ -1423,7 +1478,7 @@ fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
         challenge,
         session,
         authorization,
-        fetch: (fetch_dest, fetch_site, file_name),
+        fetch: (fetch_dest, fetch_site, file_name, visible),
         start,
         rest: body.saturating_sub(already),
         host,
@@ -1491,6 +1546,7 @@ mod actions;
 mod activity;
 mod files;
 mod passkey;
+mod push;
 mod roles;
 mod rounds;
 mod sessions;
