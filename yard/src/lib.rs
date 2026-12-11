@@ -11,6 +11,9 @@
         clippy::unimplemented
     )
 )]
+// Debug builds on a Linux test thread overflow on large frames (t-470); the
+// threshold is `stack-size-threshold` in clippy.toml.
+#![warn(clippy::large_stack_frames)]
 
 pub mod accounts;
 pub mod activations;
