@@ -3226,19 +3226,18 @@ pub fn park_stopped(store: &Store, id: TicketId, by: &str, seen: String) -> Resu
 pub type Medians = HashMap<String, RepoSpends>;
 
 /// The spend brake: stop the ticket when its cost passes [`SPEND_FACTOR`]
-/// times the upper median cost of its repo's merged tickets whose latest
-/// build job ran on the model of the ticket's latest build job, by appending
-/// [`SPEND_STOPPED`]. Entries with the same model name are one group across
-/// providers and at any effort (`<model>:<effort>` is recorded). With fewer than [`MIN_MERGED`] such tickets, the median of all
-/// the repo's merged tickets is used (DECISION-t243-1). The ticket's cost
-/// still sums every job across entries, so one that spent on a cheap model
-/// and then fell back to a dearer one is compared with the dearer model's
-/// median while carrying the cheap spend too: that errs toward braking and is
-/// accepted (D-243-1). Cost is each model job's recorded cost, and a started
-/// job with none at the median of its step and tier, else of its step, else
-/// $0 ([`BrakeSpend`]), on both sides. Checked at launch and before each job
-/// starts. Wall time is not spend and is not braked on. Once a role unparks
-/// a ticket the brake stopped, it does not stop that ticket again.
+/// times the upper median cost of its repo's merged tickets of the same
+/// effective tier, by appending [`SPEND_STOPPED`], so it catches a ticket
+/// costing far more than its peers, not a large one. With fewer than
+/// [`MIN_MERGED`] such tickets, the median of all the repo's merged tickets
+/// is used (D-547-1, superseding the same-model grouping of
+/// DECISION-t243-1). A ticket that escalated to a dearer model may now trip
+/// the brake; that is an outlier worth a look. Cost is each model job's
+/// recorded cost, and a started job with none at the median of its step and
+/// tier, else of its step, else $0 ([`BrakeSpend`]), on both sides. Checked
+/// at launch and before each job starts. Wall time is not spend and is not
+/// braked on. Once a role unparks a ticket the brake stopped, it does not
+/// stop that ticket again.
 pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
@@ -3252,17 +3251,16 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         medians.insert(repo.clone(), store.repo_spends(&repo)?);
     }
     let spends = &medians[&repo];
-    let recorded = store.build_model(ticket)?;
-    let model = recorded.as_deref().map(model_name);
-    let same_model: Vec<BrakeSpend> = spends
+    let tier = store.effective_tier(ticket)?;
+    let same_tier: Vec<BrakeSpend> = spends
         .merged
         .iter()
-        .filter(|merged| model.is_some() && merged.build_model.as_deref().map(model_name) == model)
+        .filter(|merged| merged.tier == tier)
         .map(|merged| merged.spend)
         .collect();
     let all: Vec<BrakeSpend> = spends.merged.iter().map(|merged| merged.spend).collect();
-    let (median_of, sample, median) = match median(&same_model) {
-        Some(median) => ("model", same_model.len(), median),
+    let (median_of, sample, median) = match median(&same_tier) {
+        Some(median) => ("tier", same_tier.len(), median),
         None => match median(&all) {
             Some(median) => ("all", all.len(), median),
             None => return Ok(false),
@@ -3281,7 +3279,7 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         "cost_usd": spend.cost_usd,
         "median_cost_usd": median.cost_usd,
         "median_of": median_of,
-        "median_model": if median_of == "model" { model } else { None },
+        "median_tier": if median_of == "tier" { Some(tier) } else { None },
         "median_sample": sample,
         "estimated_share": spend.runner_estimated_usd / spend.cost_usd,
         "estimated_jobs": spend.estimated_jobs,
@@ -3289,13 +3287,6 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
     });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
-}
-
-/// The model name of a recorded model, `<model>:<effort>` or the model alone:
-/// the brake groups entries by name, whatever their effort (D-243-1). A name
-/// that itself holds a colon is cut at its last one.
-fn model_name(recorded: &str) -> &str {
-    recorded.rsplit_once(':').map_or(recorded, |(name, _)| name)
 }
 
 /// A sweep keeps its repo to itself: it does not start beside another lane
