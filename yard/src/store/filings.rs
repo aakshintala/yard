@@ -78,6 +78,50 @@ impl Store {
         }
     }
 
+    /// The tests a check's base run found failing on main's code on a host
+    /// (`host.filed`) whose host ticket is open and of `repo`, each with
+    /// that ticket, by name, each once. Only a ticket titled
+    /// `Host fails test: <name>` counts: the one filed for a check timing
+    /// out names no test (order.md section 4, main's known failing tests).
+    pub fn open_host_failures(&self, repo: &str) -> Result<Vec<(String, TicketId)>, StoreError> {
+        let open = super::text(&TicketState::Open)?;
+        let mut statement = self.conn.prepare(
+            "SELECT json_extract(e.payload, '$.test'), t.id FROM events e
+             JOIN tickets t ON 't-' || t.id = json_extract(e.payload, '$.ticket')
+             WHERE e.name = 'host.filed' AND t.repo = ?1 AND t.state = ?2
+               AND t.title = 'Host fails test: ' || json_extract(e.payload, '$.test')
+             ORDER BY json_extract(e.payload, '$.test'), e.seq DESC",
+        )?;
+        let rows = statement
+            .query_map(params![repo, open], |row| {
+                Ok((row.get::<_, String>(0)?, TicketId(row.get(1)?)))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tests: Vec<(String, TicketId)> = Vec::new();
+        for (test, ticket) in rows {
+            if !tests.iter().any(|(known, _)| *known == test) {
+                tests.push((test, ticket));
+            }
+        }
+        Ok(tests)
+    }
+
+    /// The open ticket of `repo` marked as the fix for its red main first
+    /// (order.md section 4), when one is.
+    pub fn red_main_fix(&self, repo: &str) -> Result<Option<TicketId>, StoreError> {
+        let open = super::text(&TicketState::Open)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM tickets
+                 WHERE repo = ?1 AND state = ?2 AND fixes_main_at IS NOT NULL
+                 ORDER BY fixes_main_at, id LIMIT 1",
+                params![repo, open],
+                |row| row.get(0).map(TicketId),
+            )
+            .optional()?)
+    }
+
     /// How many `flake.seen` name `test`, on every record.
     pub fn flake_sightings(&self, test: &str) -> Result<u64, StoreError> {
         Ok(self.conn.query_row(
