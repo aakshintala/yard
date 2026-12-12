@@ -260,6 +260,7 @@ impl Dispatcher {
         self.read_main();
         self.read_releases();
         self.sync_issues();
+        self.ask_triage();
         self.read_hosts();
         // A harness wait on a host whose worker is not connected cannot be
         // told from a gap: that host's own wait alerts (D-164-2).
@@ -296,6 +297,14 @@ impl Dispatcher {
         self.read_guards();
         backup?;
         Ok(launched?)
+    }
+
+    /// Ask `[console] triage` about the bugs the conductor filed that have
+    /// no milestone after a day (`docs/design/order.md`, O8; D-531-1).
+    fn ask_triage(&self) {
+        if let Err(error) = self.store.ask_triage(self.config.triage()) {
+            eprintln!("yardd: asking triage about bugs with no milestone: {error}");
+        }
     }
 
     /// End and start activations (`docs/design/roles.md`, section 3) on
@@ -3454,6 +3463,41 @@ mod tests {
         assert_eq!(gone.events, 2);
         let kept = store.session_run(&key(open)).unwrap().unwrap();
         assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
+    }
+
+    /// Order O8 (D-531-1): the post goes to `[console] triage`, not to the
+    /// repo's `import.triage`, which defaults to `surveyor`.
+    #[test]
+    fn an_untriaged_bug_is_posted_to_the_console_triage_role() {
+        let dir = TempDir::new("disp", "triage-role");
+        let text = format!(
+            "{}\n[console]\nlisten = \"127.0.0.1:0\"\ntriage = \"flywheel\"\n",
+            crate::config::testing::text("yard.db")
+        );
+        let config = Config::parse(&text, dir.path()).unwrap();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let planned = ticket(&store, "planned", &[]).id;
+        store.set_milestone(planned, Some("v1")).unwrap();
+        let from = ticket(&store, "from", &[]).id;
+        let mut new = crate::store::testing::new_ticket("Drops an item", &[]);
+        new.kind = crate::store::TicketKind::Bug;
+        let bug = store.new_ticket(&new).unwrap().id;
+        store
+            .append_event(from, "flake.filed", &serde_json::json!({"ticket": bug}))
+            .unwrap();
+        fake.advance(Duration::from_secs(24 * 60 * 60));
+        let dispatcher =
+            Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+        dispatcher.ask_triage();
+        let asked = store
+            .events(bug)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.name == crate::store::TRIAGE_ASKED)
+            .unwrap();
+        assert_eq!(asked.payload["to"], "flywheel");
     }
 
     /// With a cap of one, ticket A finishing and ticket B starting never
