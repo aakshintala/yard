@@ -1207,6 +1207,28 @@ fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
     }
 }
 
+/// t-507: no brief says "once" about `yard job end`. yard already refuses a
+/// second end after `recorded`, and the word led a harness's command
+/// reviewer to refuse the agent's first, or a corrected, closing call.
+#[test]
+fn no_brief_says_once_about_yard_job_end() {
+    let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    for entry in fs::read_dir(&briefs).unwrap() {
+        let path = entry.unwrap().path();
+        let brief = fs::read_to_string(&path).unwrap();
+        for sentence in brief.split(". ").flat_map(|part| part.split('\n')) {
+            let once = sentence
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word.eq_ignore_ascii_case("once"));
+            assert!(
+                !(once && sentence.contains("`yard job end")),
+                "{}: {sentence}",
+                path.display()
+            );
+        }
+    }
+}
+
 /// Every brief that carries the ticket names the repo docs: `{{docs}}` is
 /// filled with the section the conductor built, and left empty when there
 /// is none.
@@ -1391,7 +1413,13 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
     assert!(brief.contains("Do not delegate further."));
     // The way to end, which every author brief shares, is not counted.
     let own = &brief[..brief.find("## How to end").unwrap()];
+    // Nor is t-507's open-file limit line, which every brief that runs
+    // tests shares until the harness raises its own limit.
     let words = own
+        .lines()
+        .filter(|line| !line.starts_with("<!-- t-507") && !line.starts_with("On macOS, raise"))
+        .collect::<Vec<_>>()
+        .join("\n")
         .replace("{{brief}}", "")
         .replace("{{docs}}", "")
         .split_whitespace()

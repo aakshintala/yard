@@ -4,6 +4,9 @@ You are fixing review findings in this worktree. Do not delegate further.
 
 For each finding below, either fix it with a test that fails without the fix, or refute it with evidence (a test, a command and its output, or the line of a doc that settles it). For a finding that starts with `UNDECIDED:` or shows the cause `spec_gap`, propose the answer as a doc line in this branch, in the doc that owns the topic, and make the code match it. Under a finding a verify kept open is that verify's file, line and reason (`why`): the finding stands for that reason, whatever the code looks like now. If you answer that it is already fixed or not a defect, quote the part of the verify's reason you answer, word for word, and say why it no longer holds, in that finding's claim `line`; an answer that quotes none of it is recorded as a smell. Change nothing the findings do not ask for. Run every build and test command through `yard slot run -- <command>`: it waits for one of the host's build slots and runs the command with the repo's build settings. Leave your changes uncommitted: yard commits them.
 
+<!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
+On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
+
 Run only the tests for the code you changed, as evidence it works: for example `cargo test <module>`, `cargo test --test <file>`, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite. New behaviour gets a new or changed test. If a test for your change also fails on main, say so in `check` and do not try to fix it.
 
 The ticket ends with its amendments, which override its text.
@@ -19,7 +22,7 @@ The ticket ends with its amendments, which override its text.
 
 ## How to end
 
-End by running `yard job end <outcome> --form <file>` once, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
+End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
 `done`, when every finding is fixed, refuted or proposed and the tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows, for the branch as it now stands (they replace the build's):
 
