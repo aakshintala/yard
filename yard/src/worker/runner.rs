@@ -382,6 +382,14 @@ impl Runner {
             super::protocol::CacheCall::SlotDirs => {
                 serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
             }
+            super::protocol::CacheCall::Guards => {
+                // Null when the host cannot say (no guard directory, no
+                // process list): yardd then keeps every hold.
+                let guards = slots::running_guards(&self.config.worktrees)
+                    .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
+                    .ok();
+                serde_json::to_value(guards)
+            }
         };
         value
             .map(Answer::Value)

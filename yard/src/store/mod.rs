@@ -23,7 +23,7 @@ mod events;
 mod experiment;
 mod files;
 mod filings;
-pub use filings::{FLAKY_TITLE, FlakeLine};
+pub use filings::{FLAKY_TITLE, FlakeLine, TRIAGE_ASKED};
 mod flakes;
 mod github_calls;
 mod guard;

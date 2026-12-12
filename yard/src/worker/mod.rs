@@ -1112,6 +1112,9 @@ impl Worker {
         let jobs = self
             .jobs(link)
             .map_err(|e| WorkerError::Protocol(format!("listing the runner's jobs: {e}")))?;
+        let guards = self
+            .guards(link)
+            .map_err(|e| WorkerError::Protocol(format!("listing the runner's guards: {e}")))?;
         let sent = SystemTime::now();
         let (token, from_next) = self.presented();
         // A rotate's new token: no push uses the old one from here until the
@@ -1132,6 +1135,7 @@ impl Worker {
                 .tools
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
+            guards,
             jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
@@ -1806,6 +1810,17 @@ impl Worker {
     fn jobs(&self, link: &Link) -> Result<Vec<JobEntry>, PortError> {
         let listed = link.value(Message::Jobs { id: 0 })?;
         serde_json::from_value(listed).map_err(|e| failed(format!("the runner's jobs: {e}")))
+    }
+
+    /// The keys of the slot guards the runner finds running, or `None` when
+    /// it could not tell. Only the runner can enter the lane user's
+    /// worktrees, where their files are.
+    fn guards(&self, link: &Link) -> Result<Option<Vec<String>>, PortError> {
+        let listed = link.value(Message::Cache {
+            id: 0,
+            call: protocol::CacheCall::Guards,
+        })?;
+        serde_json::from_value(listed).map_err(|e| failed(format!("the runner's guards: {e}")))
     }
 
     /// Forward one of yardd's calls to the runner and send its reply back

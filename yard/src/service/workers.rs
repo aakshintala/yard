@@ -298,45 +298,47 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let (host, proof, jobs, pinned, tools, version) = match self.read_register(&mut reader) {
-            Ok(Some(message)) => match self.check(&message) {
-                Ok((host, proof)) => match message {
-                    Message::Register {
-                        jobs,
-                        pinned,
-                        tools,
-                        version,
-                        ..
-                    } => (host, proof, jobs, pinned, tools, version),
-                    _ => (host, proof, Vec::new(), false, None, String::new()),
+        let (host, proof, jobs, guards, pinned, tools, version) =
+            match self.read_register(&mut reader) {
+                Ok(Some(message)) => match self.check(&message) {
+                    Ok((host, proof)) => match message {
+                        Message::Register {
+                            jobs,
+                            guards,
+                            pinned,
+                            tools,
+                            version,
+                            ..
+                        } => (host, proof, jobs, guards, pinned, tools, version),
+                        _ => (host, proof, Vec::new(), None, false, None, String::new()),
+                    },
+                    Err(refusal) => {
+                        eprintln!("yardd: refused a worker: {}", refusal.detail);
+                        let reason = match refusal.proven {
+                            true => refusal.detail,
+                            false => REFUSED.to_string(),
+                        };
+                        let connection = Connection::new("", writer);
+                        let _ = connection.send(&Message::Refused { reason });
+                        connection.close();
+                        return;
+                    }
                 },
-                Err(refusal) => {
-                    eprintln!("yardd: refused a worker: {}", refusal.detail);
-                    let reason = match refusal.proven {
-                        true => refusal.detail,
-                        false => REFUSED.to_string(),
-                    };
+                Ok(None) => return,
+                Err(Unread::Quiet(detail)) => {
+                    eprintln!("yardd: a worker's register was not read: {detail}");
+                    return;
+                }
+                Err(Unread::Refused { detail, reason }) => {
+                    eprintln!("yardd: refused a worker: {detail}");
                     let connection = Connection::new("", writer);
-                    let _ = connection.send(&Message::Refused { reason });
+                    let _ = connection.send(&Message::Refused {
+                        reason: reason.unwrap_or_else(|| REFUSED.to_string()),
+                    });
                     connection.close();
                     return;
                 }
-            },
-            Ok(None) => return,
-            Err(Unread::Quiet(detail)) => {
-                eprintln!("yardd: a worker's register was not read: {detail}");
-                return;
-            }
-            Err(Unread::Refused { detail, reason }) => {
-                eprintln!("yardd: refused a worker: {detail}");
-                let connection = Connection::new("", writer);
-                let _ = connection.send(&Message::Refused {
-                    reason: reason.unwrap_or_else(|| REFUSED.to_string()),
-                });
-                connection.close();
-                return;
-            }
-        };
+            };
         place.registered();
         reader.get_mut().until = None;
         if stream.set_read_timeout(Some(self.silence)).is_err() {
@@ -463,7 +465,7 @@ impl Listener {
         }
         if !review {
             self.apply_ceiling(&host);
-            self.reserve(&host, connection.clone(), jobs);
+            self.reserve(&host, connection.clone(), jobs, guards);
         }
         // Opened at the first `log.append`, and kept for the connection.
         // Opened at the review worker's first answer, and kept for the
@@ -1111,10 +1113,17 @@ impl Listener {
     }
 
     /// On a host's first registration, hold its unfinished jobs' build slots
-    /// as its `register` listed them, then let passes launch there. Runs on its own
+    /// as its `register` listed them, and the slots of the guards it named
+    /// still running, then let passes launch there. Runs on its own
     /// thread: its calls need this connection's reader running. A failure is
     /// retried while `connection` lives; a new connection starts it again.
-    fn reserve(&self, host: &str, connection: Arc<Connection>, listed: Vec<JobEntry>) {
+    fn reserve(
+        &self,
+        host: &str,
+        connection: Arc<Connection>,
+        listed: Vec<JobEntry>,
+        guards: Option<Vec<String>>,
+    ) {
         if !self.shared.lock().awaiting.contains(host) {
             return;
         }
@@ -1137,7 +1146,15 @@ impl Listener {
                     order_review: None,
                     send_mid_run: crate::config::Host::sends_mid_run(&config, &host),
                 };
-                reserve_unfinished(&store, &config, &host, &shared, &jobs, Some(&listed))
+                reserve_unfinished(
+                    &store,
+                    &config,
+                    &host,
+                    &shared,
+                    &jobs,
+                    Some(&listed),
+                    guards.as_deref(),
+                )
             };
             let what = format!("reserving jobs on {host}");
             if retry_while(|| connection.alive(), RESERVE_RETRY, &what, attempt) {
@@ -1346,6 +1363,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1366,6 +1384,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: (0..2000)
                 .map(|n| JobEntry {
                     key: format!("job-directory-key-{n:08}"),
@@ -1394,6 +1413,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: (0..jobs)
                 .map(|n| JobEntry {
                     key: format!("job-directory-key-{n:08}"),
@@ -1491,6 +1511,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: keys
                 .iter()
                 .map(|key| JobEntry {
@@ -1523,6 +1544,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1603,6 +1625,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -2216,6 +2239,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
+            guards: Some(Vec::new()),
             // The third is not listed: the worker has no such job.
             jobs: vec![
                 entry(&keys[0], JobDirState::Running),
@@ -2276,6 +2300,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -2417,6 +2442,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,

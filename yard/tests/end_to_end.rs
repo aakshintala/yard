@@ -16285,6 +16285,96 @@ fn with_the_base_still_the_merge_check_runs_once() {
     assert_eq!(merge_checks(&world).len(), 1);
 }
 
+/// DECISION-mergerecheck-1: a merge check that passed leaves a receipt keyed
+/// by the merge's tree, so the retry after main moved during the merge call
+/// checks the same tree by the receipt and runs no second merge check.
+#[test]
+fn a_merge_check_on_a_tree_it_passed_before_is_answered_by_its_receipt() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main1"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(merge_checks(&world).len(), 1, "the receipt answered it");
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// The script's result depends on the head and main it merged: the same tree
+/// from another main is checked again, as a pass the first main excused or
+/// one the head's own copy of main made needless would not hold for it.
+#[test]
+fn a_merge_check_on_the_same_tree_from_another_main_runs_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main2"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        merge_checks(&world).len(),
+        2,
+        "another main is another check"
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
 #[test]
 fn a_merge_check_that_passes_on_the_merge_with_main_lets_the_pushed_head_merge() {
     let world = World::new();
