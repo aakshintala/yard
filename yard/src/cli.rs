@@ -1044,6 +1044,20 @@ pub enum HostCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// End a dispatch stop: yardd dispatches the step on the host again.
+    /// A step whose jobs failed there `dispatch_stop_after` times in a row
+    /// before any model turn, with the same error, was stopped
+    /// (models.md, amendment 2026-12-11); `yard status` lists the stops.
+    Resume {
+        host: String,
+        /// `<node>:<model>` as `yard status` names it, such as
+        /// `review:gpt-5:high`; `<node>` alone resumes every model of it.
+        step: String,
+        /// Who resumes it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -2891,6 +2905,17 @@ impl Output {
     }
 }
 
+/// `yard host resume`: end the dispatch stops of `step` on `host`, as `by`.
+pub fn host_resume(store: &Store, host: &str, step: &str, by: &str) -> Result<Output, CliError> {
+    let ended = store.resume_dispatch(host, step, by)?;
+    let text = ended
+        .iter()
+        .map(|stop| format!("{} resumed on {host}", stop.step()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(json!({ "host": host, "resumed": ended, "by": by }), text)
+}
+
 /// What a command runs against: the store, the config and the ports.
 pub struct Env<'a> {
     pub store: &'a Store,
@@ -3929,6 +3954,9 @@ pub fn execute_store_on(
         Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
+        Command::Host {
+            command: HostCommand::Resume { host, step, by },
+        } => host_resume(store, host, step, by.as_deref().unwrap_or("admin")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
@@ -5340,7 +5368,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: ToolsCommand::Deploy { by, .. },
         }
         | Command::Host {
-            command: HostCommand::Forget { by, .. },
+            command: HostCommand::Forget { by, .. } | HostCommand::Resume { by, .. },
         }
         | Command::Alert {
             command: AlertCommand::Hand { by, .. },
@@ -6762,6 +6790,7 @@ fn run_pass(
             ),
             pr_template: env.config.templates.pr(&repo).clone(),
             title_max: env.config.tickets.title_max,
+            dispatch_stop_after: env.config.dispatch_stop_after,
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -6824,6 +6853,10 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Quota(kind, out) => format!(
             "no entry of the {kind} list may run on quota: {}",
             out.join(", ")
+        ),
+        Wait::DispatchStopped(kind, whys) => format!(
+            "no entry of the {kind} list may run on this host: {}",
+            whys.join(", ")
         ),
         Wait::StaleConflict => {
             "GitHub still reports a conflict with main that is already merged".to_string()

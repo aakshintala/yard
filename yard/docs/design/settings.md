@@ -63,6 +63,7 @@ Operating settings, the whole list:
 | `console.workflow_diff_max_lines` | 200 | At least 20. Lines of a workflow file's diff a permissions question shows (console-api.md Amendment 14) |
 | `merge_lock_lease_secs` | 60 | From 60 to 600: the merge call sends a 30 second request only with more than 30 seconds of the lease left. How long a repo's merge lock lasts without renewal; its holder's keeper thread renews it at a third of this, from the take until the release (contracts.md, the merge step; t-473) |
 | `store.wait_days` | 90 | From 1 to 90. Days a closed row of `ticket_waits` (worker.md section 6b) or `ticket_blocks` (parks.md section 5a) is kept |
+| `dispatch_stop_after` | 5 | From 2 to 50. Jobs of one step in a row that fail on a host before any model turn, with the same error, before yardd stops dispatching that step there and alerts (models.md, amendment 2026-12-11) |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
 

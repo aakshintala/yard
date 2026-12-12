@@ -19,6 +19,8 @@ pub use decision_life::{
 };
 mod decisions;
 mod descriptions;
+mod dispatch_stops;
+pub use dispatch_stops::{DispatchStop, STOPPED as DISPATCH_STOPPED, error_key, stopped_why};
 mod events;
 mod experiment;
 mod files;
@@ -401,6 +403,9 @@ pub enum StoreError {
     BadEvidence(String),
     #[error("evidence {0} does not exist")]
     NoEvidence(String),
+    /// `yard host resume` named no dispatch stop in force.
+    #[error("{0}")]
+    NoDispatchStop(String),
     #[error("a command lesson holds its command in a code span: `like this`")]
     NoCodeSpan,
     #[error("the text is blank")]

@@ -29,7 +29,7 @@ const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 13] = [
+const FIXED: [(&str, Bound); 14] = [
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeastOne),
@@ -43,6 +43,7 @@ const FIXED: [(&str, Bound); 13] = [
     ("alerts.token_cap", Bound::Role),
     ("alerts.owner_after_minutes", Bound::AtLeastOne),
     ("store.wait_days", Bound::Range(1, 90)),
+    ("dispatch_stop_after", Bound::Range(2, 50)),
 ];
 
 /// The list of keys a refusal names.
@@ -51,7 +52,8 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
-     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days";
+     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days, \
+     dispatch_stop_after";
 
 /// What a set value may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -664,6 +666,7 @@ fn shown(config: &Config, key: &Key) -> String {
             .map(|(_, role)| format!("{role:?}"))
             .unwrap_or_default(),
         ["store", "wait_days"] => config.store.wait_days.to_string(),
+        ["dispatch_stop_after"] => config.dispatch_stop_after.to_string(),
         _ => String::new(),
     }
 }
@@ -947,6 +950,7 @@ mod tests {
             ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
             ("store.wait_days", &["1", "90"], &["0", "91"]),
+            ("dispatch_stop_after", &["2", "50"], &["1", "51"]),
             (
                 "alerts.host",
                 &["\"flywheel\"", "\"coordinator\""],

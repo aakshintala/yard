@@ -92,6 +92,10 @@ pub struct Config {
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
+    /// `dispatch_stop_after`: jobs of one step in a row that fail on this
+    /// host before any model turn, with the same error, before the step
+    /// stops dispatching here (models.md, amendment 2026-12-11).
+    pub dispatch_stop_after: u32,
 }
 
 pub struct Conductor<'a> {
@@ -4884,9 +4888,18 @@ impl Conductor<'_> {
                         out.push(why.clone());
                     }
                 }
-                let wait = match out.is_empty() {
-                    true => Wait::NoModel(why),
-                    false => Wait::Quota(spec.kind, out),
+                // An entry a dispatch stop on this host keeps out makes it a
+                // wait on the stop: it holds no lane, and a resume ends it
+                // (`docs/design/models.md`, amendment 2026-12-11).
+                let stopped: Vec<String> = skipped
+                    .iter()
+                    .filter(|(_, why)| spec.quota.stops(why))
+                    .map(|(_, why)| why.clone())
+                    .collect();
+                let wait = match (stopped.is_empty(), out.is_empty()) {
+                    (false, _) => Wait::DispatchStopped(spec.kind, stopped),
+                    (true, true) => Wait::NoModel(why),
+                    (true, false) => Wait::Quota(spec.kind, out),
                 };
                 return Err(Halt::Wait(step, wait));
             }
@@ -5133,6 +5146,9 @@ impl Conductor<'_> {
             filled.docs = self.docs(spec.ticket, kind)?;
             filled.quota = self.store.quota_view()?;
             (filled.quota.tried, filled.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
+            filled.quota.stopped = self
+                .store
+                .dispatch_stopped(&self.config.host, &kind.to_string())?;
         }
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
@@ -5391,6 +5407,19 @@ impl Conductor<'_> {
                 seen,
                 logs: vec![result.log],
             }));
+        }
+        // A job that failed before any model turn counts toward a dispatch
+        // stop of its step on this host; any other end resets the count.
+        let text = match state {
+            JobState::Failed if !no_result => std::fs::read_to_string(&result.log).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let instant = never_reached_model(state, &text).map(|_| first_line(&text));
+        if let Some(halt) = self.count_dispatch(step, spec, job, instant)? {
+            let spent = (result.tokens, result.usage);
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            return Err(halt);
         }
         let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
@@ -5773,8 +5802,53 @@ impl Conductor<'_> {
         // `job_failed`, naming it, never an anonymous `pass_failed`.
         match self.jobs.start(&job.key, spec) {
             Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
+            // The runner refused the job, or its harness did not start: an
+            // instant failure, which counts toward a dispatch stop. A refusal
+            // of yardd's own (the gate) is no failure of the step.
+            Err(PortError::Failed { port, message }) if port != "yardd" => {
+                if let Some(halt) = self.count_dispatch(step, spec, job.id, Some(&message))? {
+                    return Err(halt);
+                }
+                Err(PortError::Failed { port, message }.into())
+            }
             started => Ok((started?, true)),
         }
+    }
+
+    /// Count the end of `job` toward a dispatch stop of its step (its kind
+    /// and model entry) on this host (`docs/design/models.md`, amendment
+    /// 2026-12-11): `instant` is its error when it failed before any model
+    /// turn, `None` when it went past one. The wait to halt on when this
+    /// failure stopped the step.
+    fn count_dispatch(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        instant: Option<&str>,
+    ) -> Result<Option<Halt>, Halt> {
+        if spec.kind == JobKind::Check {
+            return Ok(None);
+        }
+        let model = self
+            .store
+            .jobs(spec.ticket)?
+            .into_iter()
+            .find(|row| row.id == job)
+            .and_then(|row| row.model);
+        let Some(model) = model else {
+            return Ok(None);
+        };
+        let (host, node) = (&self.config.host, spec.kind.to_string());
+        let Some(error) = instant else {
+            self.store.dispatch_went_on(host, &node, &model)?;
+            return Ok(None);
+        };
+        let after = self.config.dispatch_stop_after;
+        Ok(self
+            .store
+            .dispatch_failed(host, &node, &model, error, after)?
+            .map(|stop| Halt::Wait(step, Wait::DispatchStopped(spec.kind, vec![stop.why()]))))
     }
 
     /// Whether the newest job of `spec`'s kind ended with a `job.retried`

@@ -269,3 +269,18 @@ Done when:
 - [ ] A `host:` mark to a host that fits, or a config change that makes the host fit, ends the park (tests).
 - [ ] A section 4 wait holds no lane: a ticket waiting `no_model` does not count against its host's lane cap (test).
 - [ ] contracts.md names the condition, the park cause and the rule.
+
+## Amendment 2026-12-11: a step that fails instantly on a host stops there (DECISION-pipeline-3, D-548-1)
+
+The amendment above covers a host that refuses a harness by config. A host can also fail a step's jobs before any model runs for a cause no config names: a harness that does not start, a runner that refuses the job. Each job fails at once, the next takes its place, and the lane burns through them with nothing done.
+
+| Item | Rule |
+|---|---|
+| Instant failure | A job that failed before any model turn started: the runner refused it, or its harness failed to start (a start the job runner refused, or a failed job whose text matches a never-reached-a-model rule). No time threshold |
+| The same error | The same first line once every word holding a digit, such as an id or a count, is stripped |
+| The step | The pipeline node and the model entry (`<node>:<model>[:<effort>]`), so only the failing combination stops |
+| The count | Consecutive, per host and step. A job of the step that goes past a model turn, succeeds, or fails with a different error starts it again |
+| The stop | At `dispatch_stop_after` failures in a row (default 5, 2 to 50; settings.md), yardd stops dispatching the step on the host: a pick there passes the entry over. Event `dispatch.stopped`. The stop is kept in the store, so it outlives a restart, and `yard status` lists it. Nothing clears it on its own |
+| The alert | One alert per stop, naming the step, the host and the error, to the role `[alerts] host` names, as the `fit:<step>` alert. A stop after a resume raises a new one |
+| A ticket at a stopped step | When no other entry of the step may run on the host, its pass waits with reason `dispatch_stopped`, shown by `yard ticket show` and `yard waits`. It holds no lane. Placement offers a ready ticket only to a host where the stops leave an entry of every step; with none, the ticket waits `dispatch_stopped` and opens no `fit:` condition. A ticket already placed stays placed: a role moves it with a `host:` mark (parks.md section 3) or resumes the step |
+| Resume | `yard host resume <host> <node>:<model>`, or `<node>` alone for every model of it, by any role or admin. Event `dispatch.resumed`, naming who |

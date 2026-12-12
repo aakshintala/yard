@@ -192,9 +192,20 @@ pub struct QuotaView {
     /// reached a model and this is its one retry: the retry starts on the
     /// same entry, whatever the readings say now (section 3).
     pub same: Option<String>,
+    /// The entries (`<model>[:<effort>]`) of this step stopped on the host
+    /// the job runs on, each with why: repeated instant failures stopped
+    /// dispatch there until a resume (models.md, amendment 2026-12-11). A
+    /// pick passes them over, a retry's `same` too.
+    pub stopped: std::collections::BTreeMap<String, String>,
 }
 
 impl QuotaView {
+    /// Whether `why`, the reason an entry was passed over, is a dispatch
+    /// stop's.
+    pub fn stops(&self, why: &str) -> bool {
+        self.stopped.values().any(|stopped| stopped == why)
+    }
+
     /// Why a quota retry passes over `entry`.
     pub fn tried_why(entry: &str) -> String {
         format!("{entry} hit its limit on this job")

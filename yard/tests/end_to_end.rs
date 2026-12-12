@@ -132,6 +132,7 @@ impl World {
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
                 title_max: 80,
+                dispatch_stop_after: 5,
             },
         }
     }
@@ -9295,6 +9296,7 @@ fn try_run_with_deep_paths(
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
             title_max: 80,
+            dispatch_stop_after: 5,
         },
     };
     conductor.run(ticket)
@@ -9828,6 +9830,102 @@ fn a_job_that_failed_after_reaching_a_model_parks_with_no_retry() {
     assert_eq!(report.seen, "the review job failed");
     assert_eq!(count(&world, JobKind::Review), 1);
     assert!(retries(&world, ticket).is_empty());
+}
+
+/// yardd's alerts to the role `[alerts] host` names, oldest first.
+fn host_alerts(world: &World) -> Vec<String> {
+    world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "switchyard",
+            after: 0,
+            kind: Some(yard::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.sender == "yardd")
+        .map(|post| post.body)
+        .collect()
+}
+
+/// Five review jobs in a row on one host that fail before any model turn,
+/// with the same error once ids and numbers are stripped, stop review on
+/// that entry on that host and raise one alert (models.md, amendment
+/// 2026-12-11). The build runs on there, review runs on another host, and a
+/// resume lets the waiting ticket go on.
+#[test]
+fn five_identical_instant_failures_stop_a_step_on_its_host_and_alert_once() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    for n in 1..=5 {
+        let text = format!("hub rejected prompt: request {n}0{n} was refused\n");
+        world
+            .jobs
+            .script_text(JobKind::Review, JobState::Failed, JobOutput::None, &text);
+    }
+    // Each ticket's review fails, and its one retry fails too: two failures
+    // a ticket, which park it.
+    for _ in 0..2 {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::JobFailed);
+        assert!(world.store.dispatch_stops().unwrap().is_empty());
+    }
+    assert!(host_alerts(&world).is_empty());
+
+    // The fifth stops review on r-1 on this host: the ticket waits, and one
+    // alert names the error.
+    let third = world.ticket(TicketKind::Task, &[]);
+    let report = world.run(third);
+    let Outcome::Wait {
+        step: Step::Review,
+        on: Wait::DispatchStopped(JobKind::Review, why),
+    } = &report.outcome
+    else {
+        panic!("expected a dispatch_stopped wait: {report:?}");
+    };
+    assert!(why[0].contains("dispatch stopped on test-host"), "{why:?}");
+    let stops = world.store.dispatch_stops().unwrap();
+    assert_eq!(stops.len(), 1);
+    assert_eq!((stops[0].host.as_str(), stops[0].step()), ("test-host", "review:r-1".to_string()));
+    let alerts = host_alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("hub rejected prompt: request # was refused"), "{}", alerts[0]);
+    assert_eq!(count(&world, JobKind::Review), 5);
+
+    // Another pass there starts no review and raises no second alert; a new
+    // ticket's build still runs there.
+    let builds = count(&world, JobKind::Build);
+    let fourth = world.ticket(TicketKind::Task, &[]);
+    for ticket in [third, fourth] {
+        let report = world.run(ticket);
+        assert!(
+            matches!(report.outcome, Outcome::Wait { on: Wait::DispatchStopped(..), .. }),
+            "{report:?}"
+        );
+    }
+    assert_eq!(count(&world, JobKind::Review), 5);
+    assert_eq!(count(&world, JobKind::Build), builds + 1);
+    assert_eq!(host_alerts(&world).len(), 1);
+
+    // Another host runs review on r-1 as before.
+    let fifth = world.ticket(TicketKind::Task, &[]);
+    let mut other = world.conductor("lane-b");
+    other.config.host = "other-host".to_string();
+    assert_eq!(other.run(fifth).unwrap(), done());
+
+    // A resume ends the stop: the waiting ticket goes on.
+    world
+        .store
+        .resume_dispatch("test-host", "review:r-1", "flywheel")
+        .unwrap();
+    assert_eq!(world.run(third), done());
+    assert_eq!(host_alerts(&world).len(), 1);
 }
 
 /// A pass that dies just after the review's retry has started, with
