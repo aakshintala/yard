@@ -102,10 +102,11 @@ fi
 
 # wc prints `<lines> <path>` per file, then a total line, which awk skips
 # (xargs may split a long list into several runs, each with its own total).
-printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | awk \
-  -v mode="$mode" -v judge_all="$judge_all" -v changed="$changed" -v warn_at="$warn_at" -v fail_at="$fail_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
+printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | changed="$changed" awk \
+  -v mode="$mode" -v judge_all="$judge_all" -v warn_at="$warn_at" -v fail_at="$fail_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
   BEGIN {
-    m = split(changed, parts, "\n")
+    # changed comes through the environment: BSD awk refuses a newline in -v.
+    m = split(ENVIRON["changed"], parts, "\n")
     for (i = 1; i <= m; i++) if (parts[i] != "") touched[parts[i]] = 1
   }
   FILENAME != "-" {
