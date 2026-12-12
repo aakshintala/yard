@@ -1847,7 +1847,7 @@ function olderPage(d) {
         assert.deepEqual(seq, ["Copy text", "Copy link", "Reply", "Copy link", "Copy link", "Reply"], "the arrows move through the menu and wrap; Home and End go to its ends");
         await press("End", "End"); await press("Enter", "Enter", { text: "\r" });
         await until(`copied.length === 1`, "Copy link by Enter");
-        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#needs/topic/10/post/14`, "Enter on Copy link copies the post's address");
+        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#inbox/topic/10/post/14`, "Enter on Copy link copies the post's address");
         m = await menu();
         assert.ok(!m.open && m.active === "post-14", "the menu closes and focus goes back to the post " + JSON.stringify(m));
         // Escape, a click outside and scrolling the thread close it.
@@ -1932,7 +1932,7 @@ function olderPage(d) {
         await click(cl.x, cl.y);
         await until(`copied.length === 3`, "Copy link from the bar");
         const link = await ev(`copied[2]`);
-        assert.equal(link, `${base}/index.html?fixtures=1#needs/topic/10/post/12`);
+        assert.equal(link, `${base}/index.html?fixtures=1#inbox/topic/10/post/12`);
         await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
         await send("Page.navigate", { url: "about:blank" });
         await until(`location.href === "about:blank"`, "a blank page");
