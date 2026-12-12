@@ -51,7 +51,8 @@ pub struct RoleSession {
     pub created_at: Timestamp,
 }
 
-const COLUMNS: &str = "id, role, kind, key, job, fixed_hash, shown_seq, last_ended_at, \
+/// A lane's session (kind `lane`) has no role: it reads as `""`.
+const COLUMNS: &str = "id, COALESCE(role, ''), kind, key, job, fixed_hash, shown_seq, last_ended_at, \
      compactions, reset_at, reset_by, reset_why, created_at";
 
 fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
@@ -466,7 +467,9 @@ impl Store {
             return Err(StoreError::Activation("--why is blank".to_string()));
         }
         let session = self.role_session(id)?;
-        if !matches!(by, super::OWNER | "admin") && by != session.role {
+        // A lane's session is no role's: any role may reset it
+        // (`docs/design/pipeline.md`, section 4).
+        if !matches!(by, super::OWNER | "admin") && by != session.role && session.kind != "lane" {
             return Err(StoreError::Activation(format!(
                 "S-{id} is {}'s session: only that role or the owner resets it",
                 session.role
