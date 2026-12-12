@@ -1396,7 +1396,47 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
         .replace("{{docs}}", "")
         .split_whitespace()
         .count();
-    assert!(words < 120, "{words} words");
+    assert!(words < 150, "{words} words");
+}
+
+/// t-553: a merge repair runs fmt and clippy and the tests of the files the
+/// conflict touched, not the whole suite, and leaves main's own failures to
+/// main.
+#[test]
+fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
+    let brief = fs::read_to_string(path).unwrap();
+    assert!(brief.contains(
+        "Run the repo's check (fmt and clippy) and the tests for the files the conflict touched, through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
+    ));
+    assert!(!brief.contains("until it passes"));
+    assert!(!brief.contains("committed and the check passes."));
+    assert!(brief.contains(
+        "the check (fmt and clippy) and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`."
+    ));
+}
+
+/// t-553: `reproduce.local` means reproduced on the job's own host, and
+/// `ci_job` names the CI job whose environment it fails in.
+#[test]
+fn the_diagnose_brief_reads_local_as_reproduced_here() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/diagnose.md");
+    let brief = fs::read_to_string(path).unwrap();
+    assert!(brief.contains(
+        "`local` (`true` when the failure reproduces on the host you ran on) and `ci_job` (when `local` is `false`, the CI job in this repo's workflow files whose environment it fails in, or `null` when none does)"
+    ));
+    assert!(!brief.contains("local check runs"));
+}
+
+/// t-553: the reviewer reads the tests the author's `check` names against
+/// the diff, and a missing or weak test for a claim is a finding.
+#[test]
+fn the_review_brief_checks_the_named_tests_against_the_diff() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review.md");
+    let brief = fs::read_to_string(path).unwrap();
+    assert!(brief.contains(
+        "The author's `check` names the tests it ran: read each against the diff. A claim with no test, or with a test that would pass on broken code, is a `test_gap` finding."
+    ));
 }
 
 /// A job that builds runs each build through `yard slot run`, so it holds
@@ -4393,10 +4433,22 @@ fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
         );
         assert!(
             brief.contains(
-                "The repo's local check and CI run after you finish, so do not run the whole suite."
+                "The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite."
             ),
             "{name}"
         );
+        assert!(!brief.contains("CI run after you finish"), "{name}");
+        // t-553: the handoff's `check`, which becomes the PR body's How to
+        // check, names each test run and the test for new behaviour, and a
+        // test that also fails on main is named, not fixed.
+        for part in [
+            "New behaviour gets a new or changed test.",
+            "If a test for your change also fails on main, say so in `check` and do not try to fix it.",
+            "It names each test you ran, with its command and result, and the test for any new behaviour",
+            "or fail only in a test that also fails on main, named in `check`.",
+        ] {
+            assert!(brief.contains(part), "{name}: {part}");
+        }
         for part in [
             "as evidence it works",
             "`cargo test <module>`",
@@ -6196,7 +6248,7 @@ fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
 /// A stand-in formatter for the format tests: every run of spaces in
 /// `lib.rs` becomes one. Its check mode, the check's guard, fails while any
 /// run is left.
-const STAND_IN_FORMAT: &str = "sed -i 's/  */ /g' lib.rs";
+const STAND_IN_FORMAT: &str = "perl -pi -e 's/  +/ /g' lib.rs";
 const STAND_IN_FORMAT_CHECK: &str = "! grep -q '  ' lib.rs";
 
 /// The lane for a format test, with a git identity of its own so a job's
