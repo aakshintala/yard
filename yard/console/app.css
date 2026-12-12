@@ -59,9 +59,10 @@ a { color: var(--owner); }
 .work .waiting { color: var(--quiet); }
 .work button.unread > span:first-child::after { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--owner); margin-left: 8px; vertical-align: middle; }
 .work button.unread[aria-current="true"] > span:first-child::after { background: var(--sheet); }
-.work .foot { margin-top: auto; padding: 14px 0 0; font-size: 14px; color: var(--quiet); border-top: 1px solid var(--rule); text-align: left; }
-.work .foot p { margin: 4px 0 0; padding: 0 10px; }
-.work .foot a { color: inherit; }
+/* A role's row: a dot on its mark while a session runs, and its activity indicator after the name, with no words. */
+.work .dot.live { box-shadow: 0 0 0 2px var(--ballast), 0 0 0 4px var(--owner); }
+.work .dm .activity { margin-left: 8px; vertical-align: middle; }
+.work button[aria-current="true"] .activity { color: inherit; }
 
 /* column 2: threads */
 .threads { background: #F2F4EF; border-left: 1px solid var(--rule); border-right: 1px solid var(--rule); overflow: auto; }
@@ -481,8 +482,7 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 @media (max-width: 899px) {
   .app, .app[data-view="pane"] { display: block; height: auto; }
   .work { flex-direction: row; flex-wrap: nowrap; align-items: center; padding: 10px; gap: 6px; overflow-x: auto; position: sticky; top: 0; background: var(--ballast); z-index: 2; }
-  .work h1, .work .status, .work .foot p, .work h2 { display: none; }
-  .work .foot { margin: 0; padding: 0; border: 0; }
+  .work h1, .work .status, .work h2 { display: none; }
   .work button { width: auto; white-space: nowrap; border: 1px solid var(--rule); padding: 6px 10px; font-size: 15px; min-height: 44px; align-items: center; }
   .threads { border: 0; overflow: visible; }
   .thread { display: none; height: auto; min-height: 100vh; overflow: visible; }

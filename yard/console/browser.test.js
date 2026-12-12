@@ -1390,7 +1390,7 @@ function olderPage(d) {
       assert.ok(m && m[1], `${hash} at ${w}px: the spacing harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${hash} at ${w}px: `, show = " " + m[1];
       assert.ok(!v.error, at + v.error + show);
-      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Standing", "Direct"], at + "the left column's headings" + show);
+      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Direct", "Yard"], at + "the left column's headings" + show);
       else assert.equal(v.left.length, 0, at + "the left column is a row of chips, with no headings" + show);
       if (hash === "needs") assert.deepEqual(v.list.map(h => h.text), ["Yours, nothing needed", "Muted"], at + "the list's headings" + show);
       for (const h of v.left.concat(v.list)) {
@@ -1706,7 +1706,7 @@ function olderPage(d) {
         assert.deepEqual(seq, ["Copy text", "Copy link", "Reply", "Copy link", "Copy link", "Reply"], "the arrows move through the menu and wrap; Home and End go to its ends");
         await press("End", "End"); await press("Enter", "Enter", { text: "\r" });
         await until(`copied.length === 1`, "Copy link by Enter");
-        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#needs/topic/10/post/14`, "Enter on Copy link copies the post's address");
+        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#inbox/topic/10/post/14`, "Enter on Copy link copies the post's address");
         m = await menu();
         assert.ok(!m.open && m.active === "post-14", "the menu closes and focus goes back to the post " + JSON.stringify(m));
         // Escape, a click outside and scrolling the thread close it.
@@ -1791,7 +1791,7 @@ function olderPage(d) {
         await click(cl.x, cl.y);
         await until(`copied.length === 3`, "Copy link from the bar");
         const link = await ev(`copied[2]`);
-        assert.equal(link, `${base}/index.html?fixtures=1#needs/topic/10/post/12`);
+        assert.equal(link, `${base}/index.html?fixtures=1#inbox/topic/10/post/12`);
         await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
         await send("Page.navigate", { url: "about:blank" });
         await until(`location.href === "about:blank"`, "a blank page");

@@ -10,7 +10,7 @@ const TRIAGE = "surveyor"; // [console] triage, by default
 const OWNER = "owner"; // the owner's name: a sender, an addressee, a member, a `by`
 const OWNER_KIND = "owner"; // the kind of an owner's decision or wait; stored, so it does not follow OWNER
 const state = {
-  view: "needs", open: null,   // open: { kind: "topic" | "new" | "t" | "r", id }
+  view: "inbox", open: null,   // open: { kind: "topic" | "new" | "t" | "r", id }
   sel: null,                   // the post a reply quotes
   pick: null,                  // { post, key }: the answer option selected
   panel: null,                 // the open panel above the box: { kind: "role" | "chan", at: where its @ or # stands, mark: the marked row }
@@ -104,8 +104,8 @@ function listSource(view = state.view) {
   // A channel reads as a chat: every thread, open or done, by when it started (Amendment 2026-12-05 (5), (10)).
   if (view.startsWith("w/")) return `topics?work=${encodeURIComponent(view.slice(2))}&state=any&order=started`;
   if (view === "general") return "topics?general=1&state=any&order=started";
-  // Needs you is the owner's own open threads: those that need the owner first, then "Yours, nothing needed".
-  return { needs: "topics?state=open", all: "topics?all=1&state=any" }[view] || "topics?state=open";
+  // Inbox is the owner's own open threads: those that need the owner first, then "Yours, nothing needed".
+  return { inbox: "topics?state=open", all: "topics?all=1&state=any" }[view] || "topics?state=open";
 }
 /* The endpoints behind the open item; the first is its main one. */
 function openSources() {
@@ -473,30 +473,33 @@ function headHtml(text) {
 /* ---------- the left column ---------- */
 const SR = s => `<span class="sr">${s}</span>`;
 const newWork = id => !!state.open && state.open.kind === "new" && state.open.id === id;
-function navButton(go, label, n, { cls = "", needs = 0, extra = "", unseen = false } = {}) {
+function navButton(go, label, n, { cls = "", needs = 0, extra = "", after = "", unseen = false } = {}) {
   const cur = state.view === go;
   return `<button type="button" class="${cls}${needs ? " needs" : ""}${unseen ? " unread" : ""}" data-go="${esc(go)}" ${cur ? 'aria-current="true"' : ""}>
-    <span>${extra}${esc(label)}${unseen ? SR(", unread") : ""}</span>${needs ? `<span class="n ask">${needs}${SR(" need you")}</span>` : n !== "" ? `<span class="n">${n}</span>` : ""}</button>`;
+    <span>${extra}${esc(label)}${after}${unseen ? SR(", unread") : ""}</span>${needs ? `<span class="n ask">${needs}${SR(" need you")}</span>` : n !== "" ? `<span class="n">${n}</span>` : ""}</button>`;
 }
+/* A role's row draws its activity indicator with no words (Amendment 13, "`activity` on a role's row"); its accessible name says the state. */
+const roleActivity = r => !r.activity ? "" : `<span class="activity${r.activity === "working" ? " moving" : ""}"><span class="ind" aria-hidden="true"></span>${SR(`, ${r.activity === "working" ? "working" : "has it"}`)}</span>`;
+/* The left column is home from 900px (Amendments 22 and 23): Inbox, Channels, Direct, then yard's own places.
+   Every row follows one rule (D-279-1): its count is the threads in it that need the owner, and its name is bold while one holds an unread post. */
 function renderNav() {
   const d = data.nav;
   if (!d) { $("#nav").innerHTML = `<h1>Yard</h1>${failed("nav")}`; return; }
   const sys = { running: ["ok", "all running"], paused: ["paused", "paused"], trouble: ["trouble", "needs a look"] }[d.system.state] || ["ok", d.system.state];
-  const ws = d.works.filter(w => w.kind === "work" && !w.hidden), ss = d.works.filter(w => w.kind === "stream" && !w.hidden);
+  const row = (go, name, r, opt = {}) => navButton(go, name, "", { needs: r.needs_you, unseen: rowUnread(r), ...opt });
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
     ${navButton("search", "Search", "", { cls: "search" })}
-    ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
+    ${navButton("inbox", "Inbox", "", { cls: "inbox", needs: d.needs_you })}
     <h2>Channels</h2>
-    ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "", unseen: rowUnread(w) })).join("")}
-    ${navButton("general", "General", d.general.open, { needs: d.general.needs_you, unseen: rowUnread(d.general) })}
+    ${d.works.filter(w => !w.hidden).map(w => row(`w/${w.slug}`, w.name, w)).join("")}
+    ${row("general", "General", d.general)}
     <button type="button" class="add" data-go="new-work" ${newWork("work") ? 'aria-current="true"' : ""}>New channel</button>
-    <h2>Standing</h2>
-    ${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you, unseen: rowUnread(w) })).join("")}
     <button type="button" class="add" data-go="new-stream" ${newWork("stream") ? 'aria-current="true"' : ""}>New standing channel</button>
     <h2>Direct</h2>
-    ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, unseen: rowUnread(r), extra: `<i class="dot" data-role="${esc(r.role)}"${roleStyle(r.role)} aria-hidden="true"></i>` })).join("")}
-    <div class="foot">${navButton("system", "System", sys[1], { cls: "sys", extra: `<i class="dot ${sys[0]}" aria-hidden="true"></i>` })}
-      <p><a href="#all">All threads</a></p></div>`;
+    ${d.direct.map(r => row(`dm/${r.role}`, nameOf(r.role), r, { cls: "dm", after: roleActivity(r),
+      extra: `<i class="dot${r.reading ? " live" : ""}" data-role="${esc(r.role)}"${roleStyle(r.role)} aria-hidden="true"></i>${r.reading ? SR("In a session: ") : ""}` })).join("")}
+    <h2>Yard</h2>
+    ${navButton("system", "System", sys[1], { cls: "sys", extra: `<i class="dot ${sys[0]}" aria-hidden="true"></i>` })}`;
 }
 
 /* ---------- the thread list ---------- */
@@ -557,21 +560,21 @@ function listHtml() {
   const v = state.view, name = listSource(), d = data[name];
   const newBtn = `<button type="button" class="new" data-go="${esc(v)}/new/thread">New thread</button>`;
   const w = v.startsWith("w/") ? workOf(v.slice(2)) : null;
-  const title = v === "needs" ? "Needs you" : v === "general" ? "General" : v === "all" ? "All threads" : w ? w.name : v.startsWith("w/") ? v.slice(2) : "Threads";
+  const title = v === "inbox" ? "Inbox" : v === "general" ? "General" : v === "all" ? "All threads" : w ? w.name : v.startsWith("w/") ? v.slice(2) : "Threads";
   let h = `<header><h2 id="list-title">${esc(title)}</h2>${newBtn}</header>`;
   if (w && w.kind === "stream") h += `<p class="scope">${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>`;
   else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
   if (v === "all") h += `<p class="scope">Every thread, yours or not, finished channels included. A thread you're not in is read-only until you write in it.</p>`;
   if (!d) return h + failed(name);
   const g = sortRows(listTopics(name, d)), inWork = !!w;
-  if (v !== "needs" && g.needs.length) h += subhead("Needs you");
+  if (v !== "inbox" && g.needs.length) h += subhead("Needs you");
   // An answer a role recorded in the owner's name that waits to be confirmed needs the owner too; it is confirmed on System.
-  const waiting = v === "needs" && data.nav ? Number(data.nav.pending_answers) || 0 : 0;
+  const waiting = v === "inbox" && data.nav ? Number(data.nav.pending_answers) || 0 : 0;
   if (waiting) h += `<p class="scope"><a href="#system">${waiting === 1 ? "An answer a role recorded in your name waits" : `${waiting} answers roles recorded in your name wait`} for you to confirm.</a></p>`;
   h += g.needs.map(t => threadRow(t, inWork)).join("");
-  if (v === "needs" && !g.needs.length && !waiting) h += `<p class="empty">Nothing needs you.</p>`;
-  if (g.rest.length) h += (v === "needs" || g.needs.length ? subhead("Yours, nothing needed") : "") + g.rest.map(t => threadRow(t, inWork)).join("");
-  if (!d.topics.length && v !== "needs") h += `<p class="empty">No threads here yet.${w ? ` Start one with New thread, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
+  if (v === "inbox" && !g.needs.length && !waiting) h += `<p class="empty">Nothing needs you.</p>`;
+  if (g.rest.length) h += (v === "inbox" || g.needs.length ? subhead("Yours, nothing needed") : "") + g.rest.map(t => threadRow(t, inWork)).join("");
+  if (!d.topics.length && v !== "inbox") h += `<p class="empty">No threads here yet.${w ? ` Start one with New thread, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
   if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
   return h + listOlderButton(name, d);
 }
@@ -1760,16 +1763,16 @@ function renderOpen(full) {
 }
 
 /* ---------- routing ----------
-   The hash names the view and the open item: #needs, #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
+   The hash names the view and the open item: #inbox (#needs opens it too), #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
    Every change goes through it, so a reload or a pasted link restores the view and Back works. */
-const VIEWS = ["needs", "general", "system", "all", "search"];
+const VIEWS = ["inbox", "general", "system", "all", "search"];
 const KINDS = ["topic", "new", "t", "r", "s"];
 function parseRoute(hash) {
   const parts = String(hash || "").replace(/^#\/?/, "").split("/");
-  let view = parts[0], rest = parts.slice(1);
+  let view = parts[0] === "needs" ? "inbox" : parts[0], rest = parts.slice(1);   // Inbox replaces Needs you (Amendment 23)
   if ((view === "w" || view === "dm") && parts[1]) { view = `${view}/${parts[1]}`; rest = parts.slice(2); }
-  if (!VIEWS.includes(view) && !/^(w|dm)\/[^/]+$/.test(view)) return { view: "needs", open: null };
-  try { view = decodeURIComponent(view); } catch { return { view: "needs", open: null }; }
+  if (!VIEWS.includes(view) && !/^(w|dm)\/[^/]+$/.test(view)) return { view: "inbox", open: null };
+  try { view = decodeURIComponent(view); } catch { return { view: "inbox", open: null }; }
   const [kind, ...id] = rest;
   let open = null;
   if (KINDS.includes(kind) && id.length && id[0]) { try { open = { kind, id: decodeURIComponent(id.join("/")) }; } catch { /* a bad escape: nothing open */ } }
@@ -2037,7 +2040,7 @@ function ticketView(t, [openTs, closedTs]) {
 const sess = {};   // a ticket's runs, by read name: { status, data } or { status, error }
 const runs = {};   // run id -> { run, events, drawn: how many events are on screen, status, error }
 let runJump = null;   // { run, n }: the event a search hit opened, until it is drawn
-const search = { q: "", turn: 0, timer: null, answer: null, from: "needs" };
+const search = { q: "", turn: 0, timer: null, answer: null, from: "inbox" };
 const runsSource = id => `tickets/${encodeURIComponent(id)}/sessions`;
 async function sessRead(name) {
   try {
@@ -3255,8 +3258,8 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
    dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
    does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
 const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
-  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["g then t", "Open a ticket by its number"], ["⌘K or Ctrl + K", "Search sessions"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: its menu, Reply, Copy text and Copy link; with text selected in it, Quote"], ["Q, R, ⌘C or Ctrl + C", "In a post's menu: Quote, Reply, Copy text"], ["?", "This list"]];
-const G_VIEWS = { n: "needs", g: "general", s: "system" };
+  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Inbox, General, System"], ["g then t", "Open a ticket by its number"], ["⌘K or Ctrl + K", "Search sessions"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: its menu, Reply, Copy text and Copy link; with text selected in it, Quote"], ["Q, R, ⌘C or Ctrl + C", "In a post's menu: Quote, Reply, Copy text"], ["?", "This list"]];
+const G_VIEWS = { n: "inbox", g: "general", s: "system" };
 function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, ticketBox, searchBox }) {
   if (e.key === "Enter" && ticketBox) return e.isComposing || e.keyCode === 229 ? null : "goticket";
   // With the panel open, the box's Enter picks the marked row and the arrows move the mark.
