@@ -2685,6 +2685,7 @@ impl Git for LiveGit {
             }
         }
         self.git(&clone, &["worktree", "prune"])?;
+        forget_sessions(path, &|name| std::env::var(name).ok())?;
         Ok(worktree)
     }
 
@@ -2878,6 +2879,53 @@ fn git_path(path: &str) -> String {
         }
     }
     names.join("/")
+}
+
+/// Delete the session files every harness keeps on this host for the
+/// sessions run in the worktree at `path`, as this process's user: a lane's
+/// author session is resumed only in its worktree, and after-merge removes
+/// both (`docs/design/pipeline.md`, section 4). The session log in the
+/// store is the record that is kept. None kept is nothing to delete.
+/// `var` reads the environment.
+fn forget_sessions(path: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), PortError> {
+    for name in harness::Driver::NAMES {
+        let Some(dir) = harness::Driver::named(name).and_then(|d| d.sessions_dir(path, var)) else {
+            continue;
+        };
+        match fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(format!(
+                    "cannot remove the sessions at {}: {error}",
+                    dir.display()
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod forget_sessions_tests {
+    use super::*;
+
+    #[test]
+    fn a_removed_worktrees_session_files_go_and_no_others() {
+        let home = crate::testing::TempDir::new("forget-sessions", "home");
+        let var = |name: &str| (name == "HOME").then(|| home.display().to_string());
+        let projects = home.join(".claude/projects");
+        let ours = projects.join("-w-t-7");
+        let other = projects.join("-w-t-8");
+        for dir in [&ours, &other] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("s.jsonl"), "{}").unwrap();
+        }
+        forget_sessions(Path::new("/w/t-7"), &var).unwrap();
+        assert!(!ours.exists());
+        assert!(other.join("s.jsonl").exists());
+        // Nothing kept is nothing to delete.
+        forget_sessions(Path::new("/w/t-9"), &var).unwrap();
+    }
 }
 
 #[cfg(test)]

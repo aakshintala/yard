@@ -864,6 +864,9 @@ fn step_text(event: &Event) -> Option<String> {
             0 => "Local check failed".to_string(),
             n => format!("Local check failed: {}", plural(n, "test")),
         },
+        Event::CheckLost {
+            token_lost: true, ..
+        } => "Local check lost its lane token in a restart: running it again".to_string(),
         Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
         Event::CheckUnchanged { .. } => "Check repair changed nothing: checking again".to_string(),

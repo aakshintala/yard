@@ -672,6 +672,46 @@ pub fn reviewer_claims(author: Option<&Handoff>, diagnosis: Option<&Handoff>) ->
     section
 }
 
+/// The handoffs a new author session is sent (`docs/design/pipeline.md`,
+/// sections 3 and 4): the newest of each earlier author node, whole, as
+/// `handoffs` gives them. Empty when there is none.
+pub fn earlier_handoffs_section(handoffs: &[Handoff], why: &str) -> String {
+    if handoffs.is_empty() {
+        return String::new();
+    }
+    let mut section = format!(
+        "## Earlier work on this ticket\n\nEarlier jobs worked on this ticket in a session \
+         that cannot be resumed ({why}). The newest handoff of each of their steps follows, \
+         whole: what each did, how to check it, what it tried and dropped, and where it left \
+         the work. The branch holds their commits.\n"
+    );
+    for handoff in handoffs {
+        section.push_str(&format!(
+            "\n### {} (job {}, ended `{}`)\n",
+            handoff.node, handoff.job.0, handoff.outcome
+        ));
+        let Some(fields) = handoff.form.as_object() else {
+            continue;
+        };
+        for (name, value) in fields {
+            let text = match value {
+                Value::String(text) => text.trim().to_string(),
+                other => other.to_string(),
+            };
+            let text = match text.is_empty() {
+                true => "(empty)".to_string(),
+                false => text,
+            };
+            section.push_str(&format!("\n`{name}`:\n\n{text}\n"));
+        }
+    }
+    section
+}
+
+/// The author nodes whose handoffs a new author session is sent: every one
+/// but the question pass, whose answers are decisions on the ticket.
+pub const SESSION_NODES: &[&str] = &["diagnose", "build", "repair", "merge", "fix"];
+
 /// The nodes whose handoffs describe the branch: the PR's description reads
 /// the newest of them.
 pub const AUTHOR_NODES: &[&str] = &["build", "fix", "repair"];
@@ -912,6 +952,24 @@ impl Store {
     }
 
     /// The ticket's newest handoff from a `node` node that ended `done`.
+    /// The newest handoff of each of [`SESSION_NODES`] on `ticket`, whatever
+    /// its outcome, oldest first.
+    pub fn newest_session_handoffs(&self, ticket: TicketId) -> Result<Vec<Handoff>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {HANDOFF_COLUMNS} FROM handoffs
+             WHERE id IN (SELECT MAX(id) FROM handoffs WHERE ticket = ?1 GROUP BY node)
+               AND node IN ({})
+             ORDER BY id",
+            SESSION_NODES
+                .iter()
+                .map(|node| format!("'{node}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))?;
+        let rows = statement.query_map([ticket.0], handoff_from)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn newest_handoff_of(
         &self,
         ticket: TicketId,
