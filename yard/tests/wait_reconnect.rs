@@ -2,18 +2,17 @@
 //! answer, or refused, is asked again with the same `--after`, after a
 //! pause; a real error ends the wait at once; `--timeout` bounds it all.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
-use yard::cli;
+use yard::cli::Command;
 use yard::service::server::{Request, Response};
-
-#[allow(clippy::duplicate_mod)]
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
 
 /// A config in a fresh dir under `/tmp` (a socket path has a short limit),
 /// and its socket.
@@ -74,7 +73,7 @@ fn post() -> Response {
 
 fn after(request: &Request) -> (i64, Option<u64>) {
     match &request.command {
-        cli::Command::Wait { after, timeout, .. } => (*after, *timeout),
+        Command::Wait { after, timeout, .. } => (*after, *timeout),
         other => panic!("not a wait: {other:?}"),
     }
 }
@@ -271,7 +270,7 @@ fn a_network_reply_that_is_not_json_or_not_text_ends_the_wait_at_once() {
 fn an_ask_that_gets_no_answer_in_the_time_it_is_given_is_unreachable() {
     use yard::cli::CliError;
     let request = Request {
-        command: cli::Command::Wait {
+        command: Command::Wait {
             for_name: "surveyor".to_string(),
             after: 7,
             timeout: None,
@@ -314,7 +313,7 @@ fn an_ask_that_gets_no_answer_in_the_time_it_is_given_is_unreachable() {
 fn an_ask_whose_answer_trickles_in_is_cut_off_at_the_time_it_is_given() {
     use yard::cli::CliError;
     let request = Request {
-        command: cli::Command::Wait {
+        command: Command::Wait {
             for_name: "surveyor".to_string(),
             after: 7,
             timeout: None,
