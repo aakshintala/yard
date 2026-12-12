@@ -76,6 +76,11 @@ impl Lanes for FakeLanes {
         }
     }
 
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
+        use yard::ports::github::GitHub;
+        Ok(self.github.lock().unwrap().allows_auto_merge(repo)?)
+    }
+
     fn workflow_runs(
         &self,
         repo: &str,
@@ -499,6 +504,29 @@ fn status_counts_every_park() {
     assert!(
         status.text.contains(&format!(
             "\nparked: 3\nholding a lane while parked: {held}\n"
+        )),
+        "{}",
+        status.text
+    );
+}
+
+/// `yard status` names each ticket whose merge waits on a second review
+/// (move.md, "A second review for named paths") and what it waits for.
+#[test]
+fn status_names_a_merge_waiting_on_a_second_review() {
+    let mut world = World::new("second-review");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.tick();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Merge)
+        .cause("second_review")
+        .detail("surveyor's approval of c1 (`yard approve`)");
+    assert!(world.store.wait_set(a, &waiting).unwrap());
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["second_review"][0]["ticket"], json!(a));
+    assert!(
+        status.text.contains(&format!(
+            "\nmerge waits on a second review: {a}: surveyor's approval of c1 (`yard approve`)\n"
         )),
         "{}",
         status.text
@@ -8888,6 +8916,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
 #[test]
 fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_role() {
     let world = World::new("gh-token-refusals");
+    world.store.trust_reviews("admin").unwrap();
     let ticket = world.ticket("T", TicketKind::Task);
     let token = |identity: &str| {
         issued(ask_as(
@@ -8920,6 +8949,61 @@ fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_
         &token("worker:review"),
     );
     assert!(review.contains("worker:review may not"), "{review}");
+    // Identities 21: the review worker's token is granted from the receipt
+    // of the job it names, for that job's repo only, until the job ends.
+    let review_token = token("worker:review");
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let head = yard::types::CommitSha("c1".to_string());
+    let nonce = world.store.order_review(&job.key, &head).unwrap();
+    let asked = [
+        "gh-token",
+        "--repo",
+        "example/widgets",
+        "--job",
+        job.key.as_str(),
+    ];
+    let unreceipted = refused(&asked, &review_token);
+    assert!(
+        unreceipted.contains("worker:review may not"),
+        "{unreceipted}"
+    );
+    let answer = yard::store::ReviewAnswer {
+        key: job.key.clone(),
+        nonce,
+        head: head.0.clone(),
+    };
+    let how = yard::store::ReceiptAnswer::Started;
+    world
+        .store
+        .record_receipt(&answer, how, "worker:review@test", 1)
+        .unwrap()
+        .unwrap();
+    let elsewhere = [
+        "gh-token",
+        "--repo",
+        "example/other",
+        "--job",
+        job.key.as_str(),
+    ];
+    refused(&elsewhere, &review_token);
+    // Admitted: this world has no App key to mint with, which is the only
+    // thing that stops it.
+    let Response::Error(minting) = ask_as(&world, &asked, own() + 1, Some(&review_token)) else {
+        panic!("minted with no App key");
+    };
+    assert!(minting.contains("the key for the agents App"), "{minting}");
+    world
+        .store
+        .finish_job(
+            job.id,
+            yard::ports::job_runner::JobState::Succeeded,
+            "",
+            None,
+        )
+        .unwrap();
+    let ended = refused(&asked, &review_token);
+    assert!(ended.contains("worker:review may not"), "{ended}");
     let surveyor = issued(ask_as(
         &world,
         &[
@@ -8960,6 +9044,14 @@ fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_
         rows,
         [
             row(format!("lane:{ticket}"), "example/other", "refused"),
+            row("worker:review".to_string(), "example/widgets", "refused"),
+            row("worker:review".to_string(), "example/widgets", "refused"),
+            row("worker:review".to_string(), "example/other", "refused"),
+            row(
+                "worker:review".to_string(),
+                "example/widgets",
+                "github_error"
+            ),
             row("worker:review".to_string(), "example/widgets", "refused"),
             row("surveyor".to_string(), "example/widgets", "refused"),
             row("admin".to_string(), "example/other", "unconfigured"),
@@ -10143,8 +10235,22 @@ fn review_trust_on_is_refused_until_nothing_can_pass_as_the_review_worker() {
     assert!(refused.contains("worker:review"), "{refused}");
     assert!(!traced.store.review_trusted().unwrap());
 
+    // The amendment of 2026-12-06: refused while a configured repo allows
+    // auto-merge, as GitHub answers, which would merge on a `yard/review`
+    // posted before trust-on; once it is turned off, trust-on goes through.
     let clean = worker_world("trust-clean", "on");
+    let github = || clean.lanes.github.lock().unwrap();
+    github().set_allows_auto_merge("example/widgets", true);
+    let refused = answer(&clean, &trust_on).unwrap_err();
+    assert!(
+        refused.contains("example/widgets allows auto-merge"),
+        "{refused}"
+    );
+    assert!(!clean.store.review_trusted().unwrap());
+    assert_eq!(clean.store.review_epoch().unwrap(), 0);
+    github().set_allows_auto_merge("example/widgets", false);
     answer(&clean, &trust_on).unwrap();
+    assert_eq!(clean.store.review_epoch().unwrap(), 1);
     assert!(clean.store.review_trusted().unwrap());
     let again = answer(&clean, &trust_on).unwrap_err();
     assert!(again.contains("on already"), "{again}");
@@ -10161,7 +10267,10 @@ fn a_restart_after_trust_on_recovers_a_lane_hosts_review_and_leaves_the_review_w
     let before = world.store.new_job(run, a, JobKind::Review).unwrap();
     world.store.trust_reviews("admin").unwrap();
     let sent = world.store.new_job(run, a, JobKind::Review).unwrap();
-    world.store.mark_review_sent(&sent.key).unwrap();
+    world
+        .store
+        .order_review(&sent.key, &yard::types::CommitSha("c1".to_string()))
+        .unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     yard::service::reserve_unfinished(
         &world.store,
@@ -11407,7 +11516,10 @@ fn a_stop_outside_a_pass_frees_the_review_workers_job_slot() {
     let a = world.ticket("a", TicketKind::Task);
     let run = world.store.start_run(a, "lane-host").unwrap();
     let review = world.store.new_job(run, a, JobKind::Review).unwrap();
-    world.store.mark_review_sent(&review.key).unwrap();
+    world
+        .store
+        .order_review(&review.key, &yard::types::CommitSha("c1".to_string()))
+        .unwrap();
     let slots = world.shared.slots("worker:review");
     slots.reserve_job(
         &review.key,
