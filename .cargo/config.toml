@@ -2,5 +2,7 @@
 # SQLite's memory statistics take one process-wide mutex on every allocation,
 # which serializes every thread that touches any connection: the lib tests ran
 # several times slower in parallel than on one thread. Nothing in yard reads
-# those statistics. Set for every build, tests and release alike.
-LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
+# those statistics. Set for every build, tests and release alike. `force`
+# replaces a value already in the environment: without it a shell or CI that
+# sets the flag to 1 keeps statistics on.
+LIBSQLITE3_FLAGS = { value = "-DSQLITE_DEFAULT_MEMSTATUS=0", force = true }

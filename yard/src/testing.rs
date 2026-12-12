@@ -149,6 +149,19 @@ mod tests {
         }
     }
 
+    /// The bundled SQLite is built with memory statistics off, whatever the
+    /// environment holds for its flags: with them on, every allocation takes
+    /// one process-wide mutex and parallel store opens queue on it. With them
+    /// off, `sqlite3_memory_used` reads 0 however much the connection holds.
+    #[test]
+    fn the_bundled_sqlite_keeps_no_memory_statistics() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (x TEXT); INSERT INTO t VALUES (hex(randomblob(100000)));")
+            .unwrap();
+        // SAFETY: reads a process-wide counter; no pointer is involved.
+        assert_eq!(unsafe { rusqlite::ffi::sqlite3_memory_used() }, 0);
+    }
+
     /// The guard's dir is gone once the guard drops, and also when the test
     /// holding it panics.
     #[test]
