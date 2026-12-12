@@ -770,6 +770,7 @@ pub fn run_pass(
             ),
             pr_template: config.templates.pr(&repo).clone(),
             title_max: config.tickets.title_max,
+            dispatch_stop_after: config.dispatch_stop_after,
         },
     };
     conductor.run(ticket)

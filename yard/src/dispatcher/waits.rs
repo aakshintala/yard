@@ -214,6 +214,12 @@ pub enum Unplaced {
     NoFit {
         hosts: Vec<(String, JobKind)>,
     },
+    /// Every host that would take the ticket and fits it otherwise has a
+    /// dispatch stop that keeps every entry of a step out (models.md,
+    /// amendment 2026-12-11): each such host with that step.
+    Stopped {
+        hosts: Vec<(String, JobKind)>,
+    },
     /// Whether the host can run every step of the ticket could not be read
     /// (the job runner failed), so the host is not offered the ticket.
     FitUnread(String),
@@ -254,6 +260,18 @@ impl fmt::Display for Unplaced {
                     hosts.join(", ")
                 )
             }
+            Unplaced::Stopped { hosts } => {
+                let hosts: Vec<String> = hosts
+                    .iter()
+                    .map(|(host, step)| format!("{host} ({step})"))
+                    .collect();
+                write!(
+                    f,
+                    "dispatch of a step is stopped on every host that would take it: {}; \
+                     `yard host resume` ends a stop",
+                    hosts.join(", ")
+                )
+            }
             Unplaced::FitUnread(host) => write!(
                 f,
                 "whether {host} can run an entry of every step of its pipeline could not be read"
@@ -278,6 +296,7 @@ impl Unplaced {
             | Unplaced::NoHost { .. }
             | Unplaced::NoFit { .. }
             | Unplaced::FitUnread(_) => Reason::Host,
+            Unplaced::Stopped { .. } => Reason::DispatchStopped,
         }
     }
 
@@ -288,7 +307,10 @@ impl Unplaced {
                 Some(host)
             }
             Unplaced::HeldFor { marked, .. } => Some(marked),
-            Unplaced::OnlyMarked { .. } | Unplaced::NoHost { .. } | Unplaced::NoFit { .. } => None,
+            Unplaced::OnlyMarked { .. }
+            | Unplaced::NoHost { .. }
+            | Unplaced::NoFit { .. }
+            | Unplaced::Stopped { .. } => None,
         }
     }
 
@@ -472,6 +494,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
         Wait::Quota(kind, out) => Waiting::new(Reason::NoModel)
             .cause(kind.to_string())
             .detail(out.join("; ")),
+        Wait::DispatchStopped(kind, whys) => on(Waiting::new(Reason::DispatchStopped)
+            .cause(kind.to_string())
+            .detail(whys.join("; "))),
         Wait::MainRed(checks) => Waiting::new(Reason::MainRed).detail(checks.clone()),
     }
 }

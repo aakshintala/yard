@@ -458,11 +458,12 @@ pub fn authorize(
             _ => refuse("deploy tools"),
         },
         // A host failed, not a change: switchyard takes the park, and any
-        // role may give the host up once its lease has ended.
+        // role may give the host up once its lease has ended, or resume a
+        // step stopped on it (models.md, amendment 2026-12-11).
         Command::Host { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("forget a host"),
+            _ => refuse("forget a host or resume a step on it"),
         },
         // Any role may hand yardd's alert to the owner (console-api.md
         // Amendment 15).

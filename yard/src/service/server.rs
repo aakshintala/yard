@@ -622,6 +622,12 @@ impl Server {
             Command::Host {
                 command: HostCommand::Forget { .. },
             } => self.host_forget(&request.command),
+            Command::Host {
+                command: HostCommand::Resume { host, step, by },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                crate::cli::host_resume(&store, host, step, by.as_deref().unwrap_or("admin"))
+            }
             Command::Restart {
                 command: RestartCommand::Role { role },
             } => {
@@ -1736,6 +1742,7 @@ pub fn status(
         }
     }
     let conditions = store.open_conditions()?;
+    let dispatch_stops = store.dispatch_stops()?;
     let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
@@ -1949,6 +1956,7 @@ pub fn status(
         "keys": state.keys,
         "jobs_without_cost": costless,
         "jobs_at_zero": at_zero,
+        "dispatch_stops": dispatch_stops,
     });
     let mut text = match (state.paused, &state.pause_reason) {
         (true, Some(reason)) => format!("launching: paused: {reason}"),
@@ -2032,6 +2040,9 @@ pub fn status(
         if let Some(detail) = &open.detail {
             text += &format!("\t{detail}");
         }
+    }
+    for stop in &dispatch_stops {
+        text += &format!("\n{}", stop.line());
     }
     Ok((value, text))
 }
@@ -2330,7 +2341,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: ToolsCommand::Deploy { by, .. },
         }
         | Command::Host {
-            command: HostCommand::Forget { by, .. },
+            command: HostCommand::Forget { by, .. } | HostCommand::Resume { by, .. },
         }
         | Command::Alert {
             command: crate::cli::AlertCommand::Hand { by, .. },

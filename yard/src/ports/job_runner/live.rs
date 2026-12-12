@@ -2938,13 +2938,16 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     let quota = &spec.quota;
     // Quota's own reason an entry may not run: its provider is out, or this
     // job already hit its limit on it.
+    // A dispatch stop on this host bars the entry the same way.
     let quota_bar = |entry: &Model| {
-        quota.out.get(&entry.provider).cloned().or_else(|| {
-            let name = entry.name();
-            quota
-                .tried
-                .contains(&name)
-                .then(|| QuotaView::tried_why(&name))
+        let name = entry.name();
+        quota.stopped.get(&name).cloned().or_else(|| {
+            quota.out.get(&entry.provider).cloned().or_else(|| {
+                quota
+                    .tried
+                    .contains(&name)
+                    .then(|| QuotaView::tried_why(&name))
+            })
         })
     };
     // The build's family is a preference only while the list has an entry of
@@ -2991,6 +2994,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         let at = list.iter().position(|entry| entry.name() == *name)?;
         let rules = match builder {
             _ if marked_off(&list[at], spec) => false,
+            _ if quota.stopped.contains_key(name) => false,
             _ if reviews && spec.authors.contains(&list[at].family) => false,
             Some(family) => *family == list[at].family,
             None => true,
