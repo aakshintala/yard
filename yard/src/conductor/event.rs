@@ -175,6 +175,16 @@ pub enum Event {
     },
     #[serde(rename = "open_pr.done")]
     PrOpened { pr: PrNumber },
+    /// Yard marked the draft PR `pr` ready after its last review round.
+    /// From here on its heads wait for `required_checks`, not
+    /// `draft_checks`, a later push included.
+    #[serde(rename = "pr.ready")]
+    PrMarkedReady { pr: PrNumber },
+    /// Marking `pr` ready failed on an error that may clear (a 5xx, a
+    /// timeout, a rate limit), saying `message`. The next pass tries once
+    /// more; a second failure parks `ready_failed`.
+    #[serde(rename = "pr.ready_retry")]
+    PrReadyRetry { pr: PrNumber, message: String },
     #[serde(rename = "wait_ci.done")]
     CiPassed { commit: CommitSha },
     /// GitHub accepted a rerun of the failed jobs on `commit`. `runs` are
