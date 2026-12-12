@@ -156,8 +156,10 @@ mod tests {
     #[test]
     fn the_bundled_sqlite_keeps_no_memory_statistics() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE t (x TEXT); INSERT INTO t VALUES (hex(randomblob(100000)));")
-            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t (x TEXT); INSERT INTO t VALUES (hex(randomblob(100000)));",
+        )
+        .unwrap();
         // SAFETY: reads a process-wide counter; no pointer is involved.
         assert_eq!(unsafe { rusqlite::ffi::sqlite3_memory_used() }, 0);
     }
