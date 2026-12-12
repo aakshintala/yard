@@ -1148,17 +1148,20 @@ fn a_5xx_answer_is_a_wait_and_not_a_failure() {
     assert_eq!(stub.sent().len(), 5);
 }
 
-/// An address every connection to is refused and no listener can take:
+/// A stub whose URL every connection to is refused and no listener can take:
 /// binding port 0 hands out some other port, so nothing ever listens on 0.
 /// A freed ephemeral port is no good: a parallel test's stub can be handed
 /// it, and a request meant to be refused eats that stub's script (t-528).
-const REFUSED: &str = "127.0.0.1:0";
+fn refused_stub() -> Stub {
+    let mut stub = Stub::start(Vec::new());
+    stub.url = "http://127.0.0.1:0".to_string();
+    stub
+}
 
 /// #172: a connection GitHub never answers is a wait too.
 #[test]
 fn a_refused_connection_is_a_wait_and_not_a_failure() {
-    let mut stub = Stub::start(Vec::new());
-    stub.url = format!("http://{REFUSED}");
+    let stub = refused_stub();
     let h = harness(&stub, "refused");
 
     match h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err() {
@@ -1170,34 +1173,33 @@ fn a_refused_connection_is_a_wait_and_not_a_failure() {
     }
 }
 
-/// The flake behind `instances_sharing_a_cache_make_one_token` (t-528):
-/// `a_refused_connection_is_a_wait_and_not_a_failure` frees an ephemeral port
-/// and then sends a request to it. Parallel tests bind port 0 too, so another
-/// test's stub can be handed that port in between, and the request lands on
-/// it and uses up the first line of that stub's script. Here the "other
-/// test's stub" binds the refused address itself, as the kernel may hand it
-/// out; it lands on another port, so the refused request cannot reach it.
+/// The flake behind `instances_sharing_a_cache_make_one_token` (t-528): the
+/// refused test used to free an ephemeral port and send a request to it.
+/// Parallel tests bind port 0 too, so another test's stub could be handed that
+/// port in between, and the request used up the first line of its script. A
+/// listener binding the address `refused_stub` points at must never get that
+/// port, and must see no connection from a request sent to it.
 #[test]
 fn a_refused_connection_test_must_not_reach_a_listener_that_took_its_port() {
-    let mut stub = Stub::start(Vec::new());
-    // The refused test's setup: point the adapter at the refused address.
-    stub.url = format!("http://{REFUSED}");
-    // Another test's stub binds that address.
-    let taken = std::net::TcpListener::bind(REFUSED).unwrap();
-    let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = reached.clone();
-    std::thread::spawn(move || {
-        if taken.accept().is_ok() {
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    });
+    let stub = refused_stub();
+    let refused_port: u16 = stub.url.rsplit(':').next().unwrap().parse().unwrap();
+    // Another test's stub binds the refused address, as the kernel may hand it out.
+    let taken = std::net::TcpListener::bind(("127.0.0.1", refused_port)).unwrap();
+    assert_ne!(
+        taken.local_addr().unwrap().port(),
+        refused_port,
+        "a listener can take the port the refused test sends to"
+    );
+    taken.set_nonblocking(true).unwrap();
     let h = harness(&stub, "refused-taken");
 
     let _ = h.github.fetch_pr(REPO, PrNumber(7));
 
+    // fetch_pr has returned: any connection it made is in the backlog already.
+    let accepted = taken.accept();
     assert!(
-        !reached.load(std::sync::atomic::Ordering::SeqCst),
-        "the refused-connection test's request reached another listener on its freed port"
+        matches!(&accepted, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the refused-connection test's request reached another listener: {accepted:?}"
     );
 }
 
