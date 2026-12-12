@@ -526,7 +526,12 @@ impl Pipeline {
             };
             // A lap that comes round a third time is not a round any rule
             // knows: the merge guard names what is not done.
+            // A command that bounds its own cycle with a `limit` is not
+            // left: it is the step the limit is enforced at.
             if count > 2 {
+                if at.kind == NodeType::Command && at.limit.is_some() {
+                    return (Step::Command, Some(at));
+                }
                 return (self.guard(facts), None);
             }
             if at.kind == NodeType::Park {

@@ -1833,7 +1833,6 @@ impl Gated<'_> {
                 let token = self.lane_token(spec.ticket, key, spec.kind)?;
                 go(
                     &JobSpec {
-                        models: None,
                         token: Some(token),
                         slot: number,
                         // The cap `apply_caps` set above, as placement reads
@@ -3763,6 +3762,65 @@ mod tests {
         fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
             self.held.result(job)
         }
+    }
+
+    /// A job that wraps the one started under a gate, noting the `models`
+    /// override of each spec it is handed.
+    struct SeesModels<'a> {
+        held: &'a Held,
+        seen: Mutex<Vec<Option<JobKind>>>,
+    }
+
+    impl JobRunner for SeesModels<'_> {
+        fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+            self.seen.lock().unwrap().push(spec.models);
+            self.held.start(key, spec)
+        }
+        fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+            self.held.find(key)
+        }
+        fn stop(&self, key: &str) -> Result<(), PortError> {
+            self.held.stop(key)
+        }
+        fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+            self.held.wait(job)
+        }
+        fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+            self.held.result(job)
+        }
+    }
+
+    /// A node's `models` override reaches the runner through the gate, so
+    /// the job walks the configured list and not its kind's.
+    #[test]
+    fn the_gate_forwards_a_node_s_models_override_to_the_runner() {
+        let held = Held::default();
+        let slots = Arc::new(BuildSlots::new(1));
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        store.claim(id, HOLDER, LEASE).unwrap();
+        let peek = SeesModels {
+            held: &held,
+            seen: Mutex::new(Vec::new()),
+        };
+        let gated = Gated {
+            jobs: &peek,
+            ..gate(&held, &slots, &store, FOREVER)
+        };
+        gated
+            .start(
+                "k",
+                &JobSpec {
+                    models: Some(JobKind::Diagnose),
+                    ticket: id,
+                    ..spec(JobKind::Build)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            peek.seen.lock().unwrap().as_slice(),
+            [Some(JobKind::Diagnose)]
+        );
     }
 
     /// worker.md 6b: the build slot's row ends when the slot is taken, not

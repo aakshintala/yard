@@ -5023,6 +5023,42 @@ mod tests {
         assert_eq!(Facts::fold(&events).node_runs.get("format"), Some(&2));
     }
 
+    /// A command with a pass edge to itself and a park limit: two passes
+    /// are two runs against the limit, and the walk stays at the node so the
+    /// limit is enforced, not left through the merge guard.
+    #[test]
+    fn a_command_cycle_on_pass_reaches_its_limit() {
+        use super::super::rounds::Limit;
+        let mut pipeline = with_format();
+        let format = pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "format")
+            .unwrap();
+        format.edges = vec![
+            ("pass".to_string(), "format".to_string()),
+            ("fail".to_string(), "repair".to_string()),
+        ];
+        format.limit = Some(Limit {
+            alert: None,
+            park: 3,
+            reason: ParkReason::RoundLimit,
+        });
+        let mut events = built_to("c1");
+        for job in [4, 5] {
+            events.push(Event::CommandPassed {
+                job: JobId(job),
+                commit: sha("c1"),
+                node: "format".to_string(),
+                receipt: None,
+            });
+        }
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+        let facts = Facts::fold(&events);
+        let hit = pipeline.limit_hit(TicketKind::Task.into(), &facts, Step::Command);
+        assert_eq!(hit.map(|(reason, _)| reason), Some(ParkReason::RoundLimit));
+    }
+
     /// `when = "bug"` runs a node for a bug only; the default's
     /// `diagnose_first` for a bug or a ticket marked so.
     #[test]

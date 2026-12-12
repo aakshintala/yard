@@ -16777,12 +16777,12 @@ fn a_formatter_that_rewrites_an_already_dirty_file_is_fail() {
         if kind == JobKind::Build && checks.get() == 0 {
             world.git.touch();
             world.git.set_uncommitted(&["src/lib.rs"]);
-            world.git.set_worktree_diff("one");
+            world.git.set_worktree_diff("diff --git a/src/lib.rs b/src/lib.rs\n+one");
         }
         if kind == JobKind::Check {
             checks.set(checks.get() + 1);
             if checks.get() == 1 {
-                world.git.set_worktree_diff("two");
+                world.git.set_worktree_diff("diff --git a/src/lib.rs b/src/lib.rs\n+two");
             }
         }
     };
@@ -16791,6 +16791,14 @@ fn a_formatter_that_rewrites_an_already_dirty_file_is_fail() {
 
     let names = nodes_done(&world, ticket);
     assert_eq!(names[..2], ["build.done", "command.failed"], "{names:?}");
+    let failed = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "command.failed")
+        .unwrap();
+    assert_eq!(failed.payload["files"], serde_json::json!(["src/lib.rs"]));
 }
 
 /// A `command` node without `receipt = true` runs again on a tree it has

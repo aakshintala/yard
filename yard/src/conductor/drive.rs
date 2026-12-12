@@ -280,6 +280,36 @@ impl Drop for MergeLock<'_> {
 
 /// The wait for a repo's merge lock that `holder` holds: a hold, retried at
 /// a third of the lease, never a refusal.
+/// The files whose part of a `git diff` differs between `before` and
+/// `after`, by the `diff --git` header of each part.
+fn diff_files_changed(before: &str, after: &str) -> Vec<String> {
+    fn parts(diff: &str) -> std::collections::BTreeMap<String, String> {
+        let mut parts: std::collections::BTreeMap<String, String> = Default::default();
+        let mut at: Option<String> = None;
+        for line in diff.lines() {
+            if let Some(header) = line.strip_prefix("diff --git ") {
+                let path = header.rsplit_once(" b/").map_or(header, |(_, path)| path);
+                at = Some(path.to_string());
+            }
+            if let Some(path) = &at {
+                let part = parts.entry(path.clone()).or_default();
+                part.push_str(line);
+                part.push('\n');
+            }
+        }
+        parts
+    }
+    let (before, after) = (parts(before), parts(after));
+    let mut files: Vec<String> = after
+        .iter()
+        .filter(|(path, part)| before.get(*path) != Some(*part))
+        .map(|(path, _)| path.clone())
+        .collect();
+    files.extend(before.keys().filter(|path| !after.contains_key(*path)).cloned());
+    files.sort();
+    files
+}
+
 fn merge_lock_wait(repo: &str, holder: TicketId, lease: Duration) -> Halt {
     let held_by = crate::ports::HeldBy::MergeLock {
         repo: repo.to_string(),
@@ -3832,8 +3862,16 @@ impl Conductor<'_> {
             }
         };
         let mut files = files;
-        if files.is_empty() && self.git.worktree_diff(worktree)? != before_diff {
-            files.push("(a file that was already uncommitted)".to_string());
+        if files.is_empty() {
+            let after_diff = self.git.worktree_diff(worktree)?;
+            if after_diff != before_diff {
+                // The files whose part of the diff is not what it was; a
+                // diff that does not split by file is named as a whole.
+                files = diff_files_changed(&before_diff, &after_diff);
+                if files.is_empty() {
+                    files.push("(the worktree)".to_string());
+                }
+            }
         }
         let node = node.name.clone();
         let exit = match &result.output {
