@@ -32,8 +32,10 @@ pub(crate) fn attempt(
     clock: &dyn Clock,
     on: &mut dyn FnMut(&Event),
 ) -> Outcome {
-    if spec.driver == Driver::Fiber {
-        return crate::fiber::attempt(spec, handle, clock, on);
+    match spec.driver {
+        Driver::Fiber => return crate::fiber::attempt(spec, handle, clock, on),
+        Driver::Muse => return crate::muse::attempt(spec, handle, clock, on),
+        Driver::Claude => {}
     }
     let fresh;
     let session = match spec.resume.as_deref() {
@@ -69,11 +71,10 @@ pub(crate) fn attempt(
             return out;
         }
     };
-    let pid = child.id() as libc::pid_t;
     // Standard input stays open while a turn runs: it is the channel a
     // message reaches the session by, one stream-json line each. It closes
     // at a turn's end with nothing waiting, which ends the run.
-    let stdin = Arc::new(Mutex::new(child.stdin.take()));
+    let stdin: Stdin = Arc::new(Mutex::new(child.stdin.take()));
     {
         let stdin = Arc::clone(&stdin);
         let prompt = claude::user_line(&spec.prompt);
@@ -101,6 +102,78 @@ pub(crate) fn attempt(
             pipe.flush()
         }));
     }
+    let watched = watch(child, &mut parser, Some(&stdin), spec, handle, clock, on);
+    let mut out = parser.finish(watched.clean, watched.stderr, Some(&launched));
+    out.ended = watched.ended;
+    out
+}
+
+/// What a harness's stream tells the watchdog besides its events.
+pub(crate) trait Stream {
+    /// The events one line of stdout gives.
+    fn line(&mut self, line: &str) -> Vec<Event>;
+    /// Whether the model's last action was a tool call still running.
+    fn in_tool(&self) -> bool;
+    /// What is left once the stream has ended.
+    fn flush(&mut self) -> Vec<Event>;
+    /// Messages the stream showed the session was given.
+    fn take_given(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// At a turn's end, whether the session may run on; None otherwise.
+    fn take_turn_end(&mut self) -> Option<bool> {
+        None
+    }
+}
+
+impl Stream for Parser {
+    fn line(&mut self, line: &str) -> Vec<Event> {
+        Parser::line(self, line)
+    }
+    fn in_tool(&self) -> bool {
+        Parser::in_tool(self)
+    }
+    fn flush(&mut self) -> Vec<Event> {
+        Parser::flush(self)
+    }
+    fn take_given(&mut self) -> Vec<String> {
+        Parser::take_given(self)
+    }
+    fn take_turn_end(&mut self) -> Option<bool> {
+        Parser::take_turn_end(self).then(|| self.may_resume())
+    }
+}
+
+/// How the watched process ended.
+pub(crate) struct Watched {
+    pub ended: Ended,
+    pub clean: bool,
+    /// The tail of its stderr.
+    pub stderr: String,
+}
+
+/// Standard input held open as a channel to the session.
+pub(crate) type Stdin = Arc<Mutex<Option<std::process::ChildStdin>>>;
+
+/// Pump a spawned harness's pipes into `stream`, apply the idle, tool idle
+/// and deadline windows and the stop flag, and wait for it to exit. The
+/// child leads its own process group. `stdin`, when given, closes at a turn
+/// end the inbox has nothing more for, and at the end.
+pub(crate) fn watch(
+    mut child: std::process::Child,
+    stream: &mut dyn Stream,
+    stdin: Option<&Stdin>,
+    spec: &Spec,
+    handle: &Handle,
+    clock: &dyn Clock,
+    on: &mut dyn FnMut(&Event),
+) -> Watched {
+    let pid = child.id() as libc::pid_t;
+    let close_stdin = || {
+        if let Some(stdin) = stdin {
+            stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+    };
     let (tx, rx) = mpsc::channel();
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
@@ -155,16 +228,18 @@ pub(crate) fn attempt(
         match got {
             Ok(Pipe::Line(line)) => {
                 last = clock.now();
-                for ev in parser.line(&line) {
+                for ev in stream.line(&line) {
                     on(&ev);
                 }
-                for text in parser.take_given() {
+                for text in stream.take_given() {
                     if handle.inbox.given(&text) {
                         on(&Event::Told(text));
                     }
                 }
-                if parser.take_turn_end() && !handle.inbox.turn_ended(parser.may_resume()) {
-                    stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(may_resume) = stream.take_turn_end()
+                    && !handle.inbox.turn_ended(may_resume)
+                {
+                    close_stdin();
                 }
             }
             Ok(Pipe::Stderr) => last = clock.now(),
@@ -199,7 +274,7 @@ pub(crate) fn attempt(
         }
         match killed {
             None => {
-                let window = if parser.in_tool() {
+                let window = if stream.in_tool() {
                     (spec.tool_idle, Ended::ToolIdle)
                 } else {
                     (spec.idle, Ended::Idle)
@@ -227,8 +302,8 @@ pub(crate) fn attempt(
     if killed.is_some() {
         signal(pid, libc::SIGKILL);
     }
-    stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
-    for ev in parser.flush() {
+    close_stdin();
+    for ev in stream.flush() {
         on(&ev);
     }
     let clean = child.wait().map(|s| s.success()).unwrap_or(false);
@@ -236,9 +311,11 @@ pub(crate) fn attempt(
         let kept = kept.lock().unwrap_or_else(|e| e.into_inner());
         String::from_utf8_lossy(&kept).into_owned()
     };
-    let mut out = parser.finish(clean, stderr, Some(&launched));
-    out.ended = ended;
-    out
+    Watched {
+        ended,
+        clean,
+        stderr,
+    }
 }
 
 /// Which window, if any, has run out at `now`: the deadline first, then the

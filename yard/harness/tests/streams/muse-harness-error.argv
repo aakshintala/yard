@@ -1,0 +1,1 @@
+muse exec --json --disable-approval --trust-workspace --disable-sandbox --disable-reminders --model no-such-model --session-id bec69872-8abc-4fdb-9a7e-45e89b934b60 --workspace /tmp/t537rec/ws --prompt-file PROMPT -- 

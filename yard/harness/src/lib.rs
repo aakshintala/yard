@@ -12,6 +12,7 @@
 pub mod claude;
 pub mod fiber;
 mod inbox;
+pub mod muse;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -157,6 +158,9 @@ pub enum Driver {
     /// Sessions run in Fiber's hub, a daemon reached over a socket; they do
     /// not get the job's environment.
     Fiber,
+    /// Muse's own CLI, `muse exec`: it bills the Muse subscription. Its
+    /// runs take no message mid-run, so a send is `held`.
+    Muse,
 }
 
 impl Driver {
@@ -165,11 +169,12 @@ impl Driver {
         match name {
             "claude" => Some(Driver::Claude),
             "fiber" => Some(Driver::Fiber),
+            "muse" => Some(Driver::Muse),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 2] = ["claude", "fiber"];
+    pub const NAMES: [&str; 3] = ["claude", "fiber", "muse"];
 }
 
 /// What to run.
@@ -288,7 +293,8 @@ impl Handle {
     /// Claude Code takes it on its standard input while a turn runs: `sent`
     /// once the stream shows the model was given it, `held` when the
     /// attempt ends first. Fiber takes it as the hub's steer request while
-    /// its turn runs: `sent` once the hub applies it, else `held`. A held
+    /// its turn runs: `sent` once the hub applies it, else `held`. A Muse
+    /// run takes none mid-run, so its answer is always `held`. A held
     /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)

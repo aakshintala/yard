@@ -1,0 +1,1 @@
+muse exec --json --disable-approval --trust-workspace --disable-sandbox --disable-reminders --model muse-spark-1.3 --session-id ebcc662b-101c-4673-ade0-f4110b552378 --workspace /tmp/t537rec/ws --prompt-file PROMPT -- 
