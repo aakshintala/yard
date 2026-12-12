@@ -110,9 +110,19 @@ pub enum Event {
     /// exit, as when the service stops. The check runs again on `commit`, up
     /// to [`LOST_CHECKS`] times since the last `unparked`.
     ///
+    /// `token_lost`: the check failed, but ran with a lane token its runner
+    /// lost in a restart, so it had no base run. It runs again once as a new
+    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]
+    /// (D-497-1).
+    ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
-    CheckLost { job: JobId, commit: CommitSha },
+    CheckLost {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_lost: bool,
+    },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]
@@ -492,6 +502,16 @@ pub enum Event {
         /// a record from before it was kept.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         list: Vec<Listed>,
+        /// The session the job runs in (`docs/design/pipeline.md`, section
+        /// 4): `resumed`, the lane's author session; `new`, a new author
+        /// session; `fresh`, one that ends with the job. Absent from a
+        /// record from before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        /// Why a `continue` node started a new session: `first`, `model`,
+        /// `harness`, `worktree`, `refused` or `reset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `stopped` and no retry

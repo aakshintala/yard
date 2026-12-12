@@ -1641,12 +1641,27 @@ impl Store {
     }
 
     /// Add the edge "`ticket` is blocked by `by`". Refuses an edge that would
-    /// close a cycle, including a ticket blocking itself. Adding an edge that
-    /// exists changes nothing.
+    /// close a cycle, including a ticket blocking itself, and an edge from or
+    /// to a closed ticket: every reader counts only an open blocker on an open
+    /// ticket, so that edge would be stored but show nowhere (t-521). A new
+    /// edge appends `ticket.blocked`; adding an edge that exists changes
+    /// nothing.
     pub fn block(&self, ticket: TicketId, by: TicketId) -> Result<(), StoreError> {
         let tx = self.transaction()?;
-        self.ticket(ticket)?;
+        let blocked = self.ticket(ticket)?;
         let blocker = self.ticket(by)?;
+        for (closed, side) in [(&blocked, "the ticket"), (&blocker, "its blocker")] {
+            if closed.state == TicketState::Closed {
+                return Err(StoreError::Refused {
+                    ticket,
+                    reason: format!(
+                        "cannot block {ticket} by {by}: {side} {} is closed, \
+                         so the block would record nothing",
+                        closed.id
+                    ),
+                });
+            }
+        }
         let cycle = ticket == by
             || tx.query_row(
                 "WITH RECURSIVE waits_on(id) AS (
@@ -1660,16 +1675,23 @@ impl Store {
         if cycle {
             return Err(StoreError::Cycle { ticket, by });
         }
-        tx.execute(
+        let added = tx.execute(
             "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
             [ticket.0, by.0],
         )?;
         self.open_block(ticket, by)?;
+        // A block that takes is on the ticket's record (t-521); one that
+        // exists already changes nothing, so it adds nothing.
+        if added > 0 {
+            self.append_event(
+                ticket,
+                "ticket.blocked",
+                &serde_json::json!({ "blocker": by }),
+            )?;
+        }
         self.note_ticket_action(ticket, &format!("blocked by {by}"))?;
         // A blocked ticket waits on no limit (worker.md section 6b).
-        if blocker.state == TicketState::Open {
-            self.end_open_wait(ticket)?;
-        }
+        self.end_open_wait(ticket)?;
         tx.commit()?;
         Ok(())
     }
@@ -2168,6 +2190,60 @@ mod tests {
         store.close_ticket(target).unwrap();
         assert_eq!(ready_ids(&store), vec![old, deeper, other]);
         assert_eq!(store.effective_priority(blocker).unwrap().from, None);
+    }
+
+    /// t-521, the incident: t-519 was closed with its date hold still on it,
+    /// and `ticket block t-520 --by t-519` returned `Ok` and recorded nothing.
+    /// It is refused, says why, and leaves no edge and no event.
+    #[test]
+    fn a_block_by_a_closed_ticket_is_refused_and_records_nothing() {
+        let (store, _) = store();
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let target = ticket(&store, "target", &[]).id;
+        let until = Timestamp(store.now().0 + 86_400_000);
+        store.hold(blocker, &Hold::Date { until }).unwrap();
+        store.close_ticket(blocker).unwrap();
+
+        let error = store.block(target, blocker).unwrap_err();
+
+        let StoreError::Refused { reason, .. } = &error else {
+            panic!("expected a refusal, got {error:?}");
+        };
+        assert!(reason.contains("is closed"), "{reason}");
+        assert!(reason.contains(&blocker.to_string()), "{reason}");
+        assert_eq!(edge_count(&store), 0);
+        assert!(store.events(target).unwrap().is_empty());
+    }
+
+    /// The case the incident report described: both tickets open, the
+    /// blocker under a date hold. The block takes, shows in `open_blockers`,
+    /// takes the ticket off the ready list and writes one `ticket.blocked`
+    /// event; a repeat changes nothing, so it adds none.
+    #[test]
+    fn a_block_between_open_tickets_takes_and_writes_an_event() {
+        let (store, _) = store();
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let target = ticket(&store, "target", &[]).id;
+        let until = Timestamp(store.now().0 + 86_400_000);
+        store.hold(blocker, &Hold::Date { until }).unwrap();
+        assert_eq!(ready_ids(&store), vec![target]);
+
+        store.block(target, blocker).unwrap();
+        store.block(target, blocker).unwrap();
+
+        assert_eq!(store.open_blockers(target).unwrap(), vec![blocker]);
+        assert_eq!(ready_ids(&store), Vec::<TicketId>::new());
+        let events = store.events(target).unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].name, "ticket.blocked");
+        assert_eq!(events[0].payload["blocker"], serde_json::json!(blocker));
+    }
+
+    fn edge_count(store: &Store) -> i64 {
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM deps", [], |row| row.get(0))
+            .unwrap()
     }
 
     fn ready_in(store: &Store) -> Vec<TicketId> {

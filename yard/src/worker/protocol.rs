@@ -843,6 +843,7 @@ mod tests {
                 flaky: Vec::new(),
                 running: Vec::new(),
                 base_timed_out: false,
+                token_lost: false,
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),
@@ -993,6 +994,9 @@ mod tests {
             }),
             pin_tools: true,
             review: None,
+            restore: None,
+            compact_window_tokens: None,
+            session_keep_days: None,
             slot: None,
             head: None,
         };
