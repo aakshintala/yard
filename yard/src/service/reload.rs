@@ -532,6 +532,7 @@ pub(crate) mod tests {
             not_harness: Vec::new(),
             head: None,
             builds: None,
+            lane: Default::default(),
             token: None,
             ticket,
             ticket_kind: crate::store::TicketKind::Task,
@@ -548,6 +549,7 @@ pub(crate) mod tests {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
         }
     }
 
