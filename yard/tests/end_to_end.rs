@@ -15087,6 +15087,58 @@ fn a_pass_that_read_before_trust_on_does_not_merge_after_it_and_the_head_is_revi
     assert!(world.record(ticket).contains(&"merge.done".to_string()));
 }
 
+/// A head whose `yard/review` has no recorded counter (posted before posts
+/// were recorded) and whose merge GitHub refused is not merged on that
+/// status: review and verify are asked for again, and no merge is sent
+/// until the head is posted again under the counter.
+#[test]
+fn a_head_with_no_recorded_counter_is_reviewed_again_and_not_merged_on() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let trusted = Arc::new(AtomicBool::new(false));
+    let seen = trusted.clone();
+    gate.hold_before_check(Some(Box::new(move |act| {
+        if act == Act::Merge && !seen.swap(true, Ordering::SeqCst) {
+            trust_on_at(&path, Duration::from_secs(5)).unwrap();
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    assert!(trusted.load(Ordering::SeqCst));
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    // The status on the head is one with no recorded counter, and a merge
+    // was tried on it.
+    let db = world.passes.join("yard.db");
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute("DELETE FROM review_posts", []).unwrap();
+    let event = Event::MergeRefused {
+        commit: sha("c1"),
+        message: "Base branch was modified".to_string(),
+        count: 1,
+    };
+    append(&world, ticket, &event);
+    let kinds_before = world.job_kinds().len();
+    let merges_before = world.github.statuses().len();
+
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_before_check(None);
+    let asked = named(&world, ticket, "review.asked_again");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["commit"], "c1");
+    let again = &world.job_kinds()[kinds_before..];
+    assert!(
+        again.starts_with(&[JobKind::Review, JobKind::Behaviour]),
+        "{again:?}"
+    );
+    // The merge came only after the head was posted again under the counter.
+    let rows = world.store.events(ticket).unwrap();
+    let at = |name: &str| rows.iter().rposition(|row| row.name == name).unwrap();
+    assert!(at("review.asked_again") < at("review.done"));
+    assert!(world.github.statuses().len() > merges_before);
+}
+
 /// The amendment of 2026-12-06: a pass held after its second read of the
 /// counter, under the gate, has decided on the counter it read, and
 /// `trust-on` returns only once that pass's call has returned: no post goes

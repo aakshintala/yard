@@ -223,6 +223,15 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    /// Block until a caller of [`ReviewGate::alone`] is waiting.
+    fn waits_for_alone(gate: &ReviewGate) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while gate.lock().waiting == 0 {
+            assert!(Instant::now() < until, "nobody asked for the gate alone");
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn acts_share_the_gate_and_trust_on_waits_for_those_under_way() {
         let gate = Arc::new(ReviewGate::default());
@@ -235,14 +244,17 @@ mod tests {
             let alone = waiting.alone(Duration::from_secs(10)).is_ok();
             done.send(alone).unwrap();
         });
-        std::thread::sleep(Duration::from_millis(50));
+        // The thread has asked for the gate alone once it is counted as
+        // waiting; only then does an empty channel show it is blocked.
+        waits_for_alone(&gate);
         assert!(
             took.try_recv().is_err(),
             "trust-on went past an act under way"
         );
         drop(first);
-        std::thread::sleep(Duration::from_millis(50));
+        // One act is still under way, so the wait cannot have ended.
         assert!(took.try_recv().is_err());
+        assert_eq!(gate.under_way(), 1);
         drop(second);
         assert!(took.recv_timeout(Duration::from_secs(5)).unwrap());
         thread.join().unwrap();
