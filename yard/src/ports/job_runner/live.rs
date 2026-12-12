@@ -3556,7 +3556,7 @@ impl JobRunner for LiveJobRunner {
                 .join("stderr")
                 .is_file()
                 .then(|| dir.join("stderr").display().to_string()),
-            cut: false,
+            cut: record.is_some_and(builtin::cut_in),
         })
     }
 }

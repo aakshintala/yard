@@ -37,9 +37,9 @@ A job that did not finish is retried once before the ticket parks (DECISION-pipe
 | Case | Rule |
 |---|---|
 | Ended its turn with no result recorded (`no_result`) | As before: a fresh job with the brief unchanged, plus what the first job left uncommitted |
-| Cut short (`cut`): a model job whose process or host went with no end recorded, a restart, a kill or a lost worker (the job's `exit` is `lost`) | The same: a fresh job with the same input, plus the same note about uncommitted work |
+| Cut short (`cut`): a model job whose supervisor or host went with no end recorded (the job's `exit` is `lost`: a restart, a lost worker), or whose harness process was killed with no result line while its supervisor lived (the record says `cut`) | The same: a fresh job in a new session, even on a `continue` node, with the same brief and the same note about uncommitted work. The note is added on every runner, with the way to end only where jobs end through `yard job end` |
 
-The retry is logged as `job.retried` with the first job's id and its rule. A second cut or no-result on the same commit, in either order, parks `job_failed` as today. A timeout, a stop, a harness that failed, and a check or command job are not cuts and keep their own rules; `check.lost` is unchanged.
+The retry is logged as `job.retried` with the first job's id and its rule. A second cut or no-result on the same commit, in either order, parks `job_failed` as today. A timeout, a stop, a harness that reported an error or a limit, and a check or command job are not cuts and keep their own rules; `check.lost` is unchanged.
 
 Built or filed: a GitHub 5xx or transport error waits (#189); a refused merge waits up to its cap (#189); a host with no connected worker waits (#175); a main whose CI is still running is not red (#164, #171).
 
