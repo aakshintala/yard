@@ -4707,6 +4707,15 @@ fn a_brief_names_mains_known_failing_tests_and_a_run_failing_only_on_them_goes_o
     let brief = build_brief(&world, listed);
     assert!(brief.contains("## Main's known failing tests"), "{brief}");
     assert!(brief.contains("- `widgets::tmpdir`: t-2\n"), "{brief}");
+    // The brief tells the job to end done, not blocked, and to report them.
+    for phrase in [
+        "fails only on tests named here, by exact name",
+        "do not end blocked for them",
+        "end `done`, with a line in `check` naming them as main's known failures",
+        "A failure of any test not named here is yours.",
+    ] {
+        assert!(brief.contains(phrase), "{phrase}: {brief}");
+    }
     let record = world.record(listed);
     assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
     assert!(record.contains(&"check.done".to_string()), "{record:?}");
@@ -4726,6 +4735,10 @@ fn a_brief_names_mains_known_failing_tests_and_a_run_failing_only_on_them_goes_o
     world.run(unlisted);
     let brief = build_brief(&world, unlisted);
     assert!(!brief.contains("widgets::mine"), "{brief}");
+    assert!(
+        brief.contains("A failure of any test not named here is yours."),
+        "{brief}"
+    );
     let record = world.record(unlisted);
     assert!(record.contains(&"check.failed".to_string()), "{record:?}");
 }
