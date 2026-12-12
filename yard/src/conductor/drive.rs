@@ -93,6 +93,9 @@ pub struct Config {
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
+    /// The repo's `second_review`, as the merge step reads it: `None` when
+    /// it sets none (move.md, "A second review for named paths").
+    pub second_review: Option<crate::config::SecondReviewGate>,
 }
 
 pub struct Conductor<'a> {
@@ -377,6 +380,9 @@ fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
 /// closes them, and a lock stays held until the last copy closes; an unlock
 /// releases it at once whatever copies remain.
 struct PassLock(File);
+
+/// The pipeline node of the second review for named paths.
+const SECOND_REVIEW: &str = "second_review";
 
 /// One call of [`Conductor::step`]: its arguments and the families that
 /// wrote the change, which the arms split out of it, and the jobs they
@@ -2177,6 +2183,12 @@ impl Conductor<'_> {
                 // `fixes_main` pass through a red main included (move.md,
                 // section 3): the ticket keeps its place and waits.
                 self.check_merge_hold(ticket.id)?;
+                // A head that touches the second review's paths waits for
+                // that review or the role's approval; its first sight is
+                // recorded, and the walk then runs the review.
+                if self.check_second_review(ticket.id, facts)? {
+                    return Ok(());
+                }
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
@@ -2763,6 +2775,14 @@ impl Conductor<'_> {
         let kind = match REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) {
             Some(kind) => kind,
             None if !facts.resolution.is_empty() => ReviewKind::Merge,
+            None if facts.second_review_runs()
+                && !facts
+                    .reviewed_nodes
+                    .iter()
+                    .any(|node| node == SECOND_REVIEW) =>
+            {
+                return self.second_review_step(at, brief);
+            }
             None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
         };
         let job_kind = match kind {
@@ -2833,6 +2853,124 @@ impl Conductor<'_> {
             .to_record()
         };
         let by = self.recorded_by(job, job_kind)?;
+        let event = |review, findings: &[FindingId]| {
+            event(review, findings).map(|record| recorded_by(record, by.as_deref()))
+        };
+        let held = self.held(ticket.id);
+        self.store
+            .record_review(held, kind, &commit, job, &findings, event)?;
+        Ok(())
+    }
+
+    /// The `second_review` node's review: a code review by a model family
+    /// none of the ticket's build, fix and first review jobs used, of a head
+    /// that touches the repo's `second_review` paths. With no family left
+    /// it waits as a second review does, until `role` approves.
+    fn second_review_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
+        let StepRun {
+            step,
+            ticket,
+            facts,
+            authors,
+            ..
+        } = at;
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let commit = need(&facts.head, "a commit")?.clone();
+        let paths = facts
+            .second_review
+            .as_ref()
+            .map(|due| due.paths.join(", "))
+            .unwrap_or_default();
+        let brief = format!(
+            "{brief}\n\n## Second review\n\nThe diff touches paths this repo names for a \
+             second review: {paths}. Read the whole change, those paths most closely.\n\n{}",
+            self.author_claims(ticket)?
+        );
+        // The first reviews' families, besides the authors'.
+        let first: Vec<JobId> = self
+            .events(ticket.id)?
+            .iter()
+            .filter_map(|event| match event {
+                Event::Reviewed {
+                    job, node, kind, ..
+                } if node
+                    .as_deref()
+                    .unwrap_or(crate::conductor::event::default_review_node(*kind))
+                    != SECOND_REVIEW =>
+                {
+                    Some(*job)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut families = authors.to_vec();
+        for job in self.store.jobs(ticket.id)? {
+            if let Some(family) = job.family
+                && first.contains(&job.id)
+                && !families.contains(&family)
+            {
+                families.push(family);
+            }
+        }
+        let role = self
+            .config()
+            .second_review
+            .as_ref()
+            .map_or_else(String::new, |gate| gate.role.clone());
+        let none_left = |step| {
+            Halt::Wait(
+                step,
+                Wait::SecondReview(format!(
+                    "no third model family is configured in the review list (used: {}): \
+                     the merge waits for {role}'s approval of {commit} (`yard approve`)",
+                    families.join(", ")
+                )),
+            )
+        };
+        let third = StepRun {
+            authors: &families,
+            ..at
+        };
+        let (job, result) = match self.step_job(
+            third,
+            JobKind::Review,
+            worktree,
+            brief,
+            Vec::new(),
+            Some(&commit),
+        ) {
+            Ok(done) => done,
+            Err(Halt::Wait(step, Wait::NoModel(_))) => return Err(none_left(step)),
+            Err(Halt::Wait(step, Wait::Quota(_, out)))
+                if out.iter().all(|why| {
+                    families
+                        .iter()
+                        .any(|family| *why == crate::ports::job_runner::live::family_why(family))
+                }) =>
+            {
+                return Err(none_left(step));
+            }
+            Err(halt) => return Err(halt),
+        };
+        let JobOutput::Review { findings } = result.output else {
+            return Err(unusable(step, JobKind::Review, result));
+        };
+        let kind = ReviewKind::Code;
+        let causes = findings.iter().map(|(_, cause)| *cause).collect();
+        let event = |review, findings: &[FindingId]| {
+            let (commit, findings) = (commit.clone(), findings.to_vec());
+            Event::Reviewed {
+                job,
+                review,
+                commit,
+                findings,
+                kind,
+                causes,
+                node: Some(SECOND_REVIEW.to_string()),
+            }
+            .to_record()
+        };
+        let by = self.recorded_by(job, JobKind::Review)?;
         let event = |review, findings: &[FindingId]| {
             event(review, findings).map(|record| recorded_by(record, by.as_deref()))
         };
@@ -3193,6 +3331,75 @@ impl Conductor<'_> {
             Some(hold) => Err(Halt::Wait(Step::Merge, merge_held(&hold))),
             None => Ok(()),
         }
+    }
+
+    /// The merge's second review rule (move.md, "A second review for named
+    /// paths"). A pushed head whose diff touches the repo's `second_review`
+    /// paths merges once a third model family's review of it ended with no
+    /// open finding, or `role` approved it; one whose diff changes what a
+    /// required check does merges only on `role`'s approval. The first
+    /// sight of what a head touches is recorded as `second_review.due`, and
+    /// `true` says so: the walk runs again and finds the review due.
+    fn check_second_review(&self, ticket: TicketId, facts: &Facts) -> Result<bool, Halt> {
+        let config = self.config();
+        let Some(gate) = &config.second_review else {
+            return Ok(false);
+        };
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let head = need(&facts.pushed, "a pushed commit")?;
+        let changed = self.git.changed_paths(worktree)?;
+        let paths = crate::config::paths_under(&gate.paths, &changed);
+        let check = crate::config::paths_under(&gate.check_paths, &changed);
+        if paths.is_empty() && check.is_empty() {
+            return Ok(false);
+        }
+        if facts
+            .approvals
+            .iter()
+            .any(|(role, approved)| *role == gate.role && approved == head)
+        {
+            return Ok(false);
+        }
+        let due = crate::conductor::position::SecondReviewDue {
+            head: head.clone(),
+            paths,
+            check,
+        };
+        if facts.second_review.as_ref() != Some(&due) {
+            self.append(
+                ticket,
+                &Event::SecondReviewDue {
+                    head: due.head,
+                    paths: due.paths,
+                    check: due.check,
+                },
+            )?;
+            return Ok(true);
+        }
+        let approve = format!("{}'s approval of {head} (`yard approve`)", gate.role);
+        if !due.check.is_empty() {
+            return Err(Halt::Wait(
+                Step::Merge,
+                Wait::SecondReview(format!(
+                    "{approve}: the diff changes what a required check does: {}",
+                    due.check.join(", ")
+                )),
+            ));
+        }
+        if facts
+            .reviewed_nodes
+            .iter()
+            .any(|node| node == SECOND_REVIEW)
+        {
+            return Ok(false);
+        }
+        Err(Halt::Wait(
+            Step::Merge,
+            Wait::SecondReview(format!(
+                "a review by a third model family or {approve}: the diff touches {}",
+                due.paths.join(", ")
+            )),
+        ))
     }
 
     /// The effective review tier of a job the step launches. The first time the

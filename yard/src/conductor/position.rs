@@ -193,6 +193,12 @@ pub struct Facts {
     /// The tier the conductor raised the ticket to, when the diff first
     /// touched a deep path. See [`Facts::tier`].
     pub raised: Option<Tier>,
+    /// The newest `second_review.due`: the pushed head it found, the
+    /// `second_review` paths its diff touches, and the files that change
+    /// what a required check does.
+    pub second_review: Option<SecondReviewDue>,
+    /// Each `second_review.approved`: the role and the head it approved.
+    pub approvals: Vec<(String, CommitSha)>,
     /// The newest event that counts toward [`NO_PROGRESS`], and how many
     /// times in a row the record shows it. Every event counts, known to the
     /// fold or not, but `parked` and `job.model_picked`, which neither join
@@ -360,7 +366,27 @@ pub const STUCK: u32 = 2;
 /// How many equal events in a row park a ticket with `no_progress`.
 pub const NO_PROGRESS: u32 = 3;
 
+/// What a `second_review.due` found of a pushed head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecondReviewDue {
+    pub head: CommitSha,
+    pub paths: Vec<String>,
+    pub check: Vec<String>,
+}
+
 impl Facts {
+    /// Whether the `second_review` node runs: the merge found the head due a
+    /// second review, not for a check change (which only `role`'s approval
+    /// takes), and no approval of the head is recorded. The `yard approve`
+    /// command takes only the repo's role.
+    pub fn second_review_runs(&self) -> bool {
+        self.second_review.as_ref().is_some_and(|due| {
+            Some(&due.head) == self.head.as_ref()
+                && due.check.is_empty()
+                && !self.approvals.iter().any(|(_, head)| *head == due.head)
+        })
+    }
+
     /// The effective review tier: the set tier, or the conductor's raise when
     /// that is higher. A raise never lowers the tier.
     pub fn tier(&self, set: Tier) -> Tier {
@@ -482,6 +508,7 @@ impl Facts {
                 | Event::FindingsSettled { .. }
                 | Event::CloseRequested { .. }
                 | Event::RoundsAcknowledged { .. }
+                | Event::SecondReviewApproved { .. }
                 | Event::JobStopped { .. }
                 | Event::JobEnded { .. } => facts.unparked,
                 _ => false,
@@ -546,6 +573,16 @@ impl Facts {
                     })
                 }
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
+                Event::SecondReviewDue { head, paths, check } => {
+                    facts.second_review = Some(SecondReviewDue {
+                        head: head.clone(),
+                        paths: paths.clone(),
+                        check: check.clone(),
+                    });
+                }
+                Event::SecondReviewApproved { role, head } => {
+                    facts.approvals.push((role.clone(), head.clone()));
+                }
                 Event::Diagnosed {
                     report, verdict, ..
                 } => {
@@ -4626,11 +4663,11 @@ mod tests {
         for node in &mut renamed.nodes {
             for (_, to) in &mut node.edges {
                 if to == "code_review" {
-                    *to = "second_review".to_string();
+                    *to = "renamed_review".to_string();
                 }
             }
             if node.name == "code_review" {
-                node.name = "second_review".to_string();
+                node.name = "renamed_review".to_string();
             }
         }
         // A record of that pipeline names its node.
@@ -4642,7 +4679,7 @@ mod tests {
                 ..
             } = event
             {
-                *node = Some("second_review".to_string());
+                *node = Some("renamed_review".to_string());
             }
         }
         assert_eq!(walked(&renamed, &written), Step::Verify);

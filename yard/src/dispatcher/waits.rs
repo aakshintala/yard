@@ -438,6 +438,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
         Wait::MergeHeld(why) => Waiting::new(Reason::Merge)
             .cause("merge_hold")
             .detail(why.clone()),
+        Wait::SecondReview(why) => Waiting::new(Reason::Merge)
+            .cause("second_review")
+            .detail(why.clone()),
         Wait::ChecksPending if queued => Waiting::new(Reason::CiQueued),
         Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone => Waiting::new(Reason::Ci),
         Wait::Held(_, held_by) => match held_by {
