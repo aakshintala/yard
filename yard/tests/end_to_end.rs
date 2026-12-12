@@ -10158,10 +10158,17 @@ fn five_identical_instant_failures_stop_a_step_on_its_host_and_alert_once() {
     assert!(why[0].contains("dispatch stopped on test-host"), "{why:?}");
     let stops = world.store.dispatch_stops().unwrap();
     assert_eq!(stops.len(), 1);
-    assert_eq!((stops[0].host.as_str(), stops[0].step()), ("test-host", "review:r-1".to_string()));
+    assert_eq!(
+        (stops[0].host.as_str(), stops[0].step()),
+        ("test-host", "review:r-1".to_string())
+    );
     let alerts = host_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert!(alerts[0].contains("hub rejected prompt: request # was refused"), "{}", alerts[0]);
+    assert!(
+        alerts[0].contains("hub rejected prompt: request # was refused"),
+        "{}",
+        alerts[0]
+    );
     assert_eq!(count(&world, JobKind::Review), 5);
 
     // Another pass there starts no review and raises no second alert; a new
@@ -10171,7 +10178,13 @@ fn five_identical_instant_failures_stop_a_step_on_its_host_and_alert_once() {
     for ticket in [third, fourth] {
         let report = world.run(ticket);
         assert!(
-            matches!(report.outcome, Outcome::Wait { on: Wait::DispatchStopped(..), .. }),
+            matches!(
+                report.outcome,
+                Outcome::Wait {
+                    on: Wait::DispatchStopped(..),
+                    ..
+                }
+            ),
             "{report:?}"
         );
     }

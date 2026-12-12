@@ -392,8 +392,16 @@ mod tests {
         assert_eq!(stop.count, 5);
         let sent = alerts(&store);
         assert_eq!(sent.len(), 1, "{sent:?}");
-        assert!(sent[0].contains("this host refuses harness fiber"), "{}", sent[0]);
-        assert!(sent[0].contains("yard host resume box review:m-1"), "{}", sent[0]);
+        assert!(
+            sent[0].contains("this host refuses harness fiber"),
+            "{}",
+            sent[0]
+        );
+        assert!(
+            sent[0].contains("yard host resume box review:m-1"),
+            "{}",
+            sent[0]
+        );
         // More failures while stopped raise nothing more.
         for n in 6..12 {
             assert_eq!(
@@ -408,13 +416,24 @@ mod tests {
         let stopped = store.dispatch_stopped("box", "review").unwrap();
         assert_eq!(stopped.keys().collect::<Vec<_>>(), ["m-1"]);
         assert!(stopped["m-1"].starts_with(STOPPED), "{}", stopped["m-1"]);
-        assert!(store.dispatch_stopped("other", "review").unwrap().is_empty());
+        assert!(
+            store
+                .dispatch_stopped("other", "review")
+                .unwrap()
+                .is_empty()
+        );
         assert!(store.dispatch_stopped("box", "build").unwrap().is_empty());
 
-        let ended = store.resume_dispatch("box", "review:m-1", "flywheel").unwrap();
+        let ended = store
+            .resume_dispatch("box", "review:m-1", "flywheel")
+            .unwrap();
         assert_eq!(ended.len(), 1);
         assert!(store.dispatch_stops().unwrap().is_empty());
-        assert!(store.resume_dispatch("box", "review:m-1", "flywheel").is_err());
+        assert!(
+            store
+                .resume_dispatch("box", "review:m-1", "flywheel")
+                .is_err()
+        );
         let names: Vec<String> = store
             .dispatch_events()
             .unwrap()
@@ -437,16 +456,24 @@ mod tests {
     fn a_different_error_or_a_success_resets_the_count() {
         let (store, _) = store();
         for _ in 0..4 {
-            store.dispatch_failed("box", "fix", "m", "error a", 5).unwrap();
+            store
+                .dispatch_failed("box", "fix", "m", "error a", 5)
+                .unwrap();
         }
-        store.dispatch_failed("box", "fix", "m", "error b", 5).unwrap();
+        store
+            .dispatch_failed("box", "fix", "m", "error b", 5)
+            .unwrap();
         for _ in 0..3 {
-            store.dispatch_failed("box", "fix", "m", "error a", 5).unwrap();
+            store
+                .dispatch_failed("box", "fix", "m", "error a", 5)
+                .unwrap();
         }
         store.dispatch_went_on("box", "fix", "m").unwrap();
         for _ in 0..4 {
             assert_eq!(
-                store.dispatch_failed("box", "fix", "m", "error a", 5).unwrap(),
+                store
+                    .dispatch_failed("box", "fix", "m", "error a", 5)
+                    .unwrap(),
                 None
             );
         }

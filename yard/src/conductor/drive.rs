@@ -5791,7 +5791,9 @@ impl Conductor<'_> {
         // A job that failed before any model turn counts toward a dispatch
         // stop of its step on this host; any other end resets the count.
         let text = match state {
-            JobState::Failed if !no_result => std::fs::read_to_string(&result.log).unwrap_or_default(),
+            JobState::Failed if !no_result => {
+                std::fs::read_to_string(&result.log).unwrap_or_default()
+            }
             _ => String::new(),
         };
         let instant = never_reached_model(state, &text).map(|_| first_line(&text));

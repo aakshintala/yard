@@ -951,7 +951,13 @@ impl Dispatcher {
     /// leave `ticket` an entry of its `kind` list at `tier` there:
     /// [`Fit::Stopped`] when they keep every entry out that the host and
     /// marks allow. Quota is not read, as for a harness gap.
-    fn stop_fit(&self, ticket: &Ticket, host: &str, kind: JobKind, tier: crate::types::Tier) -> Fit {
+    fn stop_fit(
+        &self,
+        ticket: &Ticket,
+        host: &str,
+        kind: JobKind,
+        tier: crate::types::Tier,
+    ) -> Fit {
         let stopped = match self.store.dispatch_stopped(host, &kind.to_string()) {
             Ok(stopped) if stopped.is_empty() => return Fit::Fits,
             Ok(stopped) => stopped,
