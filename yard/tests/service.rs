@@ -3569,7 +3569,7 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
     let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let console = yard::service::console::Console {
-        config: world.config().clone(),
+        config: world.config().clone().into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
