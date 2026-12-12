@@ -193,7 +193,7 @@ impl Store {
                 "UPDATE dispatch_stops SET alert = ?2 WHERE id = ?1",
                 params![id, post.id],
             )?;
-            Ok(self.dispatch_stop(host, node, model)?)
+            self.dispatch_stop(host, node, model)
         })
     }
 
