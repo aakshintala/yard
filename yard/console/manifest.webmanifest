@@ -1,0 +1,10 @@
+{
+  "name": "Yard",
+  "short_name": "Yard",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#E9ECE6",
+  "theme_color": "#1E5A44",
+  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }]
+}
