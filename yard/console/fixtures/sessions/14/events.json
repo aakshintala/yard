@@ -1,0 +1,50 @@
+{
+  "run": {
+    "id": 14,
+    "job": "t-49-review-1",
+    "session_id": "9a7d",
+    "ticket": "t-49",
+    "role": null,
+    "kind": "review",
+    "side": "review",
+    "outside": false,
+    "harness": "fiber",
+    "model": "codex/gpt-6-luna",
+    "started_at": 1765380600000,
+    "ended_at": null,
+    "removed": 0,
+    "events": 3,
+    "pruned_at": null
+  },
+  "events": [
+    {
+      "run": 14,
+      "n": 0,
+      "at": 1765380600000,
+      "kind": "told",
+      "text": "Review the change in PR #77.",
+      "meta": {}
+    },
+    {
+      "run": 14,
+      "n": 1,
+      "at": 1765380610000,
+      "kind": "said",
+      "text": "The parser fix holds; checking the empty-input test.",
+      "meta": {}
+    },
+    {
+      "run": 14,
+      "n": 2,
+      "at": 1765380620000,
+      "kind": "tool",
+      "text": "{\"file_path\":\"src/parser.rs\"}",
+      "meta": {
+        "name": "Read",
+        "result": "fn parse(input: &str) {",
+        "failed": false,
+        "left_out": 0
+      }
+    }
+  ]
+}

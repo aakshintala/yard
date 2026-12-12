@@ -27,8 +27,9 @@ pub fn query(channel: &Channel, before: Option<i64>) -> String {
     q
 }
 
-/// A slug as one value of a query: slugs are plain words, and anything else is escaped.
-fn escape(s: &str) -> String {
+/// A slug or typed words as one value of a query: letters, digits and `-_.` stay, and anything
+/// else is escaped.
+pub(crate) fn escape(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
@@ -119,6 +120,8 @@ pub struct NewThread {
     pub to: Option<To>,
     pub tags: Vec<String>,
     pub cc: Vec<String>,
+    /// The ids of the files uploaded for it.
+    pub files: Vec<u64>,
 }
 
 impl NewThread {
@@ -134,6 +137,7 @@ impl NewThread {
             "to": to,
             "tags": self.tags,
             "cc": self.cc,
+            "files": self.files,
         })
     }
 }
@@ -219,7 +223,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&written[0].2).unwrap();
         assert_eq!(
             body,
-            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "cc": []})
+            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "cc": [], "files": []})
         );
         fake.answer_writes(
             400,

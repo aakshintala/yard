@@ -549,6 +549,7 @@ fn the_bundle_embeds_the_checked_profile_not_a_replacement() {
         &format!(
             "install.APP_DIR = pathlib.Path({dir:?})\n\
              install.info_plist = lambda *a: {{}}\n\
+             install.add_icon = lambda *a: None\n\
              app = install.bundle('mac', {{'bundle_id': 'org.test.yard', 'team': 'T', 'console_host': 'h', \
              'profile': {profile:?}}}, pathlib.Path({binary:?}), 'ID', 'c', b'CHECKED')\n\
              print((app / 'Contents' / 'embedded.provisionprofile').read_bytes().decode())\n",
@@ -633,9 +634,11 @@ fn the_run_scripts_record_the_commit_in_the_bundle() {
         let dir = scratch(&format!("run-{script}"));
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for tool in ["cargo", "codesign", "open", "xcrun"] {
+        for tool in ["cargo", "codesign", "open"] {
             std::fs::write(bin.join(tool), "#!/bin/sh\nexit 0\n").unwrap();
         }
+        // actool's stand-in names the icon in the partial Info.plist it is asked for.
+        std::fs::write(bin.join("xcrun"), ACTOOL_STAND_IN).unwrap();
         std::fs::write(
             bin.join("rustup"),
             "#!/bin/sh\necho aarch64-apple-ios-sim\n",
@@ -645,9 +648,20 @@ fn the_run_scripts_record_the_commit_in_the_bundle() {
             let path = tool.unwrap().path();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        std::fs::copy(app_dir().join(script), dir.join(script)).unwrap();
+        for file in [script, "install.py"] {
+            std::fs::copy(app_dir().join(file), dir.join(file)).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("icon")).unwrap();
+        for look in ["light", "dark", "tinted"] {
+            std::fs::write(dir.join(format!("icon/{look}.svg")), "").unwrap();
+        }
         std::fs::create_dir_all(dir.join(binary).parent().unwrap()).unwrap();
         std::fs::write(dir.join(binary), "").unwrap();
+        // The renderer's stand-in writes an empty image.
+        let render = dir.join("target/debug/render-icon");
+        std::fs::create_dir_all(render.parent().unwrap()).unwrap();
+        std::fs::write(&render, "#!/bin/sh\n: > \"$2\"\n").unwrap();
+        std::fs::set_permissions(&render, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let out = Command::new("bash")
             .arg(dir.join(script))
@@ -663,9 +677,164 @@ fn the_run_scripts_record_the_commit_in_the_bundle() {
         );
         let info = std::fs::read_to_string(dir.join(plist)).unwrap();
         assert!(
-            info.contains("<key>YardCommit</key><string>unknown</string>"),
+            info.contains("<key>YardCommit</key>\n\t<string>unknown</string>"),
             "{script}: {info}"
         );
+        assert!(
+            info.contains("<key>CFBundleIconName</key>\n\t<string>AppIcon</string>"),
+            "{script}: {info}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// `xcrun actool` as a stand-in: the partial Info.plist it writes names the icon.
+const ACTOOL_STAND_IN: &str = r#"#!/bin/sh
+prev=
+for arg in "$@"; do
+  if [ "$prev" = --output-partial-info-plist ]; then
+    printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIconName</key><string>AppIcon</string></dict></plist>' > "$arg"
+  fi
+  prev=$arg
+done
+"#;
+
+/// A PNG's width and height, from its header.
+fn png_size(path: &Path) -> (u32, u32) {
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(
+        &bytes[..8],
+        b"\x89PNG\r\n\x1a\n",
+        "{} is no PNG",
+        path.display()
+    );
+    let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    (word(16), word(20))
+}
+
+/// The icon's catalog is rendered from `app/icon/` by `render-icon`: the iPhone's holds each
+/// drawing at 1024 pixels, light, dark and tinted; the Mac's holds the light one at every size it
+/// lists. Each image the catalog names is there, at its size. Needs no Mac.
+#[test]
+fn the_icon_is_rendered_from_each_drawing_at_each_size() {
+    for platform in ["mac", "iphone"] {
+        let dir = scratch(&format!("icon-{platform}"));
+        let out = python_with(
+            &dir.join("bin"),
+            &format!(
+                "print(install.icon_catalog({platform:?}, pathlib.Path({dir:?}), pathlib.Path({render:?})))\n",
+                dir = dir.to_str().unwrap(),
+                render = env!("CARGO_BIN_EXE_render-icon"),
+            ),
+        );
+        let icon = Path::new(out.trim()).join("AppIcon.appiconset");
+        let contents: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(icon.join("Contents.json")).unwrap()).unwrap();
+        let mut seen = Vec::new();
+        for image in contents["images"].as_array().unwrap() {
+            let name = image["filename"].as_str().unwrap();
+            let points: u32 = image["size"]
+                .as_str()
+                .unwrap()
+                .split('x')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let scale: u32 = image["scale"]
+                .as_str()
+                .map_or(1, |s| s.trim_end_matches('x').parse().unwrap());
+            let pixels = points * scale;
+            assert_eq!(
+                png_size(&icon.join(name)),
+                (pixels, pixels),
+                "{platform}: {name}"
+            );
+            let look = image["appearances"][0]["value"].as_str().unwrap_or("light");
+            assert!(
+                name.starts_with(look),
+                "{platform}: {name} is not the {look} drawing"
+            );
+            seen.push((look.to_string(), pixels));
+        }
+        let expected: Vec<(String, u32)> = if platform == "mac" {
+            [16, 32, 32, 64, 128, 256, 256, 512, 512, 1024]
+                .into_iter()
+                .map(|p| ("light".to_string(), p))
+                .collect()
+        } else {
+            ["light", "dark", "tinted"]
+                .into_iter()
+                .map(|l| (l.to_string(), 1024))
+                .collect()
+        };
+        assert_eq!(seen, expected, "{platform}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// The icon step on a bundle as each script makes it: its Info.plist names the icon, and the
+/// files it names are in the bundle. actool is Xcode's, so this runs on a Mac only.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_bundle_names_its_icon_and_holds_it() {
+    for platform in ["mac", "iphone", "simulator"] {
+        let dir = scratch(&format!("bundle-icon-{platform}"));
+        let app = dir.join("Yard.app");
+        let (info, resources) = if platform == "mac" {
+            (
+                app.join("Contents/Info.plist"),
+                app.join("Contents/Resources"),
+            )
+        } else {
+            (app.join("Info.plist"), app.clone())
+        };
+        std::fs::create_dir_all(info.parent().unwrap()).unwrap();
+        std::fs::write(
+            &info,
+            b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleName</key><string>Yard</string></dict></plist>",
+        )
+        .unwrap();
+        let out = python_with(
+            &dir.join("bin"),
+            &format!(
+                "import json, plistlib\n\
+                 install.add_icon({platform:?}, pathlib.Path({app:?}), pathlib.Path({render:?}))\n\
+                 print(json.dumps(plistlib.loads(pathlib.Path({info:?}).read_bytes())))\n",
+                app = app.to_str().unwrap(),
+                render = env!("CARGO_BIN_EXE_render-icon"),
+                info = info.to_str().unwrap(),
+            ),
+        );
+        let plist: serde_json::Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+        assert_eq!(plist["CFBundleName"], "Yard", "{platform}: {plist}");
+        assert!(
+            resources.join("Assets.car").is_file(),
+            "{platform}: no Assets.car"
+        );
+        if platform == "mac" {
+            assert_eq!(plist["CFBundleIconName"], "AppIcon", "{platform}: {plist}");
+            let file = plist["CFBundleIconFile"].as_str().unwrap();
+            assert!(
+                resources.join(format!("{file}.icns")).is_file(),
+                "{platform}: {file}.icns missing"
+            );
+        } else {
+            let primary = &plist["CFBundleIcons"]["CFBundlePrimaryIcon"];
+            assert_eq!(
+                primary["CFBundleIconName"], "AppIcon",
+                "{platform}: {plist}"
+            );
+            let files = primary["CFBundleIconFiles"].as_array().unwrap();
+            assert!(!files.is_empty(), "{platform}: {plist}");
+            for file in files {
+                let file = file.as_str().unwrap();
+                assert!(
+                    resources.join(format!("{file}@2x.png")).is_file(),
+                    "{platform}: {file}@2x.png missing"
+                );
+            }
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 }

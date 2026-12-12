@@ -75,6 +75,7 @@ fn the_session_routes_apply_the_readers_by_token() {
     assert_eq!(value["events"].as_array().unwrap().len(), 1);
     let value: Value = serde_json::from_str(body(&owner(search))).unwrap();
     assert_eq!(value["hits"][0]["run"], id);
+    assert_eq!(value["hits"][0]["title"], "Work");
 
     // A fix job of the ticket reads the earlier build without the result.
     let answer = with_bearer(addr, &events, BUILD);

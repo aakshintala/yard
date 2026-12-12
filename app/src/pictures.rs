@@ -109,9 +109,14 @@ fn decode(bytes: &[u8]) -> Option<DynamicImage> {
 /// The picture as RGBA for drawing, at most [`DRAWN_SIDE`] on its longer side: its width,
 /// height and pixels. `None` when it cannot be read, and the mark stays.
 pub fn drawn(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    rgba(bytes, DRAWN_SIDE)
+}
+
+/// The picture as RGBA, at most `side` on its longer side: its width, height and pixels.
+pub fn rgba(bytes: &[u8], side: u32) -> Option<(u32, u32, Vec<u8>)> {
     let img = decode(bytes)?;
-    let img = if img.width().max(img.height()) > DRAWN_SIDE {
-        img.thumbnail(DRAWN_SIDE, DRAWN_SIDE)
+    let img = if img.width().max(img.height()) > side {
+        img.thumbnail(side, side)
     } else {
         img
     };

@@ -54,9 +54,22 @@ pub struct Connection {
     capacity: Mutex<Option<Capacity>>,
     /// What the worker said of its tools.
     tools: Mutex<HostTools>,
+    /// The version the worker's `register` gave; empty until set.
+    version: Mutex<String>,
     /// `tools_ok` and `tools_failed` not yet read by the deployer.
     answers: Mutex<Vec<Message>>,
+    /// Held while a line from the worker is taken or an order is written,
+    /// and by [`Workers::revoking`] around a revoke's commit: what is in
+    /// flight is whole before the commit, and nothing starts until the
+    /// connection that holds a dead token is closed.
+    gate: Mutex<()>,
+    /// Whether the worker's token is still live; `None` checks nothing.
+    token_live: Mutex<Option<TokenLive>>,
 }
+
+/// Whether a connection's token is still live (identities.md, amendment
+/// 2026-12-06): read from the store at each line and each order.
+pub type TokenLive = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A worker's tools (`docs/design/worker.md`, section 9): whether it keeps
 /// versions, the newest it holds, and the deploy last sent to it.
@@ -99,8 +112,77 @@ impl Connection {
             changed: Condvar::new(),
             capacity: Mutex::new(None),
             tools: Mutex::new(HostTools::default()),
+            version: Mutex::new(String::new()),
             answers: Mutex::new(Vec::new()),
+            gate: Mutex::new(()),
+            token_live: Mutex::new(None),
         }
+    }
+
+    /// Check `live` before each line taken and each order sent from now on.
+    pub fn set_token_check(&self, live: TokenLive) {
+        *self
+            .token_live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(live);
+    }
+
+    /// Run `take` while the token is live, under the gate. A dead token
+    /// closes the connection, after a `refused`, and nothing runs: `None`.
+    /// A revoke takes this gate before it commits ([`Workers::revoking`]), so
+    /// what `take` does is whole before the revoke commits, or does not
+    /// start.
+    pub fn gated<T>(&self, take: impl FnOnce() -> T) -> Option<T> {
+        let _gate = self.hold();
+        match self.closed_if_dead() {
+            true => None,
+            false => Some(take()),
+        }
+    }
+
+    /// The gate, held: no line is taken and no order written meanwhile.
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Close the connection, after a `refused`, if its token is no longer
+    /// live. The caller holds the gate.
+    fn closed_if_dead(&self) -> bool {
+        let check = self
+            .token_live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if !check.is_some_and(|live| !live()) {
+            return false;
+        }
+        eprintln!(
+            "yardd: closing {}'s connection: its token is no longer live",
+            self.host
+        );
+        let _ = self.send(&Message::Refused {
+            reason: "the worker's token is no longer live".to_string(),
+        });
+        self.close();
+        true
+    }
+
+    /// Whether the gate is held now: a test's proof that a commit runs under
+    /// it.
+    #[cfg(test)]
+    pub fn gate_held(&self) -> bool {
+        self.gate.try_lock().is_err()
+    }
+
+    /// Keep the version the worker's `register` gave.
+    pub fn set_version(&self, version: &str) {
+        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = version.to_string();
+    }
+
+    /// The version the worker's `register` gave, `None` before it is set.
+    pub fn version(&self) -> Option<String> {
+        let version = self.version.lock().unwrap_or_else(PoisonError::into_inner);
+        (!version.is_empty()).then(|| version.clone())
     }
 
     /// The address the worker connected from, without its port.
@@ -132,12 +214,14 @@ impl Connection {
         n: u64,
         forbid: &[String],
     ) -> Result<(), PortError> {
-        self.send(&Message::Tools {
+        let tools = Message::Tools {
             sha: sha.to_string(),
             n,
             repo: repo.to_string(),
             forbid: forbid.to_vec(),
-        })?;
+        };
+        self.gated(|| self.send(&tools))
+            .ok_or_else(|| self.gone())??;
         self.lock_tools().sent = Some(n);
         Ok(())
     }
@@ -157,6 +241,12 @@ impl Connection {
 
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Whether a `finished` about `key` was taken in.
+    #[cfg(test)]
+    pub fn has_finished(&self, key: &str) -> bool {
+        self.lock_finished().contains_key(key)
     }
 
     fn lock_finished(&self) -> MutexGuard<'_, HashMap<String, Ended>> {
@@ -198,8 +288,10 @@ impl Connection {
             self.lock_pending().remove(&id);
             return Err(self.gone());
         }
-        // A write that fails means the connection is broken.
-        if self.send(&make(id)).is_err() {
+        // A write that fails means the connection is broken; a dead token
+        // closes it and nothing is written.
+        let message = make(id);
+        if !matches!(self.gated(|| self.send(&message)), Some(Ok(()))) {
             self.lock_pending().remove(&id);
             return Err(self.gone());
         }
@@ -345,6 +437,25 @@ pub struct Workers {
     /// The address each host's worker last connected from, kept after it
     /// drops: a `yard wait` from there is on that host.
     addrs: Mutex<HashMap<String, String>>,
+    /// When each host's live connection was inserted, in ms since the epoch.
+    up: Mutex<HashMap<String, i64>>,
+    /// What each host's worker last sent of itself in this run, kept after
+    /// it drops: `worker` on `GET /api/system`.
+    sent: Mutex<HashMap<String, WorkerSent>>,
+    /// Where connect and disconnect times come from; the wall clock unless a
+    /// test sets one.
+    stamp: Mutex<Option<Arc<dyn Fn() -> i64 + Send + Sync>>>,
+    /// Connections in their registration, not yet in `by_host`: a revoke
+    /// reaches them too.
+    registering_conns: Mutex<Vec<Arc<Connection>>>,
+}
+
+/// A worker's version, from its `register`, and its `test_threads`, from
+/// its latest `capacity` (`None` until one gives it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerSent {
+    pub version: String,
+    pub threads: Option<u32>,
 }
 
 impl Default for Workers {
@@ -357,9 +468,28 @@ impl Default for Workers {
             started: now_ms(),
             registration: Mutex::new(()),
             addrs: Mutex::default(),
+            up: Mutex::default(),
+            sent: Mutex::default(),
+            stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
+            registering_conns: Mutex::default(),
         }
+    }
+}
+
+/// Keeps a connection in its registration where [`Workers::revoking`] finds
+/// it, until dropped.
+pub struct Registering<'a> {
+    workers: &'a Workers,
+    connection: Arc<Connection>,
+}
+
+impl Drop for Registering<'_> {
+    fn drop(&mut self) {
+        self.workers
+            .lock_registering()
+            .retain(|c| !Arc::ptr_eq(c, &self.connection));
     }
 }
 
@@ -371,6 +501,18 @@ pub fn now_ms() -> i64 {
 }
 
 impl Workers {
+    /// Take connect and disconnect times from `clock` (ms since the epoch).
+    pub fn set_clock(&self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) {
+        *self.stamp.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+    }
+
+    fn stamp_now(&self) -> i64 {
+        match &*self.stamp.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(clock) => clock(),
+            None => now_ms(),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Connection>>> {
         self.by_host.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -386,6 +528,47 @@ impl Workers {
             Some(_) => None,
             None => self.lock_down().get(host).copied(),
         }
+    }
+
+    /// When `host`'s live connection was inserted, in ms since the epoch;
+    /// `None` while it is not connected.
+    pub fn connected_since(&self, host: &str) -> Option<i64> {
+        self.get(host)?;
+        self.up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+            .copied()
+    }
+
+    fn lock_sent(&self) -> MutexGuard<'_, HashMap<String, WorkerSent>> {
+        self.sent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note the version `host`'s worker gave in its `register`. A new
+    /// registration is a new worker: the threads of the last one are dropped
+    /// until this one sends its `capacity`.
+    pub fn note_version(&self, host: &str, version: &str) {
+        self.lock_sent().insert(
+            host.to_string(),
+            WorkerSent {
+                version: version.to_string(),
+                threads: None,
+            },
+        );
+    }
+
+    /// Note the `test_threads` of `host`'s worker's latest `capacity`.
+    pub fn note_threads(&self, host: &str, threads: Option<u32>) {
+        if let Some(entry) = self.lock_sent().get_mut(host) {
+            entry.threads = threads;
+        }
+    }
+
+    /// What `host`'s worker last sent of itself in this run, connected or
+    /// not; `None` if it never registered.
+    pub fn sent(&self, host: &str) -> Option<WorkerSent> {
+        self.lock_sent().get(host).cloned()
     }
 
     /// The lock that orders a worker's registration (its stop list, its
@@ -441,6 +624,56 @@ impl Workers {
             .collect()
     }
 
+    fn lock_registering(&self) -> MutexGuard<'_, Vec<Arc<Connection>>> {
+        self.registering_conns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Make `connection`, still in its registration, visible to
+    /// [`Workers::revoking`] until the guard drops.
+    pub fn register_pending(&self, connection: &Arc<Connection>) -> Registering<'_> {
+        self.lock_registering().push(connection.clone());
+        Registering {
+            workers: self,
+            connection: connection.clone(),
+        }
+    }
+
+    /// Run `commit`, a change to tokens, with every connection's gate held,
+    /// then close each connection whose token it killed before the gates are
+    /// given up. A line or an order in flight is whole before `commit` runs,
+    /// and nothing starts until the dead connection is closed: the effect of
+    /// a line precedes a revoke that returns, or is not made
+    /// (identities.md, amendment 2026-12-06).
+    ///
+    /// The list of connections in their registration is held from the
+    /// snapshot to the close, so a registration cannot join between them:
+    /// one that starts meanwhile waits, then checks its token after the
+    /// commit, and one that started earlier is in the snapshot. Every
+    /// connection is in that list from before its token is checked to the
+    /// end of its registration, and the table is only inserted into from
+    /// there.
+    pub fn revoking<T>(&self, commit: impl FnOnce() -> T) -> T {
+        let pending = self.lock_registering();
+        let mut all = self.connections();
+        for registering in pending.iter() {
+            if !all.iter().any(|c| Arc::ptr_eq(c, registering)) {
+                all.push(registering.clone());
+            }
+        }
+        // One order for every revoke, so two never wait on each other.
+        all.sort_by_key(|c| Arc::as_ptr(c) as usize);
+        let gates: Vec<_> = all.iter().map(|c| c.hold()).collect();
+        let done = commit();
+        for connection in &all {
+            connection.closed_if_dead();
+        }
+        drop(gates);
+        drop(pending);
+        done
+    }
+
     fn lock_job_tools(&self) -> MutexGuard<'_, HashMap<String, JobTools>> {
         self.job_tools
             .lock()
@@ -468,6 +701,10 @@ impl Workers {
             return false;
         }
         self.lock_down().remove(&connection.host);
+        self.up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(connection.host.clone(), self.stamp_now());
         if let Some(addr) = connection.peer_ip() {
             self.addrs
                 .lock()
@@ -501,7 +738,8 @@ impl Workers {
     }
 
     /// Drop `connection`, if it is still its host's.
-    pub fn remove(&self, connection: &Arc<Connection>) {
+    /// Whether it was the host's live connection (and so went away now).
+    pub fn remove(&self, connection: &Arc<Connection>) -> bool {
         connection.close();
         let mut by_host = self.lock();
         if by_host
@@ -509,8 +747,11 @@ impl Workers {
             .is_some_and(|held| Arc::ptr_eq(held, connection))
         {
             by_host.remove(&connection.host);
-            self.lock_down().insert(connection.host.clone(), now_ms());
+            self.lock_down()
+                .insert(connection.host.clone(), self.stamp_now());
+            return true;
         }
+        false
     }
 }
 
@@ -559,13 +800,13 @@ pub const REROUTED: &str = "review trust changed while the job's slot was taken,
 /// effect at its next launch with no drain: a new review or verify is sent to
 /// the review worker, while a job started before it is found, waited on and
 /// stopped where it runs (identities.md ticket 6, D-63-1).
-pub struct ReviewRouter<'a> {
+pub struct ReviewRouter<'a, R = RemoteJobRunner> {
     pub lanes: &'a dyn JobRunner,
-    pub review: RemoteJobRunner,
+    pub review: R,
     pub store: &'a Store,
 }
 
-impl ReviewRouter<'_> {
+impl<R: JobRunner> ReviewRouter<'_, R> {
     /// Whether review trust is on. A store that cannot be read answers as
     /// on, which never runs a review where a lane could shape it.
     fn trusted(&self) -> bool {
@@ -636,12 +877,16 @@ impl ReviewRouter<'_> {
     }
 }
 
-impl JobRunner for ReviewRouter<'_> {
+impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
     /// Whether a model job ends through `yard job end` is the lane runner's
     /// to say: the conductor's no-result retry for a build depends on it,
     /// and the trait's default would turn it off for every pass.
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.lanes.ends_through_tool(kind)
+    }
+
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.lanes.reads_result(kind)
     }
 
     /// A check runs on the ticket's host, so its receipt key is the lane
@@ -691,12 +936,24 @@ impl JobRunner for ReviewRouter<'_> {
         self.by_key(&job.0).reported_tokens(job)
     }
 
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        self.by_key(&job.0).compactions_confirmed(job, ended)
+    }
+
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.by_key(&job.0).send(job, text)
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.by_key(&job.0).can_resume(job)
+    }
+
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        self.by_key(&job.0).same_harness(job, model)
     }
 
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
@@ -864,7 +1121,7 @@ impl JobRunner for RemoteJobRunner {
         self.started(connection.call(|id| Message::Launch {
             id,
             key,
-            order,
+            order: Box::new(order),
             token,
         })?)
     }
@@ -916,7 +1173,10 @@ impl JobRunner for RemoteJobRunner {
         }
         let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         order.pin_tools = self.workers.pinning();
-        order.prompt = Some(prompt.to_string());
+        // A lane's resume has its prompt from `prepare`.
+        if spec.lane.news.is_none() {
+            order.prompt = Some(prompt.to_string());
+        }
         order.resume = Some(from.0.clone());
         self.for_review(&mut order, spec)?;
         let key = key.to_string();
@@ -924,7 +1184,7 @@ impl JobRunner for RemoteJobRunner {
         self.started(connection.call(|id| Message::Launch {
             id,
             key,
-            order,
+            order: Box::new(order),
             token,
         })?)
     }

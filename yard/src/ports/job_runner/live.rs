@@ -43,8 +43,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -52,7 +51,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::builtin;
+use super::compactions;
 use super::reading::host_reading;
+use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
@@ -235,9 +236,10 @@ impl Model {
 pub struct LiveConfig {
     /// The `yard` binary, run as `yard supervise` to launch each job.
     pub yard: PathBuf,
-    /// The `PATH` model jobs and the check run with: this process's own
-    /// when `None`.
-    pub path: Option<OsString>,
+    /// The `PATH` model jobs and the check run with: `[jobs] path`, or the
+    /// worker's own file's `path`. Nothing of this process's own `PATH`
+    /// reaches a job.
+    pub path: OsString,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
     /// The installed brief templates, one `<kind>.md` per model job kind.
@@ -251,6 +253,10 @@ pub struct LiveConfig {
     /// failed check's failing tests run again with it on the base branch,
     /// and with none set a failed check gets no base run.
     pub check_tests: Option<String>,
+    /// The repo's `format` command: a build or fix job's order carries it,
+    /// and the job's supervisor runs it in the worktree as the job ends
+    /// ([`Order::format`]). `None`: nothing runs.
+    pub format: Option<String>,
     /// The repo's base branch. A failed check's failing tests run again on
     /// the tip of `origin/<base_branch>` as last fetched.
     pub base_branch: String,
@@ -270,6 +276,9 @@ pub struct LiveConfig {
     /// The repo's `failed_test_pattern`: regexes whose first group names a
     /// failed test in the check's log. `None`: the libtest line.
     pub failed_test_pattern: Option<TestPatterns>,
+    /// The repo's `cache_max_gb`: a slot directory over it is removed before
+    /// the next build in it. `None`: no cap.
+    pub cache_max_gb: Option<u64>,
     /// The repo's `running_test_pattern`: a regex whose first group names a
     /// test still running when a check was killed at its timeout. `None`:
     /// libtest's `has been running for over 60 seconds` line.
@@ -280,6 +289,9 @@ pub struct LiveConfig {
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
+    /// `[jobs] session_keep_days`: the days a harness keeps a lane
+    /// session's file.
+    pub session_keep_days: u64,
     /// The host's lease file, which each supervisor holds its job to
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
     /// `yardd`, whose own jobs hold no lease.
@@ -320,6 +332,31 @@ pub struct LiveConfig {
 /// What a job on `yardd`'s own host is given to reach it as its token
 /// says: the network API at `url`, and no `YARD_CONFIG`, which would send
 /// its `yard` to the socket, where `yardd`'s own user is admin.
+/// The environment of a helper job of activation `activation`
+/// (`docs/design/harness.md`, section 1): its parent's id and the mark that
+/// makes the `yard` it runs refuse every write. It never holds `YARD_TOKEN`.
+pub fn helper_env(activation: i64) -> Vec<(String, String)> {
+    vec![
+        ("YARD_ACTIVATION".to_string(), activation.to_string()),
+        ("YARD_DELEGATED".to_string(), "1".to_string()),
+    ]
+}
+
+/// [`helper_env`] for the activation a helper's order names: `YARD_DELEGATED`
+/// is set whatever the order holds.
+fn helper_env_of(order: &Order) -> Vec<(String, String)> {
+    let activation = order
+        .env
+        .iter()
+        .find(|(name, _)| name == "YARD_ACTIVATION")
+        .map(|(_, value)| value.clone());
+    let mut env = vec![("YARD_DELEGATED".to_string(), "1".to_string())];
+    if let Some(activation) = activation {
+        env.push(("YARD_ACTIVATION".to_string(), activation));
+    }
+    env
+}
+
 pub(crate) fn reach_at(command: &mut Command, url: &str) {
     command.env("YARD_URL", url).env_remove("YARD_CONFIG");
 }
@@ -458,6 +495,42 @@ pub struct Order {
     /// start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessOrder>,
+    /// For a job of a lane's author session: what the supervisor gives the
+    /// session again when the harness compacts it (`docs/design/pipeline.md`,
+    /// section 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<String>,
+    /// The context size the harness compacts the session at, where the
+    /// harness takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_window_tokens: Option<u64>,
+    /// The days the harness keeps the lane session's file, `[jobs]
+    /// session_keep_days`, for a job of a lane's author session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_keep_days: Option<u64>,
+    /// The build slot a check holds, from 1: it runs in that slot's
+    /// checkout with `check_env` filled for it (repos.md section 3). `None`
+    /// for every other job, and for a check started with no slot, which
+    /// runs in the lane's worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u32>,
+    /// The commit a check checks: its slot's checkout is checked out there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<crate::types::CommitSha>,
+    /// An activation's permission prompts (harness.md, H12). `None` for
+    /// every other job: a lane is never given a prompt tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<Box<super::permission::PermissionOrder>>,
+    /// A build or fix job's repo `format` command: its supervisor runs it
+    /// with `/bin/sh -c` in the worktree once the model's session ends, and
+    /// before yard commits the job's change, so the change is committed
+    /// formatted (pipeline.md section 1). When the job made a commit of its
+    /// own and left nothing uncommitted, what the formatter changes is
+    /// amended into that commit. A run that fails writes one line to the
+    /// job's log ([`FORMAT_NOTE`]) and fails nothing. `None` for every other
+    /// job, for a merge repair, and for a repo with no `format`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -512,6 +585,10 @@ pub struct CheckOrder {
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
     pub failed_test_pattern: Option<TestPatterns>,
+    /// The repo's `cache_max_gb`: a slot directory over it is removed
+    /// before the next build in it. Absent: no cap.
+    #[serde(default)]
+    pub cache_max_gb: Option<u64>,
     /// The repo's `running_test_pattern`. Absent: libtest's line.
     #[serde(default)]
     pub running_test_pattern: Option<String>,
@@ -533,6 +610,7 @@ impl LiveConfig {
         self.base_timeout =
             Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
         self.failed_test_pattern = check.failed_test_pattern.clone();
+        self.cache_max_gb = check.cache_max_gb;
         self.running_test_pattern = check.running_test_pattern.clone();
         self.builds = check.builds;
         self
@@ -545,13 +623,137 @@ pub const ORDER: &str = "order.json";
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
 
+/// An empty file in a check's job dir: the check ran with a lane token this
+/// runner lost in a restart, so it got no base run (D-497-1).
+const TOKEN_LOST: &str = "token-lost";
+
+/// A base run's start on its own thread: git may wait on the clone lock, so
+/// a start can outlast the call that began it, and the stop of its check may
+/// come from another runner of the process.
+#[derive(Default)]
+struct Setup {
+    state: Mutex<SetupState>,
+    done: Condvar,
+}
+
+#[derive(Default)]
+struct SetupState {
+    finished: bool,
+    /// How many stops are waiting on this start: a stop that waits says so,
+    /// so a test knows it has reached the wait.
+    waiting: usize,
+    /// How many rerun starts of this directory are in flight: the setup is
+    /// finished when the last one ends, not the first. Unused by a base
+    /// run's start, which is one thread.
+    active: usize,
+    /// What the start returned, until the call that asked for it takes it.
+    result: Option<Result<(), PortError>>,
+}
+
+impl Setup {
+    fn finish(&self, result: Result<(), PortError>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.finished {
+            state.finished = true;
+            state.result = Some(result);
+            self.done.notify_all();
+        }
+    }
+}
+
+/// Finishes its setup as ended with no result if its thread dies first.
+struct Finishing(Arc<Setup>);
+
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        self.0.finish(Err(failed(
+            "the start of a base run ended with no result".to_string(),
+        )));
+    }
+}
+
+/// Registers a rerun's start in [`SETUPS`] until it is dropped, so the stop
+/// of its check waits out a start that is making the slot's checkout ready.
+/// Starts of one rerun may overlap (the worker's watcher and a result request
+/// both wait on the check): they share one entry, which finishes when the last
+/// of them ends, so a stop waits for every one of them.
+struct RerunStart {
+    dir: PathBuf,
+    setup: Arc<Setup>,
+}
+
+impl RerunStart {
+    fn register(dir: PathBuf) -> Self {
+        let mut setups = SETUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = setups
+            .get(&dir)
+            .filter(|setup| {
+                let state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+                !state.finished
+            })
+            .cloned();
+        let setup = live.unwrap_or_else(|| {
+            let setup = Arc::new(Setup::default());
+            setups.insert(dir.clone(), setup.clone());
+            setup
+        });
+        setup
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active += 1;
+        RerunStart { dir, setup }
+    }
+}
+
+impl Drop for RerunStart {
+    fn drop(&mut self) {
+        // The registry is held across the count, so a start registering at
+        // this moment either joins this entry before the count or makes its
+        // own after the entry is gone.
+        let mut setups = SETUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self
+            .setup
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        if state.active > 0 {
+            return;
+        }
+        if setups
+            .get(&self.dir)
+            .is_some_and(|setup| Arc::ptr_eq(setup, &self.setup))
+        {
+            setups.remove(&self.dir);
+        }
+        if !state.finished {
+            state.finished = true;
+            state.result = Some(Ok(()));
+            self.setup.done.notify_all();
+        }
+    }
+}
+
+/// The base runs and reruns being started in this process, by their job
+/// directory: one registry for every runner, since the call that stops a
+/// check is made on a runner of its own and must wait out the start another
+/// began, which may be changing the slot's checkout.
+static SETUPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Setup>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// An empty file in a check's job dir from its launch until the wait on it
+/// ends. That wait is what starts the check's base run, which runs through
+/// the check's tools link, so from the check's `exit` to the base run's dir
+/// only this file says the check's version is still wanted. It is on disk,
+/// so a runner that restarts in that window still keeps the version and
+/// waits on the check again.
+pub const BASE_WAIT: &str = "base-wait";
+
 pub struct LiveJobRunner {
     config: LiveConfig,
     /// Adds and removes the base run's worktrees under the clone's lock.
     git: LiveGit,
-    /// Base runs being started on their own thread, by base key. Git may wait
-    /// on the clone lock, so a start can outlast the call that began it.
-    setups: Mutex<HashMap<String, Receiver<Result<(), PortError>>>>,
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
@@ -612,17 +814,20 @@ fn read(path: &Path) -> Result<Option<String>, PortError> {
 /// The environment a check gets from its `check_env` entries, after the
 /// built-in names: an entry `NAME` passes on the worker's own `NAME`, when it
 /// has one, and `NAME=value` sets it, so a host's entry, which comes later,
-/// overrides the repo's. `path` stands for `PATH`.
+/// overrides the repo's. `path` stands for `PATH`: this process's own is
+/// never passed on.
 fn check_env_values<'a>(
     entries: impl Iterator<Item = &'a str>,
-    path: Option<&OsString>,
+    path: &OsString,
 ) -> Vec<(&'a str, std::ffi::OsString)> {
     let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
     for entry in entries {
         let (name, value) = match entry.split_once('=') {
+            // `PATH` is `[jobs] path` alone: an assignment cannot move it.
+            Some(("PATH", _)) => continue,
             Some((name, value)) => (name, Some(value.into())),
-            None => match (entry, path) {
-                ("PATH", Some(path)) => (entry, Some(path.into())),
+            None => match entry {
+                "PATH" => (entry, Some(path.into())),
                 _ => (entry, std::env::var_os(entry)),
             },
         };
@@ -667,7 +872,6 @@ impl LiveJobRunner {
         LiveJobRunner {
             config,
             git,
-            setups: Mutex::new(HashMap::new()),
             tokens: Tokens::default(),
             through_tool: false,
             send_mid_run: true,
@@ -758,6 +962,13 @@ impl LiveJobRunner {
         git
     }
 
+    /// Whether the job under `key` was launched with a lane token this
+    /// runner no longer holds: it restarted since, and tokens are never on
+    /// disk.
+    fn lost_token(&self, key: &str) -> bool {
+        self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none()
+    }
+
     fn lane_token(&self, key: &str) -> Option<LaneToken> {
         let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
         tokens.get(key).cloned()
@@ -768,9 +979,9 @@ impl LiveJobRunner {
         &self.config.state
     }
 
-    /// The `PATH` model jobs and the check run with, when one is configured.
-    pub fn path(&self) -> Option<&std::ffi::OsStr> {
-        self.config.path.as_deref()
+    /// The `PATH` model jobs and the check run with.
+    pub fn path(&self) -> &std::ffi::OsStr {
+        &self.config.path
     }
 
     fn dir(&self, key: &str) -> PathBuf {
@@ -892,9 +1103,7 @@ impl LiveJobRunner {
         if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
             command.arg("--send-socket").arg(sends.join(key));
         }
-        if let Some(path) = &self.config.path {
-            command.env("PATH", path);
-        }
+        command.env("PATH", &self.config.path);
         self.git_env(&mut command)?;
         for (name, value) in &order.env {
             command.env(name, value);
@@ -919,13 +1128,8 @@ impl LiveJobRunner {
         if fs::symlink_metadata(&link).is_err() {
             return;
         }
-        let base = self
-            .config
-            .path
-            .clone()
-            .or_else(|| std::env::var_os("PATH"))
-            .unwrap_or_default();
-        let paths = std::iter::once(link.join("bin")).chain(std::env::split_paths(&base));
+        let paths =
+            std::iter::once(link.join("bin")).chain(std::env::split_paths(&self.config.path));
         if let Ok(path) = std::env::join_paths(paths) {
             command.env("PATH", path);
         }
@@ -948,12 +1152,9 @@ impl LiveJobRunner {
         dir: &Path,
         cwd: &Path,
         shell: &[String],
-        builds: Option<u32>,
+        check: &CheckOrder,
     ) -> Result<Command, PortError> {
-        let mut order = CheckOrder {
-            builds,
-            ..self.check_order()
-        };
+        let mut order = check.clone();
         order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
         self.check_command_for(key, dir, cwd, shell, &order)
     }
@@ -981,7 +1182,7 @@ impl LiveJobRunner {
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
         let mut env = HashMap::new();
-        for (name, value) in check_env_values(names, self.config.path.as_ref()) {
+        for (name, value) in check_env_values(names, &self.config.path) {
             command.env(name, &value);
             env.insert(name, value);
         }
@@ -1317,13 +1518,18 @@ impl LiveJobRunner {
             .unwrap_or_else(|| self.check_order()))
     }
 
-    /// Start a failed check's rerun, once, in its lane worktree on the head
-    /// it checked: its failed tests with the check's `check_tests`, or the
+    /// Start a failed check's rerun, once, in the checkout the check ran in
+    /// (its slot's, or its lane's worktree) on the head it checked: its failed tests with the check's `check_tests`, or the
     /// whole check ([`LiveJobRunner::rerun_names`]). It runs under the
     /// check's own limit: what is left of `check_timeout` after the check's
     /// run. With nothing left it is stopped before it starts, and the
     /// failure stands.
     fn start_rerun(&self, key: &str, rerun: &str) -> Result<(), PortError> {
+        // Registered before the lock is read: a stop that takes the lock
+        // after this read finds the start and waits for it, so the slot is
+        // not freed while the start resets and cleans its checkout; one that
+        // took it before is seen by the read, and nothing is touched.
+        let _start = RerunStart::register(self.dir(rerun));
         self.write_base_inputs(rerun)?;
         let dir = self.dir(rerun);
         if dir.join("lock").exists() {
@@ -1333,11 +1539,12 @@ impl LiveJobRunner {
         // are never on disk): a rerun with none would fail to authenticate.
         // It is stopped before it starts and the failure stands, so the
         // check's own failed-check path goes on as it would with no rerun.
-        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
+        if self.lost_token(key) {
             return self.stop_run(rerun);
         }
         // The check's settings are the ones its order recorded, as for the
         // run it reruns.
+        let recorded = self.recorded_order(key)?;
         let mut order = self.recorded_check_order(key)?;
         let names = self.rerun_names(key)?.unwrap_or_default();
         let limit = Duration::from_millis(order.check_timeout_ms);
@@ -1358,8 +1565,24 @@ impl LiveJobRunner {
             _ => vec!["-c".to_string(), order.check.clone()],
         };
         order.check_timeout_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
-        let lane = self.lane(key)?;
-        let mut command = self.check_command_for(rerun, &dir, &lane, &shell, &order)?;
+        // The rerun runs where the check ran: in its slot's checkout, made
+        // ready again for the commit it checked, with `check_env` filled for
+        // that slot (repos.md section 3). A check with no slot runs in its
+        // lane's worktree.
+        let (cwd, order) = match &recorded {
+            Some(recorded) => {
+                let rev = recorded.head.as_ref().map(|head| head.0.as_str());
+                self.ready_slot(key, recorded, &order, rev)?
+            }
+            None => {
+                let order = CheckOrder {
+                    check_env: slots::fill_check_env(&order.check_env, None),
+                    ..order
+                };
+                (self.lane(key)?, order)
+            }
+        };
+        let mut command = self.check_command_for(rerun, &dir, &cwd, &shell, &order)?;
         // The rerun uses its check's tools.
         self.tools_env(&mut command, &self.dir(key), &[]);
         let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
@@ -1404,38 +1627,45 @@ impl LiveJobRunner {
         if self.dir(base).join("lock").exists() {
             return Ok(true);
         }
-        let mut setups = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
-        let setup = match setups.remove(base) {
-            Some(setup) => setup,
-            None => self.spawn_base(key, base, names),
-        };
-        drop(setups);
-        match setup.recv_timeout(timeout) {
-            Ok(started) => started.map(|()| true),
-            Err(RecvTimeoutError::Timeout) => {
-                let mut setups = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
-                setups.insert(base.to_string(), setup);
-                Ok(false)
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(failed(format!("the start of {base} ended with no result")))
-            }
+        let dir = self.dir(base);
+        let setup = SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(dir.clone())
+            .or_insert_with(|| self.spawn_base(key, base, names))
+            .clone();
+        let state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut state, _) = setup
+            .done
+            .wait_timeout_while(state, timeout, |state| !state.finished)
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.finished {
+            return Ok(false);
+        }
+        let result = state.result.take();
+        drop(state);
+        SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&dir);
+        match result {
+            Some(started) => started.map(|()| true),
+            // Another call took the result: the start is over, and was
+            // either made or refused there.
+            None => Ok(true),
         }
     }
 
-    fn spawn_base(
-        &self,
-        key: &str,
-        base: &str,
-        names: &[String],
-    ) -> Receiver<Result<(), PortError>> {
-        let (sent, received) = mpsc::channel();
+    fn spawn_base(&self, key: &str, base: &str, names: &[String]) -> Arc<Setup> {
+        let setup = Arc::new(Setup::default());
         let runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
         let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
+        let finishing = Finishing(setup.clone());
         thread::spawn(move || {
-            let _ = sent.send(runner.start_base(&key, &base, &names));
+            let result = runner.start_base(&key, &base, &names);
+            finishing.0.finish(result);
         });
-        received
+        setup
     }
 
     /// Start the base run of a failed check: `names` run again with the repo's
@@ -1452,22 +1682,50 @@ impl LiveJobRunner {
         // The check ran with a token this runner no longer holds (it
         // restarted while the check ran, and tokens are never on disk): a
         // rerun with none would fail to authenticate and blame the lane for
-        // a failure the base also has. Refuse it, so the start fails loudly.
-        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
+        // a failure the base also has. `wait_check` makes no start for such
+        // a check; refuse one here all the same.
+        if self.lost_token(key) {
             return Err(failed(format!(
                 "check {key} ran with a lane token this runner lost in a restart: its base run cannot run as the lane"
             )));
         }
-        let lane = self.lane(key)?;
         self.write_base_inputs(base)?;
         let dir = self.dir(base);
-        let checkout = dir.join("checkout");
-        // Always through the clone's lock, which tests for the checkout: a
-        // checkout that exists may be one another start is still writing.
-        self.git_for(key)
-            .add_base_worktree(&lane, &checkout, &self.config.base_branch)?;
-        // Read after the checkout: a stop that claimed the run before this read
-        // has locked it, and one that claims it later removes the checkout.
+        // A stop that claimed the run first has locked it: the slot's
+        // checkout is left as the check left it.
+        if dir.join("lock").exists() {
+            return Ok(());
+        }
+        // The same slot checks out the base branch, as last fetched, and
+        // runs the failed tests there (repos.md section 3).
+        let order = self
+            .recorded_order(key)?
+            .ok_or_else(|| failed(format!("check {key} recorded no order")))?;
+        let check = order.check.clone().unwrap_or_else(|| self.check_order());
+        let rev = format!("refs/remotes/origin/{}", self.config.base_branch);
+        let (checkout, check) = match order.slot {
+            Some(_) => self.ready_slot(key, &order, &check, Some(&rev))?,
+            // A check started with no slot, outside the gate, has its base
+            // run in a checkout of its own, removed when it ends. Always
+            // through the clone's lock, which tests for the checkout: one
+            // that exists may be one another start is still writing.
+            None => {
+                let checkout = dir.join("checkout");
+                self.git_for(key).add_base_worktree(
+                    &self.lane(key)?,
+                    &checkout,
+                    &self.config.base_branch,
+                )?;
+                let check = CheckOrder {
+                    check_env: slots::fill_check_env(&check.check_env, None),
+                    ..check
+                };
+                (checkout, check)
+            }
+        };
+        // Read after the checkout: a stop that claimed the run before this
+        // read has locked it, and one that claims it later removes the
+        // checkout, or, in a slot, waits for this start to end first.
         if read(&dir.join("lock"))?.is_some_and(|lock| lock.trim() == STOPPED) {
             return self.drop_base(key, base);
         }
@@ -1475,14 +1733,7 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            // The cap is the check's, recorded in its order: this runner's
-            // own config carries none on an in-process host.
-            let recorded = read(&self.dir(key).join(ORDER))?
-                .and_then(|text| serde_json::from_str::<Order>(&text).ok());
-            let builds = recorded
-                .and_then(|order| order.check)
-                .map_or(self.config.builds, |check| check.builds);
-            let mut command = self.base_command(base, &dir, &checkout, &shell, builds)?;
+            let mut command = self.base_command(base, &dir, &checkout, &shell, &check)?;
             // The base run uses its check's tools.
             self.tools_env(&mut command, &self.dir(key), &[]);
             let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
@@ -1502,6 +1753,50 @@ impl LiveJobRunner {
             .remove_base_worktree(&lane, &self.dir(base).join("checkout"))
     }
 
+    /// Where the check `order` runs, at `rev`, and its settings with
+    /// `check_env` filled (repos.md section 3). A check that holds a slot
+    /// runs in that slot's checkout, made ready for `rev` (the commit to
+    /// check, or the base branch for its base run), with `{slot}`,
+    /// `{cache}` and `{slot_dir}` filled and the slot's directory made, or
+    /// removed first when over `cache_max_gb`. Any failure is the start's:
+    /// no check runs. One with no slot, or no commit, runs in the lane's
+    /// worktree, and the entries that use a placeholder are left out.
+    fn ready_slot(
+        &self,
+        key: &str,
+        order: &Order,
+        check: &CheckOrder,
+        rev: Option<&str>,
+    ) -> Result<(PathBuf, CheckOrder), PortError> {
+        let mut check = check.clone();
+        let (Some(slot), Some(rev)) = (order.slot, rev) else {
+            check.check_env = slots::fill_check_env(&check.check_env, None);
+            return Ok((order.worktree.clone(), check));
+        };
+        let worktrees = &self.config.worktrees;
+        let repo = slots::repo_of(worktrees, &order.worktree).ok_or_else(|| {
+            failed(format!(
+                "{} is not a lane under {}",
+                order.worktree.display(),
+                worktrees.display()
+            ))
+        })?;
+        let paths = slots::SlotPaths::new(worktrees, &repo, slot);
+        self.git_for(key)
+            .ready_slot_checkout(&order.worktree, &paths.checkout, rev)?;
+        paths
+            .make(check.cache_max_gb)
+            .map_err(io_failed(&paths.slot_dir))?;
+        check.check_env = slots::fill_check_env(&check.check_env, Some(&paths));
+        Ok((paths.checkout, check))
+    }
+
+    /// The order recorded in the job dir `key`, if it can be read.
+    fn recorded_order(&self, key: &str) -> Result<Option<Order>, PortError> {
+        let text = read(&self.dir(key).join(ORDER))?;
+        Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
     /// The check settings this runner's config gives.
     pub(crate) fn check_order(&self) -> CheckOrder {
         let config = &self.config;
@@ -1515,6 +1810,7 @@ impl LiveJobRunner {
                 u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
             ),
             failed_test_pattern: config.failed_test_pattern.clone(),
+            cache_max_gb: config.cache_max_gb,
             running_test_pattern: config.running_test_pattern.clone(),
             builds: config.builds,
         }
@@ -1558,6 +1854,13 @@ impl LiveJobRunner {
             pin_tools: false,
             review: None,
             harness: None,
+            restore: None,
+            compact_window_tokens: None,
+            session_keep_days: None,
+            slot: None,
+            head: None,
+            permission: None,
+            format: None,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -1572,6 +1875,8 @@ impl LiveJobRunner {
                 check.check_tests = None;
             }
             order.check = Some(check);
+            order.slot = spec.slot;
+            order.head = spec.head.clone();
             return Ok(order);
         }
         // An activation's model is its role's, and its prompt the brief
@@ -1587,10 +1892,41 @@ impl LiveJobRunner {
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
                 ("YARD_TOKEN".to_string(), job.token.clone()),
+                (
+                    "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                    job.compact_window_tokens.to_string(),
+                ),
             ];
+            order.permission = job.permission_wait_secs.map(|wait_secs| {
+                Box::new(super::permission::PermissionOrder {
+                    wait_secs,
+                    ask: None,
+                })
+            });
+            return Ok(order);
+        }
+        // A helper job's model and prompt are the activation's choice, and
+        // it runs with the activation's id, marked delegated, and no token
+        // (`docs/design/harness.md`, section 1): the `yard` it runs refuses
+        // every write.
+        if spec.kind == JobKind::Helper {
+            let job = spec
+                .activation
+                .as_ref()
+                .ok_or_else(|| failed("a helper job names no activation".to_string()))?;
+            order.model = Some(job.model.clone());
+            order.prompt = Some(spec.brief.clone());
+            order.job_timeout_ms = Some(job.timeout_ms);
+            order.token = None;
+            order.env = helper_env(job.id);
             return Ok(order);
         }
         order.model = Some(self.model(spec, refused)?);
+        // The author's jobs end by formatting their change; a merge repair
+        // does not, so the resolution its review measures is its own.
+        if matches!(spec.kind, JobKind::Build | JobKind::Fix) && spec.conflict.is_none() {
+            order.format = self.config.format.clone();
+        }
         order.job_timeout_ms = self
             .config
             .job_timeout
@@ -1608,12 +1944,36 @@ impl LiveJobRunner {
             let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
             spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
         }
+        order.restore = spec.lane.restore.clone();
+        order.compact_window_tokens = spec.lane.compact_window_tokens;
+        order.session_keep_days = spec
+            .lane
+            .restore
+            .as_ref()
+            .map(|_| self.config.session_keep_days);
         if let Some(failure) = &spec.repair {
-            let path = self.config.briefs.join(REPAIR_BRIEF);
-            let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
             let output = check_output(&self.config.state, &failure.log);
-            let section = repair_section(&section, failure, &output);
+            let section = repair_section(REPAIR_SECTION, failure, &output);
+            // A repair that resumes the session that wrote the code is
+            // sent the failure, what is new and how to end: it holds the
+            // ticket and its own work already.
+            if let Some(news) = &spec.lane.news {
+                let end = template.find(HOW_TO_END).map_or("", |at| &template[at..]);
+                let end = fill(end, &spec, &self.config.base_branch);
+                order.prompt = Some(format!(
+                    "{section}\n\n{}\n\n{end}",
+                    resumed_brief(news).trim_end()
+                ));
+                return Ok(order);
+            }
             spec.brief = format!("{}\n\n{}", spec.brief, section);
+        }
+        // A resumed node is sent its ask, its own input and how to end, with
+        // what is new on the ticket in place of the ticket: the session read
+        // the ticket and the repo docs already.
+        if let Some(news) = &spec.lane.news {
+            spec.brief = resumed_brief(news);
+            spec.docs = String::new();
         }
         order.prompt = Some(fill(&template, &spec, &self.config.base_branch));
         Ok(order)
@@ -1663,8 +2023,9 @@ impl LiveJobRunner {
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let shell = ["-c".to_string(), check.check.clone()];
-                let mut command =
-                    self.check_command_for(key, &dir, &order.worktree, &shell, check)?;
+                let rev = order.head.as_ref().map(|head| head.0.clone());
+                let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
+                let mut command = self.check_command_for(key, &dir, &cwd, &shell, &check)?;
                 self.tools_env(&mut command, &dir, &[]);
                 command
             }
@@ -1682,17 +2043,29 @@ impl LiveJobRunner {
         // An activation's token is in its order's environment: no lane
         // token to set, and none to remove, but it reaches `yardd` as its
         // token says all the same.
-        let mut command = if kind == JobKind::Activation {
-            let mut command = command;
-            if order.env.iter().any(|(name, _)| name == "YARD_TOKEN") {
-                self.reach_as_lane(&mut command)?;
+        let mut command = match kind {
+            JobKind::Activation => {
+                let mut command = command;
+                if order.env.iter().any(|(name, _)| name == "YARD_TOKEN") {
+                    self.reach_as_lane(&mut command)?;
+                }
+                command
             }
-            command
-        } else {
-            self.with_lane_token(command, token.as_ref())?
+            // A helper holds no token, whatever the host's or the order's,
+            // and nothing in its order's environment can give it one; nor a
+            // job key, since it ends no ticket's job.
+            JobKind::Helper => {
+                let mut command = self.with_lane_token(command, None)?;
+                command.env_remove("YARD_JOB");
+                for (name, value) in helper_env_of(order) {
+                    command.env(name, value);
+                }
+                command
+            }
+            _ => self.with_lane_token(command, token.as_ref())?,
         };
         // A model job names itself to `yard job end` by its key.
-        if !matches!(kind, JobKind::Activation | JobKind::Check) {
+        if !matches!(kind, JobKind::Activation | JobKind::Check | JobKind::Helper) {
             command.env("YARD_JOB", key);
         }
         self.spawn_supervisor(&dir, command)?;
@@ -1739,11 +2112,15 @@ impl LiveJobRunner {
             let base = base_key(key);
             self.write_base_inputs(&base)?;
             self.stop_run(&base)?;
+            self.await_base_start(&base);
             self.drop_base(key, &base)?;
             // So does its rerun, claimed the same way.
             let rerun = rerun_key(key);
             self.write_base_inputs(&rerun)?;
             self.stop_run(&rerun)?;
+            // A start of it on another thread may be readying the slot's
+            // checkout: the slot is not freed until that has ended.
+            self.await_base_start(&rerun);
         }
         Ok(())
     }
@@ -1757,7 +2134,36 @@ impl LiveJobRunner {
             return Ok(());
         }
         self.stop_run(&base)?;
+        self.await_base_start(&base);
         self.drop_base(key, &base)
+    }
+
+    /// Wait for a start of the base run `base` still running on its own
+    /// thread: it may be checking out the slot's checkout, which must not
+    /// change once the slot is freed for the next build.
+    fn await_base_start(&self, base: &str) {
+        // `base` may be a rerun: both are registered in `SETUPS`.
+        let dir = self.dir(base);
+        let setup = SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&dir)
+            .cloned();
+        if let Some(setup) = setup {
+            let mut state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.waiting += 1;
+            setup.done.notify_all();
+            drop(
+                setup
+                    .done
+                    .wait_while(state, |state| !state.finished)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            SETUPS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&dir);
+        }
     }
 
     /// How long the model job `key` has left before its order's timeout,
@@ -1859,6 +2265,17 @@ impl LiveJobRunner {
             return Ok(Some(JobState::Failed));
         }
         let base = base_key(key);
+        // A check whose token this runner lost in a restart gets no base
+        // run: one with no token would fail to authenticate. The check
+        // fails marked `token_lost`, and the conductor runs it again as a
+        // new job with a fresh token (D-497-1). A base run already started
+        // keeps going.
+        if !self.dir(&base).join("lock").exists() && self.lost_token(key) {
+            let marker = self.dir(key).join(TOKEN_LOST);
+            fs::write(&marker, "").map_err(io_failed(&marker))?;
+            self.stop_base(key)?;
+            return Ok(Some(JobState::Failed));
+        }
         let left = timeout.saturating_sub(begun.elapsed());
         if !self.start_base_within(key, &base, &failed, left)? {
             return Ok(None);
@@ -1904,6 +2321,8 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
         std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
     }
     if order.kind == JobKind::Check {
+        let wait = temp.join(BASE_WAIT);
+        fs::write(&wait, "").map_err(io_failed(&wait))?;
         let lane = order
             .worktree
             .to_str()
@@ -2179,7 +2598,12 @@ pub(crate) fn process_start(pid: u32) -> Option<String> {
         .then(|| start.to_string())
 }
 
-/// Kill the process group `pid` leads, then reap its leader when it is ours.
+/// Kill the process group `pid` leads, reap its leader when it is ours, and
+/// wait for the group to empty, however long that takes: SIGKILL arrives
+/// asynchronously, so members can outlive the leader for a while. When this
+/// process leads its own session, as the supervisor does, every other member
+/// of that session is killed too, which reaches a descendant that moved to a
+/// process group of its own.
 pub(super) fn kill_group(pid: u32, child: Option<&mut std::process::Child>) {
     let group = format!("-{pid}");
     let killed = Command::new("kill")
@@ -2193,6 +2617,38 @@ pub(super) fn kill_group(pid: u32, child: Option<&mut std::process::Child>) {
         }
         let _ = child.wait();
     }
+    let me = std::process::id() as i32;
+    // SAFETY: getsid takes a plain integer and touches no memory.
+    if unsafe { getsid(0) } == me {
+        let _ = end_session(me, SIGKILL, true, STOP_WAIT);
+    }
+    wait_until_gone(|| {
+        let alive = group_alive(pid as i32);
+        if alive {
+            // SAFETY: kill takes plain integers and touches no memory.
+            unsafe { kill(-(pid as i32), SIGKILL) };
+        }
+        alive
+    });
+}
+
+/// Poll `alive` until it answers `false`. There is no deadline: a member stuck
+/// in the kernel still holds the checkout, so the caller, and the slot behind
+/// it, stays held until the member is gone rather than count a wait that ran
+/// out as a clean exit.
+fn wait_until_gone(mut alive: impl FnMut() -> bool) {
+    while alive() {
+        thread::sleep(POLL / 4);
+    }
+}
+
+/// Whether the process group `pgid` has any member, a dying one included:
+/// macOS answers EPERM for a member that is still being torn down.
+fn group_alive(pgid: i32) -> bool {
+    // SAFETY: kill takes plain integers and touches no memory; signal 0 only
+    // asks whether the group exists.
+    let answer = unsafe { kill(-pgid, 0) };
+    answer == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 unsafe extern "C" {
@@ -2293,8 +2749,43 @@ fn check_state(ended: &str) -> JobState {
 /// The prompt for a model job: the kind's template with its placeholders
 /// filled. The brief goes in last, so text in it is never taken for a
 /// placeholder.
-/// The section a repair job's brief gets after the ticket, in the briefs dir.
-pub const REPAIR_BRIEF: &str = "check-repair.md";
+/// The section a repair job's prompt gets: the failed tests, the end of
+/// the check's output and the path of its log. A repair resumes the
+/// session that wrote the code, so its rules are here and not in a brief of
+/// their own (`docs/design/pipeline.md`, section 5).
+pub const REPAIR_SECTION: &str = "## The local check failed
+
+Your last commit for this ticket failed the local check. Repair it in this worktree: make the check pass without weakening or deleting a test the ticket asked for. Change nothing else. Leave your changes uncommitted: yard commits them.
+
+Failed tests:
+
+{{tests}}
+The last lines of the check's output:
+
+```text
+{{output}}
+```
+
+The full log is at `{{log}}`.
+
+End through `yard job end` as the brief says, with the repair's form, which differs from the build's and the fix's: `done` gives `changed`, `check`, `left_out` and `weakened` for the branch as it now stands, and may give `traps` and `state`; it gives no `approach`, `rejected`, `claims` or `evidence`. A `question` and a `blocked` are as the brief says.";
+
+/// The heading a brief's ending lines start under.
+const HOW_TO_END: &str = "## How to end";
+
+/// What a resumed session is told in place of the ticket: what is new on
+/// it since the session's last prompt.
+fn resumed_brief(news: &str) -> String {
+    let news = news.trim();
+    let news = match news.is_empty() {
+        true => "Nothing is new on the ticket since your last prompt.",
+        false => news,
+    };
+    format!(
+        "You hold this ticket, and what you did on it, from earlier in this session. \
+         What is new since your last prompt:\n\n{news}\n"
+    )
+}
 
 /// The section a `task` ticket's question brief gets, in the briefs dir.
 pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
@@ -2481,6 +2972,33 @@ fn usage(record: &Value) -> Usage {
         // session's earlier runs, and times no run: these were `delegate`'s.
         cost_per_session: None,
         duration_ms: None,
+        compactions: record
+            .pointer("/yard/compactions")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        last_context: count("/yard/lastContext"),
+    }
+}
+
+/// The harness entry the order in job dir `dir` picked, when it has one.
+fn ordered_harness(dir: &Path) -> Option<HarnessOrder> {
+    let text = fs::read_to_string(dir.join(ORDER)).ok()?;
+    serde_json::from_str::<Order>(&text).ok()?.harness
+}
+
+/// The usage of a job that left no record, from the turns its session log
+/// kept: the cost estimated from them at its model's price, as the harness
+/// does for a run that reports none, and unknown when the model has none.
+fn logged_usage(used: &harness::Usage, picked: Option<&HarnessOrder>) -> Usage {
+    let cost_usd = picked.and_then(|picked| harness::pricing::cost(&picked.model, used));
+    Usage {
+        input_tokens: Some(used.input),
+        output_tokens: Some(used.output),
+        cache_read_tokens: Some(used.cache_read),
+        cache_write_tokens: Some(used.cache_write),
+        cost_estimated: cost_usd.map(|_| true),
+        cost_usd,
+        ..Usage::default()
     }
 }
 
@@ -2580,7 +3098,17 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         };
         rules.then_some(at)
     });
-    let chosen = same.or_else(|| {
+    // The lane's session's model is taken ahead of the list's order while
+    // it may run: quota and the ticket's marks bar it, the build's family
+    // does not, since the session is the build's own or replaced it
+    // (`docs/design/pipeline.md`, section 4).
+    let continues = spec.lane.session_model.as_deref().map(model_id);
+    let session = continues.and_then(|id| {
+        list.iter().position(|entry| {
+            entry.model == id && !marked_off(entry, spec) && quota_bar(entry).is_none()
+        })
+    });
+    let chosen = same.or(session).or_else(|| {
         (0..list.len())
             .filter(may)
             .find(known)
@@ -2594,6 +3122,10 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
             let why = match (&quota.same, same, why) {
                 (Some(name), Some(_), _) => format!("the retry stays on {name}"),
                 (_, _, Some(why)) => why.clone(),
+                (..) if session.is_some() => format!(
+                    "the lane's session runs on {}",
+                    continues.unwrap_or_default()
+                ),
                 (..) => format!(
                     "no reading of {}: tried after an entry known to have room",
                     entry.provider
@@ -2612,6 +3144,14 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         list: listed,
         marked,
         harness_gap: false,
+    }
+}
+
+/// The model id of an entry's name, `<model>[:<effort>]`, effort left out.
+pub fn model_id(name: &str) -> &str {
+    match name.rsplit_once(':') {
+        Some((id, "low" | "medium" | "high" | "xhigh" | "max")) => id,
+        _ => name,
     }
 }
 
@@ -2722,8 +3262,22 @@ impl JobRunner for LiveJobRunner {
         self.through_tool
     }
 
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.through_tool || !crate::conductor::ends_only_through_tool(kind)
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.resumable_id(&job.0).is_ok()
+    }
+
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        let Some(was) = ordered_harness(&self.dir(&job.0)) else {
+            return true;
+        };
+        self.config
+            .harness
+            .serving(model)
+            .is_none_or(|now| now.name == was.name)
     }
 
     /// A new job under `key` that resumes `from`'s harness session
@@ -2741,7 +3295,10 @@ impl JobRunner for LiveJobRunner {
             return Ok(started);
         }
         let mut order = self.prepare(spec)?;
-        order.prompt = Some(prompt.to_string());
+        // A lane's resume has its prompt from `prepare`.
+        if spec.lane.news.is_none() {
+            order.prompt = Some(prompt.to_string());
+        }
         order.resume = Some(from.0.clone());
         self.launch(key, &order)
     }
@@ -2788,6 +3345,14 @@ impl JobRunner for LiveJobRunner {
             let state = self.wait_check(key, timeout)?;
             if state.is_some() {
                 self.forget_token(key);
+                // The wait is over: its base run has ended, or none is due.
+                let wait = self.dir(key).join(BASE_WAIT);
+                match fs::remove_file(&wait) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(io_failed(&wait)(error));
+                    }
+                    _ => {}
+                }
             }
             return Ok(state);
         }
@@ -2844,6 +3409,20 @@ impl JobRunner for LiveJobRunner {
         })
     }
 
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if self.kind(key)? == JobKind::Check {
+            return Ok(None);
+        }
+        let events = read(&self.dir(key).join(builtin::EVENTS))?.unwrap_or_default();
+        Ok(Some(compactions::in_events(&events, ended)))
+    }
+
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         let key = job.0.as_str();
         check_key(key)?;
@@ -2897,19 +3476,36 @@ impl JobRunner for LiveJobRunner {
                     flaky,
                     running,
                     base_timed_out,
+                    token_lost: dir.join(TOKEN_LOST).exists(),
                 },
             });
         }
+        // The runner a job's usage is recorded under: the harness its record
+        // names, else the one its order picked, so a job that left no
+        // record still says which runner wrote it.
+        let picked = ordered_harness(&dir);
+        let named = |mut usage: Usage| {
+            if usage.harness.is_none() {
+                usage.harness = picked.as_ref().map(|picked| picked.name.clone());
+            }
+            usage
+        };
         let record = match self.ended_record(key, Duration::ZERO)? {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");
                 // A stopped, timed out or lease-lost job still has the turns
-                // it ran: its supervisor kept them in the record.
+                // it ran: its supervisor kept them in the record. One whose
+                // supervisor died before writing the record has them in its
+                // session log.
                 if let Some(record) = builtin::read_record(&dir) {
                     result.tokens = tokens(&record).ok().flatten();
                     result.usage = usage(&record);
+                } else if let Some(used) = builtin::usage_so_far(&dir) {
+                    result.tokens = used.input.checked_add(used.output);
+                    result.usage = logged_usage(&used, picked.as_ref());
                 }
+                result.usage = named(result.usage);
                 return Ok(result);
             }
             Some(Ok(record)) => record,
@@ -2920,6 +3516,11 @@ impl JobRunner for LiveJobRunner {
         let kept = match &timed_out {
             Some(note) => format!("{kept}\n{note}"),
             None => kept.to_string(),
+        };
+        // A format run that failed at the job's end says so in its last line.
+        let kept = match super::format::read_note(&dir) {
+            Some(note) => format!("{kept}\n{note}"),
+            None => kept,
         };
         // Through a temp file renamed into place: a concurrent `result` or a
         // worker's `fetch` never sees `text` cut short.
@@ -2944,7 +3545,7 @@ impl JobRunner for LiveJobRunner {
         Ok(JobResult {
             log: log.display().to_string(),
             tokens: record.and_then(|record| tokens(record).ok().flatten()),
-            usage: record.map(usage).unwrap_or_default(),
+            usage: named(record.map(usage).unwrap_or_default()),
             output: output.unwrap_or(JobOutput::None),
             // The harness's error or limit message is in `stderr` alone; the job's text never holds it.
             errors: dir

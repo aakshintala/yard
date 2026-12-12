@@ -5,6 +5,9 @@
 //! `question` that parks for the role its kind names, and `blocked` raising
 //! today's parks (P3).
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,7 +58,7 @@ impl Drop for World {
 
 impl World {
     fn new(name: &str) -> World {
-        let dir = std::env::temp_dir().join(format!("yard-job-end-{name}-{}", std::process::id()));
+        let dir = hermetic::temp_path(&format!("job-end-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
@@ -123,12 +126,14 @@ impl World {
 
     fn try_run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Result<Report, String> {
         let conductor = Conductor {
+            fresh: None,
             store: &self.store,
             github: &self.github,
             jobs,
             git: &self.git,
             config: Config {
                 merge_check: None,
+                migrations: None,
                 quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
@@ -143,7 +148,10 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
+                pr_template: Default::default(),
+                title_max: 80,
             },
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
@@ -346,6 +354,7 @@ fn the_description_holds_the_check_repairs_four_fields() {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The repair's row, seeded with all four fields.
@@ -685,6 +694,130 @@ fn three_findings(world: &World, ticket: TicketId) {
     world.verify_closes(ticket);
 }
 
+/// t-292: a finding a verify kept open goes to the next fix with that
+/// verify's file, line and `why` under it, as the verify wrote them; one no
+/// verify has seen shows only its own text. A fix that answers the kept
+/// finding as already fixed without quoting the `why` is recorded as a
+/// `pipeline.smell`; one that quotes it is not.
+#[test]
+fn a_fix_is_sent_the_verify_s_why_and_an_answer_without_it_is_a_smell() {
+    const WHY: &str = "The real-time smoke test's child (`sleep 30`) races the watchdog, \
+                       and the test fails if it is descheduled for 32 s.";
+    fix_why_round("fix-why", WHY, "round 3 already closes the finding", true);
+}
+
+/// t-292, D-292-1: a `why` the verify wrapped over lines is quoted by a
+/// one-line claim that folds the wrap, and that is no smell.
+#[test]
+fn a_one_line_claim_quoting_a_wrapped_why_is_no_smell() {
+    const WHY: &str = "The real-time smoke test's child (`sleep 30`) races\nthe watchdog, and the test fails\nif it is descheduled for 32 s.";
+    let line = "already fixed: \"races the watchdog, and the test fails if it is descheduled\" no longer holds";
+    fix_why_round("fix-why-wrap", WHY, line, false);
+}
+
+fn fix_why_round(name: &str, why: &str, answer: &str, smell: bool) {
+    let world = World::new(name);
+    let ticket = world.ticket();
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
+    let findings = json!({"findings": [
+        {"text": "tests/smoke.rs:12: the smoke test races", "cause": "implementation"},
+        {"text": "b.rs:2: two", "cause": "implementation"},
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", findings.to_string());
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+    let fix = |claims: serde_json::Value| {
+        json!({
+            "changed": "- The smoke test waits on a pipe.",
+            "check": "- `cargo test smoke`: 1 test passes",
+            "left_out": "",
+            "weakened": "none",
+            "claims": claims,
+        })
+        .to_string()
+    };
+    // Round 1 fixes 2 and claims 1 fixed; the verify keeps 1 open, quoted.
+    world.ends_with(
+        JobKind::Fix,
+        ticket,
+        "done",
+        fix(json!({
+            "F-1": {"claim": "fixed", "line": "tests/smoke.rs:12 smoke_waits"},
+            "F-2": {"claim": "fixed", "line": "b.rs:2 two_is_kept"},
+        })),
+    );
+    let kept = json!({
+        "findings": {"1": "open", "2": "closed"},
+        "quotes": {"1": {"file": "tests/smoke.rs", "line": "Command::new(\"sleep\").arg(\"30\")", "why": why}},
+    });
+    world.ends_with(JobKind::Verify, ticket, "findings", kept.to_string());
+    // Round 2 answers it as already fixed, quoting none of the `why`.
+    world.ends_with(
+        JobKind::Fix,
+        ticket,
+        "done",
+        fix(json!({"F-1": {"claim": "not_a_defect", "line": answer}})),
+    );
+    world.verify_closes(ticket);
+
+    let mut report = world.run(ticket);
+    for _ in 0..4 {
+        let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = &report.outcome
+        else {
+            break;
+        };
+        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PR, green).unwrap();
+        report = world.run(ticket);
+    }
+
+    let fixes: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Fix)
+        .collect();
+    assert_eq!(fixes.len(), 2, "{report:?}");
+    // Round 1: no verify has seen either finding.
+    let first: Vec<&str> = fixes[0].findings.iter().map(|f| f.body.as_str()).collect();
+    assert_eq!(
+        first,
+        ["tests/smoke.rs:12: the smoke test races", "b.rs:2: two"]
+    );
+    // Round 2: the kept finding carries the verify's file, line and why.
+    let body = &fixes[1].findings[0].body;
+    assert!(
+        body.starts_with("tests/smoke.rs:12: the smoke test races\n"),
+        "{body}"
+    );
+    assert!(body.contains("`tests/smoke.rs`"), "{body}");
+    assert!(
+        body.contains("    > Command::new(\"sleep\").arg(\"30\")"),
+        "{body}"
+    );
+    for part in why.lines() {
+        assert!(body.contains(&format!("> {part}")), "{body}");
+    }
+
+    let smells = world.named(ticket, "pipeline.smell");
+    if !smell {
+        assert!(smells.is_empty(), "{smells:?}");
+        return;
+    }
+    assert_eq!(smells.len(), 1, "{smells:?}");
+    assert_eq!(smells[0]["finding"], 1);
+    assert_eq!(smells[0]["smell"], "why_not_quoted");
+    assert_eq!(smells[0]["line"], answer);
+    assert_eq!(smells[0]["why"], why);
+}
+
 /// P3: a fix ends through the tool. Its `claims` replace the finding lines:
 /// a finding with no `fixed` claim is unclaimed and shown to the verify
 /// first, with its claim beside it. Its `evidence` replaces the `EVIDENCE`
@@ -1018,7 +1151,7 @@ fn a_written_test_whose_wip_save_fails_fails_the_diagnosis() {
 
 /// Run `git` in `dir`, panicking when it fails.
 fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = hermetic::command("git")
         .args(args)
         .current_dir(dir)
         .output()
@@ -1299,6 +1432,7 @@ fn an_answered_question_check_repair_is_not_adopted_as_done() {
         exit: "exit 101".to_string(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
         flaky: Vec::new(),
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
@@ -1424,6 +1558,7 @@ fn a_check_repair_ends_with_the_repair_form() {
         exit: "exit 101".to_string(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
         flaky: Vec::new(),
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
@@ -1595,12 +1730,14 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         send_dir: None,
         test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
-        path: None,
+        // The test's own PATH, as a config's [jobs] path names its toolchain's.
+        path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
         briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
         models,
         check: "true".to_string(),
         check_tests: None,
+        format: None,
         base_branch: "main".to_string(),
         clones: root.join("clones"),
         worktrees: root.join("worktrees"),
@@ -1610,7 +1747,9 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
         running_test_pattern: None,
+        cache_max_gb: None,
         job_timeout: Some(Duration::from_secs(600)),
+        session_keep_days: 60,
         harness,
     });
     let worktree = root.join("worktree");
@@ -1650,4 +1789,393 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         "{halted}"
     );
     assert_eq!(build.state, Some(JobState::Succeeded), "{build:?}");
+}
+
+/// The `job.model_picked` of each job of `kind`, oldest first: its
+/// `session` and `why`.
+fn sessions_picked(
+    world: &World,
+    ticket: TicketId,
+    kind: JobKind,
+) -> Vec<(String, Option<String>)> {
+    let jobs: Vec<i64> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == kind)
+        .map(|job| job.id.0)
+        .collect();
+    world
+        .named(ticket, "job.model_picked")
+        .into_iter()
+        .filter(|picked| jobs.contains(&picked["job"].as_i64().unwrap()))
+        .map(|picked| {
+            (
+                picked["session"].as_str().unwrap_or_default().to_string(),
+                picked["why"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// A build, a code review with one finding, a behaviour review that
+/// approves, a fix and a verify that closes the finding, each through the
+/// tool, run until the verify has started. The build's form carries
+/// `approach` `APPROACH-7f1`.
+fn build_then_fix(world: &World, ticket: TicketId) {
+    build_then_fix_after(world, ticket, || {});
+}
+
+/// [`build_then_fix`], with `before_fix` run just before the fix's end is
+/// scripted.
+fn build_then_fix_after(world: &World, ticket: TicketId, before_fix: impl FnOnce()) {
+    let mut build =
+        serde_json::from_str::<serde_json::Value>(&done_form("- The build's.")).unwrap();
+    build["approach"] = json!("APPROACH-7f1: the widget counts its items first.");
+    world.ends_with(JobKind::Build, ticket, "done", build.to_string());
+    let finding = json!({"findings": [
+        {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", finding.to_string());
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+    before_fix();
+    world.ends_with(JobKind::Fix, ticket, "done", done_form("- The fix's."));
+    world.verify_closes(ticket);
+    for _ in 0..12 {
+        if let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = world.run(ticket).outcome
+        {
+            let snapshot = FakeGitHub::snapshot(&pushed, CheckState::Passed);
+            world.github.set_pr(PR, snapshot).unwrap();
+        }
+        if world.started(JobKind::Verify) > 0 {
+            break;
+        }
+    }
+    assert!(world.started(JobKind::Fix) >= 1);
+}
+
+/// The harness session each job of `ticket` reported, with its kind.
+fn job_sessions(world: &World, ticket: TicketId) -> Vec<(JobKind, String)> {
+    world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter_map(|job| Some((job.kind, job.usage.session_id?)))
+        .collect()
+}
+
+/// pipeline.md section 4: the fix after a build resumes the builder's
+/// session, so the lane has one author session with two jobs, and is sent
+/// what is new and not the ticket again. A reviewer's job never has a
+/// session another job had.
+#[test]
+fn a_fix_after_a_build_is_one_session_with_two_jobs() {
+    let world = World::new("lane-one");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1:high", "a");
+    for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+        world.jobs.use_model(kind, "example/r-1", "r");
+    }
+
+    build_then_fix(&world, ticket);
+
+    let builds: Vec<_> = world.store.jobs(ticket).unwrap();
+    let build = builds
+        .iter()
+        .find(|job| job.kind == JobKind::Build)
+        .unwrap();
+    let fix = builds.iter().find(|job| job.kind == JobKind::Fix).unwrap();
+    let resumed = world.jobs.resumed();
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert_eq!(Some(resumed[0].0.0.as_str()), build.handle.as_deref());
+    assert_eq!(
+        build.usage.session_id, fix.usage.session_id,
+        "the fix runs in the build's session"
+    );
+    assert!(build.usage.session_id.is_some());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Build),
+        [("new".to_string(), None)]
+    );
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("resumed".to_string(), None)]
+    );
+    // The resume is sent what is new, not the ticket again, and its brief is
+    // put back after a compaction.
+    let spec = &world.jobs.resumed_specs()[0];
+    let news = spec.lane.news.as_deref().unwrap();
+    assert!(!news.contains("A full widget drops items."), "{news}");
+    assert!(
+        news.contains("## Amendments since your last prompt"),
+        "{news}"
+    );
+    let restore = spec.lane.restore.as_deref().unwrap();
+    assert!(restore.contains("A full widget drops items."), "{restore}");
+    assert!(
+        restore.contains("the fourth item is still dropped"),
+        "{restore}"
+    );
+    assert_eq!(spec.lane.compact_window_tokens, Some(150_000));
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(lane.job, fix.handle);
+
+    // Reviews and verifies are always fresh.
+    let sessions = job_sessions(&world, ticket);
+    for (kind, session) in &sessions {
+        if matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify) {
+            let shared = sessions
+                .iter()
+                .filter(|(_, other)| other == session)
+                .count();
+            assert_eq!(shared, 1, "{kind}'s session {session} is another job's too");
+            assert_eq!(
+                sessions_picked(&world, ticket, *kind),
+                [("fresh".to_string(), None)]
+            );
+        }
+    }
+    assert!(
+        resumed
+            .iter()
+            .all(|(from, _)| Some(from.0.as_str()) == build.handle.as_deref())
+    );
+}
+
+/// pipeline.md section 4: a fix whose pick lands on another model cannot
+/// resume the build's session. It starts a new one, which becomes the
+/// lane's, and its brief carries the build's handoff, whole.
+#[test]
+fn a_fix_on_another_model_starts_new_and_is_sent_the_builds_handoff() {
+    let world = World::new("lane-model");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/b-1", "b");
+
+    build_then_fix(&world, ticket);
+
+    assert_eq!(world.jobs.resumed(), Vec::new());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("new".to_string(), Some("model".to_string()))]
+    );
+    let started = world.jobs.started();
+    let fix = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Fix)
+        .unwrap();
+    assert!(
+        fix.brief.contains("## Earlier work on this ticket"),
+        "{}",
+        fix.brief
+    );
+    assert!(fix.brief.contains("another model"), "{}", fix.brief);
+    assert!(fix.brief.contains("APPROACH-7f1"), "{}", fix.brief);
+    assert!(fix.brief.contains("- The build's."), "{}", fix.brief);
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    assert!(!build.brief.contains("## Earlier work"), "{}", build.brief);
+    let sessions = job_sessions(&world, ticket);
+    let of = |kind| {
+        sessions
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, s)| s.clone())
+    };
+    assert_ne!(of(JobKind::Build), of(JobKind::Fix));
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(lane.model.as_deref(), Some("example/b-1"));
+}
+
+/// pipeline.md section 4: the runner starts a resume and the harness then
+/// refuses it, its session deleted or expired. The job is retried once as a
+/// new session, with the handoffs in its brief.
+#[test]
+fn a_resume_the_harness_refuses_after_it_starts_is_retried_as_a_new_session() {
+    let world = World::new("lane-refused");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world.jobs.script_text(
+            JobKind::Fix,
+            JobState::Failed,
+            JobOutput::None,
+            "No conversation found with session ID: s-1\n",
+        );
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+
+    assert_eq!(world.jobs.resumed().len(), 1);
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+    let retries = world.named(ticket, "job.retried");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["rule"], "session_refused");
+    let started = world.jobs.started();
+    let fix = started
+        .iter()
+        .rfind(|spec| spec.kind == JobKind::Fix)
+        .unwrap();
+    assert!(fix.lane.resume.is_none());
+    assert!(fix.brief.contains("APPROACH-7f1"), "{}", fix.brief);
+}
+
+/// pipeline.md section 4: Fiber's hub refuses a resume of a session it does
+/// not hold with its own text; it is retried as a new session too.
+#[test]
+fn a_fiber_hub_refusal_is_retried_as_a_new_session() {
+    let world = World::new("lane-fiber-refused");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world.jobs.script_text(
+            JobKind::Fix,
+            JobState::Failed,
+            JobOutput::None,
+            "hub rejected subscribe: not_found: no such session\n",
+        );
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+    assert_eq!(world.named(ticket, "job.retried").len(), 1);
+}
+
+/// pipeline.md section 4: the harness that serves the model is not the one
+/// the session ran in: its id is not the new harness's, so a new session
+/// starts, recorded `harness`.
+#[test]
+fn a_session_of_another_harness_is_not_resumed() {
+    let world = World::new("lane-harness");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.change_harness();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix(&world, ticket);
+    assert_eq!(world.jobs.resumed(), Vec::new());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("new".to_string(), Some("harness".to_string()))]
+    );
+}
+
+/// pipeline.md section 4: a resume the runner refuses when it is asked
+/// starts a new session in its place, and the record says so: the job's
+/// latest pick is `new`, `refused`, not the `resumed` it planned.
+#[test]
+fn a_resume_refused_at_once_is_recorded_as_a_new_session() {
+    let world = World::new("lane-refused-now");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || world.jobs.refuse_resumes());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+    let fix = world.jobs.started();
+    let fix = fix.iter().rfind(|spec| spec.kind == JobKind::Fix).unwrap();
+    assert!(fix.lane.resume.is_none());
+}
+
+/// pipeline.md section 4: a worktree at a new path is one of the causes of
+/// a new session: a harness finds a session by the directory it ran in.
+#[test]
+fn a_session_whose_worktree_moved_is_not_resumed() {
+    let world = World::new("lane-moved");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    // The build's session ran in another directory than the fix runs in.
+    let open = world.opener();
+    world.jobs.on_start(JobKind::Review, move |_| {
+        let store = open();
+        let lane = store.lane_session(ticket).unwrap().unwrap();
+        let place = yard::store::LanePlace {
+            model: lane.model.as_deref(),
+            host: "test-host",
+            worktree: "/somewhere/else",
+        };
+        store
+            .lane_session_prompted(ticket, lane.job.as_deref().unwrap(), &place, 1, true)
+            .unwrap();
+    });
+
+    build_then_fix(&world, ticket);
+
+    assert_eq!(world.jobs.resumed(), Vec::new());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("new".to_string(), Some("worktree".to_string()))]
+    );
+}
+
+/// pipeline.md section 5: a failed check goes back to the session that
+/// wrote the code, resumed with the failure.
+#[test]
+fn a_failed_check_resumes_the_authors_session() {
+    let world = World::new("lane-repair");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
+    let failed = JobOutput::Check {
+        failed: vec!["widgets::holds_three".to_string()],
+        failed_on_base: Vec::new(),
+        exit: "exit 101".to_string(),
+        running: Vec::new(),
+        base_timed_out: false,
+        flaky: Vec::new(),
+    };
+    world.jobs.script(JobKind::Check, JobState::Failed, failed);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The repair's."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let resumed = world.jobs.resumed_specs();
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert_eq!(resumed[0].kind, JobKind::Build);
+    assert!(resumed[0].repair.is_some());
+    assert!(resumed[0].lane.news.is_some());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Build),
+        [("new".to_string(), None), ("resumed".to_string(), None)]
+    );
 }

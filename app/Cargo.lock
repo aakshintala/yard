@@ -4840,10 +4840,12 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "yard-app"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "block2 0.6.2",
  "image",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "resvg",
  "ring",
  "rune",
  "rune-kit",

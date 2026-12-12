@@ -45,7 +45,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 
 The claim before the first node and the after-merge work after a `merge` node are not nodes. Every pipeline has them, and they are not configured.
 
-A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run` and an optional `timeout_secs`. A command that must change files, a formatter that writes, is an author job's work and not a `command` node; the node runs the formatter's check mode.
+A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run` and an optional `timeout_secs`. A command that must change files, a formatter that writes, is an author job's work and not a `command` node: a build or fix job runs the repo's `format` command as it ends, before its change is committed (contracts.md, Adapters; D-540-1), and the node runs the formatter's check mode.
 
 ### What stays the engine's
 
@@ -226,7 +226,7 @@ The new session's prompt is the node's brief in full, with the newest handoff of
 
 Model picking changes in one way. For a `continue` node whose list holds the session's model, that model is picked while it has quota, ahead of the list's order. A session is given up for a better-placed model only when its own cannot run.
 
-Session files. A lane's session file must outlast the waits between its jobs, so the harness layer sets each harness's own retention to no less than `[jobs] session_keep_days` (default 60) where the harness has such a setting; a file gone sooner is the third cause above. After-merge deletes the ticket's session files on its host with the worktree. The session log (harness.md section 3) is the record that is kept.
+Session files. A lane's session file must outlast the waits between its jobs, so the harness layer sets each harness's own retention to no less than `[jobs] session_keep_days` (default 60) where the harness has such a setting; a file gone sooner is the third cause above. Claude Code's setting, `cleanupPeriodDays`, is given to each author job with `--settings`. A harness that refuses a resume only after its job started (the session file is gone) fails that job with its text; yard retries it once as a new session from the handoffs, recorded `job.retried` with rule `session_refused`. After-merge deletes the ticket's session files on its host with the worktree. The session log (harness.md section 3) is the record that is kept.
 
 ### What a resumed node is sent
 
@@ -245,7 +245,12 @@ A long ticket fills the session. roles.md section 10 settled the approach for ro
 
 - `[pipeline.<name>.<node>] compact_window_tokens` sets the window the harness compacts at, as roles.md's does for a role. Default 150,000.
 - After a compaction the harness layer reports `compacted` (harness.md section 3), and yard puts the brief back into the session: the ticket's id, title, body and done-when list, every decision on the ticket, and the open findings. It does not put a handoff back. The summary the compaction wrote already covers what a handoff would say, and the brief is the part a summary may not paraphrase.
-- A node may set `enter_window_tokens`, a smaller window used for the resume that enters the node. A session that built for 140,000 tokens and returns for a two-line fix is compacted at the start of the fix when it is over the value, so that every turn of the fix does not carry the build's reading. UNVERIFIED: that each harness compacts at once when resumed over its window. The ticket tests it per harness; a harness that does not is resumed as it is.
+- A node may set `enter_window_tokens`, a smaller window used for the resume that enters the node. A session that built for 140,000 tokens and returns for a two-line fix is compacted at the start of the fix when it is over the value, so that every turn of the fix does not carry the build's reading. The job that enters the node keeps that window to its end, since a harness takes its window once, when it starts; the next job's resume sets its own. Whether each harness compacts at once when resumed over its window was tested per harness (P5, 2026-12-10); a harness that does not is resumed as it is:
+
+| Harness | Result |
+|---|---|
+| Claude Code 2.1.337 | Compacts at once. A session of four turns, 269,613 tokens, resumed with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` compacted before its first turn (`compact_boundary`, trigger `auto`, 269,613 to 6,792 tokens), and that turn read 24,320 tokens. A session that is one message of 269,000 tokens tried and failed (`compact_result: failed`) and the turn ran on the whole context: a compaction keeps the newest exchange, and there was nothing older. Claude Code takes no window under 100,000 |
+| Fiber | Not tested. Its window is a setting given as a fraction of the model's context (`compaction.window_fraction`), not a token count, and yard's Fiber driver sets none, so a Fiber session compacts at its own window and is resumed as it is |
 
 Rejected: a fresh session from the handoff at every phase. It is the cheapest prompt and throws away exactly what a fix needs: what the builder tried. Rejected: a fresh session when the cache has expired (roles.md's reason, above). Rejected: no compaction limit short of the model's own. Cost per turn grows with the context, and a fix is many short turns.
 
@@ -279,7 +284,7 @@ A `check` or `command` that exits 75 did not run: the build slot's wait ran out 
 
 `[repos.<name>] check` should be the tests that catch a broken change quickly: the crates the repo's lanes usually touch, without the slow suites. CI is the full gate, and `wait_ci` is where the ticket waits for it. A local check that repeats CI doubles the time to a PR and proves nothing CI does not. The measures of section 6 say when a repo's local check is too narrow.
 
-A job runs only the tests for the code it changed, through `yard slot run`, as evidence it works: a module filter, one test file, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Those are examples, not the rule. The local check and CI run after the job ends, so the job does not run the whole suite; the build and fix briefs say so. Those runs write no receipt: they are the job's own evidence, and the check yard runs is the record.
+A job runs only the tests for the code it changed, through `yard slot run`, as evidence it works: a module filter, one test file, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Those are examples, not the rule. The whole suite runs on main after merge, not before, so the tests the job runs are the only tests the change gets before it merges; the job does not run the whole suite. The build and fix briefs say so, and the job names each test it ran, with its command and result, in its handoff's `check`, which becomes the PR body's How to check. New behaviour gets a new or changed test, named there; a test for the change that also fails on main is named as such and not fixed. The reviewer reads the named tests against the diff, and a claim with no test or a weak one is a finding. Those runs write no receipt: they are the job's own evidence, and the check yard runs is the record.
 
 ## 6. Measures
 

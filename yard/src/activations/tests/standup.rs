@@ -87,7 +87,6 @@ fn propose(h: &mut Harness, run: i64, role: &str, text: &str) -> i64 {
 }
 
 fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
-    use clap::Parser;
     let args = ["yard", "--config", "unused.toml"]
         .into_iter()
         .chain(args.iter().copied());
@@ -245,7 +244,7 @@ fn an_objected_lesson_is_in_no_brief_after_the_close_and_an_unobjected_one_is() 
         .started()
         .into_iter()
         .map(|spec| spec.brief)
-        .filter(|brief| brief.starts_with("## How a self-improvement run works"))
+        .filter(|brief| brief.starts_with("<yard-fixed>\n## How a self-improvement run works"))
         .filter(|brief| brief.contains("Dropped at stand-up SU-"))
         .collect();
     let [brief] = improve.as_slice() else {
@@ -562,7 +561,6 @@ fn the_cost_table_counts_the_standups_tokens_apart_from_the_improve_runs() {
 
 #[test]
 fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
-    use clap::Parser;
     let mut h = two("");
     let (_, _, root) = opened(&mut h);
     let standup = h.store.standup_of_topic(root.id).unwrap().unwrap();
@@ -609,6 +607,17 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
         assert_eq!(refused(ROLE, args), None, "{args:?}");
     }
     assert!(refused(ROLE, &["unpark", "t-1", "--by", ROLE, "--note", "go"]).is_some());
+    // Both compaction hooks run under the token, for a participant and the
+    // chair alike.
+    for role in [OTHER, ROLE] {
+        for args in [
+            &["activation", "compact-note"][..],
+            &["activation", "restore"],
+            &["activation", "restored", "--shown-seq", "3"],
+        ] {
+            assert_eq!(refused(role, args), None, "{role} {args:?}");
+        }
+    }
     // A reply elsewhere is refused.
     let other = h.post("owner", ROLE, PostKind::Note, None).to_string();
     let elsewhere = [
@@ -842,4 +851,76 @@ fn improve_runs_queued_on_different_ticks_join_one_standup() {
         .collect();
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert!(runs[0].standup.is_some() && runs[0].standup == runs[1].standup);
+}
+
+/// A bad `--seen` on a closed stand-up is the usage error, as on any closed
+/// topic (D-364-1, 4); a good one still gets `closed`.
+#[test]
+fn a_bad_seen_on_a_closed_standup_is_a_usage_error_not_closed() {
+    use crate::store::StoreError;
+    let mut h = two("");
+    let (_, _, root) = opened(&mut h);
+    h.store.close_topic(root.id, ROLE, None).unwrap();
+    let send = |seen: i64| {
+        let new = NewPost {
+            sender: OTHER.to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root.id),
+            body: "late".to_string(),
+        };
+        h.store.write_post_seen(
+            &new,
+            &[],
+            &[],
+            Some("A late reply"),
+            (None, None),
+            None,
+            false,
+            Some(seen),
+            &[],
+        )
+    };
+    assert!(matches!(send(999_999), Err(StoreError::BadSeen(_))));
+    assert!(matches!(send(root.id), Err(StoreError::TopicClosed(_))));
+}
+
+/// F-1804, F-1813: after a compaction a stand-up activation's brief still
+/// ends on the stand-up's text and its own ask, the chair's or a
+/// participant's, with only part 6 replaced.
+#[test]
+fn a_restore_in_a_standup_activation_keeps_the_standups_text_and_ask() {
+    let mut h = two("");
+    let (_, _, root) = opened(&mut h);
+    let standup_text =
+        std::fs::read_to_string(h.config.jobs.briefs.join(crate::standup::BRIEF_FILE)).unwrap();
+    let subject = format!("topic:{}", root.id);
+    let check = |h: &Harness, role: &str, ask: &str| {
+        let row = h
+            .rows()
+            .into_iter()
+            .find(|row| row.role == role && row.subject == subject)
+            .unwrap();
+        let (text, ..) = restore(&h.store, &h.config, row.id).unwrap();
+        assert!(text.contains(standup_text.trim_end()), "{role}: {text}");
+        assert!(text.contains(ask), "{role}: {text}");
+        // Equal to the start's brief from the stand-up's heading on.
+        let started = h
+            .jobs
+            .started()
+            .into_iter()
+            .map(|spec| spec.brief)
+            .find(|brief| brief.contains(ask))
+            .unwrap();
+        let tail = |text: &str| text[text.find("## The stand-up").unwrap()..].to_string();
+        assert_eq!(tail(&text), tail(&started), "{role}");
+    };
+    check(&h, OTHER, "Read stand-up");
+    // The participant ends; the chair's runs.
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.hold(true);
+    h.tick();
+    check(&h, ROLE, "You chair stand-up");
 }

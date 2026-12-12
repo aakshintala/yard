@@ -19,7 +19,7 @@ pub mod status;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) use inbox::Inbox;
@@ -131,6 +131,10 @@ pub struct Outcome {
     pub api_error_status: Option<u16>,
     /// This run's own usage.
     pub usage: Usage,
+    /// The newest turn's counts whole, as its message last showed them: its
+    /// input and cache counts are the context the turn read. Zero when the
+    /// stream showed no turn.
+    pub last_turn: Usage,
     /// This run's own cost as the harness reported it.
     pub cost_usd: Option<f64>,
     /// The harness reported the cost as its own estimate, not a charge.
@@ -166,6 +170,31 @@ impl Driver {
     }
 
     pub const NAMES: [&str; 2] = ["claude", "fiber"];
+
+    /// The variable and value that make this harness compact a session at
+    /// `tokens` of context, set in the job's environment. `None` for a
+    /// harness that takes none: a Fiber session gets no environment.
+    pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
+        match self {
+            Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
+            Driver::Fiber => None,
+        }
+    }
+
+    /// The directory this harness keeps the files of the sessions run in
+    /// `cwd` in, on this host, as the user `var` reads the environment of.
+    /// `None` for a harness whose sessions are kept elsewhere: Fiber's are
+    /// in its hub.
+    pub fn sessions_dir(
+        self,
+        cwd: &std::path::Path,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<PathBuf> {
+        match self {
+            Driver::Claude => claude::sessions_dir(cwd, var),
+            Driver::Fiber => None,
+        }
+    }
 }
 
 /// What to run.
@@ -193,6 +222,45 @@ pub struct Spec {
     pub deadline: Option<Instant>,
     /// Between the stop signal and the kill.
     pub grace: Duration,
+    /// The MCP tool Claude Code puts a permission prompt to; None for a
+    /// run that gets none (a lane job), and for Fiber.
+    pub prompt_tool: Option<PromptTool>,
+    /// Days the harness keeps this session's file, where it has a setting
+    /// for it (Claude Code's `cleanupPeriodDays`); Fiber's sessions are in
+    /// its hub and take none. None leaves the harness's own.
+    pub keep_days: Option<u64>,
+}
+
+/// A permission prompt tool (harness.md, H12): Claude Code is started with
+/// `--mcp-config <config> --permission-prompt-tool <name>`, and with
+/// `MCP_TOOL_TIMEOUT` at `timeout`, so a call waiting on the owner ends by
+/// the tool's answer and never by the client's own timeout.
+#[derive(Debug, Clone)]
+pub struct PromptTool {
+    /// The MCP config, JSON, that holds the tool's server.
+    pub mcp_config: String,
+    /// `mcp__<server>__<tool>`.
+    pub name: String,
+    pub timeout: Duration,
+}
+
+impl PromptTool {
+    /// The arguments and environment it adds to a Claude Code run.
+    pub fn args(&self) -> [String; 4] {
+        [
+            "--mcp-config".into(),
+            self.mcp_config.clone(),
+            "--permission-prompt-tool".into(),
+            self.name.clone(),
+        ]
+    }
+
+    pub fn env(&self) -> (String, String) {
+        (
+            "MCP_TOOL_TIMEOUT".into(),
+            self.timeout.as_millis().to_string(),
+        )
+    }
 }
 
 /// Steers a run from another thread: stop it, or give it a message.
@@ -200,6 +268,18 @@ pub struct Spec {
 pub struct Handle {
     stop: Arc<AtomicBool>,
     pub(crate) inbox: Arc<Inbox>,
+    held: Arc<AtomicUsize>,
+}
+
+/// While it lives, the run waits on someone outside it, and the idle and
+/// tool idle windows do not run; the deadline still does. From
+/// [`Handle::hold`].
+pub struct Hold(Arc<AtomicUsize>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl std::fmt::Debug for Handle {
@@ -219,6 +299,18 @@ impl Handle {
 
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Hold the idle windows while a tool call waits on the owner: the wait
+    /// is not idleness (harness.md, H12). Each hold lasts until dropped.
+    pub fn hold(&self) -> Hold {
+        self.held.fetch_add(1, Ordering::SeqCst);
+        Hold(Arc::clone(&self.held))
+    }
+
+    /// Whether a [`Hold`] is open.
+    pub fn held(&self) -> bool {
+        self.held.load(Ordering::SeqCst) > 0
     }
 
     /// Give the running session a message, and block until it is answered.
@@ -362,8 +454,11 @@ pub fn run_with_clock(
         break out;
     };
     handle.inbox.close();
+    // A run that reported no usage has no cost to estimate: pricing its zero
+    // counts would record $0 as an estimate.
     let (cost_usd, cost_estimated) = match reported {
         Some(c) => (Some(c), estimated),
+        None if usage == Usage::default() => (None, false),
         None => (pricing::cost(&spec.model, &usage), true),
     };
     let status = if last.ended == Ended::Exited {

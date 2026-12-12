@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""The eval's draw of tickets (docs/design/eval.md, section 4 and ticket E4).
+"""The eval's draw of tickets (docs/design/eval.md, section 4, tickets E4 and E7).
 
   draw.py draw         draw the 10 and each stratum's two reserves by seed, into <dir>/draw.json
-  draw.py check        every drawn issue has its frozen text beside the draw file
+  draw.py check        every drawn issue has its frozen text, and no frozen text holds a string section 4 rejects
+  draw.py pass-over    before either arm starts, replace a drawn issue or reserve whose frozen text failed the check
+  draw.py start        record that the first pair is about to be claimed: nothing is passed over after it
   draw.py use-reserve  give a stratum's next reserve the next pair number, 11 to 16; none left logs an empty place
-  draw.py hold         mark the 10 and the reserves blocked on the product repo, with a comment
-  draw.py release      remove the eval's mark and comment when the run ends, or for one urgent issue (--issue N), keeping a label it did not add (D-188-2, D-188-5)
 
-The pool is a JSON file the triage role writes before the draw, every issue sized.
-A seed orders each stratum by a hash of the seed and the issue number, so the draw
-is the same on any host and any Python. Standard library only. Talks to GitHub
-through `gh`; no text a user wrote reaches its argv (comments go on stdin).
+The pool is the file `pool.py build` writes from the product repo's closed issues,
+with `user_visible` written by the triage role for each bug. A seed orders each
+stratum by a hash of the seed and the issue number, so the draw is the same on any
+host and any Python. Standard library only; it reads a clone of the product repo
+for the frozen-text check and calls nothing on GitHub.
 """
 import argparse
 import hashlib
@@ -20,25 +21,18 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 STRATA = {"small": 4, "medium": 4, "needs-plan": 2}
 RESERVES = 2
-TYPES = ("bug", "test", "enhancement")
+TYPES = ("bug", "test-only", "enhancement")
+OTHER = "other"  # an issue with no type label or several: counts toward no type (D-374-1)
 FIRST_RESERVE_PAIR = 11
 LAST_RESERVE_PAIR = 16  # three strata, two reserves each (eval.md section 4)
 SETUP_FAULT = 3
 # Section 4 keeps trying seed plus one; the bound only stops a pool no seed can satisfy.
 DEFAULT_TRIES = 100000
-# Section 4's left-out rules that an issue breaks on its own, by the pool's field.
-LEFT_OUT = {
-    "started": "a lane has started it",
-    "macos": "it must run on macOS",
-    "blocked": "it is behind an open blocker",
-    "ci": "its fix touches CI or the gate",
-    "flake": "it is a flake ticket",
-}
-LABEL = "blocked"
-COMMENT = "Held for the paired eval of yard (docs/design/eval.md) until its run ends: no lane starts this issue and no ruling is written on it here."
 
 
 class SetupFault(Exception):
@@ -49,13 +43,18 @@ class ShortPool(Exception):
     """The pool cannot fill the strata; the eval waits (section 4)."""
 
 
+def load_config(path):
+    with open(path) as f:
+        return json.load(f)
+
+
 # --- the pool -------------------------------------------------------------
 
 
 def load_pool(path):
-    """The triage role's pool: {"cutoff": "YYYY-MM-DD", "issues": [...]}. Each issue has
-    number, title, filed (date), size (a stratum), type (one of TYPES), user_visible,
-    files (its expected files) and each LEFT_OUT field as a boolean."""
+    """The pool `pool.py build` wrote: {"cutoff": "YYYY-MM-DD", "issues": [...], "left_out":
+    [...]}. Each issue has number, title, closed (when), pin, size (a stratum), type (one
+    of TYPES or OTHER) and user_visible, which the triage role writes for every bug."""
     with open(path) as f:
         pool = json.load(f)
     if not isinstance(pool.get("cutoff"), str):
@@ -63,13 +62,17 @@ def load_pool(path):
     seen = set()
     for i in pool["issues"]:
         n = i.get("number")
-        missing = [k for k in ("number", "title", "filed", "size", "type", "user_visible", "files", *LEFT_OUT) if k not in i]
+        missing = [k for k in ("number", "title", "closed", "pin", "size", "type", "user_visible") if k not in i]
         if missing:
             raise SystemExit("pool: issue %s has no %s" % (n, ", ".join(missing)))
         if i["size"] not in STRATA:
             raise SystemExit("pool: issue %s has size %r, not one of %s" % (n, i["size"], ", ".join(STRATA)))
-        if i["type"] not in TYPES:
-            raise SystemExit("pool: issue %s has type %r, not one of %s" % (n, i["type"], ", ".join(TYPES)))
+        if i["type"] not in TYPES + (OTHER,):
+            raise SystemExit("pool: issue %s has type %r, not one of %s" % (n, i["type"], ", ".join(TYPES + (OTHER,))))
+        if i["type"] == "bug" and not isinstance(i["user_visible"], bool):
+            raise SystemExit("pool: bug %s has user_visible unset; the triage role writes it" % n)
+        if not re.fullmatch(r"[0-9a-f]{40}", str(i["pin"])):
+            raise SystemExit("pool: issue %s has pin %r, not a full commit id" % (n, i["pin"]))
         if n in seen:
             raise SystemExit("pool: issue %s is listed twice" % n)
         seen.add(n)
@@ -77,22 +80,23 @@ def load_pool(path):
 
 
 def own_faults(pool, issue):
-    """The left-out rules an issue breaks on its own, as reasons."""
-    why = [LEFT_OUT[k] for k in LEFT_OUT if issue[k]]
-    if issue["filed"] <= pool["cutoff"]:
-        why.insert(0, "it was filed on or before the cutoff %s" % pool["cutoff"])
+    """The pool's rules an issue breaks on its own, as reasons."""
+    why = []
+    if issue["closed"][:10] <= pool["cutoff"]:
+        why.append("it was closed on or before the cutoff %s" % pool["cutoff"])
+    if issue["number"] in {e["issue"] for e in pool.get("left_out", [])}:
+        why.append("the pool left it out")
     return why
-
-
-def overlaps(issue, others):
-    """The issues among `others` whose expected files overlap this one's."""
-    mine = set(issue["files"])
-    return [o["number"] for o in others if mine & set(o["files"])]
 
 
 def order(seed, issues):
     """The seed's order of a stratum: by sha256 of "seed:number"."""
     return sorted(issues, key=lambda i: hashlib.sha256(("%d:%s" % (seed, i["number"])).encode()).hexdigest())
+
+
+def eligible(pool, seed, stratum):
+    """The stratum's issues that break no rule on their own, in the seed's order."""
+    return order(seed, [i for i in pool["issues"] if i["size"] == stratum and not own_faults(pool, i)])
 
 
 # --- the draw -------------------------------------------------------------
@@ -102,32 +106,27 @@ def type_check(ten):
     """Why the 10 fail section 4's type check, or None when the draw stands."""
     count = {t: sum(i["type"] == t for i in ten) for t in TYPES}
     short = ["%d %s" % (count[t], t) for t in TYPES if count[t] < 2]
-    if not any(i["type"] == "bug" and i["user_visible"] for i in ten):
+    if not any(i["type"] == "bug" and i["user_visible"] is True for i in ten):
         short.append("no bug whose fix a user sees")
     return "type check failed: %s" % ", ".join(short) if short else None
 
 
 def draw_seed(pool, seed):
     """One seed's draw: (ten, reserves, skipped, reason). `reason` is None when the draw
-    stands. The 10 are taken stratum by stratum in STRATA's order, each the first in the
-    seed's order that breaks no left-out rule against those already taken; then each
-    stratum's reserves, in its order after its picks, against the 10 and the reserves."""
-    eligible = {s: order(seed, [i for i in pool["issues"] if i["size"] == s and not own_faults(pool, i)]) for s in STRATA}
-    taken, ten, skipped = [], [], []
+    stands. The 10 are the first of each stratum in the seed's order; then each stratum's
+    reserves, in its order after its picks, each one that keeps the type check in place
+    of any pair of its stratum."""
+    left = {s: eligible(pool, seed, s) for s in STRATA}
+    ten, skipped = [], []
 
     def take(s, want, accept=None):
         got = []
-        while eligible[s] and len(got) < want:
-            i = eligible[s].pop(0)
-            clash = overlaps(i, taken)
-            if clash:
-                skipped.append({"issue": i["number"], "stratum": s, "why": "its expected files overlap issues %s" % clash})
-                continue
+        while left[s] and len(got) < want:
+            i = left[s].pop(0)
             why = accept(i) if accept else None
             if why:
                 skipped.append({"issue": i["number"], "stratum": s, "why": why})
                 continue
-            taken.append(i)
             got.append(i)
         return got
 
@@ -166,15 +165,25 @@ def reserve_type_fault(ten, stratum, reserve):
     return "as a reserve it breaks the type check in place of %s" % "; ".join(bad) if bad else None
 
 
-def reserve_check(pool, reserve, chosen, ten, stratum):
+def reserve_check(pool, reserve, ten, stratum):
     """A reserve against section 4's rules: each rule and whether it holds."""
-    checks = {"filed after the cutoff %s" % pool["cutoff"]: reserve["filed"] > pool["cutoff"]}
-    checks.update({"not: " + why: not reserve[k] for k, why in LEFT_OUT.items()})
-    others = [o for o in chosen if o["number"] != reserve["number"]]
-    checks["no expected file shared with the 10 or the other reserves (%s)" % ", ".join(str(o["number"]) for o in others)] = not overlaps(reserve, others)
+    checks = {"closed after the cutoff %s" % pool["cutoff"]: reserve["closed"][:10] > pool["cutoff"]}
+    checks["not left out of the pool"] = reserve["number"] not in {e["issue"] for e in pool.get("left_out", [])}
     for n, why in substitutions(ten, stratum, reserve):
         checks["the type check holds with it in place of pair %s" % n] = why is None
     return checks
+
+
+def entry(i, stratum=None):
+    """A drawn issue as the draw file records it: with its pin, for the mirror script."""
+    e = {"issue": i["number"], "title": i["title"], "pin": i["pin"]}
+    if stratum:
+        e["stratum"] = stratum
+    return e
+
+
+def reserves_out(pool, ten, reserves):
+    return {st: [dict(entry(i), checks=reserve_check(pool, i, ten, st)) for i in rs] for st, rs in reserves.items()}
 
 
 def draw(pool, seed, tries):
@@ -191,14 +200,13 @@ def draw(pool, seed, tries):
             break
     else:
         raise ShortPool("no seed from %d to %d gives a draw that stands" % (seed, seed + tries - 1))
-    chosen = [i for _, i in ten] + [i for rs in reserves.values() for i in rs]
-    pairs = {"%02d" % n: {"issue": i["number"], "title": i["title"], "stratum": st} for n, (st, i) in enumerate(ten, 1)}
     return {
         "seeds": seeds,
         "pool": pool,
-        "pairs": pairs,
-        "reserves": {st: [{"issue": i["number"], "title": i["title"], "checks": reserve_check(pool, i, chosen, ten, st)} for i in rs] for st, rs in reserves.items()},
+        "pairs": {"%02d" % n: entry(i, st) for n, (st, i) in enumerate(ten, 1)},
+        "reserves": reserves_out(pool, ten, reserves),
         "used": [],
+        "passed_over": [],
     }
 
 
@@ -227,25 +235,140 @@ def reserve_text(d, issue):
 
 
 def frozen_texts(d, out):
-    """{path: title wanted} for every frozen text the draw needs: NN.md for each pair,
+    """{path: drawn entry} for every frozen text the draw needs: NN.md for each pair,
     reserve-<issue>.md for each reserve not yet used."""
-    used = {u["issue"] for u in out["used"]} | set(out.get("released", []))
-    want = {os.path.join(d, "%s.md" % p): v["title"] for p, v in out["pairs"].items()}
-    want.update({reserve_text(d, r["issue"]): r["title"] for rs in out["reserves"].values() for r in rs if r["issue"] not in used})
+    used = {u["issue"] for u in out["used"]}
+    want = {os.path.join(d, "%s.md" % p): v for p, v in out["pairs"].items()}
+    want.update({reserve_text(d, r["issue"]): r for rs in out["reserves"].values() for r in rs if r["issue"] not in used})
     return want
 
 
 def text_faults(d, out):
     """What is wrong with the frozen texts: a missing file or an empty first line."""
     faults = []
-    for path, title in sorted(frozen_texts(d, out).items()):
+    for path, e in sorted(frozen_texts(d, out).items()):
         if not os.path.exists(path):
-            faults.append("%s: missing, the frozen text of %r" % (os.path.basename(path), title))
+            faults.append("%s: missing, the frozen text of %r" % (os.path.basename(path), e["title"]))
             continue
         with open(path) as f:
             if not f.readline().lstrip("# ").strip():
                 faults.append("%s: no title on its first line" % os.path.basename(path))
     return faults
+
+
+# --- the frozen-text rule -------------------------------------------------
+
+
+def lane_branches(path):
+    """Every `branch` of the lanes file (tab-separated issue, branch, started)."""
+    with open(path) as f:
+        rows = [line.rstrip("\n").split("\t") for line in f if line.strip() and not line.startswith("#")]
+    return sorted({r[1].strip() for r in rows if len(r) > 1 and r[0].strip().isdigit() and r[1].strip()})
+
+
+NUMBERS = (
+    (r"/pull/\d+\b|\bPR\s*#?\d+\b|\bpull request\s*#?\d+\b", "a pull request number"),
+    (r"/issues/\d+\b|\bissue\s*#?\d+\b", "an issue number"),
+    (r"(?<![\w&/])(?:#|GH-)\d+\b", "an issue or pull request number"),
+)
+# A reference that names its repository: a link, or `owner/name#N`. Only the product's
+# own are rejected; another repository's number is no clue to the answer.
+NAMED = (
+    (r"(?:https?://)?(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/\d+\b", "an issue or pull request number"),
+    (r"(?<![\w/.-])([\w.-]+/[\w.-]+)#\d+\b", "an issue or pull request number"),
+)
+
+
+def git_run(repo_dir, *a):
+    return subprocess.run(["git", "-C", repo_dir, *a], capture_output=True, text=True)
+
+
+def check_clone(repo_dir, pins):
+    """The clone must be a whole git clone that holds every pin as a commit; otherwise the
+    commit scan has nothing to compare against and a text could pass that it should not."""
+    if not os.path.isdir(repo_dir) or git_run(repo_dir, "rev-parse", "--git-dir").returncode:
+        raise SetupFault("--repo-dir %s is not a git clone" % repo_dir)
+    shallow = git_run(repo_dir, "rev-parse", "--is-shallow-repository")
+    if shallow.returncode:
+        raise SetupFault("git rev-parse --is-shallow-repository failed in %s: %s" % (repo_dir, shallow.stderr.strip()))
+    if shallow.stdout.strip() == "true":
+        raise SetupFault("--repo-dir %s is a shallow clone: the check needs the base branch's history" % repo_dir)
+    for pin in sorted(set(pins)):
+        if git_run(repo_dir, "cat-file", "-e", pin + "^{commit}").returncode:
+            raise SetupFault("the pin %s is not a commit of --repo-dir %s" % (pin[:12], repo_dir))
+
+
+def after_pin(repo_dir, token, pin):
+    """Whether `token`, an abbreviated or full commit id, names a commit of the clone that
+    is not the pin or before it. Every object the abbreviation fits is tried, so an
+    ambiguous one cannot hide a later commit. A git failure is a setup fault, not a pass."""
+    found = git_run(repo_dir, "rev-parse", "--disambiguate=" + token.lower())
+    if found.returncode:
+        raise SetupFault("git rev-parse failed in %s: %s" % (repo_dir, found.stderr.strip()))
+    for oid in found.stdout.split():
+        kind = git_run(repo_dir, "cat-file", "-t", oid)
+        if kind.returncode:
+            raise SetupFault("git cat-file failed in %s: %s" % (repo_dir, kind.stderr.strip()))
+        if kind.stdout.strip() != "commit":
+            continue
+        up = git_run(repo_dir, "merge-base", "--is-ancestor", oid, pin)
+        if up.returncode == 1:
+            return True
+        if up.returncode:
+            raise SetupFault("git merge-base failed in %s: %s" % (repo_dir, up.stderr.strip()))
+    return False
+
+
+def rejects(text, pin, repo_dir, branches, ruling_id, product=""):
+    """Each string of a frozen text that section 4's check rejects, as (string, why), in
+    the order found: a ruling id, an issue or pull request number of the product repo, a
+    commit that exists only after the pin, a lane branch name. A reference that names
+    another repository is let through; with no `product` every named one is rejected."""
+    found, other = [], []
+
+    def add(span, s, why):
+        if not any(a <= span[0] < b for (a, b), _, _ in found) and not any(a <= span[0] < b for a, b in other):
+            found.append((span, s, why))
+
+    for pattern, why in NAMED:
+        for m in re.finditer(pattern, text, re.I):
+            if product and m.group(1).lower() != product.lower():
+                other.append(m.span())
+            else:
+                add(m.span(), m.group(0), why)
+    for m in re.finditer(ruling_id, text):
+        add(m.span(), m.group(0), "a ruling id")
+    for b in branches:
+        for m in re.finditer(r"(?<![\w/.-])%s(?![\w/-])" % re.escape(b), text):
+            add(m.span(), m.group(0), "a lane branch name")
+    for pattern, why in NUMBERS:
+        for m in re.finditer(pattern, text, re.I):
+            add(m.span(), m.group(0), why)
+    # Any run of 7 to 40 hex digits, in either case, may abbreviate a commit, digits only
+    # or not; it is rejected only when it resolves to a commit after the pin.
+    for m in re.finditer(r"\b[0-9a-fA-F]{7,40}\b", text):
+        if after_pin(repo_dir, m.group(0), pin):
+            add(m.span(), m.group(0), "a commit after the pin %s" % pin[:12])
+    return [(s, why) for _, s, why in sorted(found)]
+
+
+def check_texts(d, out, args):
+    """{file name: rejects} for every frozen text present that holds a rejected string."""
+    cfg = load_config(args.config)
+    branches = lane_branches(args.lanes or cfg["pool"]["lanes_file"])
+    check_clone(args.repo_dir, [e["pin"] for e in frozen_texts(d, out).values()])
+    bad = {}
+    for path, e in sorted(frozen_texts(d, out).items()):
+        if os.path.exists(path):
+            with open(path) as f:
+                got = rejects(f.read(), e["pin"], args.repo_dir, branches, cfg["frozen_check"]["ruling_id"], out["pool"].get("product", ""))
+            if got:
+                bad[os.path.basename(path)] = got
+    return bad
+
+
+def say_rejects(name, got):
+    return "%s rejects %s" % (name, ", ".join("%r (%s)" % sw for sw in got))
 
 
 # --- commands -------------------------------------------------------------
@@ -262,10 +385,111 @@ def cmd_draw(args):
 
 
 def cmd_check(args):
-    faults = text_faults(args.dir, load_draw(args.dir))
+    out = load_draw(args.dir)
+    faults = text_faults(args.dir, out) + [say_rejects(n, got) for n, got in check_texts(args.dir, out, args).items()]
     if faults:
         raise SetupFault("; ".join(faults))
-    print("every frozen text is in place")
+    print("every frozen text is in place and passes the check")
+
+
+def slot_of(out, n):
+    """Where issue n sits in the draw: ("pair", "NN") or ("reserve", stratum)."""
+    for p, v in out["pairs"].items():
+        if v["issue"] == n:
+            return "pair", p
+    for st, rs in out["reserves"].items():
+        if any(r["issue"] == n for r in rs):
+            return "reserve", st
+    raise SystemExit("#%s is not drawn" % n)
+
+
+def resume_pass_over(d, out, issue):
+    """Finishes a pass-over that was interrupted after `draw.json` was saved and before the
+    old text was removed: the issue is logged as passed over, its kept copy exists, and its
+    old file is still where it was. Removes the old file when it is that same text; true
+    when the issue was already passed over."""
+    done = next((p for p in out["passed_over"] if p["issue"] == issue), None)
+    if done is None:
+        return False
+    kept = os.path.join(d, "passed-over-%s.md" % issue)
+    old = os.path.join(d, "%s.md" % done["slot"].split()[1]) if done["slot"].startswith("pair ") else reserve_text(d, issue)
+    if os.path.exists(old) and os.path.exists(kept) and open(old, "rb").read() == open(kept, "rb").read():
+        os.remove(old)
+        print("#%s was passed over already; removed its old text %s" % (issue, os.path.basename(old)), file=sys.stderr)
+    else:
+        print("#%s was passed over already: nothing to do" % issue, file=sys.stderr)
+    return True
+
+
+def cmd_start(args):
+    """Records the run-start boundary (section 4: a frozen text is passed over before either
+    arm starts). The role runs it after the check passes and before the first pair is
+    claimed; `pass-over` refuses once it is recorded."""
+    out = load_draw(args.dir)
+    if out.get("started"):
+        raise SystemExit("the run was already recorded as started at %s" % out["started"])
+    out["started"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    save_draw(args.dir, out)
+    print(json.dumps({"started": out["started"]}))
+
+
+def cmd_pass_over(args):
+    """Passes over a drawn issue or reserve whose frozen text failed the check, before
+    either arm starts (section 4): the next issue in the standing seed's order of its
+    stratum that meets every rule takes its place, the draw is checked again, and the one
+    passed over is logged with the strings that failed it."""
+    out = load_draw(args.dir)
+    if resume_pass_over(args.dir, out, args.issue):
+        return
+    if out.get("started") or out["used"] or out.get("empty"):
+        raise SystemExit("the run has started (%s): nothing is passed over now" % ("recorded at %s" % out["started"] if out.get("started") else "a reserve has been used"))
+    kind, where = slot_of(out, args.issue)
+    path = os.path.join(args.dir, "%s.md" % where) if kind == "pair" else reserve_text(args.dir, args.issue)
+    if not os.path.exists(path):
+        raise SystemExit("%s: missing; only a frozen text that fails the check is passed over" % os.path.basename(path))
+    cfg = load_config(args.config)
+    pin = (out["pairs"][where] if kind == "pair" else next(r for r in out["reserves"][where] if r["issue"] == args.issue))["pin"]
+    check_clone(args.repo_dir, [pin])
+    with open(path) as f:
+        got = rejects(f.read(), pin, args.repo_dir, lane_branches(args.lanes or cfg["pool"]["lanes_file"]), cfg["frozen_check"]["ruling_id"], out["pool"].get("product", ""))
+    if not got:
+        raise SystemExit("%s passes the check: nothing to pass over" % os.path.basename(path))
+    pool = out["pool"]
+    by = {i["number"]: i for i in pool["issues"]}
+    pairs = sorted(out["pairs"])
+    ten = [(out["pairs"][p]["stratum"], by[out["pairs"][p]["issue"]]) for p in pairs]
+    reserves = {st: [by[r["issue"]] for r in rs] for st, rs in out["reserves"].items()}
+    stratum = out["pairs"][where]["stratum"] if kind == "pair" else where
+    gone = {i["number"] for _, i in ten} | {i["number"] for rs in reserves.values() for i in rs} | {p["issue"] for p in out["passed_over"]}
+    skipped = []
+    for c in eligible(pool, out["seeds"][-1]["seed"], stratum):
+        if c["number"] in gone:
+            continue
+        t2 = [(st, c if i["number"] == args.issue else i) for st, i in ten]
+        r2 = {st: [c if i["number"] == args.issue else i for i in rs] for st, rs in reserves.items()}
+        why = type_check([i for _, i in t2]) or next((reserve_type_fault(t2, st, r) for st, rs in r2.items() for r in rs if reserve_type_fault(t2, st, r)), None)
+        if why:
+            skipped.append({"issue": c["number"], "why": why})
+            continue
+        break
+    else:
+        raise ShortPool("stratum %s has no issue left that meets every rule in place of #%s" % (stratum, args.issue))
+    out["passed_over"].append({"issue": args.issue, "slot": "pair %s" % where if kind == "pair" else "reserve of %s" % where, "rejects": [list(sw) for sw in got], "taken": c["number"], "skipped": skipped})
+    if kind == "pair":
+        out["pairs"][where] = entry(c, stratum)
+        new_path = path
+    else:
+        new_path = reserve_text(args.dir, c["number"])
+    out["reserves"] = reserves_out(pool, t2, r2)
+    if not all(all(r["checks"].values()) for rs in out["reserves"].values() for r in rs):
+        raise SetupFault("the draw does not stand with #%s in place of #%s" % (c["number"], args.issue))
+    # Copy, record, then remove the source: an interruption leaves a state a rerun finishes.
+    kept = os.path.join(args.dir, "passed-over-%s.md" % args.issue)
+    shutil.copyfile(path, kept)
+    save_draw(args.dir, out)
+    os.remove(path)
+    print(json.dumps({"passed_over": args.issue, "taken": c["number"], "slot": out["passed_over"][-1]["slot"]}))
+    print("%s; the triage role writes %s for #%s" % (say_rejects(os.path.basename(kept), got), os.path.basename(new_path), c["number"]), file=sys.stderr)
 
 
 def cmd_use_reserve(args):
@@ -280,7 +504,7 @@ def cmd_use_reserve(args):
         raise SystemExit("pair %s was already replaced" % args.replaces)
     used = {u["issue"] for u in out["used"]}
     stratum = dropped["stratum"]
-    left = [r for r in out["reserves"][stratum] if r["issue"] not in used and r["issue"] not in out.get("released", [])]
+    left = [r for r in out["reserves"][stratum] if r["issue"] not in used]
     pair = FIRST_RESERVE_PAIR + len(out["used"])
     if pair > LAST_RESERVE_PAIR:
         raise SetupFault("a seventh reserve is needed")
@@ -296,7 +520,7 @@ def cmd_use_reserve(args):
     if not os.path.exists(src):
         raise SetupFault("%s: missing, the frozen text of reserve %s" % (os.path.basename(src), r["issue"]))
     dropped["dropped"] = True
-    out["pairs"][nn] = {"issue": r["issue"], "title": r["title"], "stratum": stratum, "replaces": args.replaces}
+    out["pairs"][nn] = {"issue": r["issue"], "title": r["title"], "pin": r["pin"], "stratum": stratum, "replaces": args.replaces}
     out["used"].append({"pair": nn, "issue": r["issue"], "stratum": stratum, "replaces": args.replaces})
     # Copy, record, then remove the source: an interruption leaves a state a rerun finishes.
     shutil.copyfile(src, os.path.join(args.dir, "%s.md" % nn))
@@ -305,140 +529,27 @@ def cmd_use_reserve(args):
     print(json.dumps({"pair": nn, "issue": r["issue"], "stratum": stratum}))
 
 
-def held(out):
-    """Every issue the run holds: the 10 and all the reserves, used or not, less any
-    released early as urgent."""
-    every = {v["issue"] for v in out["pairs"].values()} | {r["issue"] for rs in out["reserves"].values() for r in rs}
-    return sorted(every - set(out.get("released", [])))
-
-
-def gh(*args, stdin=None):
-    run = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
-    if run.returncode:
-        raise RuntimeError("gh %s: %s" % (" ".join(args), run.stderr.strip() or run.stdout.strip()))
-    return run.stdout
-
-
-def issue_state(product, n):
-    """(label names, body, comments as (id, body)) of a product issue. A comment's id is
-    the number its url ends in."""
-    got = json.loads(gh("issue", "view", str(n), "-R", product, "--json", "labels,body,comments"))
-    comments = [(c["url"].rsplit("-", 1)[-1], c["body"]) for c in got.get("comments", [])]
-    return {l["name"] for l in got["labels"]}, got.get("body") or "", comments
-
-
-def is_open(product, n):
-    return json.loads(gh("issue", "view", str(n), "-R", product, "--json", "state"))["state"] == "OPEN"
-
-
-# The old tools' blocking sentence (move.md section 3): a sentence or list item with a
-# blocking word; each #N in it is a blocker.
-BLOCK_WORD = re.compile(r"(?i)\bblock(s|ed|er|ing)?\b")
-
-
-def blocking_sentences(text):
-    return [s for s in re.split(r"(?<=[.!?])\s+|\n+", text) if BLOCK_WORD.search(s)]
-
-
-def open_blocker(product, n, texts):
-    """Why an issue is still blocked at release, read the way the old tools read a blocker
-    from its body and comments: "gained", "unknown" (a blocking sentence names no issue, a
-    date or an answer owed, so it cannot be checked), or None when it names no open blocker.
-    A failed read is "unknown" too."""
-    try:
-        sentences = [s for t in texts for s in blocking_sentences(t)]
-        refs = {int(r) for s in sentences for r in re.findall(r"#(\d+)", s)} - {n}
-        if any(is_open(product, r) for r in sorted(refs)):
-            return "gained"
-        return "unknown" if any(not re.search(r"#\d+", s) for s in sentences) else None
-    except (RuntimeError, ValueError, KeyError):
-        return "unknown"
-
-
-def cmd_hold(args):
-    """Marks each held issue blocked with one comment naming the eval. The label and the
-    comment are each checked on their own, so a hold cut off between them is finished by
-    running it again, and holding twice comments nothing more. Before it adds the label it
-    records, once, whether the issue already carried it (section 4, D-188-2)."""
-    out = load_draw(args.dir)
-    for n in held(out):
-        have, _, comments = issue_state(args.product, n)
-        record = out.setdefault("held", {})
-        if str(n) not in record:
-            record[str(n)] = {"had_label": args.label in have}
-            save_draw(args.dir, out)
-        did = []
-        if args.label not in have:
-            gh("issue", "edit", str(n), "-R", args.product, "--add-label", args.label)
-            did.append("labelled")
-        if COMMENT not in [b.strip() for _, b in comments]:
-            gh("issue", "comment", str(n), "-R", args.product, "--body-file", "-", stdin=COMMENT)
-            did.append("commented")
-        print("#%s: %s" % (n, " and ".join(did) if did else "already held"))
-
-
-LEFT_BLOCKED = {
-    "had": "left blocked: blocked before the hold",
-    "gained": "left blocked: gained a blocker during the run",
-    "unknown": "left blocked: the blocker check could not be made",
-}
-
-
-def cmd_release(args):
-    """Removes the eval's comment from each held issue. The label comes off only when the
-    eval added it and the issue names no open blocker now; otherwise it stays and the issue
-    is listed as left blocked, for the run's report (D-188-2). With --issue N it does this
-    for that one issue, as the urgent release of eval.md section 8, and records it as
-    released so the end-of-run release and a later hold leave it alone; the rule is the
-    same (D-188-5). Running it again gives the same list."""
-    out = load_draw(args.dir)
-    record = out.get("held", {})
-    if args.issue is not None and args.issue not in held(out):
-        raise SystemExit("#%s is not held by this draw" % args.issue)
-    left = {}
-    for n in [args.issue] if args.issue is not None else held(out):
-        have, body, comments = issue_state(args.product, n)
-        for cid, text in comments:
-            if text.strip() == COMMENT:
-                gh("api", "-X", "DELETE", "repos/%s/issues/comments/%s" % (args.product, cid))
-        if str(n) not in record:
-            why = "unknown"
-        elif record[str(n)]["had_label"]:
-            why = "had"
-        else:
-            why = open_blocker(args.product, n, [body] + [t for _, t in comments if t.strip() != COMMENT])
-        if why:
-            left[n] = LEFT_BLOCKED[why]
-        elif args.label in have:
-            gh("issue", "edit", str(n), "-R", args.product, "--remove-label", args.label)
-        print("#%s: %s" % (n, left.get(n, "released")))
-    if args.issue is not None:
-        out.setdefault("released", []).append(args.issue)
-        save_draw(args.dir, out)
-    if left:
-        print("Left blocked, for the run's report:\n%s" % "\n".join("#%s %s" % kv for kv in left.items()))
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", default=os.path.join(HERE, "config"))
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("draw", "check", "use-reserve", "hold", "release"):
+    for name in ("draw", "check", "pass-over", "start", "use-reserve"):
         s = sub.add_parser(name)
         s.add_argument("--dir", required=True, help="the run's directory under eval/, holding draw.json and the frozen texts")
         if name == "draw":
-            s.add_argument("--pool", required=True, help="the triage role's sized pool (JSON)")
+            s.add_argument("--pool", required=True, help="the pool pool.py wrote, with user_visible written for each bug")
             s.add_argument("--seed", required=True, type=int)
             s.add_argument("--tries", type=int, default=DEFAULT_TRIES, help="seeds to try before giving up")
+        if name in ("check", "pass-over"):
+            s.add_argument("--repo-dir", required=True, help="a clone of the product repo with its base branch's history")
+            s.add_argument("--lanes", help="the lanes file; config's pool.lanes_file by default")
+        if name == "pass-over":
+            s.add_argument("--issue", required=True, type=int, help="the drawn issue or reserve whose frozen text failed the check")
         if name == "use-reserve":
             s.add_argument("--replaces", required=True, help="the dropped pair, two digits")
-        if name in ("hold", "release"):
-            s.add_argument("--product", required=True, help="owner/name of the product repo")
-            s.add_argument("--label", default=LABEL, help="the product repo's blocked label")
-        if name == "release":
-            s.add_argument("--issue", type=int, help="release this one issue early, as an urgent release (it stays released)")
     args = p.parse_args(argv)
     try:
-        {"draw": cmd_draw, "check": cmd_check, "use-reserve": cmd_use_reserve, "hold": cmd_hold, "release": cmd_release}[args.cmd](args)
+        {"draw": cmd_draw, "check": cmd_check, "pass-over": cmd_pass_over, "start": cmd_start, "use-reserve": cmd_use_reserve}[args.cmd](args)
     except ShortPool as e:
         print("short pool: %s" % e, file=sys.stderr)
         return 2

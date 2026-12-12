@@ -4,17 +4,25 @@
 //!
 //! The whole thread is read with `GET /api/topics/{id}` and shown in windows (D-299-1): the
 //! newest [`WINDOW`] posts, and the next [`WINDOW`] above each time the top is reached.
+//!
+//! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
+//! that holds them, marks them, and shows the find bar above the reply box.
 
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::markdown::MissingImage;
+use rune::{
+    Align, El, LiveRegion, LocalTime, ScrollPos, ScrollSpec, Span, TextEdit, Tx, col, el, row,
+    text,
+};
+use rune_kit::markdown::{Case, Dialect, Highlight, MissingImage};
+use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
-use super::{Device, Screen, State, home, mark};
+use super::attach::{self, Attached, Target};
+use super::{Device, Screen, State, cards, home, image, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -41,9 +49,16 @@ pub struct Thread {
     pub read: Read,
     /// The marks and pictures, from Home's nav when the thread opened.
     nav: Option<Nav>,
-    /// The oldest post in the window: it runs from here to the newest. Kept across refreshes.
+    /// The oldest post in the window: it runs from here to the newest, or to `last`. Kept
+    /// across refreshes.
     first: Option<u64>,
+    /// The newest post in the window when it stops short of the newest: a thread opened at an
+    /// old match holds [`WINDOW`] posts from it, so it never draws every post since. "Newer
+    /// posts" and "Newest" go on.
+    last: Option<u64>,
     pub draft: TextEdit,
+    /// The files attached to the draft.
+    pub files: Vec<Attached>,
     pub sending: bool,
     /// Why the last reply was not sent.
     error: Option<String>,
@@ -68,6 +83,20 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
+    /// Search's words, while the find bar is open.
+    find: Option<Find>,
+    /// What the owner has done to the thread's question, form and permission cards.
+    pub(super) cards: super::cards::Cards,
+}
+
+/// The words a thread was opened from search with (D-317-1, point 3): the posts that hold them,
+/// oldest first, and the one stepped to. Close drops it, and so does leaving the thread.
+pub struct Find {
+    words: String,
+    matches: Vec<u64>,
+    at: usize,
+    /// Whether the first match has been scrolled to: once, when the first read lands.
+    placed: bool,
 }
 
 pub enum Read {
@@ -76,18 +105,29 @@ pub enum Read {
     Failed,
 }
 
-/// A reply whose send got no answer (console-api.md, Amendment 2026-12-07 (17), "A send that
-/// got no answer").
+/// A reply sent and not yet known to have arrived: on its way, or with no answer
+/// (console-api.md, Amendment 2026-12-07 (17), "A send that got no answer").
 ///
-/// It is kept with the app's settings as well, so leaving the thread or the app does not turn it
-/// into a draft that Send offers again before a read has said whether the reply went through.
+/// It belongs to the thread, not to one screen of it (D-475-1): it is kept with the app's
+/// settings, beside the draft, before the request goes out, so a screen of the thread opened
+/// again, or after a restart, holds Send and reads back before a retry is offered.
 #[derive(Serialize, Deserialize)]
 struct Unsure {
     /// The draft as it stood, and what was sent of it.
     draft: String,
     words: String,
+    /// The ids of the files it carried (D-319-1).
+    #[serde(default)]
+    files: Vec<u64>,
+    /// How many files it carried. Their ids are known only once the answer is lost, so until
+    /// then a restarted app matches the post by this count.
+    #[serde(default)]
+    attached: usize,
     /// When the send started, on the device's clock.
     at: i64,
+    /// The number of the send, so its answer settles this one and not a later one.
+    #[serde(default)]
+    send: u64,
     #[serde(skip)]
     check: Check,
     /// The read that checks it.
@@ -107,6 +147,16 @@ enum Check {
 }
 
 impl Thread {
+    pub(super) fn uid(&self) -> u64 {
+        self.uid
+    }
+
+    /// Why the last reply was not sent.
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// Nothing is out for this thread: its read, and the tell of what the owner has seen. A
     /// read that lands starts the tell in the same step, so there is no gap between them.
     pub fn idle(&self) -> bool {
@@ -120,6 +170,9 @@ impl Thread {
 
     /// The line under the posts: why the last send failed, or that one may not have gone.
     fn said(&self) -> Option<String> {
+        if self.sending {
+            return None;
+        }
         match &self.unsure {
             Some(u) if u.check == Check::Reading => None,
             Some(_) => Some("This may not have sent.".into()),
@@ -139,8 +192,39 @@ fn unsure_key(origin: &str, id: u64) -> String {
     format!("unsure:thread:{origin}:{id}")
 }
 
+/// Where the option answers of thread `id` that got no reply are kept until a read says whether
+/// they were taken.
+pub(super) fn unsure_answers_key(origin: &str, id: u64) -> String {
+    format!("unsure-answers:thread:{origin}:{id}")
+}
+
+/// Keeps the option answers of thread `id` that got no reply with the app's settings, or drops
+/// the copy when none is left.
+pub(super) fn keep_unsure_answers(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else { return };
+    let (key, kept) = (unsure_answers_key(&t.origin, id), t.cards.unsure_answers());
+    if kept.is_empty() {
+        let _ = st.prefs.remove(&key);
+    } else {
+        let _ = st.prefs.set(&key, &kept);
+    }
+}
+
+/// [`keep_unsure_answers`] for a thread that is not open: adds `sent` for `post` to the copy
+/// kept for the thread of console `origin`.
+fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: cards::Submitted) {
+    let key = unsure_answers_key(origin, id);
+    let mut kept = st
+        .prefs
+        .get::<Vec<(u64, cards::Submitted)>>(&key)
+        .unwrap_or_default();
+    kept.retain(|(p, _)| *p != post);
+    kept.push((post, sent));
+    let _ = st.prefs.set(&key, &kept);
+}
+
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
-fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
+pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
     st.screens
         .iter_mut()
@@ -152,14 +236,35 @@ fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
 }
 
 /// [`find`] for the screen `uid` only.
-fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
+pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
     find(st, id).filter(|t| t.uid == uid)
 }
 
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
 pub fn open(st: &mut State, origin: String, id: u64, title: String) {
-    if matches!(st.top(), Screen::Thread(t) if t.id == id) {
+    open_with(st, origin, id, title, None);
+}
+
+/// Opens thread `id` from search: at the first post that holds `words`, with them marked.
+pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
+    let find = Find {
+        words: words.trim().to_owned(),
+        matches: Vec::new(),
+        at: 0,
+        placed: false,
+    };
+    open_with(st, origin, id, title, Some(find));
+}
+
+fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>) {
+    if let Screen::Thread(t) = st.top_mut()
+        && t.id == id
+    {
+        if find.is_some() {
+            t.find = find;
+            refresh(st, id);
+        }
         return;
     }
     let draft = TextEdit::new(
@@ -168,6 +273,16 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
             .unwrap_or_default(),
     );
     let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
+    // A send of this thread still on its way from another screen: Send is held until it answers.
+    let sending = unsure
+        .as_ref()
+        .is_some_and(|u| st.going.get(&(origin.clone(), id)) == Some(&u.send));
+    let files = attach::restored(st, &draft_key(&origin, id));
+    let cards = cards::Cards::restored(
+        st.prefs
+            .get::<Vec<(u64, cards::Submitted)>>(&unsure_answers_key(&origin, id))
+            .unwrap_or_default(),
+    );
     st.opened += 1;
     let thread = Thread {
         origin,
@@ -177,8 +292,10 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         read: Read::Loading,
         nav: home::nav(st).cloned(),
         first: None,
+        last: None,
         draft,
-        sending: false,
+        files,
+        sending,
         error: None,
         unsure,
         seq: 0,
@@ -191,6 +308,8 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
+        find,
+        cards,
     };
     super::open_thread(st, Screen::Thread(thread));
     refresh(st, id);
@@ -207,7 +326,11 @@ pub fn refresh(st: &mut State, id: u64) {
         u.read = Some(t.seq);
     }
     let (uid, seq, origin) = (t.uid, t.seq, t.origin.clone());
-    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin, id);
+    let words = t.find.as_ref().map(|f| f.words.clone());
+    let work = move |fetch: &dyn crate::client::Fetch| match words {
+        Some(words) => client::find(fetch, &origin, id, &words),
+        None => client::get(fetch, &origin, id),
+    };
     let started = super::run(st, work, move |st, answer, tx| {
         landed(st, id, (uid, seq), answer.ok(), tx);
     });
@@ -235,16 +358,28 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
             Some(_) => Check::Missing,
         };
     }
-    match answer {
+    let (first, answered) = match answer {
         Some(thread) => land(t, thread),
-        None if matches!(t.read, Read::Ready(_)) => {}
-        None => t.read = Read::Failed,
+        None if matches!(t.read, Read::Ready(_)) => (None, Vec::new()),
+        None => {
+            t.read = Read::Failed;
+            (None, Vec::new())
+        }
+    };
+    if let Some(post) = first {
+        tx.scroll_into_view(format!("post-{post}"));
     }
     let origin = t.origin.clone();
     if sent && let Some(u) = t.unsure.take() {
-        taken(st, id, &u.draft, tx);
+        taken(st, id, &u.draft, &u.files, tx);
     }
-    if find(st, id).is_some_and(|t| !t.checking()) {
+    // An option answer that got no reply is shown taken: its note and files are done with.
+    for sent in answered {
+        taken(st, id, &sent.draft, &sent.files, tx);
+    }
+    keep_unsure_answers(st, id);
+    // A send still on its way stays kept even when a read did not find it: it may land yet.
+    if find(st, id).is_some_and(|t| t.unsure.is_none() || (!t.checking() && !t.sending)) {
         let _ = st.prefs.remove(&unsure_key(&origin, id));
     }
     mark_seen(st, id);
@@ -253,12 +388,20 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
 impl Unsure {
     /// Whether `p` is the owner's post that the send made.
     fn sent(&self, p: &Post) -> bool {
-        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words
+        let mut files: Vec<u64> = p.files.iter().map(|f| f.id).collect();
+        let mut mine = self.files.clone();
+        files.sort_unstable();
+        mine.sort_unstable();
+        // The ids are not kept yet (the app went away before the answer): the count stands in.
+        let same = if mine.is_empty() && self.attached > 0 { files.len() == self.attached } else { files == mine };
+        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && same
     }
 }
 
 /// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
-fn land(t: &mut Thread, thread: client::Thread) {
+/// Returns the first match when the thread opened from search has yet to go to it, and what the
+/// option answers it shows taken had sent besides their option.
+fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Submitted>) {
     let posts = &thread.posts;
     if t.first.is_none() {
         t.first = posts.get(posts.len().saturating_sub(WINDOW)).map(|p| p.id);
@@ -267,8 +410,122 @@ fn land(t: &mut Thread, thread: client::Thread) {
     if !t.away || t.seen == 0 {
         t.seen = newest;
     }
+    let mut first = None;
+    if let Some(f) = t.find.as_mut() {
+        f.matches = thread.matches.clone();
+        f.at = f.at.min(f.matches.len().saturating_sub(1));
+        if !f.placed
+            && let Some(&post) = f.matches.first()
+        {
+            f.placed = true;
+            first = Some(post);
+        }
+    }
     t.title = thread.title.clone();
+    t.cards.start(&thread);
+    let answered = t.cards.settle(&thread);
     t.read = Read::Ready(thread);
+    if let Some(post) = first {
+        show(t, post);
+    }
+    (first, answered)
+}
+
+/// Moves the window to hold `post`, which the view then goes to, and opens it whole: a match
+/// past the fold of a long post is drawn and marked. A post outside the window starts a new
+/// one, [`WINDOW`] posts from it, so a match early in a long thread never draws every post
+/// since; the posts after it are read with "Newer posts" and "Newest".
+fn show(t: &mut Thread, post: u64) {
+    t.more.insert(post);
+    let Read::Ready(thread) = &t.read else {
+        return;
+    };
+    let posts = &thread.posts;
+    let Some(at) = posts.iter().position(|p| p.id == post) else {
+        return;
+    };
+    let (from, to) = bounds(t.first, t.last, posts);
+    if at < from || at >= to {
+        let end = at + WINDOW;
+        t.first = Some(post);
+        t.last = (end < posts.len()).then(|| posts[end - 1].id);
+    }
+}
+
+/// The window's first and one past its last post, as places in `posts`.
+fn bounds(first: Option<u64>, last: Option<u64>, posts: &[Post]) -> (usize, usize) {
+    let from = first
+        .and_then(|f| posts.iter().position(|p| p.id >= f))
+        .unwrap_or(0);
+    let to = last
+        .and_then(|l| posts.iter().rposition(|p| p.id <= l))
+        .map_or(posts.len(), |i| i + 1);
+    (from, to.max(from))
+}
+
+/// The byte ranges of the search's words in the thread's title; none unless opened from search
+/// (D-317-3).
+fn title_marks(t: &Thread) -> Vec<std::ops::Range<usize>> {
+    t.find.as_ref().map_or_else(Vec::new, |f| {
+        super::search::matched(&t.title, &words(&f.words))
+    })
+}
+
+/// Whether the title holds every word of the search, as a hit on the title alone does. A title
+/// that holds only some of the words, with the rest in the posts, is not one.
+fn title_hit(t: &Thread) -> bool {
+    t.find.as_ref().is_some_and(|f| {
+        let words = words(&f.words);
+        !words.is_empty()
+            && words
+                .iter()
+                .all(|w| !super::search::matched(&t.title, &[w]).is_empty())
+    })
+}
+
+/// The words of the title the search marked, for the tests.
+#[cfg(test)]
+pub(super) fn title_marked(t: &Thread) -> Vec<String> {
+    title_marks(t)
+        .into_iter()
+        .map(|r| t.title[r].to_owned())
+        .collect()
+}
+
+/// The title drawn with the search's words marked.
+fn titled(t: &Thread, k: &Kit) -> El {
+    let spans: Vec<Span> = title_marks(t)
+        .into_iter()
+        .map(|r| Span {
+            weight: Some(650.0),
+            bg: Some(k.c.warning.bg),
+            bg_pad: 1.0,
+            ..Span::new(r.start, r.end)
+        })
+        .collect();
+    text(t.title.clone()).spans(spans)
+}
+
+/// Steps the find bar by `by` matches, round from the last to the first, and goes to the post.
+fn step(st: &mut State, id: u64, by: isize, tx: &mut Tx) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let Some(f) = t.find.as_mut().filter(|f| !f.matches.is_empty()) else {
+        return;
+    };
+    let n = f.matches.len() as isize;
+    f.at = (f.at as isize + by).rem_euclid(n) as usize;
+    let post = f.matches[f.at];
+    show(t, post);
+    tx.scroll_into_view(format!("post-{post}"));
+}
+
+/// Close on the find bar: the bar and the marks go.
+fn close_find(st: &mut State, id: u64) {
+    if let Some(t) = find(st, id) {
+        t.find = None;
+    }
 }
 
 /// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
@@ -288,18 +545,19 @@ pub(super) fn tick(st: &mut State) -> bool {
 
 /// The posts in the window.
 fn window<'a>(t: &Thread, posts: &'a [Post]) -> &'a [Post] {
-    let from = t
-        .first
-        .and_then(|f| posts.iter().position(|p| p.id >= f))
-        .unwrap_or(0);
-    &posts[from..]
+    let (from, to) = bounds(t.first, t.last, posts);
+    &posts[from..to]
 }
 
 /// What the posts' viewport holds, as a number: it changes with the window and when the read
 /// lands, so a place reported for older content is told from one for this.
 fn drawn(t: &Thread) -> u64 {
     match &t.read {
-        Read::Ready(thread) => window(t, &thread.posts).len() as u64 + 1,
+        Read::Ready(thread) => {
+            let (from, to) = bounds(t.first, t.last, &thread.posts);
+            // The window moving to other posts of the same count is another content.
+            ((from as u64) << 32) | ((to - from) as u64 + 1)
+        }
         _ => 0,
     }
 }
@@ -326,12 +584,11 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     if !t.armed && at.max[1] > 0.0 {
         return false;
     }
-    let shown = window(t, &thread.posts);
-    let from = thread.posts.len() - shown.len();
+    let (from, _) = bounds(t.first, t.last, &thread.posts);
     if from == 0 {
         return false;
     }
-    let top = shown.first().map(|p| p.id);
+    let top = thread.posts.get(from).map(|p| p.id);
     t.first = Some(thread.posts[from.saturating_sub(WINDOW)].id);
     t.armed = false;
     if let Some(top) = top {
@@ -380,78 +637,239 @@ fn mark_seen(st: &mut State, id: u64) {
 }
 
 fn newest(st: &mut State, id: u64, tx: &mut Tx) {
+    if let Some(t) = find(st, id)
+        && t.last.take().is_some()
+        && let Read::Ready(thread) = &t.read
+    {
+        // The window stopped short of the newest: it is the newest posts again.
+        t.first = thread.posts.get(thread.posts.len().saturating_sub(WINDOW)).map(|p| p.id);
+    }
     away(st, id, false);
     tx.scroll_to_bottom("thread-posts");
 }
 
-/// Sends the draft as a reply. The draft stays until the console takes it.
+/// Sends the draft as a reply: uploads each file attached, then writes the reply with them once
+/// every upload has gone. The draft stays until the console takes it, and a failed upload
+/// leaves the reply unsent. With an option picked on a question, the write is the answer to it:
+/// the option, the draft as its note, and the files.
+///
+/// The send is kept, by thread, before the request goes out (D-475-1): whichever screen of the
+/// thread is open when the answer comes, or none, the answer settles it.
 pub fn send(st: &mut State, id: u64) {
+    send_as(st, id, false);
+}
+
+/// Sends the draft; `again` when it is the one sent by itself after sign-in, which is not
+/// sent a third time.
+fn send_as(st: &mut State, id: u64, again: bool) {
     let now = (st.device.now)();
+    let wake = attach::waker(st.handle.clone());
+    let dir = st.attached.clone();
     let Some(t) = find(st, id) else {
         return;
     };
     let draft = t.draft.text.clone();
     let words = draft.trim().to_owned();
-    if words.is_empty() || t.sending || t.checking() {
+    let pick = t.cards.pick.clone();
+    if (words.is_empty() && t.files.is_empty() && pick.is_none()) || t.sending || t.checking() {
         return;
     }
     t.sending = true;
     t.error = None;
     t.unsure = None;
+    if let Some((post, _)) = &pick {
+        t.cards.begin(*post);
+        keep_unsure_answers(st, id);
+    }
+    let Some(t) = find(st, id) else { return };
     let (uid, origin) = (t.uid, t.origin.clone());
-    let _ = st.prefs.remove(&unsure_key(&origin, id));
+    let files = t.files.clone();
     let kept = origin.clone();
+    let key = unsure_key(&origin, id);
+    let thread = (origin.clone(), id);
+    // A plain reply is kept, by thread, before the request goes out: a screen opened while it is
+    // out, or after a restart, holds Send and reads back. An answer to an option is the cards'.
+    let number = if pick.is_none() {
+        st.sends += 1;
+        let unsure = Unsure {
+            draft: draft.clone(),
+            words: words.clone(),
+            files: Vec::new(),
+            attached: files.len(),
+            at: now,
+            send: st.sends,
+            check: Check::Reading,
+            read: None,
+        };
+        let _ = st.prefs.set(&key, &unsure);
+        st.going.insert(thread.clone(), st.sends);
+        if let Some(t) = find(st, id) {
+            t.unsure = Some(unsure);
+        }
+        st.sends
+    } else {
+        let _ = st.prefs.remove(&key);
+        0
+    };
     let sent = words.clone();
-    let work = move |fetch: &dyn crate::client::Fetch| client::reply(fetch, &origin, id, &sent);
-    let started = super::run(st, work, move |st, answer, tx| {
-        if let Some(t) = find_uid(st, id, uid) {
+    let picked = pick.clone();
+    let passkey = std::sync::Arc::clone(&st.passkey);
+    let (going, mine) = (thread.clone(), thread);
+    let work = move |fetch: &dyn crate::client::Fetch| {
+        let up = attach::upload(fetch, &origin, dir.as_deref(), &files, now, &wake);
+        let wrote = match (&up.failed, &pick) {
+            (Some(_), _) => None,
+            (None, Some((post, key))) => Some(client::answer(
+                fetch,
+                &*passkey,
+                &origin,
+                *post,
+                key,
+                &sent,
+                &up.all(),
+            )),
+            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all())),
+        };
+        (up, wrote)
+    };
+    let started = super::run(st, work, move |st, (up, wrote), tx| {
+        let to = Target::Reply(id);
+        let open = find_uid(st, id, uid).is_some();
+        // Whether the kept send is still this one: a read-back may have settled it already.
+        let ours = number != 0 && st.prefs.get::<Unsure>(&key).is_some_and(|u| u.send == number);
+        if number != 0 && st.going.get(&going) == Some(&number) {
+            st.going.remove(&going);
+        }
+        if number != 0 {
+            // Whichever screen of the thread is open now, its Send is held no longer.
+            if let Some(t) = find(st, id) {
+                t.sending = false;
+            }
+        } else if let Some(t) = find_uid(st, id, uid) {
             t.sending = false;
         }
-        match answer {
-            Ok(()) => taken(st, id, &draft, tx),
-            // Nothing answered: the console may have it. The next read says.
-            Err(WriteError::NoAnswer) => {
-                let unsure = Unsure {
-                    draft,
-                    words,
-                    at: now,
-                    check: Check::Reading,
-                    read: None,
-                };
-                // Kept even when the thread has closed: it is opened with Send held.
-                let _ = st.prefs.set(&unsure_key(&kept, id), &unsure);
-                if let Some(t) = find_uid(st, id, uid) {
-                    t.unsure = Some(unsure);
+        if open {
+            attach::uploaded(st, to, &up);
+        } else {
+            attach::uploaded_closed(st, &draft_key(&kept, id), &up);
+        }
+        let ids = up.all();
+        let settle = |st: &mut State| {
+            if ours {
+                let _ = st.prefs.remove(&key);
+                if let Some(t) = find(st, id) {
+                    t.unsure = None;
+                }
+            }
+        };
+        match wrote {
+            // An upload failed: its chip says why and offers Retry.
+            None => settle(st),
+            Some(Ok(())) => {
+                settle(st);
+                if picked.is_some()
+                    && let Some(c) = find(st, id).map(|t| &mut t.cards)
+                {
+                    c.pick = None;
+                }
+                taken(st, id, &draft, &ids, tx)
+            }
+            // An answer nothing answered: the console may have it. The read that follows says.
+            // Its files keep their ids: if it was taken they are its files, and if not they
+            // are still unused.
+            Some(Err(WriteError::NoAnswer)) if picked.is_some() => {
+                if let Some(post) = picked.as_ref().map(|(post, _)| *post) {
+                    let sent = cards::Submitted {
+                        draft,
+                        note: words,
+                        files: ids,
+                        at: now,
+                    };
+                    if find(st, id).is_some() {
+                        cards::unsure(st, id, post, sent);
+                    } else {
+                        // The thread closed while the answer was out: keep what it sent for
+                        // the read that follows the next visit.
+                        keep_closed_unsure(st, &kept, id, post, sent);
+                    }
+                }
+            }
+            // Nothing answered: the console may have it. The kept send stays, with the files it
+            // carried; the screen of the thread open now, if any, reads back, and one opened
+            // later reads back on opening.
+            Some(Err(WriteError::NoAnswer)) => {
+                if ours && let Some(mut unsure) = st.prefs.get::<Unsure>(&key) {
+                    unsure.files = ids;
+                    let _ = st.prefs.set(&key, &unsure);
+                    if let Some(t) = find(st, id) {
+                        t.unsure = Some(unsure);
+                    }
                     refresh(st, id);
                 }
             }
-            Err(e) => {
-                if let Some(t) = find_uid(st, id, uid) {
+            Some(Err(WriteError::SignIn)) if !again => {
+                settle(st);
+                let then: super::signin::Again = Box::new(move |st, signed| {
+                    if signed {
+                        send_as(st, id, true);
+                    } else if let Some(t) = find_uid(st, id, uid) {
+                        t.error = Some(WriteError::SignIn.line());
+                    }
+                });
+                super::signin::refused(st, then);
+            }
+            Some(Err(e)) => {
+                settle(st);
+                if open {
+                    attach::forget_ids(st, to);
+                }
+                if let Some((post, _)) = &picked {
+                    cards::refused(st, id, *post, e.line());
+                } else if let Some(t) = find(st, id) {
                     t.error = Some(e.line());
                 }
             }
         }
     });
-    if !started && let Some(t) = find(st, id) {
-        t.sending = false;
-        t.error = Some(WriteError::NoAnswer.line());
+    if !started {
+        st.going.remove(&mine);
+        if number != 0 {
+            let _ = st.prefs.remove(&unsure_key(&mine.0, id));
+        }
+        if let Some(t) = find(st, id) {
+            t.sending = false;
+            t.unsure = None;
+            t.error = Some(WriteError::NoAnswer.line());
+        }
     }
 }
 
 /// The console has the reply that `sent` was the draft of: that draft is done with, unless the
 /// owner has written on since, whether or not the thread is still open.
-fn taken(st: &mut State, id: u64, sent: &str, tx: &mut Tx) {
+pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut Tx) {
     if let Some(t) = find(st, id) {
         let origin = t.origin.clone();
         if t.draft.text == sent {
             t.draft = TextEdit::default();
         }
+        attach::sent(st, Target::Reply(id), files);
         newest(st, id, tx);
         refresh(st, id);
         forget(st, &origin, id, sent);
     } else if let Some(origin) = st.kept() {
+        attach::sent_closed(st, &draft_key(&origin, id), files);
         forget(st, &origin, id, sent);
     }
+}
+
+/// The files of thread `id`'s draft, and where they are kept.
+pub(super) fn files(st: &mut State, id: u64) -> Option<(String, &mut Vec<Attached>)> {
+    find(st, id).map(|t| (attach::key(&draft_key(&t.origin, id)), &mut t.files))
+}
+
+/// Whether thread `id`'s reply is sending.
+pub(super) fn busy(st: &mut State, id: u64) -> bool {
+    find(st, id).is_some_and(|t| t.sending)
 }
 
 /// Drops the kept copy of a draft when it is the one `sent`.
@@ -523,10 +941,15 @@ fn day_line(at: i64) -> String {
 
 /// The first part of a long body: up to [`LONG`] bytes, cut at a line end.
 fn cut(body: &str) -> Option<&str> {
-    if body.len() <= LONG {
+    cut_at(body, LONG)
+}
+
+/// The first part of `body` when it is longer than `long` bytes, cut at a line end.
+pub(super) fn cut_at(body: &str, long: usize) -> Option<&str> {
+    if body.len() <= long {
         return None;
     }
-    let mut end = LONG;
+    let mut end = long;
     while !body.is_char_boundary(end) {
         end -= 1;
     }
@@ -545,6 +968,42 @@ fn toggle(set: impl Fn(&mut Thread) -> &mut HashSet<u64> + 'static, id: u64, pos
     }
 }
 
+/// The words of a query, as search splits them: punctuation separates words.
+pub fn words(query: &str) -> Vec<&str> {
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// The marks on a post that holds the find bar's words: each one, the post stepped to drawn as
+/// the current one, keyed `mark-<post>-<n>`.
+fn marks(t: &Thread, p: &Post, shown: &str) -> Vec<(Vec<std::ops::Range<usize>>, Highlight)> {
+    let Some(f) = t.find.as_ref().filter(|f| f.matches.contains(&p.id)) else {
+        return Vec::new();
+    };
+    let current = f.matches.get(f.at) == Some(&p.id);
+    let dialect = Dialect::new().html_as_text(true);
+    let case = Case::Folded(Fold::default());
+    let mut found: Vec<_> = words(&f.words)
+        .into_iter()
+        .flat_map(|w| rune_kit::markdown::find_with(shown, w, case, dialect))
+        .collect();
+    found.sort_by_key(|r| r.first().map(|r| r.start));
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mark = if current {
+                Highlight::current()
+            } else {
+                Highlight::new()
+            };
+            (r, mark.key(format!("mark-{}-{i}", p.id)))
+        })
+        .collect()
+}
+
 fn body(t: &Thread, p: &Post, k: &Kit) -> El {
     let open = t.more.contains(&p.id);
     let shown = match cut(&p.text) {
@@ -552,6 +1011,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         _ => p.text.as_str(),
     };
     let markdown = Markdown::new(shown)
+        .highlights(marks(t, p, shown))
         .scroll_wide(true)
         .html_as_text(true)
         .missing_image(MissingImage::AltText)
@@ -577,7 +1037,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
             ),
         );
     }
-    if let (true, Some(detail)) = (p.card, &p.detail) {
+    if let (true, Some(detail)) = (p.alert(), &p.detail) {
         let open = t.detail.contains(&p.id);
         out = out.child(
             row().child(
@@ -676,7 +1136,15 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
         }
         main = main.child(head);
     }
-    let mut text_row = row().w_full().gap(6.0).child(body(t, p, k).grow(1.0));
+    let mut said = match (&t.read, &p.question, &p.permission) {
+        (Read::Ready(thread), Some(q), _) => cards::question(t, thread, p, q, k),
+        (_, None, Some(perm)) => cards::permission(t, p, perm, k),
+        _ => body(t, p, k),
+    };
+    if let Some(files) = image::on_post(&t.origin, &p.files, k) {
+        said = said.child(files);
+    }
+    let mut text_row = row().w_full().gap(6.0).child(said.grow(1.0));
     if grouped && owner {
         text_row = text_row.child(tick_mark(p, k));
     }
@@ -687,7 +1155,12 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
 fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
     let mut out = col().w_full().gap(2.0);
     let mut last: Option<&Post> = None;
-    for p in shown {
+    // An answer that chose an option shows on its question's card, not as a post.
+    let folded = match &t.read {
+        Read::Ready(thread) => cards::folded(thread, shown),
+        _ => HashSet::new(),
+    };
+    for p in shown.iter().filter(|p| !folded.contains(&p.id)) {
         let new_day = last.is_none_or(|l| day(l.at) != day(p.at));
         if new_day {
             out = out.child(
@@ -714,10 +1187,52 @@ fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
     out
 }
 
+/// The foot of a window that stops short of the newest post: "Newer posts" adds the next
+/// [`WINDOW`], "Newest" goes to the newest.
+fn newer(t: &Thread, k: &Kit) -> Option<El> {
+    let id = t.id;
+    t.last?;
+    Some(
+        row()
+            .w_full()
+            .gap(8.0)
+            .pt(12.0)
+            .child(
+                Button::new("Newer posts")
+                    .on_press(move |st: &mut State| more_newer(st, id))
+                    .build(k)
+                    .key("newer-posts"),
+            )
+            .child(
+                Button::new("Newest")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press_tx(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
+                    .build(k)
+                    .key("newest-posts"),
+            ),
+    )
+}
+
+/// Adds the next [`WINDOW`] posts to the foot of a window that stops short of the newest.
+fn more_newer(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let Read::Ready(thread) = &t.read else {
+        return;
+    };
+    let Some(last) = t.last else {
+        return;
+    };
+    let posts = &thread.posts;
+    let end = posts.iter().rposition(|p| p.id <= last).map_or(0, |i| i + 1) + WINDOW;
+    t.last = (end < posts.len()).then(|| posts[end - 1].id);
+}
+
 /// The first block of the scroll: the whole title, wrapped, and the members.
 fn top(t: &Thread, thread: Option<&client::Thread>, k: &Kit) -> El {
     let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0).child(
-        text(t.title.clone())
+        titled(t, k)
             .font(k.ty.body_medium)
             .color(k.c.text_base)
             .wrap()
@@ -756,7 +1271,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
     }
     // Pressing the title brings the whole of it, and the members, back into view.
     bar.child(
-        text(t.title.clone())
+        titled(t, k)
             .font(k.ty.body_medium)
             .color(k.c.text_base)
             .grow(1.0)
@@ -770,8 +1285,9 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
 
 /// The reply box: two lines growing to eight, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
-fn reply(t: &Thread, k: &Kit) -> El {
+fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
     let id = t.id;
+    let to = Target::Reply(id);
     let field = TextArea::new(&t.draft)
         .auto_grow(2, 8)
         .width(None)
@@ -781,13 +1297,18 @@ fn reply(t: &Thread, k: &Kit) -> El {
         .on_edit(edits(id))
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
         .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
+        .on_input_paste(move |st: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
+            attach::paste(st, to, c, tx)
+        })
         .build(k)
         .key("reply");
     let mut out = col()
+        .key("reply-box")
         .w_full()
         .px(16.0)
         .py(8.0)
         .gap(4.0)
+        .on_drop_files(move |st: &mut State, paths, tx| attach::dropped(st, Some(to), paths, tx))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden());
     if let Some(line) = t.said() {
         out = out.child(
@@ -798,22 +1319,87 @@ fn reply(t: &Thread, k: &Kit) -> El {
                 .key("send-error"),
         );
     }
+    if let Some(chips) = attach::chips(&t.files, to, t.sending, k) {
+        out = out.child(chips);
+    }
+    let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
     out.child(
         row()
             .w_full()
             .gap(8.0)
+            .child(attach::buttons(to, phone, t.sending, k))
             .child(el().grow(1.0).min_w(0.0).child(field))
-            .child(
-                Button::new("Send")
-                    .disabled(t.sending || t.checking() || t.draft.text.trim().is_empty())
+            .child(match &t.cards.pick {
+                // A picked option makes Send send the answer, with the draft as its note.
+                Some(_) => Button::new("Send answer")
+                    .disabled(t.sending || t.checking())
                     .on_press(move |st: &mut State| send(st, id))
                     .build(k)
                     .key("send"),
+                None => Button::new("Send")
+                    .disabled(t.sending || t.checking() || empty)
+                    .on_press(move |st: &mut State| send(st, id))
+                    .build(k)
+                    .key("send"),
+            }),
+    )
+}
+
+/// The find bar (D-317-1, point 3): "2 of 4", Previous, Next and Close, pinned above the reply
+/// box. The count is a live region, so a screen reader says it when it changes.
+fn find_bar(t: &Thread, k: &Kit) -> Option<El> {
+    let f = t.find.as_ref()?;
+    let id = t.id;
+    let count = match f.matches.len() {
+        0 if !f.placed && matches!(t.read, Read::Loading) => "Finding".to_owned(),
+        // A hit on the title alone: no post to step to (D-317-3).
+        0 if title_hit(t) => "Matched the title".to_owned(),
+        0 => "No matches".to_owned(),
+        n => format!("{} of {n}", f.at + 1),
+    };
+    let none = f.matches.is_empty();
+    let button = |label: &str, key: &str, by: isize| {
+        Button::new(label)
+            .variant(ButtonVariant::Ghost)
+            .disabled(none)
+            .on_press_tx(move |st: &mut State, tx: &mut Tx| step(st, id, by, tx))
+            .build(k)
+            .key(key.to_owned())
+    };
+    Some(
+        col()
+            .key("find-bar")
+            .w_full()
+            .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+            .child(
+                row()
+                    .w_full()
+                    .px(16.0)
+                    .py(4.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        text(count)
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .live_region(LiveRegion::Polite)
+                            .key("find-count"),
+                    )
+                    .child(button("Previous", "find-previous", -1))
+                    .child(button("Next", "find-next", 1))
+                    .child(
+                        Button::new("Close")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(move |st: &mut State| close_find(st, id))
+                            .build(k)
+                            .key("find-close"),
+                    ),
             ),
     )
 }
 
-pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
+pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
         Read::Ready(thread) => Some(thread),
@@ -821,7 +1407,9 @@ pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
     };
     let mut content = col().w_full().px(16.0).pb(12.0).child(top(t, ready, k));
     content = match &t.read {
-        Read::Ready(thread) => content.child(posts(t, window(t, &thread.posts), k)),
+        Read::Ready(thread) => content
+            .child(posts(t, window(t, &thread.posts), k))
+            .children(newer(t, k)),
         Read::Loading => content.child(
             text("Loading")
                 .font(k.ty.ui)
@@ -882,7 +1470,8 @@ pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
         .h_full()
         .child(bar(t, back, k))
         .child(middle)
-        .child(reply(t, k))
+        .children(find_bar(t, k))
+        .child(reply(t, k, device.phone))
 }
 
 #[cfg(test)]
@@ -1022,6 +1611,17 @@ mod tests {
         // The last table column starts outside the column, and the end of the code line is
         // outside it.
         for part in ["Why it matters to the change", "yard decision record"] {
+            // The question card under it is tall: scroll the part into sight first.
+            for _ in 0..20 {
+                let r = at(&rt, part);
+                if r[1] >= column[1] + 20.0 {
+                    break;
+                }
+                rt.wheel_xy(column[0] + 60.0, column[1] + 100.0, 0.0, 200.0);
+                for _ in 0..20 {
+                    rt.frame(1.0 / 60.0);
+                }
+            }
             let before = at(&rt, part);
             assert!(before[0] + before[2] > right, "{part} is wider: {before:?}");
             let y = before[1] + before[3] / 2.0;
@@ -1379,6 +1979,200 @@ mod tests {
         assert_eq!(writes(&fake, 10, "reply").len(), 1);
     }
 
+    /// Sends "Yes" from thread 10 and opens the thread again before the send's answer can
+    /// arrive: the answer lands on a later frame than this update.
+    fn send_and_reopen(rt: &mut Runtime<State>) {
+        rt.update(|st, _| {
+            set_draft(st, "Yes");
+            send(st, 10);
+            crate::ui::back(st);
+            open(st, KEPT.into(), 10, "Again".into());
+            let t = find(st, 10).unwrap();
+            assert!(t.sending && t.unsure.is_some(), "the reopened screen starts with Send held");
+            // A press on the reopened screen before the answer posts nothing.
+            send(st, 10);
+        });
+    }
+
+    /// Whether the thread shown holds Send, as its button does.
+    fn send_disabled(rt: &mut Runtime<State>) -> bool {
+        read(rt, |st| shown(st).is_some_and(|t| t.sending || t.checking()))
+    }
+
+    #[test]
+    fn a_screen_reopened_before_a_lost_answer_of_a_reply_yardd_stored_holds_send_and_finds_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        send_and_reopen(&mut rt);
+        rt.frame(1.0 / 60.0);
+        assert!(send_disabled(&mut rt), "Send is held");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
+        assert!(has(&rt, "post-99"), "the read-back found the post");
+        assert_eq!(draft_text(&mut rt), "");
+        assert!(read(&mut rt, |st| st.prefs.get::<Unsure>(&unsure_key(KEPT, 10)).is_none()), "the kept send is settled");
+        rt.click("send");
+        rt.update(|st, _| send(st, 10));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "a second press posts nothing");
+    }
+
+    #[test]
+    fn a_screen_reopened_before_a_lost_answer_of_a_reply_yardd_lost_offers_send_again_with_the_draft() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(false);
+        send_and_reopen(&mut rt);
+        rt.frame(1.0 / 60.0);
+        assert!(send_disabled(&mut rt), "Send is held");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert_eq!(draft_text(&mut rt), "Yes");
+        assert!(!send_disabled(&mut rt), "Send is offered again");
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        rt.click("send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.draft.text.is_empty()));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "the retry posts once");
+    }
+
+    /// Sends "Yes" from thread 10 with the settings in `file`, then drops the app before the
+    /// answer lands and opens thread 10 in a new one loaded from the same settings.
+    fn send_and_relaunch(fake: &Arc<Fake>, file: &std::path::Path) -> Runtime<State> {
+        let mut prefs = rune::prefs::Prefs::at(file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        rt.update(|st, _| {
+            set_draft(st, "Yes");
+            send(st, 10);
+        });
+        drop(rt);
+        // The request the old app made reaches the console, or is lost, after it is gone.
+        for _ in 0..400 {
+            if !writes(fake, 10, "reply").is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut rt = runtime(fake, rune::prefs::Prefs::at(file), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        // The reopened thread's read runs on a worker: held back, it cannot land (and settle the
+        // send) before the hold is looked at.
+        fake.hold_reads("/api/topics/10");
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held after the restart");
+        assert!(send_disabled(&mut rt));
+        fake.release_reads();
+        rt
+    }
+
+    #[test]
+    fn a_reply_sent_before_a_restart_is_held_and_read_back_both_ways() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // yardd holds the post: the read-back finds it.
+        let file = dir.join("held.json");
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        let mut rt = send_and_relaunch(&fake, &file);
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert_eq!(draft_text(&mut rt), "");
+        rt.update(|st, _| send(st, 10));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "nothing is sent again");
+        drop(rt);
+        // yardd does not hold it: Send is offered again with the draft.
+        let file = dir.join("lost.json");
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        let mut rt = send_and_relaunch(&fake, &file);
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(draft_text(&mut rt), "Yes");
+        assert!(!send_disabled(&mut rt), "Send is offered again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The reopened thread's read may land before the first frame is drawn. The read is not held
+    /// here: the test waits until the console has answered it (a condition, not a clock), then
+    /// draws the frame. The hold goes either way.
+    #[test]
+    fn a_read_that_lands_before_the_first_frame_of_a_reopened_thread_drops_the_hold() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("race.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let unsure = Unsure {
+            draft: "Yes".into(),
+            words: "Yes".into(),
+            files: Vec::new(),
+            attached: 0,
+            at: crate::ui_tests::NOW,
+            send: 1,
+            check: Check::Reading,
+            read: None,
+        };
+        prefs.set(&unsure_key(KEPT, 10), &unsure).unwrap();
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        let answered = |fake: &Fake| fake.answered().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+        let before = answered(&fake);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        // The worker has been answered: it queues the result at once, ahead of the frame.
+        while answered(&fake) == before {
+            std::thread::yield_now();
+        }
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert!(!send_disabled(&mut rt), "the read found the post: the hold is dropped");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_reply_with_files_sent_before_a_restart_is_found_by_its_file_count() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-pending-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("files.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        // What a send with one attached file saved when it started: no file ids yet.
+        let unsure = Unsure {
+            draft: "Yes".into(),
+            words: "Yes".into(),
+            files: Vec::new(),
+            attached: 1,
+            at: crate::ui_tests::NOW,
+            send: 1,
+            check: Check::Reading,
+            read: None,
+        };
+        prefs.set(&unsure_key(KEPT, 10), &unsure).unwrap();
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/10", with_owner_files("Yes", Some(101)));
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert!(writes(&fake, 10, "reply").is_empty(), "nothing is sent again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn opening_a_thread_tells_yardd_the_newest_post_seen() {
         let fake = Arc::new(Fake::console());
@@ -1502,5 +2296,491 @@ mod tests {
         assert_eq!(cut("short"), None);
         let body = format!("{}\n{}", "a".repeat(1990), "b".repeat(100));
         assert_eq!(cut(&body), Some("a".repeat(1990).as_str()));
+    }
+
+    // Files on a reply (ticket 21; Amendment D-320-1).
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        crate::pictures::tests::picture(w, h, false, ::image::ImageFormat::Png)
+    }
+
+    /// The text of the element keyed `key`.
+    fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .and_then(|e| e.text)
+    }
+
+    /// Pastes an image into the reply box.
+    fn paste_image(rt: &mut Runtime<State>) {
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        let image = rune::ClipboardImage::from_png(png(4, 4)).unwrap();
+        rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// A file of `n` bytes in a folder of its own, named `name`.
+    fn on_disk(tag: &str, name: &str, n: usize) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yard-attach-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, vec![7_u8; n]).unwrap();
+        path
+    }
+
+    fn files_sent(fake: &Fake) -> Vec<serde_json::Value> {
+        writes(fake, 10, "reply").into_iter().map(|w| w["files"].clone()).collect()
+    }
+
+    fn sent_back(st: &State) -> bool {
+        shown(st).is_some_and(|t| t.idle() && !t.sending)
+    }
+
+    #[test]
+    fn pasted_images_are_named_in_turn_and_upload_only_on_send_before_the_reply() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        paste_image(&mut rt);
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
+        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-2.png"));
+        assert!(fake.uploads().is_empty(), "nothing goes until Send");
+        assert!(writes(&fake, 10, "reply").is_empty());
+        type_reply(&mut rt, "See");
+        rt.click("send");
+        until(&mut rt, sent_back);
+        let names: Vec<_> = fake.uploads().into_iter().map(|(url, name, _)| (url, name)).collect();
+        let url = format!("{KEPT}/api/files");
+        assert_eq!(names, [(url.clone(), "pasted-1.png".to_owned()), (url, "pasted-2.png".to_owned())]);
+        assert_eq!(writes(&fake, 10, "reply")[0]["text"], "See");
+        assert_eq!(files_sent(&fake), [serde_json::json!([101, 102])], "one post, once");
+        assert!(!has(&rt, "chip-0"), "the files leave the draft once sent");
+        assert_eq!(read(&mut rt, |st| st.prefs.get::<serde_json::Value>(&attach::key(&draft_key(KEPT, 10)))), None);
+    }
+
+    #[test]
+    fn the_phone_mounts_the_system_paste_control_over_the_reply_box_and_it_attaches_images() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.frame(1.0 / 60.0);
+        let at = crate::platform::placed().expect("the control is over the box");
+        assert_eq!([at[2], at[3]], [34.0, 34.0], "it takes the place the box keeps for it");
+        // A press hands over two images: named in turn, after any already pasted.
+        crate::platform::press_paste(Ok(vec![png(4, 4), png(5, 5)]));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
+        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-2.png"));
+        crate::platform::press_paste(Err("That image could not be read".into()));
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"That image could not be read".to_owned()));
+        // With the thread closed no box is on screen, and the control is taken off.
+        rt.update(|st, _| crate::ui::back(st));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(crate::platform::placed(), None);
+    }
+
+    #[test]
+    fn the_mac_has_no_system_paste_control() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, crate::ui_tests::MAC, 10);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(crate::platform::placed(), None);
+    }
+
+    #[test]
+    fn a_reply_of_files_alone_sends_with_blank_text() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        rt.click("send");
+        until(&mut rt, sent_back);
+        assert_eq!(writes(&fake, 10, "reply")[0]["text"], "");
+        assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
+    }
+
+    #[test]
+    fn a_picked_file_shows_its_upload_s_progress_on_its_chip() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.click("attach-file");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.file_dialog().is_some(), "the picker is up");
+        let path = on_disk("progress", "plan.pdf", 1000);
+        rt.resolve_file_dialog_files(Some(vec![path.clone()])).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("plan.pdf"));
+        assert_eq!(text_of(&rt, "chip-status-0").as_deref(), Some("1.0 KB"));
+        fake.hold_uploads();
+        rt.click("send");
+        // The fake holds the upload half sent: block until it says so, then one frame draws it.
+        fake.wait_for_half_sent();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(read(&mut rt, |st| shown(st).unwrap().files[0].up()), attach::Up::Going(500));
+        assert_eq!(text_of(&rt, "chip-status-0").as_deref(), Some("Uploading 50%"));
+        assert!(writes(&fake, 10, "reply").is_empty(), "the post waits for its files");
+        fake.release_uploads();
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn an_answer_carries_the_files_attached_in_the_reply_box() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        rt.click("pick-18-A");
+        rt.frame(1.0 / 60.0);
+        type_reply(&mut rt, "See the picture");
+        rt.click("send");
+        until(&mut rt, sent_back);
+        let answers: Vec<serde_json::Value> = fake
+            .written()
+            .into_iter()
+            .filter(|(_, url, _)| url.ends_with("/api/questions/18/answer"))
+            .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+            .collect();
+        assert_eq!(
+            answers,
+            [serde_json::json!({"option": "A", "text": "See the picture", "files": [101]})]
+        );
+        assert!(writes(&fake, 10, "reply").is_empty(), "no plain reply went with it");
+        assert_eq!(fake.uploads().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_upload_keeps_the_post_unsent_and_its_chip_offers_retry() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        type_reply(&mut rt, "See");
+        fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
+        rt.click("send");
+        until(&mut rt, sent_back);
+        assert_eq!(
+            text_of(&rt, "chip-status-0").as_deref(),
+            Some("Not sent: this file is too large for Yard")
+        );
+        assert!(has(&rt, "chip-retry-0"));
+        assert!(writes(&fake, 10, "reply").is_empty(), "no post without its files");
+        assert_eq!(draft_text(&mut rt), "See");
+        fake.answer_uploads(None);
+        rt.click("chip-retry-0");
+        until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.draft.text.is_empty()));
+        assert_eq!(fake.uploads().len(), 2, "the failed upload and its retry");
+        assert_eq!(files_sent(&fake), [serde_json::json!([102])]);
+    }
+
+    #[test]
+    fn a_draft_s_files_are_kept_on_the_device_and_sent_after_a_relaunch_a_day_later() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-thread-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        paste_image(&mut rt);
+        type_reply(&mut rt, "Later");
+        drop(rt);
+        let copies: Vec<_> = std::fs::read_dir(dir.join("attached")).unwrap().collect();
+        assert_eq!(copies.len(), 1, "a copy is kept beside the settings");
+        let mut rt = crate::ui_tests::runtime_on(&fake, rune::prefs::Prefs::at(&file), PHONE, || {
+            crate::ui_tests::NOW + crate::ui_tests::DAY
+        });
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        assert_eq!(draft_text(&mut rt), "Later");
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
+        rt.click("send");
+        until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
+        assert_eq!(fake.uploads()[0].2, png(4, 4), "the copy on the device is what goes");
+        assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
+        assert_eq!(std::fs::read_dir(dir.join("attached")).unwrap().count(), 0, "and it is gone once sent");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Thread 10 with the owner's post `words` carrying file `file`, or none.
+    fn with_owner_files(words: &str, file: Option<u64>) -> String {
+        let mut body: serde_json::Value =
+            serde_json::from_str(&with_owner_post(words, crate::ui_tests::NOW + 1000)).unwrap();
+        let files: Vec<_> = file
+            .into_iter()
+            .map(|id| serde_json::json!({"id": id, "name": "pasted-1.png", "kind": "png", "size": 70,
+                "width": 4, "height": 4, "removed": false, "missing": false}))
+            .collect();
+        body["posts"].as_array_mut().unwrap().last_mut().unwrap()["files"] = files.into();
+        body.to_string()
+    }
+
+    /// Sends "Yes" with a pasted image and no answer, the thread then reading `after`.
+    fn unanswered_with_a_file(after: String) -> (Arc<Fake>, Runtime<State>) {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        type_reply(&mut rt, "Yes");
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", after);
+        rt.click("send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_none_or(|u| u.check != Check::Reading))
+        });
+        (fake, rt)
+    }
+
+    #[test]
+    fn a_reply_with_files_and_no_answer_is_found_by_its_text_and_its_files() {
+        let (fake, mut rt) = unanswered_with_a_file(with_owner_files("Yes", Some(101)));
+        assert!(read(&mut rt, |st| shown(st).unwrap().unsure.is_none()));
+        assert_eq!(draft_text(&mut rt), "", "the post is there: the draft is done with");
+        assert!(!has(&rt, "chip-0"), "and so are its files");
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "nothing is sent again");
+    }
+
+    #[test]
+    fn a_post_with_the_same_words_and_not_the_same_files_is_not_the_reply() {
+        let (_, mut rt) = unanswered_with_a_file(with_owner_files("Yes", None));
+        assert!(read(&mut rt, |st| shown(st).unwrap().unsure.as_ref().is_some_and(|u| u.check == Check::Missing)));
+        assert_eq!(draft_text(&mut rt), "Yes");
+        assert!(has(&rt, "chip-0"));
+    }
+
+    /// Thread 500: one post with an image, a document, and a removed and a missing file.
+    fn with_files(fake: &Fake) {
+        fake.serve(
+            "/api/topics/500",
+            serde_json::json!({"id": 500, "title": "Files", "state": "open",
+                "members": ["design"], "posts": [{
+                    "id": 1, "at": 1_796_209_800_000_i64, "sender": "design", "kind": "reply",
+                    "text": "Here", "files": [
+                        {"id": 7, "name": "wide.png", "kind": "png", "size": 3000, "width": 1600, "height": 800,
+                         "removed": false, "missing": false},
+                        {"id": 11, "name": "a.png", "kind": "png", "size": 300, "width": 100, "height": 100,
+                         "removed": false, "missing": false},
+                        {"id": 12, "name": "b.png", "kind": "png", "size": 300, "width": 100, "height": 100,
+                         "removed": false, "missing": false},
+                        {"id": 8, "name": "plan.pdf", "kind": "pdf", "size": 182_044, "width": null, "height": null,
+                         "removed": false, "missing": false},
+                        {"id": 9, "name": "old.txt", "kind": "text", "size": 10, "width": null, "height": null,
+                         "removed": true, "missing": false},
+                        {"id": 10, "name": "lost.zip", "kind": "zip", "size": 10, "width": null, "height": null,
+                         "removed": false, "missing": true},
+                    ]}]})
+            .to_string(),
+        );
+        fake.file(7, &png(1600, 800));
+    }
+
+    #[test]
+    fn a_post_draws_its_image_in_reserved_space_and_other_files_as_rows() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        let [_, _, w, h] = rect(&rt, "file-7");
+        let post = rect(&rt, "body-1");
+        assert!(w <= post[2] + 0.5 && h <= image::TALL, "no wider than the post: {w}x{h}");
+        assert!((w / h - 2.0).abs() < 0.01, "its space is held from its size before it is read: {w}x{h}");
+        let (a, b) = (rect(&rt, "file-11"), rect(&rt, "file-12"));
+        assert_eq!((a[1], a[2], a[3]), (b[1], 100.0, 100.0), "small images share a row");
+        assert!(b[0] > a[0] + a[2]);
+        assert!(a[1] > rect(&rt, "file-7")[1], "the wide one fills its own");
+        until(&mut rt, |st| shown(st).is_some_and(|t| image::loaded(&t.origin, 7)));
+        let words = texts(&rt);
+        for w in ["PDF", "plan.pdf", "182.0 KB", "old.txt was removed", "lost.zip is missing"] {
+            assert!(words.contains(&w.to_owned()), "{w}: {words:?}");
+        }
+        rt.click("file-8");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/8")]);
+    }
+
+    /// Opens image 7 by a press and waits for its pixels.
+    fn image_open(rt: &mut Runtime<State>) {
+        rt.click("file-7");
+        until(rt, |st| matches!(st.top(), Screen::Image(i) if image::full_loaded(&i.origin, i.id)));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn zoomed(rt: &mut Runtime<State>) -> bool {
+        read(rt, |st| matches!(st.top(), Screen::Image(i) if i.zoom.zoomed()))
+    }
+
+    #[test]
+    fn an_image_opens_full_size_and_back_closes_it_on_the_phone_and_the_mac() {
+        for (size, name) in [(PHONE, "image-390"), (WIDE, "image-1200")] {
+            let fake = Arc::new(Fake::console());
+            with_files(&fake);
+            let mut rt = opened(&fake, size, 500);
+            image_open(&mut rt);
+            assert_eq!(text_of(&rt, "image-name").as_deref(), Some("wide.png"));
+            let full = rect(&rt, "image-full");
+            assert!(full[2] > size.0 * 0.8 && full[2] <= size.0, "fitted to the width: {full:?}");
+            assert!((full[2] / full[3] - 2.0).abs() < 0.01, "its shape kept: {full:?}");
+            compare(&mut rt, name);
+            rt.click("back");
+            until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(!has(&rt, "image"));
+            assert!(has(&rt, "file-7"));
+        }
+    }
+
+    #[test]
+    fn the_back_swipe_closes_an_image() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        image_open(&mut rt);
+        rt.touch(1, rune::TouchPhase::Started, 5.0, 320.0, 0.0);
+        rt.touch(1, rune::TouchPhase::Moved, 105.0, 320.0, 0.4);
+        rt.frame(0.4);
+        rt.touch(1, rune::TouchPhase::Moved, 205.0, 320.0, 0.8);
+        rt.frame(0.4);
+        rt.touch(1, rune::TouchPhase::Ended, 205.0, 320.0, 1.0);
+        rt.frame(0.2);
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+    }
+
+    #[test]
+    fn a_pinch_zooms_an_image_and_the_scroll_wheel_does_not() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, WIDE, 500);
+        image_open(&mut rt);
+        let [x, y, w, h] = rect(&rt, "image-stage");
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        rt.wheel(cx, cy, -120.0);
+        rt.frame(1.0 / 60.0);
+        assert!(!zoomed(&mut rt), "the wheel does not zoom");
+        rt.pointer_move(cx, cy);
+        rt.magnify_event(rune::MagnifyEvent::new(0.5).at(w / 2.0, h / 2.0));
+        rt.frame(1.0 / 60.0);
+        assert!(zoomed(&mut rt), "a pinch does");
+    }
+
+    #[test]
+    fn two_fingers_pinch_and_drag_an_image_on_the_phone() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        image_open(&mut rt);
+        let [x, y, w, h] = rect(&rt, "image-stage");
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        assert!(!zoomed(&mut rt));
+        rt.touch(1, rune::TouchPhase::Started, cx - 40.0, cy, 0.0);
+        rt.touch(2, rune::TouchPhase::Started, cx + 40.0, cy, 0.01);
+        rt.touch(1, rune::TouchPhase::Moved, cx - 50.0, cy, 0.02);
+        rt.touch(2, rune::TouchPhase::Moved, cx + 50.0, cy, 0.03);
+        rt.frame(0.04);
+        rt.touch(1, rune::TouchPhase::Moved, cx - 80.0, cy, 0.05);
+        rt.touch(2, rune::TouchPhase::Moved, cx + 80.0, cy, 0.06);
+        rt.frame(0.07);
+        assert!(zoomed(&mut rt), "a spread of two fingers zooms");
+        let before = rect(&rt, "image-full");
+        rt.touch(1, rune::TouchPhase::Moved, cx - 50.0, cy + 20.0, 0.08);
+        rt.touch(2, rune::TouchPhase::Moved, cx + 110.0, cy + 20.0, 0.09);
+        rt.frame(0.4);
+        let after = rect(&rt, "image-full");
+        assert!(after[0] != before[0] || after[1] != before[1], "a drag pans: {before:?} to {after:?}");
+        rt.touch(2, rune::TouchPhase::Ended, cx + 110.0, cy + 20.0, 0.10);
+        rt.touch(1, rune::TouchPhase::Ended, cx - 50.0, cy + 20.0, 0.11);
+        rt.frame(0.4);
+        rt.click("back");
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+    }
+
+    #[test]
+    fn an_image_opens_with_every_pixel_it_has_up_to_the_texture_limit() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        // File 7 is 3000 pixels wide: more than a tile is read at, less than the limit.
+        fake.file(7, &png(3000, 1500));
+        let mut rt = opened(&fake, PHONE, 500);
+        image_open(&mut rt);
+        assert_eq!(image::full_size(KEPT, 7), Some((3000, 1500)));
+        rt.click("back");
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(image::full_size(KEPT, 7), None, "it is let go when its screen closes");
+    }
+
+    #[test]
+    fn an_image_that_cannot_be_read_says_so_and_retry_reads_it_again() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        // The fake holds no bytes for file 12: the read fails, as it does offline.
+        rt.click("file-12");
+        until(&mut rt, |_| image::full_failed(KEPT, 12));
+        assert!(has(&rt, "image-failed"), "the screen says so");
+        assert!(!has(&rt, "image-loading"));
+        fake.file(12, &png(100, 100));
+        rt.click("image-retry");
+        until(&mut rt, |_| image::full_loaded(KEPT, 12));
+        assert!(has(&rt, "image-full"));
+        assert!(!has(&rt, "image-failed"));
+    }
+
+    #[test]
+    fn a_file_sent_before_a_reply_with_no_answer_is_uploaded_again_when_sent_a_day_later() {
+        static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(crate::ui_tests::NOW);
+        let fake = Arc::new(Fake::console());
+        let mut rt = crate::ui_tests::runtime_on(&fake, kept(KEPT), PHONE, || {
+            CLOCK.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        paste_image(&mut rt);
+        type_reply(&mut rt, "Yes");
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", with_owner_files("Yes", None));
+        rt.click("send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        assert_eq!(fake.uploads().len(), 1);
+        // The post is not there, so the draft is sent again; the hour its file's id lasts is over.
+        CLOCK.store(crate::ui_tests::NOW + crate::ui_tests::DAY, std::sync::atomic::Ordering::SeqCst);
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        rt.click("send");
+        until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
+        assert_eq!(fake.uploads().len(), 2, "the file goes up again from its copy");
+        assert_eq!(files_sent(&fake).last(), Some(&serde_json::json!([102])));
+    }
+
+    #[test]
+    fn a_file_whose_copy_cannot_be_kept_is_not_attached_and_the_owner_is_told() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-nocopy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file where the folder of copies belongs: it cannot be made.
+        std::fs::write(dir.join("attached"), b"in the way").unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        paste_image(&mut rt);
+        assert!(!has(&rt, "chip-0"), "a file that would not survive a restart is not shown as attached");
+        assert!(texts(&rt).contains(&"Could not keep pasted-1.png on this device.".to_owned()));
+        assert_eq!(read(&mut rt, |st| st.prefs.get::<serde_json::Value>(&attach::key(&draft_key(KEPT, 10)))), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

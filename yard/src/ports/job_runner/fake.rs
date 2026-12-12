@@ -38,9 +38,23 @@ pub struct FakeJobRunner {
     /// own `harness`.
     refused: RefCell<Vec<String>>,
     resumable: std::cell::Cell<bool>,
+    /// A resume the runner refuses at once although the job could be resumed.
+    resume_refused: std::cell::Cell<bool>,
+    /// The harness that serves a model is not the one the ended job ran in.
+    harness_changed: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
+    /// The harness session each started job ran in, by handle: a new one
+    /// for a start, its `from`'s for a resume. Reported as the job's
+    /// `session_id` once [`FakeJobRunner::resumable`] is set.
+    sessions: RefCell<HashMap<String, String>>,
+    /// The spec each resume was given, oldest first.
+    resumed_specs: RefCell<Vec<JobSpec>>,
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
+    /// What the jobs report once a stop is confirmed, when set.
+    tokens_after_stop: std::cell::Cell<Option<Option<u64>>>,
+    confirmed: std::cell::Cell<Option<u32>>,
+    pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
     tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
     on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
@@ -48,6 +62,9 @@ pub struct FakeJobRunner {
     through_tool: std::cell::Cell<bool>,
     /// The kinds that end through the tool, when not every author's.
     tool_kinds: RefCell<Option<Vec<JobKind>>>,
+    /// The kinds whose result this runner cannot give, as a `--direct`
+    /// run's live runner cannot.
+    unread: RefCell<Vec<JobKind>>,
     /// The files this runner wrote under the temp dir, removed when it drops.
     written: RefCell<Vec<std::path::PathBuf>>,
 }
@@ -67,10 +84,17 @@ impl FakeJobRunner {
         *self.tool_kinds.borrow_mut() = Some(kinds.to_vec());
     }
 
+    /// Say that this runner cannot give the result of jobs of `kinds`, as
+    /// a `--direct` run's runner cannot for a review, verify or diagnose.
+    pub fn unread(&self, kinds: &[JobKind]) {
+        *self.unread.borrow_mut() = kinds.to_vec();
+    }
+
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
             through_tool: std::cell::Cell::new(false),
             tool_kinds: RefCell::new(None),
+            unread: RefCell::new(Vec::new()),
             written: RefCell::new(Vec::new()),
             scripted: RefCell::new(HashMap::new()),
             errors: RefCell::new(HashMap::new()),
@@ -85,9 +109,16 @@ impl FakeJobRunner {
             lists: RefCell::new(HashMap::new()),
             refused: RefCell::new(Vec::new()),
             resumable: std::cell::Cell::new(false),
+            resume_refused: std::cell::Cell::new(false),
+            harness_changed: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
+            sessions: RefCell::new(HashMap::new()),
+            resumed_specs: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
+            tokens_after_stop: std::cell::Cell::new(None),
+            confirmed: std::cell::Cell::new(None),
+            pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
             tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
@@ -99,6 +130,12 @@ impl FakeJobRunner {
     /// for a job that reports no usage. 100 until set.
     pub fn use_tokens(&self, tokens: Option<u64>) {
         self.tokens.set(tokens);
+    }
+
+    /// Say what every job reports once a stop of it succeeds, as a job
+    /// that took one more turn before its supervisor wrote its record does.
+    pub fn use_tokens_after_stop(&self, tokens: Option<u64>) {
+        self.tokens_after_stop.set(Some(tokens));
     }
 
     /// Say what the job `handle` runs with, as its host would read it.
@@ -117,6 +154,19 @@ impl FakeJobRunner {
     /// until `hold(false)`.
     pub fn hold(&self, held: bool) {
         self.held.set(held);
+    }
+
+    /// Say how many compactions every job's transcript shows a later turn
+    /// after, running or ended, from now on; `None`, the default, for a
+    /// runner that cannot tell.
+    pub fn use_compactions_confirmed(&self, count: Option<u32>) {
+        self.confirmed.set(count);
+    }
+
+    /// Say how many compactions every job's transcript shows that no turn
+    /// followed: counted once the job has ended, not while it runs.
+    pub fn use_compactions_pending(&self, count: u32) {
+        self.pending.set(count);
     }
 
     /// Say what every job's record gives for its usage from now on.
@@ -211,9 +261,30 @@ impl FakeJobRunner {
         self.resumable.set(true);
     }
 
+    /// Make every resume fail at once, though the job can be resumed.
+    pub fn refuse_resumes(&self) {
+        self.resume_refused.set(true);
+    }
+
+    /// Say that the harness serving a model is no longer the one the ended
+    /// jobs ran in.
+    pub fn change_harness(&self) {
+        self.harness_changed.set(true);
+    }
+
     /// The job each resume went on from, and its prompt, oldest first.
     pub fn resumed(&self) -> Vec<(JobHandle, String)> {
         self.resumed.borrow().clone()
+    }
+
+    /// The spec each resume was given, oldest first.
+    pub fn resumed_specs(&self) -> Vec<JobSpec> {
+        self.resumed_specs.borrow().clone()
+    }
+
+    /// The harness session the job `handle` ran in.
+    pub fn session_of(&self, handle: &str) -> Option<String> {
+        self.sessions.borrow().get(handle).cloned()
     }
 
     /// Make the next `stop` fail, as a job that will not end would.
@@ -232,7 +303,12 @@ impl FakeJobRunner {
         self.fail_start.set(Some(launched));
     }
 
-    fn begin(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+    fn begin(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        from: Option<&JobHandle>,
+    ) -> Result<JobHandle, PortError> {
         self.keys.borrow_mut().push(key.to_string());
         let (state, output, text) = self
             .scripted
@@ -269,6 +345,12 @@ impl FakeJobRunner {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
         let handle = format!("job-{}", jobs.len());
+        let session = match from {
+            Some(from) => self.sessions.borrow().get(&from.0).cloned(),
+            None => None,
+        };
+        let session = session.unwrap_or_else(|| format!("session-{}", jobs.len()));
+        self.sessions.borrow_mut().insert(handle.clone(), session);
         if let Some(errors) = errors {
             self.error_files.borrow_mut().insert(handle.clone(), errors);
         }
@@ -387,6 +469,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
@@ -408,6 +491,10 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn reads_result(&self, kind: JobKind) -> bool {
+        !self.unread.borrow().contains(&kind)
+    }
+
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.through_tool.get()
             && self
@@ -440,10 +527,10 @@ impl JobRunner for FakeJobRunner {
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         match self.fail_start.take() {
-            None => self.begin(key, spec),
+            None => self.begin(key, spec, None),
             Some(launched) => {
                 if launched {
-                    self.begin(key, spec)?;
+                    self.begin(key, spec, None)?;
                 }
                 Err(PortError::Failed {
                     port: "job_runner",
@@ -461,6 +548,10 @@ impl JobRunner for FakeJobRunner {
         self.resumable.get() && self.job(job).is_ok()
     }
 
+    fn same_harness(&self, _job: &JobHandle, _model: &str) -> bool {
+        !self.harness_changed.get()
+    }
+
     /// A resume ends as a started job does: as the kind's next scripted job.
     fn resume(
         &self,
@@ -469,7 +560,7 @@ impl JobRunner for FakeJobRunner {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        if !self.can_resume(from) {
+        if !self.can_resume(from) || self.resume_refused.get() {
             return Err(PortError::Failed {
                 port: "job_runner",
                 message: format!("job {} cannot be resumed", from.0),
@@ -478,7 +569,8 @@ impl JobRunner for FakeJobRunner {
         self.resumed
             .borrow_mut()
             .push((from.clone(), prompt.to_string()));
-        self.begin(key, spec)
+        self.resumed_specs.borrow_mut().push(spec.clone());
+        self.begin(key, spec, Some(from))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -495,6 +587,9 @@ impl JobRunner for FakeJobRunner {
             });
         }
         self.stopped.borrow_mut().push(key.to_string());
+        if let Some(tokens) = self.tokens_after_stop.get() {
+            self.tokens.set(tokens);
+        }
         Ok(())
     }
 
@@ -520,6 +615,22 @@ impl JobRunner for FakeJobRunner {
         Ok(self.tokens.get())
     }
 
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let _ = job;
+        Ok(match ended {
+            true => self
+                .confirmed
+                .get()
+                .or((self.pending.get() > 0).then_some(0))
+                .map(|seen| seen + self.pending.get()),
+            false => self.confirmed.get(),
+        })
+    }
+
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         if self.fail_result.replace(false) {
             return Err(PortError::Failed {
@@ -528,10 +639,14 @@ impl JobRunner for FakeJobRunner {
             });
         }
         let (_, output, log) = self.job(job)?;
+        let mut usage = self.usage.borrow().clone();
+        if self.resumable.get() && usage.session_id.is_none() {
+            usage.session_id = self.session_of(&job.0);
+        }
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: self.tokens.get(),
-            usage: self.usage.borrow().clone(),
+            usage,
             output,
             errors: self.error_files.borrow().get(&job.0).cloned(),
         })

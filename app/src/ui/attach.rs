@@ -1,0 +1,736 @@
+//! Files attached to a draft (app.md, ticket 21; Amendment D-320-1): the reply box's and the
+//! new-thread box's. They belong to the draft: each is copied onto the device when attached and
+//! kept with the text through leaving the box and a restart, and is uploaded only on Send. Each
+//! chip shows its upload's progress; a failed upload keeps the post unsent and its chip offers
+//! the error and Retry.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rune::{AppHandle, ClipboardContent, El, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
+use serde::{Deserialize, Serialize};
+
+use super::{State, channel, thread};
+use crate::client::Fetch;
+use crate::client::files::{self, MOST};
+use crate::client::picture::WriteError;
+use crate::platform::{self, From, PickedFiles};
+
+/// The box files go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// The reply box of thread `id`.
+    Reply(u64),
+    /// The open channel's new-thread box.
+    NewThread,
+}
+
+/// The notice a drop with no box to take it shows, for [`NOTICE_SECS`].
+pub const NO_BOX: &str = "Open a thread or a channel to attach files.";
+pub const NOTICE_SECS: f64 = 4.0;
+
+/// Where an upload stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Up {
+    #[default]
+    Waiting,
+    /// This many bytes have gone.
+    Going(u64),
+    /// The line the owner reads.
+    Failed(String),
+}
+
+/// A file attached to a draft.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attached {
+    pub name: String,
+    pub size: u64,
+    /// The name of its copy in the folder of attached files.
+    kept: String,
+    /// What Yard named it once uploaded: a retry does not upload it again while the id is fresh.
+    #[serde(default)]
+    pub id: Option<u64>,
+    /// When `id` was given, in milliseconds since 1970 UTC.
+    #[serde(default)]
+    at: i64,
+    /// Its bytes, until the draft is next restored: with no folder (a test, a `--snap` run)
+    /// they are kept only here.
+    #[serde(skip)]
+    bytes: Option<Arc<Vec<u8>>>,
+    #[serde(skip)]
+    pub up: Arc<Mutex<Up>>,
+}
+
+/// How long an id Yard gave is reused. Yard drops an upload that no post has taken after an
+/// hour, so a file whose id is older than this is uploaded again from its copy on the device.
+const FRESH_MS: i64 = 30 * 60 * 1000;
+
+impl Attached {
+    /// Whether its id, if it has one, is still one Yard holds, `now` being the time of the send.
+    fn fresh(&self, now: i64) -> Option<u64> {
+        self.id.filter(|_| (0..FRESH_MS).contains(&(now - self.at)))
+    }
+
+    pub fn up(&self) -> Up {
+        self.up.lock().map(|u| u.clone()).unwrap_or_default()
+    }
+
+    fn set(&self, up: Up) {
+        if let Ok(mut u) = self.up.lock() {
+            *u = up;
+        }
+    }
+
+    /// Its bytes: those held, else its copy on the device.
+    fn bytes(&self, dir: Option<&Path>) -> Result<Arc<Vec<u8>>, String> {
+        if let Some(b) = &self.bytes {
+            return Ok(Arc::clone(b));
+        }
+        dir.and_then(|d| std::fs::read(d.join(&self.kept)).ok())
+            .map(Arc::new)
+            .ok_or_else(|| format!("{} is no longer on this device", self.name))
+    }
+}
+
+/// Where attached files are copied: a folder beside the settings file. `None` when the settings
+/// are kept nowhere.
+pub fn dir(settings: Option<&Path>) -> Option<PathBuf> {
+    Some(settings?.parent()?.join("attached"))
+}
+
+/// A name for a copy no other has.
+fn unique() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{nanos}-{}", N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Where the files of the draft kept under `draft` are kept.
+pub fn key(draft: &str) -> String {
+    format!("files:{draft}")
+}
+
+/// The files of `to`, and the settings key they are kept under.
+fn slot(st: &mut State, to: Target) -> Option<(String, &mut Vec<Attached>)> {
+    match to {
+        Target::Reply(id) => thread::files(st, id),
+        Target::NewThread => channel::files(st),
+    }
+}
+
+/// Whether `to` is sending: its files are fixed until the send ends.
+fn busy(st: &mut State, to: Target) -> bool {
+    match to {
+        Target::Reply(id) => thread::busy(st, id),
+        Target::NewThread => channel::busy(st),
+    }
+}
+
+/// Keeps the list of `to`'s files with the app's settings.
+fn keep(st: &mut State, to: Target) {
+    let Some((key, list)) = slot(st, to) else {
+        return;
+    };
+    let list = list.clone();
+    let _ = if list.is_empty() {
+        st.prefs.remove(&key)
+    } else {
+        st.prefs.set(&key, &list)
+    };
+}
+
+/// The files kept under `draft`.
+pub fn restored(st: &State, draft: &str) -> Vec<Attached> {
+    st.prefs.get(&key(draft)).unwrap_or_default()
+}
+
+/// Shows `line` over the window for [`NOTICE_SECS`].
+pub fn notice(st: &mut State, line: impl Into<String>, tx: &mut Tx) {
+    let until = st.clock + NOTICE_SECS;
+    st.notice = Some((line.into(), until));
+    tx.wake_at(until);
+}
+
+/// Attaches `picked` to `to`, as many as the limit leaves room for, each copied onto the device.
+pub fn add(st: &mut State, to: Target, picked: Vec<(String, Vec<u8>)>, tx: &mut Tx) {
+    if picked.is_empty() || busy(st, to) {
+        return;
+    }
+    let folder = st.attached.clone();
+    let Some((_, list)) = slot(st, to) else {
+        return;
+    };
+    let room = MOST.saturating_sub(list.len());
+    let over = picked.len() > room;
+    let mut lost = Vec::new();
+    for (name, bytes) in picked.into_iter().take(room) {
+        let kept = unique();
+        if let Some(d) = &folder
+            && std::fs::create_dir_all(d)
+                .and_then(|()| std::fs::write(d.join(&kept), &bytes))
+                .is_err()
+        {
+            // With no copy on the device the draft would lose it at a restart: it is not attached.
+            let _ = std::fs::remove_file(d.join(&kept));
+            lost.push(name);
+            continue;
+        }
+        list.push(Attached {
+            name,
+            size: bytes.len() as u64,
+            kept,
+            id: None,
+            at: 0,
+            bytes: Some(Arc::new(bytes)),
+            up: Arc::default(),
+        });
+    }
+    keep(st, to);
+    if !lost.is_empty() {
+        notice(
+            st,
+            format!("Could not keep {} on this device.", lost.join(", ")),
+            tx,
+        );
+    } else if over {
+        notice(st, format!("At most {MOST} files go on a post."), tx);
+    }
+}
+
+/// What a picker gave: attached, or why not shown as a notice.
+fn picked(st: &mut State, to: Target, answer: PickedFiles, tx: &mut Tx) {
+    match answer {
+        Ok(files) => add(st, to, files, tx),
+        Err(why) => notice(st, why, tx),
+    }
+}
+
+/// Opens a picker for files to attach to `to`.
+pub fn pick(st: &mut State, to: Target, from: From, tx: &mut Tx) {
+    let room = match slot(st, to) {
+        Some((_, list)) => MOST.saturating_sub(list.len()),
+        None => return,
+    };
+    if room == 0 {
+        return notice(st, format!("At most {MOST} files go on a post."), tx);
+    }
+    let handle = st.handle.clone();
+    platform::pick_files(
+        tx,
+        handle.as_ref(),
+        from,
+        room,
+        move |st: &mut State, answer, tx| picked(st, to, answer, tx),
+    );
+}
+
+/// Drops the file kept as `kept` from `to`, and its copy.
+pub fn remove(st: &mut State, to: Target, kept: &str) {
+    if busy(st, to) {
+        return;
+    }
+    let folder = st.attached.clone();
+    let Some((_, list)) = slot(st, to) else {
+        return;
+    };
+    list.retain(|a| a.kept != kept);
+    if let Some(d) = folder {
+        let _ = std::fs::remove_file(d.join(kept));
+    }
+    keep(st, to);
+}
+
+/// What was pasted into `to`'s box: an image is attached as `pasted-<n>.png`, copied files as
+/// themselves. Returns whether the paste was taken; plain text is left to the box.
+pub fn paste(st: &mut State, to: Target, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    let mut got = Vec::new();
+    if let Some(image) = content.image() {
+        let n = match pasted_so_far(st, to) {
+            Some(n) => n,
+            None => return false,
+        };
+        got.push((format!("pasted-{}.png", n + 1), image.png().to_vec()));
+    }
+    if !content.files().is_empty() {
+        // One past the limit, so that `add` says the rest were left off.
+        match platform::read_all(content.files(), MOST + 1) {
+            Ok(files) => got.extend(files),
+            Err(why) => notice(st, why, tx),
+        }
+    }
+    if got.is_empty() {
+        return content.image().is_some() || !content.files().is_empty();
+    }
+    add(st, to, got, tx);
+    true
+}
+
+/// The highest `n` among the `pasted-<n>.png` files of `to`, or `None` with no box.
+fn pasted_so_far(st: &mut State, to: Target) -> Option<u32> {
+    let (_, list) = slot(st, to)?;
+    Some(
+        list.iter()
+            .filter_map(|a| pasted(&a.name))
+            .max()
+            .unwrap_or(0),
+    )
+}
+
+/// What the system's paste control gave `to`'s box: each image attached as `pasted-<n>.png`.
+fn pasted_images(st: &mut State, to: Target, got: platform::Pasted, tx: &mut Tx) {
+    match got {
+        Ok(images) => {
+            let Some(n) = pasted_so_far(st, to) else {
+                return;
+            };
+            let files = images
+                .into_iter()
+                .zip(n + 1..)
+                .map(|(bytes, n)| (format!("pasted-{n}.png"), bytes))
+                .collect();
+            add(st, to, files, tx);
+        }
+        Err(why) => notice(st, why, tx),
+    }
+}
+
+/// The size of the paste control's place in the box, in points: the control shows its icon only,
+/// so that the box's field keeps its width on a phone.
+const PASTE_SIZE: (f32, f32) = (34.0, 34.0);
+
+/// Records where `to`'s paste control belongs: its place in the box was laid out at `rect`.
+fn placed(st: &mut State, to: Target, rect: [f32; 4]) {
+    st.paste = Some((to, rect));
+}
+
+/// Keeps the system's paste control over the box on screen: `on_screen` is the box the window
+/// shows, if any. It runs each frame, and tells the platform only of a change.
+pub fn sync_paste(st: &mut State, on_screen: Option<Target>) {
+    let want = st
+        .paste
+        .filter(|(to, _)| st.device.phone && !st.about && on_screen == Some(*to));
+    if want == st.pasting {
+        return;
+    }
+    st.pasting = want;
+    let Some(handle) = st.handle.clone() else {
+        return;
+    };
+    let deliver: platform::Deliver = match want {
+        Some((to, _)) => Arc::new(move |got| {
+            handle.update(move |st: &mut State, tx: &mut Tx| pasted_images(st, to, got, tx));
+        }),
+        None => Arc::new(|_| {}),
+    };
+    platform::paste_control(deliver, want.map(|(_, rect)| rect));
+}
+
+/// `n` of a name `pasted-<n>.png`.
+fn pasted(name: &str) -> Option<u32> {
+    name.strip_prefix("pasted-")?
+        .strip_suffix(".png")?
+        .parse()
+        .ok()
+}
+
+/// Files dropped on the window: to `to`, or with no box on screen to take them, nothing
+/// attached and the notice.
+pub fn dropped(st: &mut State, to: Option<Target>, paths: &[PathBuf], tx: &mut Tx) {
+    let Some(to) = to else {
+        return notice(st, NO_BOX, tx);
+    };
+    let room = match slot(st, to) {
+        Some((_, list)) => MOST.saturating_sub(list.len()),
+        None => return notice(st, NO_BOX, tx),
+    };
+    match platform::read_all(paths, room.max(1)) {
+        Ok(files) => {
+            let over = paths.len() > room;
+            add(st, to, files, tx);
+            if over && room == 0 {
+                notice(st, format!("At most {MOST} files go on a post."), tx);
+            }
+        }
+        Err(why) => notice(st, why, tx),
+    }
+}
+
+/// What the uploads of a send gave: Yard's id for each file that went, by its copy's name, and
+/// the first that failed.
+pub struct Uploads {
+    /// The time of the send, which stamps the ids that are new.
+    pub at: i64,
+    pub ids: Vec<(String, u64)>,
+    pub failed: Option<(String, WriteError)>,
+}
+
+impl Uploads {
+    pub fn all(&self) -> Vec<u64> {
+        self.ids.iter().map(|(_, id)| *id).collect()
+    }
+}
+
+/// Uploads each of `files` not yet uploaded, or uploaded before [`FRESH_MS`] ago at `now`, in
+/// order, stopping at the first that fails. Each one's progress goes to its chip, and `wake`
+/// draws it.
+pub fn upload(
+    fetch: &dyn Fetch,
+    origin: &str,
+    dir: Option<&Path>,
+    files: &[Attached],
+    now: i64,
+    wake: &(dyn Fn() + Sync),
+) -> Uploads {
+    let mut out = Uploads {
+        at: now,
+        ids: Vec::new(),
+        failed: None,
+    };
+    for a in files {
+        if let Some(id) = a.fresh(now) {
+            out.ids.push((a.kept.clone(), id));
+            continue;
+        }
+        a.set(Up::Going(0));
+        wake();
+        let sent = match a.bytes(dir) {
+            Ok(bytes) => {
+                let shown = AtomicU64::new(0);
+                let size = bytes.len().max(1) as u64;
+                files::upload(fetch, origin, &a.name, &bytes, &|n| {
+                    a.set(Up::Going(n));
+                    // A redraw for each hundredth that goes, not each chunk.
+                    let pct = n * 100 / size;
+                    if shown.swap(pct, Ordering::Relaxed) != pct {
+                        wake();
+                    }
+                })
+            }
+            Err(why) => Err(WriteError::Refused(why)),
+        };
+        match sent {
+            Ok(id) => {
+                a.set(Up::Waiting);
+                out.ids.push((a.kept.clone(), id));
+            }
+            Err(e) => {
+                a.set(Up::Failed(e.line()));
+                out.failed = Some((a.kept.clone(), e));
+                break;
+            }
+        }
+    }
+    wake();
+    out
+}
+
+/// A closure that draws the app again, from any thread.
+pub fn waker(handle: Option<AppHandle<State>>) -> impl Fn() + Sync + Send + 'static {
+    let handle = Mutex::new(handle);
+    move || {
+        if let Some(h) = handle.lock().ok().and_then(|h| h.clone()) {
+            h.update(|_, _| {});
+        }
+    }
+}
+
+/// Records the ids `got` gave the files of `to`.
+pub fn uploaded(st: &mut State, to: Target, got: &Uploads) {
+    if let Some((_, list)) = slot(st, to) {
+        list.iter_mut().for_each(|a| record(a, got));
+    }
+    keep(st, to);
+}
+
+/// Notes the id `got` gave `a`, stamped with the send's time when it is a new one.
+fn record(a: &mut Attached, got: &Uploads) {
+    if let Some((_, id)) = got.ids.iter().find(|(k, _)| *k == a.kept)
+        && a.fresh(got.at) != Some(*id)
+    {
+        a.id = Some(*id);
+        a.at = got.at;
+    }
+}
+
+/// The console refused the post: the ids may be what it refused (used or unknown), so each file
+/// is uploaded again on the next send.
+pub fn forget_ids(st: &mut State, to: Target) {
+    if let Some((_, list)) = slot(st, to) {
+        for a in list.iter_mut() {
+            a.id = None;
+        }
+    }
+    keep(st, to);
+}
+
+/// [`forget_ids`] for the draft kept under `draft` when its box is not open.
+pub fn forget_ids_closed(st: &mut State, draft: &str) {
+    edit_closed(st, draft, |list, _| {
+        for a in list.iter_mut() {
+            a.id = None;
+        }
+    });
+}
+
+/// The post carrying the files with `ids` was written: they leave the draft, and their copies
+/// the device.
+pub fn sent(st: &mut State, to: Target, ids: &[u64]) {
+    let folder = st.attached.clone();
+    let Some((_, list)) = slot(st, to) else {
+        return;
+    };
+    list.retain(|a| {
+        let gone = a.id.is_some_and(|id| ids.contains(&id));
+        if gone && let Some(d) = &folder {
+            let _ = std::fs::remove_file(d.join(&a.kept));
+        }
+        !gone
+    });
+    keep(st, to);
+}
+
+/// Changes the files kept under the settings key `draft`, whose box is not open.
+fn edit_closed(st: &mut State, draft: &str, f: impl FnOnce(&mut Vec<Attached>, Option<&Path>)) {
+    let key = key(draft);
+    let mut list: Vec<Attached> = st.prefs.get(&key).unwrap_or_default();
+    f(&mut list, st.attached.as_deref());
+    let _ = if list.is_empty() {
+        st.prefs.remove(&key)
+    } else {
+        st.prefs.set(&key, &list)
+    };
+}
+
+/// [`uploaded`] for the draft kept under `draft` when its box is not open.
+pub fn uploaded_closed(st: &mut State, draft: &str, got: &Uploads) {
+    edit_closed(st, draft, |list, _| {
+        list.iter_mut().for_each(|a| record(a, got))
+    });
+}
+
+/// [`sent`] for the draft kept under `draft` when its box is not open.
+pub fn sent_closed(st: &mut State, draft: &str, ids: &[u64]) {
+    edit_closed(st, draft, |list, folder| {
+        list.retain(|a| {
+            let gone = a.id.is_some_and(|id| ids.contains(&id));
+            if gone && let Some(d) = folder {
+                let _ = std::fs::remove_file(d.join(&a.kept));
+            }
+            !gone
+        });
+    });
+}
+
+/// "512 B", "3.6 KB", "1.2 MB".
+pub fn size(n: u64) -> String {
+    match n {
+        0..1000 => format!("{n} B"),
+        1000..1_000_000 => format!("{:.1} KB", n as f64 / 1000.0),
+        _ => format!("{:.1} MB", n as f64 / 1_000_000.0),
+    }
+}
+
+/// The chips of the files attached to `to`: each its name and its size, its upload's progress,
+/// or the error with Retry; and a button that takes it off.
+pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El> {
+    if list.is_empty() {
+        return None;
+    }
+    let mut out = row().key("attached").w_full().flex_wrap().gap(6.0);
+    for (i, a) in list.iter().enumerate() {
+        let up = a.up();
+        let (status, failed) = match &up {
+            Up::Failed(why) => (why.clone(), true),
+            Up::Going(n) if sending => {
+                let pct = n * 100 / a.size.max(1);
+                (format!("Uploading {pct}%"), false)
+            }
+            _ if a.id.is_some() && sending => ("Uploaded".into(), false),
+            _ => (size(a.size), false),
+        };
+        let mut chip = row()
+            .key(format!("chip-{i}"))
+            .gap(6.0)
+            .center_y()
+            .pl(10.0)
+            .pr(4.0)
+            .py(4.0)
+            .radius(8.0)
+            .max_w(320.0)
+            .fill(k.c.bg_deep)
+            .border(
+                1.0,
+                if failed {
+                    k.c.danger.fg
+                } else {
+                    k.c.border_muted
+                },
+            )
+            .child(
+                col()
+                    .min_w(0.0)
+                    .shrink()
+                    .child(
+                        text(a.name.clone())
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .truncate()
+                            .key(format!("chip-name-{i}")),
+                    )
+                    .child(
+                        text(status)
+                            .font(k.ty.small)
+                            .color(if failed {
+                                k.c.danger.fg
+                            } else {
+                                k.c.text_muted
+                            })
+                            .truncate()
+                            .key(format!("chip-status-{i}")),
+                    ),
+            );
+        if failed && !sending {
+            chip = chip.child(
+                Button::new("Retry")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State| send(st, to))
+                    .build(k)
+                    .key(format!("chip-retry-{i}")),
+            );
+        }
+        if !sending {
+            let kept = a.kept.clone();
+            chip = chip.child(
+                Button::new("×")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State| remove(st, to, &kept))
+                    .build(k)
+                    .label(format!("Remove {}", a.name))
+                    .key(format!("chip-remove-{i}")),
+            );
+        }
+        out = out.child(chip);
+    }
+    Some(out)
+}
+
+fn send(st: &mut State, to: Target) {
+    match to {
+        Target::Reply(id) => thread::send(st, id),
+        Target::NewThread => channel::send(st),
+    }
+}
+
+/// The buttons that attach: Photo and File on iPhone, Attach on the Mac.
+pub fn buttons(to: Target, phone: bool, sending: bool, k: &Kit) -> El {
+    let button = |label: &str, key: &str, from: From| {
+        Button::new(label)
+            .variant(ButtonVariant::Ghost)
+            .disabled(sending)
+            .on_press_tx(move |st: &mut State, tx: &mut Tx| pick(st, to, from, tx))
+            .build(k)
+            .key(key)
+    };
+    let out = row().gap(4.0).center_y();
+    if phone {
+        // The system's paste control is a native view over this place (see `sync_paste`).
+        let paste = rune::el()
+            .key("attach-paste")
+            .w(PASTE_SIZE.0)
+            .h(PASTE_SIZE.1)
+            .on_layout(move |st: &mut State, rect| placed(st, to, rect));
+        out.child(button("Photo", "attach-photo", From::Photos))
+            .child(button("File", "attach-file", From::Files))
+            .child(paste)
+    } else {
+        out.child(button("Attach", "attach", From::Files))
+    }
+}
+
+/// The notice over the window, while it lasts.
+pub fn notice_view(st: &State, k: &Kit) -> Option<El> {
+    let (line, _) = st.notice.as_ref()?;
+    Some(
+        row()
+            .pin(Some(0.0), None, Some(0.0), Some(24.0))
+            .child(rune::el().grow(1.0))
+            .child(
+                text(line.clone())
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .px(14.0)
+                    .py(10.0)
+                    .radius(10.0)
+                    .fill(k.c.bg_deep)
+                    .border(1.0, k.c.border_muted)
+                    .role("status")
+                    .key("notice"),
+            )
+            .child(rune::el().grow(1.0)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_reads_in_bytes_kilobytes_or_megabytes() {
+        assert_eq!(size(512), "512 B");
+        assert_eq!(size(3710), "3.7 KB");
+        assert_eq!(size(2_400_000), "2.4 MB");
+    }
+
+    #[test]
+    fn a_pasted_name_gives_its_number() {
+        assert_eq!(pasted("pasted-3.png"), Some(3));
+        assert_eq!(pasted("pasted-x.png"), None);
+        assert_eq!(pasted("plan.png"), None);
+    }
+
+    fn held(name: &str, id: Option<u64>, at: i64) -> Attached {
+        Attached {
+            name: name.into(),
+            size: 3,
+            kept: name.into(),
+            id,
+            at,
+            bytes: Some(Arc::new(b"abc".to_vec())),
+            up: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn an_id_older_than_half_an_hour_is_uploaded_again_and_a_fresh_one_is_used_as_it_is() {
+        let fake = crate::fixtures::Fake::console();
+        let now = 5 * FRESH_MS;
+        let mut files = [
+            held("stale", Some(7), now - FRESH_MS - 1),
+            held("fresh", Some(8), now - 1000),
+            // An id kept before ids carried their time: it cannot be told to be fresh.
+            held("unstamped", Some(9), 0),
+            held("new", None, 0),
+        ];
+        let got = upload(&fake, "https://yard.example", None, &files, now, &|| {});
+        assert!(got.failed.is_none());
+        assert_eq!(
+            got.ids,
+            [
+                ("stale".into(), 101),
+                ("fresh".into(), 8),
+                ("unstamped".into(), 102),
+                ("new".into(), 103)
+            ]
+        );
+        let names: Vec<_> = fake.uploads().into_iter().map(|u| u.1).collect();
+        assert_eq!(names, ["stale", "unstamped", "new"]);
+        files.iter_mut().for_each(|a| record(a, &got));
+        // A reused id keeps the time it was given; a new one takes the send's.
+        assert_eq!((files[1].id, files[1].at), (Some(8), now - 1000));
+        assert_eq!((files[0].id, files[0].at), (Some(101), now));
+    }
+}

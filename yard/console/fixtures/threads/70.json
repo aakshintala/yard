@@ -23,6 +23,10 @@
     "flywheel",
     "surveyor"
   ],
+  "root_tags": [
+    "flywheel"
+  ],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 71,
   "last_from": "flywheel",
@@ -76,8 +80,15 @@
       "files": []
     }
   ],
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "Nothing has merged since noon. What's stuck?",

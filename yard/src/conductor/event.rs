@@ -110,9 +110,19 @@ pub enum Event {
     /// exit, as when the service stops. The check runs again on `commit`, up
     /// to [`LOST_CHECKS`] times since the last `unparked`.
     ///
+    /// `token_lost`: the check failed, but ran with a lane token its runner
+    /// lost in a restart, so it had no base run. It runs again once as a new
+    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]
+    /// (D-497-1).
+    ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
-    CheckLost { job: JobId, commit: CommitSha },
+    CheckLost {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_lost: bool,
+    },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]
@@ -225,6 +235,18 @@ pub enum Event {
         #[serde(default)]
         full: Option<Full>,
     },
+    /// Yard renumbered the branch's migration `from` to `to`, both entry
+    /// names in the repo's `migrations` directory, in `commit`, the merge of
+    /// main recorded with it: `from` took a version main's newest migration
+    /// has or sorts after. `files` are the files whose references to it were
+    /// updated. The reviews before it still count: only the version changed.
+    #[serde(rename = "migration.renumbered")]
+    MigrationRenumbered {
+        commit: CommitSha,
+        from: String,
+        to: String,
+        files: Vec<String>,
+    },
     /// CI failed on the pushed head and main had commits the branch lacked,
     /// so main was merged before any rerun was asked, or a repair blocked by
     /// a red main (`check.main_red`) waited for main to be green and main
@@ -326,6 +348,19 @@ pub enum Event {
         finding: FindingId,
         text: String,
     },
+    /// A sign the pipeline is going round in a circle, recorded for a reader
+    /// and read by no step. `smell` `why_not_quoted` (t-292): fix job `job`
+    /// answered `finding`, which a verify kept open with the reason `why`,
+    /// as not fixed or already fixed, with the claim line `line`, which
+    /// quotes none of `why` (D-292-1). Appended with the job's `fix.done`.
+    #[serde(rename = "pipeline.smell")]
+    PipelineSmell {
+        job: JobId,
+        finding: FindingId,
+        smell: String,
+        line: String,
+        why: String,
+    },
     #[serde(rename = "verify.done")]
     Verified {
         job: JobId,
@@ -355,6 +390,11 @@ pub enum Event {
         /// pipeline's first review node.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
+        /// What the verify's form gave that was ignored: a `titles` key that
+        /// names no pre-existing finding and no `elsewhere` string. Absent
+        /// when nothing was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A role settled open findings, held for surveyor or not; they are
     /// closed.
@@ -436,6 +476,11 @@ pub enum Event {
     /// appends this.
     #[serde(rename = "job.started")]
     JobStarted { job: JobId, revision: i64 },
+    /// The check `job` holds build slot `slot`, numbered from 1, and runs
+    /// in that slot's checkout (repos.md section 3). Appended once the check
+    /// has started, after its `job.started`.
+    #[serde(rename = "check.started")]
+    CheckStarted { job: JobId, slot: u32 },
     /// The entry the job `job` starts on, and each entry of its list passed
     /// over before it with why (`docs/design/models.md`, section 3): the
     /// job's start. `revision` is the ticket revision its brief was built
@@ -455,6 +500,16 @@ pub enum Event {
         /// a record from before it was kept.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         list: Vec<Listed>,
+        /// The session the job runs in (`docs/design/pipeline.md`, section
+        /// 4): `resumed`, the lane's author session; `new`, a new author
+        /// session; `fresh`, one that ends with the job. Absent from a
+        /// record from before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        /// Why a `continue` node started a new session: `first`, `model`,
+        /// `harness`, `worktree`, `refused` or `reset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `stopped` and no retry
@@ -791,6 +846,7 @@ mod tests {
             reading: None,
             unquoted: Vec::new(),
             node: Some("behaviour_review".to_string()),
+            warning: None,
         };
         let (name, payload) = verify.to_record().unwrap();
         assert_eq!(payload["node"], "behaviour_review");

@@ -29,6 +29,8 @@
     "coordinator",
     "design"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 38,
   "last_from": "owner",
@@ -273,9 +275,11 @@
     "text": null,
     "upto": null,
     "at": null,
-    "pending": true
+    "pending": true,
+    "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [
     {

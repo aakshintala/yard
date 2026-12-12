@@ -2,19 +2,23 @@
 //! Each screen is a file of its own under `src/ui/`. The About sheet opens over any of them, and
 //! Home shows the warning that the profile ends (D-295-1).
 
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use rune::credentials::Credentials;
 use rune::prefs::Prefs;
 use rune::{
-    App, AppHandle, AppSpec, Cx, El, LocalTime, MenuItem, TextEdit, Tx, col, el, row, text,
+    App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, LocalTime, MenuItem, TextEdit, Tx, col, el,
+    row, text,
 };
 use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
-use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState};
+use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
 
 use crate::bundle::{self, Info};
 use crate::client::{Fetch, Http, ReadError};
+use crate::platform::{self, Passkey};
 use crate::profile::{self, Profile};
 
 /// The list of screens. Each line is `Variant: module`, where `src/ui/<module>.rs` holds
@@ -39,18 +43,29 @@ macro_rules! screens {
 }
 
 screens! {
+    Act: act,
     Channel: channel,
     Field: field,
     Home: home,
+    Image: image,
     Needs: needs,
+    Passkey: passkey,
     Picture: picture,
+    Search: search,
+    Section: section,
+    Setting: setting,
     Settings: settings,
     Stub: stub,
+    System: system,
     Thread: thread,
 }
 
+pub mod attach;
+pub mod bar;
+pub mod cards;
 pub mod compose;
 pub mod mark;
+pub mod signin;
 
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";
@@ -68,8 +83,8 @@ const LEFT: f32 = 300.0;
 /// What the app knows of the device it runs on.
 #[derive(Clone)]
 pub struct Device {
-    /// The iPhone, where About opens from a row at the foot of Home; on the Mac it opens from the
-    /// app's menu.
+    /// The iPhone, where the number keyboard is used; About opens from the version at the foot
+    /// of Settings on both, and on the Mac from the app's menu too.
     pub phone: bool,
     /// The profile the app was installed with.
     pub profile: Profile,
@@ -79,6 +94,8 @@ pub struct Device {
     pub now: fn() -> i64,
     /// The time zone its days are read in.
     pub zone: profile::Zone,
+    /// The size of the window inside its safe area, in points, as it was last drawn.
+    pub pane: [f32; 2],
 }
 
 impl Device {
@@ -90,6 +107,7 @@ impl Device {
             info: bundle::embedded(),
             now: profile::now_ms,
             zone: profile::local,
+            pane: [0.0, 0.0],
         }
     }
 }
@@ -104,6 +122,11 @@ pub struct State {
     pub about: bool,
     /// Bumped by every read; an answer to an older one changes nothing.
     attempt: u64,
+    /// Bumped by every read of Settings; only the newest lands.
+    settings_read: u64,
+    /// The newest read of Settings that has landed; lets a test wait for one.
+    #[cfg(test)]
+    pub settings_landed: u64,
     /// Reads whose answer has arrived, stale or not; lets a test wait for one.
     #[cfg(test)]
     pub landed: u32,
@@ -129,6 +152,30 @@ pub struct State {
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
+    /// Replies on their way, by the origin and thread they go to: the number of the send, so a
+    /// screen of that thread opened before its answer holds Send (`thread::send`).
+    going: HashMap<(String, u64), u64>,
+    /// Bumped by each reply sent.
+    sends: u64,
+    /// Signs in: the device's passkey, or a fake under test.
+    pub(crate) passkey: Arc<dyn Passkey>,
+    /// Where the session's token is kept: the Keychain, or memory under test.
+    pub(crate) keychain: Credentials,
+    /// The sign-in sheet.
+    pub(crate) signin: signin::SignIn,
+    /// What a gesture lands in when its image has closed under it.
+    spare_zoom: StageZoom,
+    /// Where files attached to drafts are copied between launches.
+    attached: Option<PathBuf>,
+    /// A line over the window, and the clock when it goes.
+    notice: Option<(String, f64)>,
+    /// Where the last box mounted put its place for the system's paste control, and which box.
+    paste: Option<(attach::Target, [f32; 4])>,
+    /// Where the platform has the paste control now.
+    pasting: Option<(attach::Target, [f32; 4])>,
+    /// The width the screens were last drawn in, inside the safe area: whether a thread in the
+    /// rail covers the main column ([`RAIL_BESIDE`]) is a question of it.
+    width: Cell<f32>,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -155,8 +202,23 @@ impl State {
             None => Screen::Field(field::Field::new("")),
         };
         mark::forget();
+        let keychain = if cfg!(test) {
+            Credentials::memory()
+        } else {
+            Credentials::system()
+        };
+        image::forget();
         State {
+            passkey: platform::passkey(handle.as_ref()),
+            keychain,
+            signin: signin::SignIn::default(),
             pictures: crate::pictures::dir(prefs.path()),
+            attached: attach::dir(prefs.path()),
+            notice: None,
+            paste: None,
+            pasting: None,
+            width: Cell::new(0.0),
+            spare_zoom: StageZoom::default(),
             asked: HashSet::new(),
             #[cfg(test)]
             tried: 0,
@@ -166,6 +228,9 @@ impl State {
             device,
             about: false,
             attempt: 0,
+            settings_read: 0,
+            #[cfg(test)]
+            settings_landed: 0,
             #[cfg(test)]
             landed: 0,
             nav: stack(0),
@@ -176,6 +241,8 @@ impl State {
             opened: 0,
             thread_due: None,
             spare: TextEdit::default(),
+            going: HashMap::new(),
+            sends: 0,
         }
     }
 
@@ -233,6 +300,13 @@ impl State {
         let entries = self.nav.entries().to_vec();
         self.screens
             .retain(|(i, _)| entries.contains(i) || leaving == Some(*i));
+        if !self
+            .screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Image(_)))
+        {
+            image::drop_full();
+        }
     }
 }
 
@@ -255,6 +329,12 @@ pub fn reset(st: &mut State, screen: Screen) {
     st.next += 1;
     st.screens = vec![(id, screen)];
     st.nav = stack(id);
+}
+
+/// Whether a thread on top of the stack is drawn over the main column, as on a window under
+/// [`RAIL_BESIDE`] points, or alone, as under [`WIDE`].
+fn rail_covers(st: &State) -> bool {
+    thread(st.top()) && st.width.get() < RAIL_BESIDE
 }
 
 /// Whether `screen` is a thread: on a wide window it opens in the rail.
@@ -307,6 +387,9 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= search::tick(st, now, tx);
+    let on_screen = narrow_target(st);
+    attach::sync_paste(st, on_screen);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -317,6 +400,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             st.due = Some(now + home::EVERY);
             changed |= home::tick(st);
             changed |= channel::tick(st);
+            changed |= system::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
@@ -339,6 +423,14 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(due) = st.due {
         tx.wake_at(due);
+    }
+    match &st.notice {
+        Some((_, until)) if now >= *until => {
+            st.notice = None;
+            changed = true;
+        }
+        Some((_, until)) => tx.wake_at(*until),
+        None => {}
     }
     changed
 }
@@ -372,12 +464,14 @@ fn run<T: Send + 'static>(
     rune::task::spawn("read", move || {
         let answer = work(&*fetch);
         handle.update(move |st, tx| done(st, answer, tx));
+        #[cfg(test)]
+        posted::bump();
     })
     .is_ok()
 }
 
-/// Opens the About sheet: from the app's menu on the Mac, from Home's foot on the iPhone, and
-/// from Home's warning.
+/// Opens the About sheet: from the app's menu on the Mac, from the version at the foot of
+/// Settings, and from Home's warning.
 pub fn open_about(st: &mut State) {
     st.about = true;
 }
@@ -408,6 +502,8 @@ fn read<T: Send + 'static>(
                 done(st, work_origin, answer);
             }
         });
+        #[cfg(test)]
+        posted::bump();
     });
     if spawned.is_err() {
         done(st, origin, Err(ReadError::NoAnswer));
@@ -445,9 +541,17 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(cx.system_dark());
     let [top, right, bottom, left] = cx.safe_area();
     let width = cx.window_size().0 - left - right;
-    let inner = match st.screen(*st.nav.root()) {
-        Screen::Home(home) if width >= WIDE => wide(st, home, width, &k),
-        _ => narrow(st, &k),
+    st.width.set(width);
+    let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
+    let device = Device {
+        pane: [width, height],
+        ..st.device.clone()
+    };
+    // An image opened at full size covers the window, on Rune's stack, at any width.
+    let full = matches!(st.top(), Screen::Image(_));
+    let (inner, to) = match st.screen(*st.nav.root()) {
+        Screen::Home(home) if width >= WIDE && !full => wide(st, home, width, &k, &device),
+        _ => (narrow(st, &k, &device), narrow_target(st)),
     };
     // On the iPhone the keyboard covers the foot of the window: what is drawn sits above it.
     let body = col()
@@ -459,42 +563,91 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         .pb(bottom.max(cx.keyboard_inset()))
         .pl(left)
         .fill(k.c.bg_base)
+        // A drop that no box under the pointer takes goes to the box on screen (D-320-1).
+        .on_drop_files(move |st: &mut State, paths, tx| attach::dropped(st, to, paths, tx))
         .child(inner);
+    let body = match attach::notice_view(st, &k) {
+        Some(notice) => body.child(notice),
+        None => body,
+    };
     let mut layer = Vec::new();
     about_sheet(st, &k, cx.window_size().0, &mut layer);
+    search::picker(st, &k, width, &mut layer);
+    signin::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }
 
+/// The box a drop goes to with one screen drawn: the thread's reply box, else the channel's
+/// new-thread box.
+fn narrow_target(st: &State) -> Option<attach::Target> {
+    match st.top() {
+        Screen::Thread(t) => Some(attach::Target::Reply(t.id)),
+        Screen::Channel(_) => Some(attach::Target::NewThread),
+        _ => None,
+    }
+}
+
 /// One screen at a time on Rune's stack, which slides and pops by the edge swipe.
-fn narrow(st: &State, k: &Kit) -> El {
+fn narrow(st: &State, k: &Kit, device: &Device) -> El {
     let below = |id: &u64| st.nav.entries().first() != Some(id) && st.nav.entries().contains(id);
-    NavigationStack::new("stack", &st.nav)
+    let stack = NavigationStack::new("stack", &st.nav)
         .page(|id| {
             NavigationPage::new(
                 format!("s{id}"),
                 "",
-                draw(st.screen(*id), k, below(id), &st.device),
+                draw(st.screen(*id), k, below(id), device),
             )
             .hide_bar(true)
             .background(k.c.bg_base)
         })
         .bind(|st: &mut State| &mut st.nav)
-        .build(k)
+        .build(k);
+    // The bottom bar is on every screen under 900 points but the address field (Amendment
+    // 2026-12-08 (21)); it stays while the screens slide.
+    match bar::view(st, k) {
+        // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the
+        // bar's height clear below it, so a thread's reply box and a list's last line are not
+        // under the panel.
+        Some(bar) => col()
+            .w_full()
+            .h_full()
+            .child(
+                col()
+                    .key("screen-area")
+                    .w_full()
+                    .h_full()
+                    .pb(bar::CLEAR)
+                    .child(stack),
+            )
+            .child(bar.pin(Some(0.0), None, Some(0.0), Some(0.0))),
+        None => stack,
+    }
 }
 
 /// Home's parts as the left column, the place picked in the main column, and the open thread
-/// in the rail.
-fn wide(st: &State, home: &home::Home, width: f32, k: &Kit) -> El {
+/// in the rail; and the box a drop goes to: the rail thread's, else the channel's.
+fn wide(
+    st: &State,
+    home: &home::Home,
+    width: f32,
+    k: &Kit,
+    device: &Device,
+) -> (El, Option<attach::Target>) {
     let above: Vec<&Screen> = st.open().skip(1).collect();
     let rail = above.last().copied().filter(|s| thread(s));
     let at = above.iter().rposition(|s| !thread(s));
     let place = at.map(|i| above[i]);
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {
-        (Some(s), Some(i)) => draw(s, k, i > 0, &st.device),
+        (Some(s), Some(i)) => draw(s, k, i > 0, device),
         _ => needs::view_home(home, k),
     };
-    let system = matches!(place, Some(Screen::Stub(s)) if s.name == "System");
+    let system = matches!(place, Some(Screen::System(_)));
+    let to = match (rail, place) {
+        (Some(Screen::Thread(t)), _) if !system => Some(attach::Target::Reply(t.id)),
+        (_, Some(Screen::Channel(_))) => Some(attach::Target::NewThread),
+        _ => None,
+    };
     let mut middle = el().key("main").grow(1.0).h_full().min_w(0.0).child(main);
     if let (Some(t), false) = (rail, system) {
         let drawn = el()
@@ -502,22 +655,24 @@ fn wide(st: &State, home: &home::Home, width: f32, k: &Kit) -> El {
             .h_full()
             .fill(k.c.bg_base)
             .border(1.0, k.c.border_muted)
-            .child(draw(t, k, true, &st.device));
+            .child(draw(t, k, true, device));
         if width >= RAIL_BESIDE {
-            return row()
+            let out = row()
                 .w_full()
                 .h_full()
                 .child(home::column(home, k, &st.device).w(LEFT))
                 .child(middle)
                 .child(drawn.w(RAIL));
+            return (out, to);
         }
         middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
     }
-    row()
+    let out = row()
         .w_full()
         .h_full()
         .child(home::column(home, k, &st.device).w(LEFT))
-        .child(middle)
+        .child(middle);
+    (out, to)
 }
 
 fn launch() -> State {
@@ -542,6 +697,22 @@ fn keep_clock_fresh(handle: AppHandle<State>) {
     });
 }
 
+/// Keys the whole window answers: Command-K opens search, Escape closes it, and Up, Down and
+/// Return go through its rows (Amendment 2026-12-06 (11)).
+fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match &ev.key {
+        Key::Text(t) if ev.mods.cmd && t.eq_ignore_ascii_case("k") => {
+            search::open(st);
+            true
+        }
+        Key::Escape => search::escape(st),
+        Key::Up | Key::Down | Key::Enter if !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => {
+            search::key(st, &ev.key, tx)
+        }
+        _ => false,
+    }
+}
+
 /// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
 pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     let spec = AppSpec::<State> {
@@ -549,11 +720,17 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
         poll: Some(poll),
         ..AppSpec::new("Yard", (1100.0, 720.0), launch, view)
     };
-    let mut app = App::new(spec);
+    let mut app = App::new(spec).on_key_capture(keys);
     if cfg!(target_os = "macos") {
         app = app.menu_item(MenuItem::about("About Yard", |st: &mut State, _| {
             open_about(st)
         }));
+        let comma = "cmd+comma".parse().expect("a shortcut Rune knows");
+        app = app.menu_item(
+            MenuItem::new("Settings…", settings::open_from_menu)
+                .id("settings")
+                .key_equivalent(comma),
+        );
     }
     let handle = app.handle();
     let ready = handle.clone();
@@ -561,7 +738,35 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     app.init(move || State::new(fetch, prefs, device, Some(handle)))
         // A kept origin goes straight to Home, which reads once the first frame is up.
         .on_ready(move |_| {
-            ready.update(|st, _| home::refresh(st));
+            ready.update(|st, _| {
+                signin::restore(st);
+                home::refresh(st);
+            });
             keep_clock_fresh(clock.clone());
         })
+}
+
+/// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
+/// next one on a condition instead of sleeping.
+#[cfg(test)]
+pub(crate) mod posted {
+    use std::sync::{Condvar, Mutex};
+
+    static COUNT: Mutex<u64> = Mutex::new(0);
+    static BUMPED: Condvar = Condvar::new();
+
+    pub(crate) fn count() -> u64 {
+        *COUNT.lock().unwrap()
+    }
+
+    /// Called after an answer is queued for the UI thread.
+    pub(crate) fn bump() {
+        *COUNT.lock().unwrap() += 1;
+        BUMPED.notify_all();
+    }
+
+    /// Blocks until the count is not `seen`.
+    pub(crate) fn wait_past(seen: u64) {
+        drop(BUMPED.wait_while(COUNT.lock().unwrap(), |n| *n == seen));
+    }
 }

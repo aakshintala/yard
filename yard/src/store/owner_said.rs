@@ -587,8 +587,8 @@ impl Store {
         // it was recorded, on its ticket.
         let later_note: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM decisions
-             WHERE kind = 'owner' AND ?1 IS NOT NULL AND ticket_id = ?1 AND at > ?2)",
-            params![ticket, said.0],
+             WHERE kind = ?3 AND ?1 IS NOT NULL AND ticket_id = ?1 AND at > ?2)",
+            params![ticket, said.0, super::text(&DecisionKind::Owner)?],
             |row| row.get(0),
         )?;
         Ok(!later_note)
@@ -608,13 +608,18 @@ impl Store {
             .join(", ");
         let mut statement = self.conn.prepare(&format!(
             "SELECT {columns} FROM posts a JOIN posts q ON q.id = a.topic
-             WHERE a.sender = 'owner' AND a.kind = 'answer' AND a.at > ?3
+             WHERE a.sender = ?4 AND a.kind = 'answer' AND a.at > ?3
                AND (a.topic = ?2 OR (?1 IS NOT NULL AND q.ticket = ?1))
              ORDER BY a.id"
         ))?;
         let posts = statement
             .query_map(
-                params![decision.ticket.map(|t| t.0), decision.topic, said.0],
+                params![
+                    decision.ticket.map(|t| t.0),
+                    decision.topic,
+                    said.0,
+                    super::OWNER
+                ],
                 super::posts::row_post,
             )?
             .collect::<Result<Vec<_>, _>>()?;
@@ -645,13 +650,20 @@ impl Store {
         }
         let replaced: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM decisions d
-                 WHERE d.kind = 'owner' AND ?3 IS NOT NULL AND d.ticket_id = ?3 AND d.at > ?1)
+                 WHERE d.kind = ?6 AND ?3 IS NOT NULL AND d.ticket_id = ?3 AND d.at > ?1)
              OR EXISTS (SELECT 1 FROM posts a JOIN posts q ON q.id = a.topic
-                 WHERE a.sender = 'owner' AND a.kind = 'answer' AND a.id != ?4
+                 WHERE a.sender = ?5 AND a.kind = 'answer' AND a.id != ?4
                    AND (a.at > ?1 OR (a.at = ?1 AND a.id > ?4))
                    AND ((?2 IS NOT NULL AND a.topic = ?2)
                         OR (?3 IS NOT NULL AND q.ticket = ?3)))",
-            params![post.at.0, post.topic, ticket, post.id],
+            params![
+                post.at.0,
+                post.topic,
+                ticket,
+                post.id,
+                super::OWNER,
+                super::text(&DecisionKind::Owner)?
+            ],
             |row| row.get(0),
         )?;
         Ok(!replaced)
@@ -702,11 +714,11 @@ impl Store {
             .join(", ");
         let mut statement = self.conn.prepare(&format!(
             "SELECT {columns} FROM posts a JOIN posts q ON q.id = a.topic
-             WHERE a.sender = 'owner' AND a.kind = 'answer' AND q.ticket = ?1
+             WHERE a.sender = ?2 AND a.kind = 'answer' AND q.ticket = ?1
              ORDER BY a.id"
         ))?;
         let posts: Vec<Post> = statement
-            .query_map([ticket.0], super::posts::row_post)?
+            .query_map(params![ticket.0, super::OWNER], super::posts::row_post)?
             .collect::<Result<_, _>>()?;
         let console = posts
             .into_iter()
@@ -731,12 +743,12 @@ impl Store {
     pub fn topic_owner_answers(&self, post: i64) -> Result<TopicOwnerAnswers, StoreError> {
         let root = self.topic_root(post)?.id;
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {} FROM posts WHERE sender = 'owner' AND kind = 'answer' AND topic = ?1
+            "SELECT {} FROM posts WHERE sender = ?2 AND kind = 'answer' AND topic = ?1
              ORDER BY id",
             super::posts::COLUMNS
         ))?;
         let posts: Vec<Post> = statement
-            .query_map([root], super::posts::row_post)?
+            .query_map(params![root, super::OWNER], super::posts::row_post)?
             .collect::<Result<_, _>>()?;
         let console = posts
             .into_iter()
