@@ -486,9 +486,7 @@ mod tests {
                 .collect();
             let [asked] = asked.try_into().unwrap();
             assert_eq!(asked.payload["to"], "surveyor");
-            let post = store
-                .post(asked.payload["post"].as_i64().unwrap())
-                .unwrap();
+            let post = store.post(asked.payload["post"].as_i64().unwrap()).unwrap();
             assert_eq!(post.sender, "yardd");
             assert_eq!(post.addressee, "surveyor");
             assert_eq!(post.ticket, Some(bug));
