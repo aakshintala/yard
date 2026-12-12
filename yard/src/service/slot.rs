@@ -1110,7 +1110,7 @@ mod tests {
             .into_iter()
             .map(|hold| hold.key)
             .collect();
-        assert_eq!(kept, [running.key.clone()]);
+        assert_eq!(kept, std::slice::from_ref(&running.key));
     }
 
     #[test]
