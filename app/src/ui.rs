@@ -2,7 +2,7 @@
 //! Each screen is a file of its own under `src/ui/`. The About sheet opens over any of them, and
 //! Home shows the warning that the profile ends (D-295-1).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -149,6 +149,11 @@ pub struct State {
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
+    /// Replies on their way, by the origin and thread they go to: the number of the send, so a
+    /// screen of that thread opened before its answer holds Send (`thread::send`).
+    going: HashMap<(String, u64), u64>,
+    /// Bumped by each reply sent.
+    sends: u64,
     /// Signs in: the device's passkey, or a fake under test.
     pub(crate) passkey: Arc<dyn Passkey>,
     /// Where the session's token is kept: the Keychain, or memory under test.
@@ -229,6 +234,8 @@ impl State {
             opened: 0,
             thread_due: None,
             spare: TextEdit::default(),
+            going: HashMap::new(),
+            sends: 0,
         }
     }
 
