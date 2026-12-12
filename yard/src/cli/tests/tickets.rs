@@ -1568,6 +1568,95 @@ fn events_and_ack_print_the_record() {
     );
 }
 
+/// D-630-1: `yard approve` records `second_review.approved` only from
+/// the repo's `second_review.role` and only for the ticket's pushed head;
+/// `ticket show` names a second review wait's cause.
+#[test]
+fn approve_takes_only_the_role_and_the_pushed_head() {
+    let mut world = World::new("approve");
+    world.new_ticket("Work", &[]);
+    world
+        .store
+        .append_event(
+            TicketId(1),
+            "build.done",
+            &json!({"job": 1, "commit": "c1"}),
+        )
+        .unwrap();
+    world
+        .store
+        .append_event(TicketId(1), "push.done", &json!({"commit": "c1"}))
+        .unwrap();
+    let refused = world.yard(&["approve", "t-1", "--head", "c1", "--by", "surveyor"]);
+    assert!(
+        matches!(&refused, Err(CliError::Service(why)) if why.contains("sets no second_review")),
+        "{refused:?}"
+    );
+    world
+        .config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .second_review = Some(crate::config::SecondReview {
+        paths: vec!["src".to_string()],
+        role: "surveyor".to_string(),
+        check_paths: Vec::new(),
+    });
+    let refused = world.yard(&["approve", "t-1", "--head", "c1", "--by", "flywheel"]);
+    assert!(
+        matches!(&refused, Err(CliError::Service(why)) if why.contains("only surveyor approves")),
+        "{refused:?}"
+    );
+    let refused = world.yard(&["approve", "t-1", "--head", "c0", "--by", "surveyor"]);
+    assert!(
+        format!("{refused:?}").contains("its current head is c1"),
+        "{refused:?}"
+    );
+    let approved = world
+        .yard(&["approve", "t-1", "--head", "c1", "--by", "surveyor"])
+        .unwrap();
+    assert_eq!(
+        approved.text,
+        "3\t1000\tsecond_review.approved\t{\"head\":\"c1\",\"role\":\"surveyor\"}"
+    );
+
+    // A new local head, not pushed: the old pushed head is no longer the
+    // ticket's head, and the new one is not pushed.
+    world
+        .store
+        .append_event(
+            TicketId(1),
+            "fix.done",
+            &json!({"job": 2, "commit": "c2", "round": 1}),
+        )
+        .unwrap();
+    for head in ["c1", "c2"] {
+        let refused = world.yard(&["approve", "t-1", "--head", head, "--by", "surveyor"]);
+        assert!(refused.is_err(), "{head}: {refused:?}");
+    }
+
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    world
+        .store
+        .wait_set(
+            TicketId(1),
+            &crate::store::Waiting::new(crate::store::Reason::Merge)
+                .cause("second_review")
+                .detail("surveyor's approval of c1 (`yard approve`)"),
+        )
+        .unwrap();
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    assert!(
+        shown.text.contains(
+            "waiting: merge since 1970-01-01T00:00Z, cause second_review: surveyor's \
+             approval of c1 (`yard approve`)"
+        ),
+        "{}",
+        shown.text
+    );
+}
+
 #[test]
 fn run_prints_done_and_exits_zero() {
     let world = World::new("run-done");

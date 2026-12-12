@@ -13,6 +13,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
         | Command::Ack { by, .. }
+        | Command::Approve { by, .. }
         | Command::Pause { by, .. }
         | Command::Unpark(UnparkArgs { by, .. })
         | Command::Adopt { by, .. }

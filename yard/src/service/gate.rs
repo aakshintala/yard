@@ -166,6 +166,10 @@ pub struct Need {
     /// For a `yard slot run`: how long the hold waits for its guard to claim
     /// it before it is given back. `None` for a check.
     pub claim_within: Option<Duration>,
+    /// A merge check (the repo's `merge_check`): it takes the next free slot
+    /// ahead of every build and check waiting, since it is short and its
+    /// result ends a ticket (worker.md section 6, DECISION-mergerecheck-1).
+    pub first: bool,
 }
 
 impl Need {
@@ -180,6 +184,7 @@ impl Need {
             disk_gb: settings.map_or(0, |repo| repo.build_free_gb),
             hold_secs: None,
             claim_within: None,
+            first: false,
         }
     }
 }
@@ -347,6 +352,9 @@ struct Taken {
     handles: HashMap<JobHandle, String>,
     /// How many starts are waiting for a slot.
     queued: usize,
+    /// How many of `queued` are merge checks ([`Need::first`]): a free slot
+    /// is kept for each of them before any other build takes one.
+    first_queued: usize,
     /// What the host last read of its disks and memory; `None` before its
     /// first reading, and then nothing is guarded.
     gauges: Option<Gauges>,
@@ -425,7 +433,8 @@ impl Taken {
     /// Read, tested and, by the caller, promised under one lock, so two
     /// builds cannot both pass on one reading.
     fn held(&self, cap: u32, need: &Need) -> Option<HeldBack> {
-        if self.keys.len() >= cap as usize {
+        let kept = if need.first { 0 } else { self.first_queued };
+        if self.keys.len() + kept >= cap as usize {
             return Some(HeldBack::Full);
         }
         if self.clearing.contains_key(&need.repo) {
@@ -974,6 +983,9 @@ impl BuildSlots {
             return Ok(*number);
         }
         taken.queued += 1;
+        if need.first {
+            taken.first_queued += 1;
+        }
         self.changed.notify_all();
         let mut cause = None;
         let granted = loop {
@@ -1016,6 +1028,9 @@ impl BuildSlots {
                 .0;
         };
         taken.queued -= 1;
+        if need.first {
+            taken.first_queued -= 1;
+        }
         if let Ok(number) = granted {
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
@@ -1723,10 +1738,12 @@ impl Gated<'_> {
         let mut number = None;
         if slot {
             (self.clear)();
-            match self
-                .slots
-                .take_noting(key, self.queue, &(self.need)(spec.ticket), &noted)
-            {
+            // The merge step's check goes ahead of builds waiting.
+            let need = Need {
+                first: spec.command.is_some(),
+                ..(self.need)(spec.ticket)
+            };
+            match self.slots.take_noting(key, self.queue, &need, &noted) {
                 Ok(taken) => number = Some(taken),
                 Err(why) => {
                     if job {
@@ -2015,6 +2032,7 @@ mod tests {
                 usage: Default::default(),
                 output: JobOutput::None,
                 errors: None,
+                cut: false,
             })
         }
     }
@@ -2447,6 +2465,7 @@ mod tests {
             disk_gb,
             hold_secs: None,
             claim_within: None,
+            first: false,
         }
     }
 
@@ -2583,6 +2602,32 @@ mod tests {
             slots.take("b3", Duration::ZERO, &need("small", 0, 0)),
             Ok(2)
         );
+    }
+
+    #[test]
+    fn a_merge_check_takes_the_next_free_slot_ahead_of_a_build_waiting_first() {
+        let slots = Arc::new(BuildSlots::new(1));
+        assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
+        let build = {
+            let slots = slots.clone();
+            std::thread::spawn(move || slots.take("b2", FOREVER, &need("r", 0, 0)))
+        };
+        slots.until(|taken| taken.queued == 1);
+        let merge = {
+            let slots = slots.clone();
+            let check = Need {
+                first: true,
+                ..need("r", 0, 0)
+            };
+            std::thread::spawn(move || slots.take("m1", FOREVER, &check))
+        };
+        slots.until(|taken| taken.queued == 2);
+
+        slots.free_key("b1");
+        assert_eq!(merge.join().unwrap(), Ok(1));
+        assert_eq!(slots.queued(), 1, "the build still waits");
+        slots.free_key("m1");
+        assert_eq!(build.join().unwrap(), Ok(1));
     }
 
     #[test]

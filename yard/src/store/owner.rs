@@ -666,6 +666,7 @@ mod tests {
         let (store, _clock) = store();
         let old = Store {
             conn: rusqlite::Connection::open_in_memory().unwrap(),
+            instance: crate::store::next_instance(),
             clock: store.clock.clone(),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),

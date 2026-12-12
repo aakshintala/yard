@@ -519,6 +519,11 @@ pub(super) fn run_pass(
             ),
             pr_template: env.config.templates.pr(&repo).clone(),
             title_max: env.config.tickets.title_max,
+            second_review: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.second_review_gate()),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -564,6 +569,7 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         Wait::PrNotRead => "the PR was not read".to_string(),
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::MergeHeld(held) => format!("a merge hold, {held}"),
+        Wait::SecondReview(why) => format!("a second review, {why}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {
@@ -586,6 +592,9 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             "GitHub still reports a conflict with main that is already merged".to_string()
         }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
+        Wait::Fenced => "review trust was turned on during the pass: the next pass reads \
+                         the record again"
+            .to_string(),
     }
 }
 
@@ -763,6 +772,14 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let waiting = store.open_wait(id)?;
     if let Some(waiting) = &waiting {
         text += &format!("\n{}", waiting.line());
+        // A merge wait names its cause: a merge hold, a red release run or
+        // a second review, and what it waits for.
+        if let (Some(cause), "merge") = (&waiting.cause, waiting.reason.as_str()) {
+            text += &format!(", cause {cause}");
+            if let Some(detail) = &waiting.detail {
+                text += &format!(": {detail}");
+            }
+        }
     }
     let spent = Spent::of(&store.jobs(id)?);
     if spent.jobs > 0 {

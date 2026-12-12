@@ -233,6 +233,21 @@ pub enum Command {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Approve a ticket's pushed head for merge as its repo's
+    /// `second_review.role`: it stands in for the second review for named
+    /// paths, and is the only approval a change to a required check takes.
+    /// A new head needs a new approval.
+    Approve {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The head approved: the ticket's current pushed head, in full.
+        #[arg(long)]
+        head: String,
+        /// The role approving. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
     Unpark(UnparkArgs),
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
@@ -602,6 +617,13 @@ pub enum Command {
         #[arg(long, conflicts_with = "workflows")]
         #[serde(default)]
         read_only: bool,
+        /// The review worker's job the token is for, by its key: the review
+        /// worker gets a token only for a job with a receipt that has not
+        /// ended, and only for the receipt's repo (identities.md, the
+        /// amendment of 2026-12-06). Read by no other caller's check.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<String>,
     },
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
@@ -1066,8 +1088,10 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
                 NodeType::Review(kind) => value["kind"] = json!(kind),
                 _ => {}
             }
-            if let Some(When::Diagnoses) = node.when {
-                value["when"] = json!("diagnoses");
+            match node.when {
+                Some(When::Diagnoses) => value["when"] = json!("diagnoses"),
+                Some(When::SecondReview) => value["when"] = json!("second_review"),
+                None => {}
             }
             if let Some(limit) = node.limit {
                 value["limit"] = json!({
@@ -1846,6 +1870,7 @@ pub fn execute_store_on(
             let text = events.iter().map(event_line).collect::<Vec<_>>().join("\n");
             Output::new(events, text)
         }
+        Command::Approve { ticket, head, by } => approve(store, config, *ticket, head, named(by)?),
         Command::Ack { ticket, by } => {
             let by = named(by)?.to_string();
             let event = Event::RoundsAcknowledged { by };
@@ -1929,6 +1954,57 @@ pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
 pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
     by.as_deref()
         .ok_or_else(|| CliError::Usage("give --by".to_string()))
+}
+
+/// `yard approve`: record `second_review.approved` by `by` for `head`, when
+/// `by` is the ticket's repo's `second_review.role` and `head` the ticket's
+/// current head, pushed, read in the transaction that writes.
+fn approve(
+    store: &Store,
+    config: &Config,
+    ticket: TicketId,
+    head: &str,
+    by: &str,
+) -> Result<Output, CliError> {
+    let repo = store.ticket(ticket)?.repo;
+    let Some(second) = config
+        .repos
+        .get(&repo)
+        .and_then(|repo| repo.second_review.as_ref())
+    else {
+        return Err(CliError::Service(format!(
+            "{repo} sets no second_review: no approval is asked for"
+        )));
+    };
+    if by != second.role {
+        return Err(CliError::Service(format!(
+            "{by} is not {repo}'s second_review role: only {} approves",
+            second.role
+        )));
+    }
+    let head = crate::types::CommitSha(head.trim().to_string());
+    let check = |rows: &[EventRow]| {
+        let events: Vec<Event> = rows
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect();
+        let facts = conductor::Facts::fold(&events);
+        match (facts.head, facts.pushed) {
+            (Some(current), _) if current != head => Err(format!(
+                "{head} is not {ticket}'s head: its current head is {current}"
+            )),
+            (Some(_), Some(pushed)) if pushed == head => Ok(()),
+            (Some(_), _) => Err(format!("{head} is not pushed yet: push it, then approve")),
+            (None, _) => Err(format!("{ticket} has no head to approve")),
+        }
+    };
+    let event = Event::SecondReviewApproved {
+        role: by.to_string(),
+        head: head.clone(),
+    };
+    let rows = store.append_events_if(ticket, check, &[event.to_row()?])?;
+    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
+    Output::new(rows, text)
 }
 
 #[cfg(test)]

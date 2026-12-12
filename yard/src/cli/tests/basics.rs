@@ -550,6 +550,7 @@ fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
         repo: "example/widgets".to_string(),
         workflows: false,
         read_only: false,
+        job: None,
     };
     let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
         api_url(config, command, env)

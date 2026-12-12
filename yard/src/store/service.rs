@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::{Held, Store, StoreError};
 use crate::ports::job_runner::{JobKind, JobState, Usage};
-use crate::types::{JobId, TicketId, Timestamp};
+use crate::types::{JobId, TicketId, Tier, Timestamp};
 
 /// What a ticket has spent so far: tokens (input plus output) over all its
 /// jobs, wall clock over all its finished conductor passes, in milliseconds,
@@ -106,12 +106,30 @@ pub struct RepoSpends {
     pub merged: Vec<MergedSpend>,
 }
 
-/// What one merged ticket spent, and the model its latest build job ran on
-/// (`None` when no build job recorded one).
+/// What one merged ticket spent, and its effective tier
+/// ([`Store::effective_tier`]).
 #[derive(Debug, Clone, Default)]
 pub struct MergedSpend {
-    pub build_model: Option<String>,
+    pub tier: Tier,
     pub spend: BrakeSpend,
+}
+
+/// The columns a ticket's effective tier is read from: its set tier and the
+/// tier of its latest `tier.raised`, if any.
+const TIER_COLUMNS: &str = "tickets.tier, (SELECT json_extract(events.payload, '$.to')
+     FROM events WHERE events.ticket_id = tickets.id AND events.name = 'tier.raised'
+     ORDER BY events.seq DESC LIMIT 1)";
+
+/// The effective tier from [`TIER_COLUMNS`] at `index`: the set tier, or the
+/// raise when that is higher, as [`crate::conductor::Facts::tier`] reads it.
+fn effective_tier(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Tier> {
+    let set: Tier = super::parsed(row, index)?;
+    let raised: Option<String> = row.get(index + 1)?;
+    let raised: Option<Tier> = match raised {
+        Some(_) => Some(super::parsed(row, index + 1)?),
+        None => None,
+    };
+    Ok(raised.map_or(set, |raised| raised.max(set)))
 }
 
 /// One model job as the brake reads it.
@@ -175,8 +193,9 @@ pub struct UnfinishedJob {
     pub key: String,
     pub kind: JobKind,
     pub handle: Option<String>,
-    /// Sent to the review worker, which holds the job, not this host.
-    pub review_sent: bool,
+    /// Ordered from the review worker (its row carries the launch's nonce),
+    /// which holds the job, not this host. Where the job runs, never a grant.
+    pub to_review_worker: bool,
 }
 
 const SPEND: &str = "
@@ -264,32 +283,42 @@ impl Store {
     }
 
     /// The upper median cost of `repo`'s jobs by step and tier, and what
-    /// each of its merged tickets spent by [`BrakeSpend`], with the model of
-    /// its latest build job ([`Store::build_model`]).
+    /// each of its merged tickets spent by [`BrakeSpend`], with its effective
+    /// tier ([`Store::effective_tier`]).
     pub fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
         let rows = self.cost_rows("tickets.repo = ?1", &repo)?;
         let medians = JobCostMedians::from_rows(&rows);
-        let mut merged = self.conn.prepare(
-            "SELECT id, (SELECT jobs.model FROM jobs JOIN runs ON runs.id = jobs.run_id
-                         WHERE runs.ticket_id = tickets.id AND jobs.kind = ?2
-                           AND jobs.model IS NOT NULL
-                         ORDER BY jobs.id DESC LIMIT 1)
+        let mut merged = self.conn.prepare(&format!(
+            "SELECT id, {TIER_COLUMNS}
              FROM tickets WHERE repo = ?1 AND EXISTS (
                  SELECT 1 FROM events
-                 WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')",
-        )?;
-        let build = super::text(&JobKind::Build)?;
-        let merged: Vec<(i64, Option<String>)> = merged
-            .query_map(params![repo, build], |row| Ok((row.get(0)?, row.get(1)?)))?
+                 WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')"
+        ))?;
+        let merged: Vec<(i64, Tier)> = merged
+            .query_map(params![repo], |row| {
+                Ok((row.get(0)?, effective_tier(row, 1)?))
+            })?
             .collect::<Result<_, _>>()?;
         let merged = merged
             .into_iter()
-            .map(|(id, build_model)| MergedSpend {
-                build_model,
+            .map(|(id, tier)| MergedSpend {
+                tier,
                 spend: brake_spend(rows.iter().filter(|row| row.ticket == id), &medians),
             })
             .collect();
         Ok(RepoSpends { medians, merged })
+    }
+
+    /// The ticket's effective tier: the tier a role set, or the conductor's
+    /// latest raise when that is higher. The spend brake compares a ticket
+    /// with the merged tickets of its tier.
+    pub fn effective_tier(&self, ticket: TicketId) -> Result<Tier, StoreError> {
+        let tier = self.conn.query_row(
+            &format!("SELECT {TIER_COLUMNS} FROM tickets WHERE id = ?1"),
+            params![ticket.0],
+            |row| effective_tier(row, 0),
+        )?;
+        Ok(tier)
     }
 
     /// What `ticket` spent by [`BrakeSpend`], its jobs with no cost counted
@@ -389,7 +418,7 @@ impl Store {
     /// The jobs sent to the review worker that have not ended, whichever
     /// host's run started them, oldest first.
     pub fn unfinished_review_jobs(&self) -> Result<Vec<UnfinishedJob>, StoreError> {
-        self.unfinished_where("jobs.review_sent = 1", [])
+        self.unfinished_where("jobs.review_nonce IS NOT NULL", [])
     }
 
     fn unfinished_where(
@@ -398,7 +427,8 @@ impl Store {
         bound: impl rusqlite::Params,
     ) -> Result<Vec<UnfinishedJob>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle, jobs.review_sent FROM jobs
+            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle,
+                    jobs.review_nonce IS NOT NULL FROM jobs
              JOIN runs ON runs.id = jobs.run_id
              WHERE {filter} AND jobs.state IS NULL ORDER BY jobs.id"
         ))?;
@@ -414,14 +444,14 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         let mut jobs = Vec::new();
-        for (ticket, key, kind, handle, review_sent) in rows {
+        for (ticket, key, kind, handle, to_review_worker) in rows {
             let kind = serde_json::from_value(serde_json::Value::String(kind))?;
             jobs.push(UnfinishedJob {
                 ticket: TicketId(ticket),
                 key,
                 kind,
                 handle,
-                review_sent,
+                to_review_worker,
             });
         }
         Ok(jobs)

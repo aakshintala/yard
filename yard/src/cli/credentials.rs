@@ -27,6 +27,7 @@ pub(super) fn credential_helper(
                 repo: repo.to_string(),
                 workflows: false,
                 read_only: false,
+                job: None,
             },
             stdin: String::new(),
             token: token(config, env_token)?,

@@ -824,6 +824,36 @@ fn the_idle_watchdog_kills_a_quiet_harness_and_ends_the_job_failed_with_its_note
     );
 }
 
+/// parks.md section 1: a harness process killed with no result line, while
+/// its supervisor survives, is a cut job. One that exits clean with no
+/// result line, and one that reported an error, are not.
+#[test]
+fn a_killed_harness_is_a_cut_job_and_a_reported_error_is_not() {
+    let cut_of = |name: &str, stdout: &str, stderr: &str, exit: &str| {
+        let setup = Setup::new(name);
+        fs::write(setup.bin("claude.stdout"), stdout).unwrap();
+        fs::write(setup.bin("claude.stderr"), stderr).unwrap();
+        fs::write(setup.bin("claude.exit"), exit).unwrap();
+        let runner = LiveJobRunner::new(setup.harnessed(&[]));
+        let job = runner
+            .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+            .unwrap();
+        assert_eq!(
+            runner.wait_for(&job, wait::bound()).unwrap(),
+            Some(JobState::Failed)
+        );
+        runner.result(&job).unwrap().cut
+    };
+    assert!(cut_of("cut-killed", "not a stream line\n", "", "137"));
+    assert!(!cut_of("cut-clean", "not a stream line\n", "", "0"));
+    assert!(!cut_of(
+        "cut-error",
+        &recorded("harness-error.stdout"),
+        &recorded("harness-error.stderr"),
+        "1"
+    ));
+}
+
 /// The harness's own error message is kept in `stderr` and nowhere else
 /// in the job dir.
 #[test]

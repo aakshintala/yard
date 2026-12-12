@@ -403,6 +403,10 @@ pub enum ReviewCommand {
     /// runs jobs as its own children, or while the store holds any
     /// `worker:review` token or record. It is never turned off. Admin only.
     TrustOn,
+    /// Read, for each configured repo, whether it allows GitHub's
+    /// auto-merge: what `yard doctor` reports, asked of `yardd` because the
+    /// agents App's key is its to read. Admin only.
+    AutoMerge,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
