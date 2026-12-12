@@ -5570,6 +5570,7 @@ impl Conductor<'_> {
         Ok(crate::store::reviewer_claims(
             author.as_ref(),
             diagnosis.as_ref(),
+            &|handoff| self.store.configured_reviewer_fields(handoff),
         ))
     }
 

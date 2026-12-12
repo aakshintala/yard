@@ -697,7 +697,11 @@ pub const DIAGNOSIS_CLAIMS: [&str; 3] = ["symptoms", "cause", "verdict"];
 /// read, and each only where its form gives the reviewer as a reader: what
 /// the author says of its own reasoning (`approach`, `rejected`, `traps`,
 /// `state`) is never sent.
-pub fn reviewer_claims(author: Option<&Handoff>, diagnosis: Option<&Handoff>) -> String {
+pub fn reviewer_claims(
+    author: Option<&Handoff>,
+    diagnosis: Option<&Handoff>,
+    configured: &dyn Fn(&Handoff) -> Option<Vec<String>>,
+) -> String {
     let mut section = String::from(
         "## The author's claims\n\nWhat the author says of the branch, from its handoff. \
          These are claims to run and check, not facts. A `check` that does not give the \
@@ -706,13 +710,21 @@ pub fn reviewer_claims(author: Option<&Handoff>, diagnosis: Option<&Handoff>) ->
          ignores a test or loosens an assertion, is a finding.\n",
     );
     let fields = |handoff: &Handoff, names: &[&str], section: &mut String| {
+        // A handoff of a job node's configured form is read by that form's
+        // readers: the fields it marks for the reviewer, whatever their names.
+        let own = configured(handoff);
         let form = form(&handoff.node);
-        for name in names {
-            let for_reviewer = form.as_ref().is_some_and(|form| {
-                form.fields
-                    .iter()
-                    .any(|field| field.name == *name && field.readers.contains(&Reader::Reviewer))
-            });
+        let names: Vec<&str> = match &own {
+            Some(fields) => fields.iter().map(String::as_str).collect(),
+            None => names.to_vec(),
+        };
+        for name in &names {
+            let for_reviewer = own.is_some()
+                || form.as_ref().is_some_and(|form| {
+                    form.fields.iter().any(|field| {
+                        field.name == *name && field.readers.contains(&Reader::Reviewer)
+                    })
+                });
             if !for_reviewer {
                 continue;
             }
@@ -988,6 +1000,27 @@ impl Store {
                 handoff_from,
             )
             .optional()?)
+    }
+
+    /// The fields a handoff's configured form marks for the reviewer, when
+    /// its job's node named a `[forms.<name>]` that config still holds.
+    pub fn configured_reviewer_fields(&self, handoff: &Handoff) -> Option<Vec<String>> {
+        let recorded: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT node FROM jobs WHERE id = ?1",
+                [handoff.job.0],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()??;
+        let spec = self.forms.get(recorded?.strip_prefix(CONFIGURED_FORM)?)?;
+        Some(
+            spec.iter()
+                .filter(|(_, field)| field.readers.iter().any(|r| r == "reviewer"))
+                .map(|(name, _)| name.clone())
+                .collect(),
+        )
     }
 
     /// The ticket's newest handoff from `node` that ended `done`.
@@ -1382,6 +1415,7 @@ mod tests {
         let text = reviewer_claims(
             Some(&handoff("build", build)),
             Some(&handoff("diagnose", diagnose)),
+            &|_| None,
         );
         for claim in [
             "CHANGED-x",
@@ -1397,7 +1431,7 @@ mod tests {
         for word in ["APPROACH", "REJECTED", "TRAPS", "STATE", "REPRODUCE"] {
             assert!(!text.contains(word), "{word}: {text}");
         }
-        let none = reviewer_claims(None, None);
+        let none = reviewer_claims(None, None, &|_| None);
         assert!(none.contains("recorded no handoff"), "{none}");
     }
 
@@ -1634,6 +1668,35 @@ mod tests {
         store
             .end_job_with_form(ticket, Some(&key), &key, "done", r#"{"summary": "ok"}"#)
             .unwrap();
+    }
+
+    /// A handoff of a configured form is sent to a reviewer by that form's
+    /// readers: its `reviewer` fields, not the shipped build form's.
+    #[test]
+    fn a_configured_form_s_readers_choose_what_a_reviewer_is_sent() {
+        let (mut store, _) = store();
+        let spec: crate::conductor::pipeline_load::FormSpec = toml::from_str(
+            "[changed]\nreaders = [\"author\"]\n[summary]\nreaders = [\"reviewer\"]\n",
+        )
+        .unwrap();
+        store.forms.insert("short".to_string(), spec);
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        let job = store.jobs(ticket).unwrap()[0].id;
+        store.set_job_node(job, "form:short").unwrap();
+        let handoff = store
+            .end_job_with_form(
+                ticket,
+                Some(&key),
+                &key,
+                "done",
+                r#"{"changed": "CHANGED-x", "summary": "SUMMARY-x"}"#,
+            )
+            .unwrap();
+        let text = reviewer_claims(Some(&handoff), None, &|h| {
+            store.configured_reviewer_fields(h)
+        });
+        assert!(text.contains("SUMMARY-x"), "{text}");
+        assert!(!text.contains("CHANGED-x"), "{text}");
     }
 
     #[test]

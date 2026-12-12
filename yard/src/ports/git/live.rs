@@ -6042,6 +6042,24 @@ mod tests {
         git
     }
 
+    /// A binary file already dirty that changes again shows in the diff: the
+    /// patch's `index` line carries the file's new hash, so a command that
+    /// rewrites it is seen (F-2734).
+    #[test]
+    fn the_worktree_diff_differs_when_a_dirty_binary_file_changes_again() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "a.bin", "\0one");
+        sandbox.git.commit(&worktree, "t-7: bin").unwrap();
+        sandbox.write(&worktree.path, "a.bin", "\0two");
+        let before = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(before.contains("Binary files"), "{before}");
+        sandbox.write(&worktree.path, "a.bin", "\0three");
+        let after = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(after.contains("Binary files"), "{after}");
+        assert_ne!(before, after);
+    }
+
     /// review-rounds.md section 2e: the worktree's diff against its head
     /// holds a change to a tracked file and a new untracked file whole, and
     /// is empty with nothing changed. Reading it leaves the head and the

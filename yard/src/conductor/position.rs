@@ -261,15 +261,14 @@ pub struct Facts {
     /// The node a role last put the ticket at (`yard ticket place`): the
     /// walk starts there.
     pub placed: Option<String>,
-    /// The unparks of a park at a `park` node since the last node result or
-    /// placement: each releases one `park` node of the walk.
+    /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,
     /// The last event that is a node's result since the last placement:
     /// what tells a node that went with a pipeline change.
     pub last_done: Option<Event>,
     /// How many times each node's work ended, for a node's `limit`: a job
     /// node by its brief's name (`build`, `diagnose`, `questions`), a
-    /// `command` node by its own name, counted when its command failed.
+    /// `command` node by its own name, counted when its command passed or failed.
     pub node_runs: std::collections::BTreeMap<String, u32>,
 }
 
@@ -516,14 +515,15 @@ impl Facts {
                 _ => false,
             };
             if event.mark().is_some() {
-                facts.park_releases = 0;
                 facts.last_done = Some(event.clone());
             }
             let ran = match event {
                 Event::Built { .. } => Some("build"),
                 Event::Diagnosed { .. } => Some("diagnose"),
                 Event::QuestionsAsked { .. } => Some("questions"),
-                Event::CommandFailed { node, .. } => Some(node.as_str()),
+                Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
+                    Some(node.as_str())
+                }
                 _ => None,
             };
             if let Some(ran) = ran {
@@ -4979,6 +4979,48 @@ mod tests {
         }));
         events.push(unparked(None));
         assert_eq!(walked(pipeline, &events), Step::Check);
+    }
+
+    /// An unpark's release of a `park` node survives the results of the
+    /// nodes after it: the next walk passes the park again.
+    #[test]
+    fn a_park_release_is_kept_across_downstream_results() {
+        use super::super::pipeline::{Node, NodeType};
+        let mut pipeline = edited("build", &[("done", "hold")]);
+        let mut hold = Node::new("hold", NodeType::Park, &[("released", "check")]);
+        hold.reason = Some(ParkReason::Environment);
+        pipeline.nodes.insert(3, hold);
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        let mut events = built_to("c1");
+        events.push(Event::Parked(ParkReport {
+            step: Step::Park,
+            reason: ParkReason::Environment,
+            seen: "hold".to_string(),
+            logs: Vec::new(),
+        }));
+        events.push(unparked(None));
+        events.push(Event::Checked {
+            job: JobId(2),
+            commit: sha("c1"),
+            receipt: None,
+        });
+        assert_ne!(walked(pipeline, &events), Step::Park);
+    }
+
+    /// A passed command run counts against the node's `limit`, as a
+    /// failed one does.
+    #[test]
+    fn a_passed_command_run_counts_against_its_limit() {
+        let mut events = built_to("c1");
+        for job in [4, 5] {
+            events.push(Event::CommandPassed {
+                job: JobId(job),
+                commit: sha("c1"),
+                node: "format".to_string(),
+                receipt: None,
+            });
+        }
+        assert_eq!(Facts::fold(&events).node_runs.get("format"), Some(&2));
     }
 
     /// `when = "bug"` runs a node for a bug only; the default's
