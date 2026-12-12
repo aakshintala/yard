@@ -1207,6 +1207,40 @@ fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
     }
 }
 
+/// The first sentence of `text` that names `yard job end` and the word
+/// "once". A soft-wrapped Markdown line is part of its sentence; a blank
+/// line, a list item, a heading or a code fence starts a new one.
+fn sentence_with_once_about_job_end(text: &str) -> Option<String> {
+    let mut blocks = vec![String::new()];
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let starts_block = trimmed.is_empty()
+            || trimmed.starts_with(['#', '-', '*', '>'])
+            || trimmed.starts_with("```")
+            || trimmed
+                .split_once(". ")
+                .is_some_and(|(n, _)| n.parse::<u32>().is_ok());
+        if starts_block {
+            blocks.push(String::new());
+        }
+        let block = blocks.last_mut().unwrap();
+        if !block.is_empty() {
+            block.push(' ');
+        }
+        block.push_str(trimmed);
+    }
+    blocks
+        .iter()
+        .flat_map(|block| block.split(". "))
+        .find(|sentence| {
+            sentence.contains("`yard job end")
+                && sentence
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word.eq_ignore_ascii_case("once"))
+        })
+        .map(str::to_string)
+}
+
 /// t-507: no brief says "once" about `yard job end`. yard already refuses a
 /// second end after `recorded`, and the word led a harness's command
 /// reviewer to refuse the agent's first, or a corrected, closing call.
@@ -1216,16 +1250,33 @@ fn no_brief_says_once_about_yard_job_end() {
     for entry in fs::read_dir(&briefs).unwrap() {
         let path = entry.unwrap().path();
         let brief = fs::read_to_string(&path).unwrap();
-        for sentence in brief.split(". ").flat_map(|part| part.split('\n')) {
-            let once = sentence
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| word.eq_ignore_ascii_case("once"));
-            assert!(
-                !(once && sentence.contains("`yard job end")),
-                "{}: {sentence}",
-                path.display()
-            );
-        }
+        assert_eq!(
+            sentence_with_once_about_job_end(&brief),
+            None,
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// The check catches "once" on the same line as `yard job end`, and on the
+/// next line of the same sentence, and leaves a separate sentence, list item
+/// or paragraph alone.
+#[test]
+fn the_once_check_follows_sentences_across_soft_line_breaks() {
+    let same_line =
+        "End by running `yard job end <outcome> --form <file>` once, where it holds JSON.";
+    let wrapped =
+        "End by running `yard job end <outcome> --form <file>`\nonce, where the file holds JSON.";
+    let wrapped_earlier = "End with\n`yard job end`. Then, once\nthe file is ready, stop.";
+    for text in [same_line, wrapped] {
+        assert!(sentence_with_once_about_job_end(text).is_some(), "{text}");
+    }
+    let other_sentence = "End with `yard job end`. Run the tests once.";
+    let other_paragraph = "End with `yard job end`.\n\nRun the tests once.";
+    let other_item = "- End with `yard job end`\n- Run the tests once";
+    for text in [wrapped_earlier, other_sentence, other_paragraph, other_item] {
+        assert_eq!(sentence_with_once_about_job_end(text), None, "{text}");
     }
 }
 
@@ -4398,11 +4449,9 @@ fn a_resume_continues_the_first_jobs_harness_session() {
     // job dir, so a start under the same key is a fresh session.
     let gone = JobHandle("t-3-review-1-7".to_string());
     assert!(!runner.can_resume(&gone));
-    assert!(
-        runner
-            .resume("t-3-review-1-8", &gone, &spec, "ask")
-            .is_err()
-    );
+    assert!(runner
+        .resume("t-3-review-1-8", &gone, &spec, "ask")
+        .is_err());
     assert!(!setup.root.join("state/t-3-review-1-8").exists());
     runner.start("t-3-review-1-8", &spec).unwrap();
     wait_for_file(&setup.root.join("state/t-3-review-1-8/exit"));
@@ -5013,12 +5062,10 @@ fn a_builtin_job_is_held_by_the_supervisor() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert!(
-        lines[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("STATUS: NEEDS_CONTEXT.")
-    );
+    assert!(lines[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("STATUS: NEEDS_CONTEXT."));
     assert_eq!(lines[2]["name"], "Bash");
     assert_eq!(lines[2]["result"], "hello-yard");
     assert_eq!(lines[3]["text"], "hello-yard\n\nSTATUS: DONE");
@@ -5345,11 +5392,9 @@ fn a_builtin_job_stops_through_ctl() {
     );
     let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
     assert!(events.contains("\"ended\":\"stopped\""), "{events}");
-    assert!(
-        fs::read_to_string(dir.join("stderr"))
-            .unwrap()
-            .contains("the job was stopped")
-    );
+    assert!(fs::read_to_string(dir.join("stderr"))
+        .unwrap()
+        .contains("the job was stopped"));
     assert!(!dir.join("ctl").exists());
 }
 /// repos.md section 5: a host's `check_env` entry `NAME=value` sets the
