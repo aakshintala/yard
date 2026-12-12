@@ -1907,10 +1907,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-    use std::path::Path;
-
     use super::*;
-    use crate::ports::job_runner::{JobModel, JobOutput, slots};
+    use crate::ports::job_runner::{JobModel, JobOutput};
     use crate::store::testing::{store, ticket};
     use crate::types::Tier;
 
@@ -1934,14 +1932,8 @@ mod tests {
         heads: Mutex<Vec<Option<crate::types::CommitSha>>>,
         /// The slot each start was given, by key.
         slots: Mutex<Vec<(String, Option<u32>)>>,
-        /// The checkout each start's slot runs in, by key, found as the live
-        /// runner finds it: from the lane's worktree under [`WORKTREES`].
-        checkouts: Mutex<Vec<(String, Option<PathBuf>)>>,
         builds: Mutex<Vec<Option<u32>>>,
     }
-
-    /// The worktrees root the lanes of [`Held`]'s starts are under.
-    const WORKTREES: &str = "/w";
 
     impl Held {
         fn end(&self, key: &str) {
@@ -1988,15 +1980,6 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((key.to_string(), spec.slot));
-            let worktrees = Path::new(WORKTREES);
-            let checkout = spec.slot.and_then(|slot| {
-                let repo = slots::repo_of(worktrees, &spec.worktree)?;
-                Some(slots::SlotPaths::new(worktrees, &repo, slot).checkout)
-            });
-            self.checkouts
-                .lock()
-                .unwrap()
-                .push((key.to_string(), checkout));
             self.builds.lock().unwrap().push(spec.builds);
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most.fetch_max(now, Ordering::SeqCst);
@@ -2174,47 +2157,21 @@ mod tests {
         });
     }
 
+    /// The gate gives the slot numbers; which checkout a number runs in is the
+    /// live runner's, tested in `two_checks_at_once_run_in_their_slots_own_checkouts`.
     #[test]
     fn two_checks_at_once_get_different_slots_and_a_later_one_reuses_a_freed_one() {
         let jobs = Held::default();
         let slots = BuildSlots::new(2);
-        // Each check of a lane of `o/r`, so each slot has a checkout.
-        let check = || JobSpec {
-            worktree: PathBuf::from(WORKTREES).join("o/r/t-1"),
-            ..spec(JobKind::Check)
-        };
         gated(&jobs, &slots, FOREVER, |gate| {
-            gate.start("c1", &check()).unwrap();
-            gate.start("c2", &check()).unwrap();
+            gate.start("c1", &spec(JobKind::Check)).unwrap();
+            gate.start("c2", &spec(JobKind::Check)).unwrap();
             // A build job takes no build slot, and is given none.
             gate.start("b3", &spec(JobKind::Build)).unwrap();
             assert_eq!((gate.slot("c1"), gate.slot("c2")), (Some(1), Some(2)));
             gate.stop("c1").unwrap();
-            gate.start("c4", &check()).unwrap();
+            gate.start("c4", &spec(JobKind::Check)).unwrap();
             assert_eq!(gate.slot("c4"), Some(1));
-            // The two checks at once run in checkouts of their own, and the
-            // check that reused slot 1 runs in slot 1's, not slot 2's.
-            let checkout = |slot: u32| {
-                Some(slots::SlotPaths::new(Path::new(WORKTREES), Path::new("o/r"), slot).checkout)
-            };
-            let checkouts = jobs.checkouts.lock().unwrap().clone();
-            assert_eq!(
-                checkouts,
-                [
-                    ("c1".to_string(), checkout(1)),
-                    ("c2".to_string(), checkout(2)),
-                    ("b3".to_string(), None),
-                    ("c4".to_string(), checkout(1)),
-                ]
-            );
-            assert_ne!(
-                checkouts[0].1, checkouts[1].1,
-                "both checks in one checkout"
-            );
-            assert_ne!(
-                checkouts[3].1, checkouts[1].1,
-                "the reused slot got slot 2's checkout"
-            );
             let given = jobs.slots.lock().unwrap().clone();
             assert_eq!(
                 given,

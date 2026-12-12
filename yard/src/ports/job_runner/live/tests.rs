@@ -5855,6 +5855,73 @@ fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_direc
     assert!(!lane.join("left.txt").exists());
 }
 
+/// Two checks that run at once, in slots 1 and 2, run in two different
+/// checkouts, and a check that later reuses slot 1 runs in slot 1's, not slot
+/// 2's. The directories are those the checks' commands saw, read from what
+/// they printed.
+#[test]
+fn two_checks_at_once_run_in_their_slots_own_checkouts() {
+    let setup = Setup::new("slot-concurrent");
+    let lane = setup.repo();
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let up = setup.root.join("up");
+    let go = setup.root.join("go");
+    fs::create_dir_all(&up).unwrap();
+    let mut config = setup.config();
+    // Each check says it runs, then waits to be let go: while one waits the
+    // other is already running.
+    config.check = setup.script(
+        "check.sh",
+        &format!(
+            "pwd\ntouch {up}/$$\nwhile [ ! -e {go} ]; do sleep 0.02; done\n",
+            up = up.display(),
+            go = go.display()
+        ),
+    );
+    let runner = LiveJobRunner::new(config);
+    let start = |key: &str, slot: u32| {
+        let spec = JobSpec {
+            head: Some(CommitSha(head.clone())),
+            worktree: lane.clone(),
+            slot: Some(slot),
+            ..setup.spec(JobKind::Check)
+        };
+        runner.start(key, &spec).unwrap()
+    };
+    let cwd = |job: &JobHandle| {
+        assert_eq!(
+            runner.wait_for(job, MINUTE).unwrap(),
+            Some(JobState::Succeeded)
+        );
+        let log = fs::read_to_string(runner.result(job).unwrap().log).unwrap();
+        PathBuf::from(log.lines().next().expect("the check printed its directory"))
+    };
+    let first = start("t-3-check-1-1", 1);
+    let second = start("t-3-check-2-1", 2);
+    wait_until("both checks run at once", || {
+        fs::read_dir(&up).unwrap().count() == 2
+    });
+    fs::write(&go, "").unwrap();
+    let (first, second) = (cwd(&first), cwd(&second));
+    let again = cwd(&start("t-3-check-3-1", 1));
+
+    let slot = |n: u32| {
+        fs::canonicalize(
+            setup
+                .root
+                .join(format!("worktrees/.slots/example/widgets/{n}")),
+        )
+    };
+    assert_ne!(first, second, "both checks ran in one checkout");
+    assert_eq!(first, slot(1).unwrap());
+    assert_eq!(second, slot(2).unwrap());
+    assert_eq!(
+        again, first,
+        "the reused slot ran in another slot's checkout"
+    );
+    assert_ne!(again, second);
+}
+
 /// A failed check's base run uses the same slot's checkout, at the base
 /// branch's tip, and the check's own changes there are gone.
 #[test]
