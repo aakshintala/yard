@@ -2557,6 +2557,153 @@ test("a picture that failed is asked for again after the next successful refresh
   assert.match(page.run(`mark("flywheel")`), /v=abc/, "a successful refresh lets it be asked for again");
 });
 
+/* ---------- Settings (console-api.md Amendment 13, ticket 47) ---------- */
+test("#settings opens Settings: five groups, then the foot with yardd's version and the console's address", async () => {
+  for (const wide of [true, false]) {
+    const page = await liveAt("#settings", [], undefined, { wide });
+    assert.equal(page.el("#app").dataset.view, "pane", "Settings spans the list and thread columns");
+    const html = page.el("#thread").innerHTML;
+    const groups = [...html.matchAll(/<section class="sgroup"><h3>([^<]*)<\/h3>/g)].map(m => m[1]);
+    assert.deepEqual(groups, ["This device and your others", "What you see", "How Yard runs", "The record", "Stopping things"]);
+    // Each passkey by its label and when it was last used, then Add a device, the enrolment flow.
+    assert.match(html, /href="#settings\/passkey\/2"><span class="title">laptop<\/span><span class="meta">Not used yet<\/span>/);
+    assert.match(html, /href="#settings\/passkey\/1"><span class="title">phone<\/span><span class="meta">Used /);
+    assert.match(html, /href="enrol"><span class="title">Add a device/);
+    for (const row of ["notifications", "hidden", "models", "limits", "files", "roles", "answers", "backups"]) assert.match(html, new RegExp(`href="#settings/${row}"`), row);
+    assert.match(html, /data-picture="sheet"><span class="title">Your picture/);
+    assert.match(html, /Files<\/span><span class="meta">240\.0 MB of 4768\.4 MB used/);
+    // The stopping controls, the last two in red.
+    assert.match(html, /class="srow" data-action="restart-role"><span class="title">Restart a role/);
+    assert.match(html, /class="srow danger" data-action="stop-lane"><span class="title">Stop a lane/);
+    assert.match(html, /class="srow danger" data-action="restart-workers"><span class="title">Restart the workers/);
+    assert.ok(html.indexOf('data-action="restart-workers"') < html.indexOf('class="sfoot"'), "the foot is last");
+    assert.match(html, /<footer class="sfoot"><p>yardd 0\.1\.0<\/p><p>https:\/\/yard\.example\/<\/p><\/footer>/);
+    // The gear: at the top of home and at the foot of the left column; the stylesheet shows one for the width.
+    const nav = page.el("#nav").innerHTML;
+    assert.match(nav, /<h1>Yard<\/h1><button type="button" class="gear top" data-go="settings" aria-label="Settings"/);
+    assert.match(nav, /<div class="foot">[\s\S]*class="gear low" data-go="settings"[\s\S]*<\/div>$/);
+  }
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8"), phone = css.slice(css.indexOf("@media (max-width: 899px)"));
+  assert.match(css, /\.work \.gear\.top \{ display: none; \}/, "from 900px the top gear is not drawn");
+  assert.match(phone, /\.work \.gear\.top \{ display: flex; order: -1; \}/);
+  assert.match(phone, /\.work \.gear\.low \{ display: none; \}/);
+});
+
+test("the gear goes to #settings, and each Settings row opens a screen of its own with a way back", async () => {
+  const page = await liveAt("#needs", []);
+  await page.click({ dataset: { go: "settings" } });
+  assert.equal(page.ctx.location.hash, "settings");
+  page.go("#settings"); await settle();
+  assert.match(page.el("#thread").innerHTML, /<h2>Settings<\/h2>/);
+  const screen = async (row, ...want) => {
+    page.go(`#settings/${row}`); await settle();
+    const html = page.el("#thread").innerHTML;
+    assert.match(html, /<a class="back" href="#settings">← Settings<\/a>/, row);
+    for (const w of want) assert.match(html, w, row);
+    return html;
+  };
+  await screen("models", /<h2>Models<\/h2>/, /data-setting="models\.fix"/, /data-setting="roles\.surveyor\.model"/,
+    /fiber\/codex\/gpt-6\.1-terra, claude-sonnet-5-5 <span class="note">default claude-sonnet-5-5<\/span>/,
+    /Set by Flywheel .*: claude weekly at 9%, resets Thursday/, /Bound: model names from the file&#39;s pool/);
+  const limits = await screen("limits", /<h2>Limits and timeouts<\/h2>/, /data-setting="jobs\.job_timeout_secs"/, /Set by You .*: the big builds run long this week/,
+    /The default, from the config file\./, /Bound: 60 to 86400/);
+  assert.doesNotMatch(limits, /models\.fix|console\.file/);
+  await screen("files", /<h2>Files<\/h2>/, /240\.0 MB of 4768\.4 MB used\./, /data-setting="console\.file_max_bytes"/, /data-setting="console\.files_max_total_bytes"/,
+    /data-setting="console\.file_kinds"/, /Script hosts a file may load from<\/p><p class="sv">cdnjs\.cloudflare\.com<\/p><p class="note">Changed in the config file/);
+  await screen("passkey/1", /<h2>phone<\/h2>/, /Built into this kind of device/, /data-pk-rename="1"/, /data-pk-remove="1" >Remove/);
+  await screen("backups", /The last one<\/dt><dd>[^<]+<\/dd>/, /Where they go<\/dt><dd>box: \/srv\/yard\/backups<\/dd>/);
+  await screen("answers", /<h2>Answers recorded for you<\/h2>/, /Not what I said/);
+  await screen("roles", /href="#settings\/r\/flywheel"/);
+  await screen("hidden", /<h2>Hidden channels<\/h2>/);
+  await screen("notifications", /<h2>Notifications<\/h2>/);
+  // A role opens its sheet from Settings.
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(parseRoute("#settings/r/flywheel"))`)), { view: "settings", open: { kind: "r", id: "flywheel" } });
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(parseRoute("#settings/passkey/3"))`)), { view: "settings", open: null, row: "passkey/3" });
+  page.go("#settings"); await settle();
+  assert.doesNotMatch(page.el("#thread").innerHTML, /class="back"/);
+});
+
+test("a row with nothing to show says so and still opens; a passkey whose kind is unknown draws no kind; the last passkey cannot be removed", async () => {
+  const fetch = systemWith([], j => { j.passkeys = [{ id: 7, label: "only", kind: "unknown", created_at: 1796200000000, last_used_at: null }]; j.recorded_answers = []; });
+  const page = boot({ fixtures: false, fetch, hash: "#settings", wide: true });
+  await settle();
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /href="#settings\/answers"><span class="title">Answers recorded for you<\/span><span class="meta">None in 30 days<\/span>/);
+  page.go("#settings/answers"); await settle();
+  assert.match(page.el("#thread").innerHTML, /<p>None in 30 days\.<\/p>/);
+  page.go("#settings/passkey/7"); await settle();
+  const key = page.el("#thread").innerHTML;
+  assert.doesNotMatch(key, /<dt>Kind<\/dt>/);
+  assert.match(key, /data-pk-remove="7" disabled>Remove/);
+  assert.match(key, /This is your only passkey/);
+});
+
+test("a setting's sheet sends the owner's yard set with its typed value and why, and Use the default clears it", async () => {
+  const posts = [];
+  const page = await liveAt("#settings/limits", posts);
+  await page.click({ dataset: { setting: "jobs.job_timeout_secs" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /Now 7200; the default is 3600\. Bound: 60 to 86400\./);
+  assert.match(page.el("#sheet-body").innerHTML, /data-set-clear="jobs\.job_timeout_secs">Use the default/);
+  // No reason: refused here, nothing sent.
+  page.el("#set-value").value = "5400"; page.el("#set-why").value = "  ";
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.equal(posts.length, 0);
+  assert.match(page.el("#toast").textContent, /Say why/);
+  page.el("#set-why").value = "nights are quiet";
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts.pop(), ["api/settings", { key: "jobs.job_timeout_secs", value: 5400, why: "nights are quiet" }, false], "a session write, not one-use");
+  await page.click({ dataset: { setting: "jobs.job_timeout_secs" } });
+  page.el("#set-why").value = "back to normal";
+  await page.click({ dataset: { setClear: "jobs.job_timeout_secs" } });
+  assert.deepEqual(posts.pop(), ["api/settings", { key: "jobs.job_timeout_secs", clear: true, why: "back to normal" }, false]);
+  // A list is sent as a list.
+  page.go("#settings/files"); await settle();
+  await page.click({ dataset: { setting: "console.file_kinds" } });
+  page.el("#set-value").value = "png, jpeg ,pdf"; page.el("#set-why").value = "images and pages only";
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts.pop(), ["api/settings", { key: "console.file_kinds", value: ["png", "jpeg", "pdf"], why: "images and pages only" }, false]);
+});
+
+test("a passkey's screen renames it and removes it behind a sheet", async () => {
+  const posts = [];
+  const page = await liveAt("#settings/passkey/2", posts);
+  page.el("#pk-label").value = " old laptop ";
+  await page.click({ dataset: { pkRename: "2" } });
+  assert.deepEqual(posts.pop(), ["api/passkeys/2", { label: "old laptop" }, false]);
+  await page.click({ dataset: { pkRemove: "2" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /Remove this passkey\?/);
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts.pop(), ["api/passkeys/2", { remove: true }, false]);
+  assert.equal(page.ctx.location.hash, "settings", "back to Settings once it is gone");
+});
+
+test("the three stopping controls work from Settings with the sheets they have today", async () => {
+  const posts = [];
+  const page = await liveAt("#settings", posts);
+  await page.click({ dataset: { action: "restart-workers" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /Restart yardd's workers/);
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts.slice(-2).map(p => p[0]), ["auth/challenge", "api/actions/restart-workers"]);
+  assert.equal(posts.at(-1)[2], true, "signed, as from System");
+  page.el("#sheet").close();
+  await page.click({ dataset: { action: "restart-role" } });
+  assert.match(page.el("#sheet-body").innerHTML, /Restart a role/);
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.equal(posts.at(-1)[0], "api/actions/restart-role");
+  assert.ok("role" in posts.at(-1)[1], "the role picked is sent");
+  page.el("#sheet").close();
+  await page.click({ dataset: { action: "stop-lane" } });
+  for (let i = 0; i < 20 && !/Stop a lane/.test(page.el("#sheet-body").innerHTML); i++) await tick();   // it reads the tickets first
+  assert.match(page.el("#sheet-body").innerHTML, /Stop a lane/);
+  page.el("#sl-why").value = "it loops";
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.equal(posts.at(-1)[0], "api/actions/stop-lane");
+  assert.equal(posts.at(-1)[1].why, "it loops");
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of cases) {

@@ -354,7 +354,7 @@ impl Console {
             host,
             origin,
             (fetch_dest, fetch_site, file_name, visible),
-        ) = match read_request(&mut request, self.config.get().file_limits().max_bytes) {
+        ) = match read_request(&mut request, || self.file_max_bytes()) {
             Incoming::Request {
                 method,
                 target,
@@ -579,10 +579,26 @@ impl Console {
         if push::routed(path) {
             return self.push(request, by.as_ref());
         }
+        if let (Some(by), "POST") = (&by, method) {
+            match writes::Target::of(path) {
+                Some(writes::Target::Settings) => {
+                    return self.settings_write(by, content_type, body);
+                }
+                Some(writes::Target::Passkey(id)) => {
+                    return self.passkey_write(by, &id, content_type, body);
+                }
+                _ => {}
+            }
+        }
         // `GET /api/topics` reads; `POST` to the same path starts a thread. `GET
-        // /api/permissions/{id}` reads the request `POST` to it answers.
+        // /api/permissions/{id}` reads the request `POST` to it answers, and
+        // `GET /api/settings` what `POST` to it sets.
         if let Some(write) = writes::Target::of(path)
-            && !(read && matches!(write, writes::Target::Open | writes::Target::Permission(_)))
+            && !(read
+                && matches!(
+                    write,
+                    writes::Target::Open | writes::Target::Permission(_) | writes::Target::Settings
+                ))
         {
             // `by` is there only for a write past the tiers.
             return match (&by, method) {
@@ -633,18 +649,12 @@ impl Console {
                 }
             },
             "/api/status" => self.status(request),
-            "/api/settings" => self.read("/api/settings", |store| {
-                // `operating[]` waits for settings.md's ticket 1, the store
-                // behind `yard set`; `files` is live now (D-326-2, D-326-6).
-                Ok(Some(json!({
-                    "operating": [],
-                    "kept": [{
-                        "key": "console.files_max_total_bytes",
-                        "value": self.config.get().file_limits().max_total,
-                    }],
-                    "files": { "used_bytes": store.files_used_bytes()? },
-                })))
-            }),
+            "/api/settings" => {
+                let config = self.config.get();
+                self.read("/api/settings", |store| {
+                    settings::read(&config, store).map(Some)
+                })
+            }
             "/api/activity" => {
                 let query = target.split('#').next().unwrap_or("");
                 let query = query.split_once('?').map_or("", |(_, query)| query);
@@ -753,6 +763,18 @@ impl Console {
                 } else {
                     Answer::error(404, api)
                 }
+            }
+        }
+    }
+
+    /// The largest upload, as the config in force sets it.
+    fn file_max_bytes(&self) -> u64 {
+        let file = self.config.get();
+        match Store::open_configured(&file, self.clock.clone()) {
+            Ok(store) => crate::settings::file_limits(&file, &store).max_bytes,
+            Err(error) => {
+                eprintln!("yardd: console: opening the store for an upload's limit: {error}");
+                file.file_limits().max_bytes
             }
         }
     }
@@ -1446,7 +1468,7 @@ impl Write for Timed<'_> {
 }
 
 /// Read the request line and headers, and the body's length.
-fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
+fn read_request(stream: &mut impl Read, file_max: impl FnOnce() -> u64) -> Incoming {
     let mut head = Vec::new();
     let mut byte = [0u8; 1024];
     let end = loop {
@@ -1543,11 +1565,10 @@ fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
     let route = target.split(['?', '#']).next();
     // An upload is taken to `[console] file_max_bytes`, and over it gets
     // 413 `size`; a blocked-load report to 4 KB.
-    let file_max = usize::try_from(file_max).unwrap_or(usize::MAX);
     let max = match route {
         Some(COMMAND) => super::server::MAX_REQUEST as usize,
         Some(PICTURE) => PICTURE_READ_MAX,
-        Some(FILES) => file_max,
+        Some(FILES) => usize::try_from(file_max()).unwrap_or(usize::MAX),
         Some(FILES_BLOCKED) => BLOCKED_MAX,
         _ => MAX_BODY,
     };
@@ -1566,7 +1587,7 @@ fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
                     format!(
                         "the file is {} KB; the most is {} KB",
                         body.div_ceil(1000),
-                        file_max / 1000
+                        max / 1000
                     ),
                 );
             }
@@ -1658,6 +1679,7 @@ mod push;
 mod roles;
 mod rounds;
 mod sessions;
+mod settings;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
