@@ -314,7 +314,7 @@ impl World {
 
     fn server(&self) -> Server {
         Server {
-            config: self.config().clone(),
+            config: self.config().clone().into(),
             clock: self.clock.clone(),
             lanes: self.lanes.clone(),
             shared: self.shared.clone(),
@@ -3381,6 +3381,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     jobs.start(&build.key, &spec).unwrap();
@@ -3528,6 +3529,123 @@ fn lane_with_slot_hold(world: &World) -> (TicketId, String, String) {
     };
     world.store.issue_token(&new, "admin").unwrap();
     (a, key, token)
+}
+
+/// The pid `file` holds once its line is complete.
+fn pid_in(file: &Path) -> Option<i32> {
+    let text = std::fs::read_to_string(file).ok()?;
+    text.strip_suffix('\n')?.parse().ok()
+}
+
+/// t-524: a real `yard slot run` caller is killed while its command runs.
+/// Its guard sees the liveness pipe close, kills the command's group and
+/// frees the slot, and a second `yard slot run`, waiting on the host's one
+/// slot, takes it and runs.
+#[test]
+fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
+    // No `{slot}` placeholders, so the guard makes no slot directory and
+    // needs no lane worktree.
+    let world = World::with("slot-caller-killed", |text| {
+        text.replacen(
+            "base_branch = \"main\"\n",
+            "base_branch = \"main\"\njob_build_dir = \"worktree\"\n",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    let job = world.running_build(a);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let token = claimed_lane_token(&world, a, holder, "yard_lane_slot_caller");
+    let host = world.config().service.host.clone();
+    // A build job holds no build slot of its own; only its slot runs do.
+    world.shared.slots(&host).free_key(&job);
+    world.shared.slots(&host).set_cap(1);
+    // The lane reaches yardd over the network API, as a lane on a worker
+    // does: a test cannot be the lane's user on the socket.
+    let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let console = yard::service::console::Console {
+        config: world.config().clone().into(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(120),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let slot_run = |script: &str| {
+        hermetic::command(env!("CARGO_BIN_EXE_yard"))
+            .env("YARD_URL", &url)
+            .env("YARD_TOKEN", &token)
+            .env("YARD_JOB", &job)
+            .args(["slot", "run", "--", "sh", "-c", script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let held = || world.shared.slots(&host).numbers();
+
+    // The first build's command, its group's leader, says its pid and runs on.
+    let first_pid = world.dir.join("first.pid");
+    let mut first = slot_run(&format!("echo $$ > {}; sleep 300", first_pid.display()));
+    wait_until("the first build's command runs", || {
+        pid_in(&first_pid).is_some()
+    });
+    let group = pid_in(&first_pid).unwrap();
+    let first_key = held()
+        .get(&1)
+        .cloned()
+        .expect("the first build holds slot 1");
+    assert!(first_key.starts_with(&job), "{first_key}");
+
+    // The second waits for the one slot; its command says whether any
+    // process of the first's group was left when it began, then waits to be
+    // let go.
+    let (second_ran, go) = (world.dir.join("second"), world.dir.join("go"));
+    let mut second = slot_run(&format!(
+        "if kill -0 -{group} 2>/dev/null; then echo left; else echo gone; fi > {ran}.tmp; \
+         mv {ran}.tmp {ran}; while [ ! -e {go} ]; do sleep 0.05; done",
+        ran = second_ran.display(),
+        go = go.display(),
+    ));
+    wait_until("the second build waits for the slot", || {
+        world.shared.slots(&host).queued() == 1
+    });
+    assert!(!second_ran.exists(), "the second ran while the first held");
+
+    // The caller dies: SIGKILL, so nothing of its own frees the slot.
+    first.kill().unwrap();
+    first.wait().unwrap();
+
+    wait_until("the second build's command runs", || second_ran.exists());
+    assert_eq!(
+        std::fs::read_to_string(&second_ran).unwrap(),
+        "gone\n",
+        "a process of the killed caller's group outlived its slot"
+    );
+    // SAFETY: signal 0 only asks whether any process of the group is left.
+    assert_ne!(
+        unsafe { libc::kill(-group, 0) },
+        0,
+        "the first's group is left"
+    );
+    let second_key = held()
+        .get(&1)
+        .cloned()
+        .expect("the second build holds slot 1");
+    assert_ne!(second_key, first_key, "slot 1 is still the first build's");
+    assert_eq!(held().len(), 1);
+
+    std::fs::write(&go, "").unwrap();
+    wait_until("the second build ends", || {
+        second.try_wait().unwrap().is_some()
+    });
+    assert_eq!(second.wait().unwrap().code(), Some(0));
+    wait_until("the second build frees its slot", || held().is_empty());
 }
 
 #[test]
@@ -3844,6 +3962,7 @@ impl World {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
             slot: None,
         };
         let jobs = self.lanes.jobs.lock().unwrap();
@@ -11324,6 +11443,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
             slot: None,
         },
     )
@@ -12024,7 +12144,7 @@ fn a_prompt_goes_from_the_supervisor_through_yardd_to_the_owner_and_back() {
     let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let console = yard::service::console::Console {
-        config: world.config().clone(),
+        config: world.config().clone().into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
