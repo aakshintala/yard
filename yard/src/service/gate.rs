@@ -1581,6 +1581,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.can_resume(job)
     }
 
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        self.jobs.same_harness(job, model)
+    }
+
     fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
         self.jobs.tools(job)
     }
@@ -2038,6 +2042,7 @@ mod tests {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
             slot: None,
         }
     }
