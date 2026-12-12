@@ -952,6 +952,10 @@ impl JobRunner for ReviewRouter<'_> {
         self.by_key(&job.0).can_resume(job)
     }
 
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        self.by_key(&job.0).same_harness(job, model)
+    }
+
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.by_kind(Some(kind)).recorded_by(kind)
     }

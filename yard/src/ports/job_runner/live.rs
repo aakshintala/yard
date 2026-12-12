@@ -3247,6 +3247,16 @@ impl JobRunner for LiveJobRunner {
         self.resumable_id(&job.0).is_ok()
     }
 
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        let Some(was) = ordered_harness(&self.dir(&job.0)) else {
+            return true;
+        };
+        self.config
+            .harness
+            .serving(model)
+            .is_none_or(|now| now.name == was.name)
+    }
+
     /// A new job under `key` that resumes `from`'s harness session
     /// with `prompt`. It is a job of `spec`'s kind in every other way: its
     /// model, findings and timeout come from `spec`.

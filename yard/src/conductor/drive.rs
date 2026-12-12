@@ -5018,7 +5018,11 @@ impl Conductor<'_> {
         if session.worktree.as_deref() != Some(&*spec.worktree.to_string_lossy()) {
             return LanePlan::New(Some("worktree"));
         }
-        if !self.jobs.can_resume(&JobHandle(from.clone())) {
+        let from_job = JobHandle(from.clone());
+        if model.is_some_and(|model| !self.jobs.same_harness(&from_job, model)) {
+            return LanePlan::New(Some("harness"));
+        }
+        if !self.jobs.can_resume(&from_job) {
             return LanePlan::New(Some("refused"));
         }
         LanePlan::Resume(from.clone())
@@ -5065,6 +5069,46 @@ impl Conductor<'_> {
             if let Some(window) = node.enter_window_tokens {
                 started.lane.compact_window_tokens = Some(window);
             }
+        }
+        Ok(())
+    }
+
+    /// The pick of `job` said it resumes the lane's session and the runner
+    /// refused at once, so a new one started: record the pick again as that,
+    /// `session` `new` and why `refused`, so the record names the session
+    /// the job ran in. The latest `job.model_picked` of a job is the one read.
+    fn lane_restarted(&self, ticket: TicketId, job: JobId) -> Result<(), Halt> {
+        let picked = self
+            .events(ticket)?
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::JobModelPicked { job: id, .. } if id == job => Some(event),
+                _ => None,
+            });
+        if let Some(Event::JobModelPicked {
+            job,
+            model,
+            provider,
+            skipped,
+            revision,
+            list,
+            ..
+        }) = picked
+        {
+            self.append(
+                ticket,
+                &Event::JobModelPicked {
+                    job,
+                    model,
+                    provider,
+                    skipped,
+                    revision,
+                    list,
+                    session: Some("new".to_string()),
+                    why: Some("refused".to_string()),
+                },
+            )?;
         }
         Ok(())
     }
@@ -5884,10 +5928,17 @@ impl Conductor<'_> {
     /// Whether `job` ran in the lane's session resumed: its pick recorded
     /// `session` `resumed`.
     fn resumed_lane_job(&self, ticket: TicketId, job: JobId) -> Result<bool, Halt> {
-        Ok(self.events(ticket)?.iter().any(|event| {
-            matches!(event, Event::JobModelPicked { job: id, session, .. }
-                if *id == job && session.as_deref() == Some("resumed"))
-        }))
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::JobModelPicked {
+                    job: id, session, ..
+                } if *id == job => Some(session.as_deref() == Some("resumed")),
+                _ => None,
+            })
+            == Some(true))
     }
 
     /// Record that `job`, whose job `key` was just stopped, failed with `log`,
@@ -5950,6 +6001,7 @@ impl Conductor<'_> {
                 Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
                 started => {
                     let handle = started?;
+                    self.lane_restarted(spec.ticket, job.id)?;
                     self.lane_prompted(spec, &job.key, &handle, true)?;
                     Ok((handle, true))
                 }
@@ -6150,7 +6202,9 @@ const SESSION_REFUSED: &str = "session_refused";
 /// Whether a failed job's final text is a harness refusing to resume a
 /// session it does not hold.
 fn session_refused(text: &str) -> bool {
-    text.contains("No conversation found")
+    // Claude's wording, and Fiber's hub refusing to subscribe to a session
+    // it does not hold.
+    text.contains("No conversation found") || text.contains("hub rejected subscribe")
 }
 
 /// The `job.retried` rule of a job started again on the next entry of its
@@ -6354,6 +6408,7 @@ fn why_said(why: &str) -> &'static str {
         "model" => "this job runs on another model",
         "host" => "this job runs on another host",
         "worktree" => "the worktree moved to another path",
+        "harness" => "this job runs in another harness",
         "reset" => "a role reset it",
         _ => "the harness could not resume it",
     }

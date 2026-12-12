@@ -38,6 +38,10 @@ pub struct FakeJobRunner {
     /// own `harness`.
     refused: RefCell<Vec<String>>,
     resumable: std::cell::Cell<bool>,
+    /// A resume the runner refuses at once although the job could be resumed.
+    resume_refused: std::cell::Cell<bool>,
+    /// The harness that serves a model is not the one the ended job ran in.
+    harness_changed: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
     /// The harness session each started job ran in, by handle: a new one
     /// for a start, its `from`'s for a resume. Reported as the job's
@@ -105,6 +109,8 @@ impl FakeJobRunner {
             lists: RefCell::new(HashMap::new()),
             refused: RefCell::new(Vec::new()),
             resumable: std::cell::Cell::new(false),
+            resume_refused: std::cell::Cell::new(false),
+            harness_changed: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
             sessions: RefCell::new(HashMap::new()),
             resumed_specs: RefCell::new(Vec::new()),
@@ -253,6 +259,17 @@ impl FakeJobRunner {
     /// Say that every ended job can be resumed from now on.
     pub fn resumable(&self) {
         self.resumable.set(true);
+    }
+
+    /// Make every resume fail at once, though the job can be resumed.
+    pub fn refuse_resumes(&self) {
+        self.resume_refused.set(true);
+    }
+
+    /// Say that the harness serving a model is no longer the one the ended
+    /// jobs ran in.
+    pub fn change_harness(&self) {
+        self.harness_changed.set(true);
     }
 
     /// The job each resume went on from, and its prompt, oldest first.
@@ -531,6 +548,10 @@ impl JobRunner for FakeJobRunner {
         self.resumable.get() && self.job(job).is_ok()
     }
 
+    fn same_harness(&self, _job: &JobHandle, _model: &str) -> bool {
+        !self.harness_changed.get()
+    }
+
     /// A resume ends as a started job does: as the kind's next scripted job.
     fn resume(
         &self,
@@ -539,7 +560,7 @@ impl JobRunner for FakeJobRunner {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        if !self.can_resume(from) {
+        if !self.can_resume(from) || self.resume_refused.get() {
             return Err(PortError::Failed {
                 port: "job_runner",
                 message: format!("job {} cannot be resumed", from.0),

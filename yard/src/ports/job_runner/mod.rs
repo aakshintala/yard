@@ -793,6 +793,10 @@ impl JobRunner for FreshJobs<'_> {
         self.held.can_resume(job)
     }
 
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        self.held.same_harness(job, model)
+    }
+
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.held.recorded_by(kind)
     }
@@ -919,6 +923,14 @@ pub trait JobRunner {
     fn can_resume(&self, job: &JobHandle) -> bool {
         let _ = job;
         false
+    }
+
+    /// Whether the harness that serves `model` now is the one the ended job
+    /// `job` ran in: a session id is the harness's own, so another harness
+    /// cannot resume it. A runner that keeps one harness says so.
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        let _ = (job, model);
+        true
     }
 
     /// The actor the record of a `kind` job's result carries: the identity

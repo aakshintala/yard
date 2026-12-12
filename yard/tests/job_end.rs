@@ -2038,6 +2038,76 @@ fn a_resume_the_harness_refuses_after_it_starts_is_retried_as_a_new_session() {
     assert!(fix.brief.contains("APPROACH-7f1"), "{}", fix.brief);
 }
 
+/// pipeline.md section 4: Fiber's hub refuses a resume of a session it does
+/// not hold with its own text; it is retried as a new session too.
+#[test]
+fn a_fiber_hub_refusal_is_retried_as_a_new_session() {
+    let world = World::new("lane-fiber-refused");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world.jobs.script_text(
+            JobKind::Fix,
+            JobState::Failed,
+            JobOutput::None,
+            "hub rejected subscribe: not_found: no such session\n",
+        );
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+    assert_eq!(world.named(ticket, "job.retried").len(), 1);
+}
+
+/// pipeline.md section 4: the harness that serves the model is not the one
+/// the session ran in: its id is not the new harness's, so a new session
+/// starts, recorded `harness`.
+#[test]
+fn a_session_of_another_harness_is_not_resumed() {
+    let world = World::new("lane-harness");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.change_harness();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix(&world, ticket);
+    assert_eq!(world.jobs.resumed(), Vec::new());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("new".to_string(), Some("harness".to_string()))]
+    );
+}
+
+/// pipeline.md section 4: a resume the runner refuses when it is asked
+/// starts a new session in its place, and the record says so: the job's
+/// latest pick is `new`, `refused`, not the `resumed` it planned.
+#[test]
+fn a_resume_refused_at_once_is_recorded_as_a_new_session() {
+    let world = World::new("lane-refused-now");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || world.jobs.refuse_resumes());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+    let fix = world.jobs.started();
+    let fix = fix.iter().rfind(|spec| spec.kind == JobKind::Fix).unwrap();
+    assert!(fix.lane.resume.is_none());
+}
+
 /// pipeline.md section 4: a worktree at a new path is one of the causes of
 /// a new session: a harness finds a session by the directory it ran in.
 #[test]

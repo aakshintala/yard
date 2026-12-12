@@ -245,7 +245,7 @@ A long ticket fills the session. roles.md section 10 settled the approach for ro
 
 - `[pipeline.<name>.<node>] compact_window_tokens` sets the window the harness compacts at, as roles.md's does for a role. Default 150,000.
 - After a compaction the harness layer reports `compacted` (harness.md section 3), and yard puts the brief back into the session: the ticket's id, title, body and done-when list, every decision on the ticket, and the open findings. It does not put a handoff back. The summary the compaction wrote already covers what a handoff would say, and the brief is the part a summary may not paraphrase.
-- A node may set `enter_window_tokens`, a smaller window used for the resume that enters the node. A session that built for 140,000 tokens and returns for a two-line fix is compacted at the start of the fix when it is over the value, so that every turn of the fix does not carry the build's reading. Whether each harness compacts at once when resumed over its window was tested per harness (P5, 2026-12-10); a harness that does not is resumed as it is:
+- A node may set `enter_window_tokens`, a smaller window used for the resume that enters the node. A session that built for 140,000 tokens and returns for a two-line fix is compacted at the start of the fix when it is over the value, so that every turn of the fix does not carry the build's reading. The job that enters the node keeps that window to its end, since a harness takes its window once, when it starts; the next job's resume sets its own. Whether each harness compacts at once when resumed over its window was tested per harness (P5, 2026-12-10); a harness that does not is resumed as it is:
 
 | Harness | Result |
 |---|---|
