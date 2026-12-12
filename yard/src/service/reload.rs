@@ -527,6 +527,7 @@ pub(crate) mod tests {
     ) -> crate::ports::job_runner::JobSpec {
         crate::ports::job_runner::JobSpec {
             command: None,
+            lane: Default::default(),
             slot: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -548,7 +549,6 @@ pub(crate) mod tests {
             merge_review: None,
             activation: None,
             docs: String::new(),
-            lane: Default::default(),
         }
     }
 

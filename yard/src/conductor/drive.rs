@@ -1591,6 +1591,29 @@ impl Conductor<'_> {
                 return Ok(false);
             }
         };
+        // A merge with main whose tree passed the merge check on this host
+        // before, as a retry after the base moved or the lock ran out, is
+        // answered by its receipt (pipeline.md section 5) and not run again.
+        // The script's result depends on the head and main it merged, not
+        // on the tree alone (it runs clippy only when main is not in the
+        // head, and passes a clippy failure main has too): a merge is keyed
+        // by both parents as well.
+        let merged_of = match &base {
+            Some(main) => vec![format!("head {}", pushed.0), format!("main {}", main.0)],
+            None => Vec::new(),
+        };
+        let receipt = match self.git.changed(worktree)? {
+            true => None,
+            false => self.receipt_key(ticket, worktree, &commit, Some((command, &merged_of)))?,
+        };
+        if let Some(key) = &receipt
+            && self.store.receipt(key, self.receipt_window())?.is_some()
+        {
+            if base.is_some() {
+                self.git.reset(worktree, pushed)?;
+            }
+            return Ok(true);
+        }
         let spec = JobSpec {
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -1619,6 +1642,12 @@ impl Conductor<'_> {
         let (job, state, result, _) =
             self.run_job(Step::Merge, run, &spec, Some(&commit), false)?;
         if state != JobState::Failed {
+            // A merge check that changed a file passed some other tree.
+            if let Some(key) = receipt
+                && !self.git.changed(worktree)?
+            {
+                self.store.write_receipt(&key, job)?;
+            }
             // Passed: the merge is GitHub's to make, of the pushed head.
             if base.is_some() {
                 self.git.reset(worktree, pushed)?;
@@ -2441,7 +2470,7 @@ impl Conductor<'_> {
             // (D-497-1): a receipt another ticket wrote meanwhile would
             // answer it with no job, no token and no base run.
             None if facts.token_lost.contains(&commit) => None,
-            None => self.receipt_key(ticket, worktree, &commit)?,
+            None => self.receipt_key(ticket, worktree, &commit, None)?,
         };
         let receipt = match receipt {
             Some(_) if self.git.changed(worktree)? => None,
@@ -3065,7 +3094,7 @@ impl Conductor<'_> {
             new,
             surveyor,
             preexisting,
-            causes,
+            mut causes,
             elsewhere,
             reading,
             quotes,
@@ -3114,29 +3143,53 @@ impl Conductor<'_> {
             })
             .map(String::as_str)
             .collect();
-        let warning = (!stray.is_empty()).then(|| {
-            format!(
+        let mut warnings: Vec<String> = Vec::new();
+        if !stray.is_empty() {
+            warnings.push(format!(
                 "`titles` names no pre-existing finding or `elsewhere` string: {}; ignored",
                 stray.join(", ")
-            )
-        });
-        let preexisting: Vec<_> = findings
+            ));
+        }
+        // A pre-existing finding or an `elsewhere` string is filed as a
+        // ticket only when the code it cites is on main as it says: a
+        // branch behind main can make main's later changes read as the
+        // branch's (D-506-1). One that fails stays on this ticket, closed,
+        // and the verify's event says it was not found on main.
+        let mut filed_preexisting = Vec::new();
+        for finding in findings
             .iter()
             .filter(|finding| preexisting.contains(&finding.id))
-            .map(|finding| {
+        {
+            if self.holds_on_main(worktree, &finding.body)? {
                 let title = given_title(&titles, TitleKey::Finding(finding.id));
-                (finding.id, preexisting_ticket(ticket, finding, title, max))
-            })
-            .collect();
-        let elsewhere: Vec<_> = elsewhere
-            .into_iter()
-            .enumerate()
-            .map(|(n, text)| {
+                filed_preexisting
+                    .push((finding.id, preexisting_ticket(ticket, finding, title, max)));
+            } else {
+                // Listed as pre-existing, so `older` whether or not a ticket
+                // is filed (review-rounds.md, sections 1a-1b).
+                causes.retain(|(id, _)| *id != finding.id);
+                causes.push((finding.id, crate::store::Cause::Older));
+                warnings.push(format!(
+                    "finding {} not found on main as cited; no ticket filed",
+                    finding.id.0
+                ));
+            }
+        }
+        let preexisting = filed_preexisting;
+        let mut filed_elsewhere = Vec::new();
+        for (n, text) in elsewhere.into_iter().enumerate() {
+            if self.holds_on_main(worktree, &text)? {
                 let title = given_title(&titles, TitleKey::Elsewhere(n));
                 let new = sighting_ticket(ticket, &text, title, max);
-                (text, new)
-            })
-            .collect();
+                filed_elsewhere.push((text, new));
+            } else {
+                warnings.push(format!(
+                    "elsewhere:{n} not found on main as cited; no ticket filed: {text}"
+                ));
+            }
+        }
+        let elsewhere = filed_elsewhere;
+        let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         // Closing, filing, the new findings and `verify.done` go in
         // together, so the record never shows a verify without what it
         // closed, filed and added.
@@ -3179,6 +3232,31 @@ impl Conductor<'_> {
             .record_verify(self.held(ticket.id), verdict, event)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
+    }
+
+    /// Whether the code `text` cites is on main as it says: every file it
+    /// cites is at `origin/<main>` as it is now, and the code it quotes is in
+    /// one of them. A text that cites no file cannot be shown to hold: it
+    /// does not.
+    fn holds_on_main(&self, worktree: &Worktree, text: &str) -> Result<bool, ConductorError> {
+        let (paths, quotes) = citation(text);
+        if paths.is_empty() {
+            return Ok(false);
+        }
+        for path in &paths {
+            if !self.git.main_holds(worktree, path, &[])? {
+                return Ok(false);
+            }
+        }
+        if quotes.is_empty() {
+            return Ok(true);
+        }
+        for path in &paths {
+            if self.git.main_holds(worktree, path, &quotes)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// A wait at merge if the ticket carries a merge hold.
@@ -3629,20 +3707,32 @@ impl Conductor<'_> {
 
     /// What a receipt for the check of `commit` on this host is keyed by:
     /// `None` when receipts are off for the repo or the runner cannot say
-    /// what its check runs.
+    /// what its check runs. With `merge_check`, the receipt of the repo's
+    /// merge check in place of its check: that command under the same
+    /// `check_env`, marked so it never answers the check itself, and the
+    /// commits the merge was made of (`merged_of`), which its result depends
+    /// on as well as the tree.
     fn receipt_key(
         &self,
         ticket: &Ticket,
         worktree: &Worktree,
         commit: &CommitSha,
+        merge_check: Option<(&str, &[String])>,
     ) -> Result<Option<ReceiptKey>, ConductorError> {
         let command = match self.config().receipt_days {
             0 => None,
             _ => self.jobs.check_command(),
         };
-        let Some(command) = command else {
+        let Some(mut command) = command else {
             return Ok(None);
         };
+        if let Some((merge_check, merged_of)) = merge_check
+            && let Some(first) = command.first_mut()
+        {
+            *first = merge_check.to_string();
+            command.insert(0, "merge_check".to_string());
+            command.extend(merged_of.iter().cloned());
+        }
         Ok(Some(ReceiptKey {
             repo: ticket.repo.clone(),
             tree: self.git.tree(worktree, commit)?,
@@ -7311,6 +7401,100 @@ fn sighting_ticket(from: &Ticket, text: &str, title: Option<&str>, max: usize) -
     filed(from, filed_title(title, text, max), body)
 }
 
+/// The files `text` may cite and the code it quotes, for the on-main check
+/// (D-506-1). The file is the first `<path>:<line>` (as titles read it,
+/// [`path_line`]): the text's opening one, else the first word that is one,
+/// stripped of quotes and brackets. With none, every word that reads as a
+/// file name (a `/` in it, or a `.` and an extension) is a candidate, for
+/// `` `test_threads` in worker.toml is refused ``. The code is every span
+/// quoted in backticks, single quotes or double quotes that does not name a
+/// candidate file: each must be on main, so one that is gone from main is
+/// caught wherever it stands in the text. No candidate means the citation
+/// cannot be checked.
+fn citation(text: &str) -> (Vec<String>, Vec<String>) {
+    let strip = |word: &str| {
+        word.trim_matches(|c: char| "`'\"()[]{},;".contains(c))
+            .trim_end_matches(['.', ':'])
+            .to_string()
+    };
+    let cited = |word: &str| path_line(&strip(word)).map(|(path, _)| path.to_string());
+    let first = path_line(text.trim())
+        .map(|(path, _)| path.trim_matches('`').to_string())
+        .or_else(|| text.split_whitespace().find_map(cited));
+    let mut paths: Vec<String> = first.into_iter().collect();
+    if paths.is_empty() {
+        for word in text.split_whitespace().map(strip) {
+            if looks_like_file(&word) && !paths.contains(&word) {
+                paths.push(word);
+            }
+        }
+    }
+    let mut quotes: Vec<String> = Vec::new();
+    for span in quoted_spans(text) {
+        let span = span.trim();
+        let names_file = paths.iter().any(|path| path == span)
+            || cited(span).is_some_and(|path| paths.contains(&path));
+        if !span.is_empty() && !names_file && !quotes.iter().any(|known| known == span) {
+            quotes.push(span.to_string());
+        }
+    }
+    (paths, quotes)
+}
+
+/// The spans of `text` between a pair of backticks, single quotes or double
+/// quotes. A single or double quote opens a span only after a character that
+/// is not a letter or digit and before one that is not a space, and closes
+/// it at the next like quote that follows a non-space and precedes a
+/// character that is not a letter or digit, so an apostrophe in a word
+/// ("the user's list") quotes nothing.
+fn quoted_spans(text: &str) -> Vec<&str> {
+    let mut spans: Vec<&str> = text.split('`').skip(1).step_by(2).collect();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for quote in ['\'', '"'] {
+        let mut at = 0;
+        while at < chars.len() {
+            let (start, c) = chars[at];
+            let opens = c == quote
+                && (at == 0 || !chars[at - 1].1.is_alphanumeric())
+                && chars
+                    .get(at + 1)
+                    .is_some_and(|(_, next)| !next.is_whitespace());
+            if !opens {
+                at += 1;
+                continue;
+            }
+            let close = (at + 2..chars.len()).find(|&to| {
+                chars[to].1 == quote
+                    && !chars[to - 1].1.is_whitespace()
+                    && chars
+                        .get(to + 1)
+                        .is_none_or(|(_, next)| !next.is_alphanumeric())
+            });
+            match close {
+                Some(to) => {
+                    spans.push(&text[start + 1..chars[to].0]);
+                    at = to + 1;
+                }
+                None => at += 1,
+            }
+        }
+    }
+    spans
+}
+
+/// Whether `word` reads as a file name: a `/` in it, or a `.` between a
+/// name and an alphanumeric extension of two or more characters that starts
+/// with a letter (so `e.g` is not one).
+fn looks_like_file(word: &str) -> bool {
+    let extension = word.rsplit_once('.').is_some_and(|(name, extension)| {
+        !name.is_empty()
+            && extension.len() >= 2
+            && extension.starts_with(|c: char| c.is_ascii_alphabetic())
+            && extension.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    !word.contains(char::is_whitespace) && (word.contains('/') || extension)
+}
+
 /// What a `titles` key names, once its spelling is read: ` 14 ` is finding
 /// 14 and `elsewhere:00` is the first `elsewhere` string.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7768,6 +7952,70 @@ fn answered_park(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D-506-1: a finding cites the file of its first `<path>:<line>`, else
+    /// any file name in it, and quotes every backtick, single-quoted or
+    /// double-quoted span that names no file.
+    #[test]
+    fn a_citation_is_the_file_cited_and_the_first_code_quoted() {
+        let cite = |text: &str| {
+            let (paths, quotes) = citation(text);
+            (paths.join("|"), quotes.join("|"))
+        };
+        let pair = |paths: &str, quotes: &str| (paths.to_string(), quotes.to_string());
+        assert_eq!(
+            cite("src/widget.rs:12-40: `let n = list[0];` panics on an empty list"),
+            pair("src/widget.rs", "let n = list[0];")
+        );
+        assert_eq!(
+            cite("`yard/src/config.rs:88`: `test_threads` is refused, see `deny_unknown`"),
+            pair("yard/src/config.rs", "test_threads|deny_unknown")
+        );
+        assert_eq!(
+            cite("The check drops `RUST_TEST_THREADS` (src/check.rs:9)."),
+            pair("src/check.rs", "RUST_TEST_THREADS")
+        );
+        assert_eq!(
+            cite("src/list.rs:9: the list loses its last item"),
+            pair("src/list.rs", "")
+        );
+        // Every quoted span is code to find: a later one is checked too.
+        assert_eq!(
+            cite("src/widget.rs:4: `parse()` calls `old_call()` without checking it"),
+            pair("src/widget.rs", "parse()|old_call()")
+        );
+        // Single and double quotes quote code too; an apostrophe does not.
+        assert_eq!(
+            cite("src/widget.rs:4: 'let n = list[0];' panics on an empty list"),
+            pair("src/widget.rs", "let n = list[0];")
+        );
+        assert_eq!(
+            cite("src/widget.rs:4: \"let n = list[0];\" panics on the user's list"),
+            pair("src/widget.rs", "let n = list[0];")
+        );
+        assert_eq!(
+            cite("src/widget.rs:4: the users' list isn't checked"),
+            pair("src/widget.rs", "")
+        );
+        // No line number: the file names in the text, the span that is not one.
+        assert_eq!(
+            cite("`test_threads` in worker.toml is rejected"),
+            pair("worker.toml", "test_threads")
+        );
+        assert_eq!(
+            cite("`src/gone.rs` calls `old_call()` without checking its error."),
+            pair("src/gone.rs", "old_call()")
+        );
+        assert_eq!(
+            cite("src/gone.rs leaks a handle; see src/other.rs"),
+            pair("src/gone.rs|src/other.rs", "")
+        );
+        // Nothing that reads as a file: nothing to check.
+        assert_eq!(
+            cite("the widget drops its fourth item, e.g. when full"),
+            pair("", "")
+        );
+    }
 
     /// descriptions.md, section 7 and D-444-1: a title yardd files is the
     /// verify's when it fits, else `Review finding in <path>`, else the

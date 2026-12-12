@@ -7224,7 +7224,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(
-            "the widget crashes on an empty list".to_string(),
+            "the widget crashes on an empty list (src/widget.rs)".to_string(),
             Cause::Implementation,
         )],
     };
@@ -7371,6 +7371,131 @@ fn a_verify_s_titles_name_the_tickets_it_files() {
     );
 }
 
+/// D-506-1: a pre-existing finding or an `elsewhere` string is filed only
+/// when the code it cites is on main as it says. A finding quoting a line
+/// main no longer has, and a sighting in a file main lacks, close here with
+/// no ticket, and `verify.done` says each was not found on main.
+#[test]
+fn a_finding_whose_cited_code_main_lacks_files_no_ticket() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_absent_on_main(&["let fields = text.split(',');"]);
+    world.git.set_not_on_main(&["src/gone.rs", "worker.toml"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: `let fields = text.split(',');` drops the last field",
+            "src/widget.rs:9: `let n = list[0];` panics on an empty list",
+            "`test_threads` in worker.toml is rejected",
+            "the widget panics on an empty list",
+        ],
+        &[
+            "src/gone.rs:3: the gone module leaks a handle",
+            "src/list.rs:9: the list loses its last item",
+            "`src/gone.rs` calls `old_call()` without checking its error",
+            "something leaks a handle",
+        ],
+        &[],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let filed = world.store.list_tickets().unwrap();
+    let bodies: Vec<&str> = filed[1..].iter().map(|t| t.body.as_str()).collect();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert!(bodies[0].starts_with("src/widget.rs:9:"), "{bodies:?}");
+    assert!(bodies[1].starts_with("src/list.rs:9:"), "{bodies:?}");
+    assert!(world.store.open_findings(ticket).unwrap().is_empty());
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    assert!(warning.contains("finding 1 not found on main"), "{warning}");
+    assert!(
+        warning.contains("elsewhere:0 not found on main"),
+        "{warning}"
+    );
+    assert!(!warning.contains("finding 2"), "{warning}");
+    // A citation with no line number is checked too, and one citing no file
+    // is not shown to hold.
+    assert!(warning.contains("finding 3 not found on main"), "{warning}");
+    assert!(warning.contains("finding 4 not found on main"), "{warning}");
+    assert!(
+        warning.contains("elsewhere:2 not found on main"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("elsewhere:3 not found on main"),
+        "{warning}"
+    );
+}
+
+/// D-506-1 and review-rounds.md sections 1a-1b: a finding listed as
+/// pre-existing takes the cause `older` whether or not a ticket is filed. A
+/// text is checked on every quoted span (backticks, single or double
+/// quotes) and on every file it cites: a second span, a quoted line or a
+/// second file that main lacks keeps it from being filed.
+#[test]
+fn a_preexisting_finding_not_found_on_main_is_older_and_every_quote_and_file_is_checked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_absent_on_main(&["old_call()", "let n = list[0];"]);
+    world.git.set_not_on_main(&["src/gone.rs"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: `parse()` calls `old_call()` without checking it",
+            "src/widget.rs:4: 'let n = list[0];' panics on an empty list",
+            "src/gone.rs leaks a handle; see src/other.rs",
+            "src/widget.rs:4: `parse()` leaks a handle",
+        ],
+        &[],
+        &[],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let filed = world.store.list_tickets().unwrap();
+    assert_eq!(filed.len(), 2, "{filed:?}");
+    assert!(
+        filed[1].body.contains("`parse()` leaks"),
+        "{}",
+        filed[1].body
+    );
+    let causes: Vec<_> = world
+        .store
+        .findings(ticket)
+        .unwrap()
+        .into_iter()
+        .map(|finding| finding.cause)
+        .collect();
+    assert_eq!(causes, [Cause::Older; 4]);
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    for id in 1..=3 {
+        assert!(
+            warning.contains(&format!("finding {id} not found on main")),
+            "{warning}"
+        );
+    }
+    assert!(!warning.contains("finding 4"), "{warning}");
+    assert_eq!(verified.payload["causes"]["1"], "older", "{verified:?}");
+}
+
 /// A missing, an empty and an over-long title each fall back: to `Review
 /// finding in <path>` for text with a `path:line` prefix, to the text's
 /// words cut at a word otherwise, within `title_max` characters, and the
@@ -7380,7 +7505,7 @@ fn a_missing_empty_or_long_title_falls_back_within_the_limit() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let words = "the widget drops its fourth item whenever the list it was handed is \
-                 already full and nobody is told";
+                 already full and nobody is told (src/widget.rs)";
     let long = "é".repeat(81);
     verify_files(
         &world,
@@ -15881,6 +16006,96 @@ fn with_the_base_still_the_merge_check_runs_once() {
     );
 
     assert_eq!(merge_checks(&world).len(), 1);
+}
+
+/// DECISION-mergerecheck-1: a merge check that passed leaves a receipt keyed
+/// by the merge's tree, so the retry after main moved during the merge call
+/// checks the same tree by the receipt and runs no second merge check.
+#[test]
+fn a_merge_check_on_a_tree_it_passed_before_is_answered_by_its_receipt() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main1"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(merge_checks(&world).len(), 1, "the receipt answered it");
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// The script's result depends on the head and main it merged: the same tree
+/// from another main is checked again, as a pass the first main excused or
+/// one the head's own copy of main made needless would not hold for it.
+#[test]
+fn a_merge_check_on_the_same_tree_from_another_main_runs_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main2"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        merge_checks(&world).len(),
+        2,
+        "another main is another check"
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
 }
 
 #[test]
