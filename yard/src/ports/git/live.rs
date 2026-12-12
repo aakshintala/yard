@@ -5861,7 +5861,11 @@ mod tests {
         let sandbox = Sandbox::new();
         sandbox.push_to_main("other", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
-        sandbox.write(&worktree.path, "src/a.rs", "fn f() {\n    let n = s.split(',');\n}\n");
+        sandbox.write(
+            &worktree.path,
+            "src/a.rs",
+            "fn f() {\n    let n = s.split(',');\n}\n",
+        );
         sandbox.write(&worktree.path, "src/b.rs", "branch only\n");
         sandbox.git.commit(&worktree, "t-7: split").unwrap();
         let holds = |path: &str, quotes: &[&str]| {

@@ -3039,7 +3039,8 @@ impl Conductor<'_> {
         {
             if self.holds_on_main(worktree, &finding.body)? {
                 let title = given_title(&titles, TitleKey::Finding(finding.id));
-                filed_preexisting.push((finding.id, preexisting_ticket(ticket, finding, title, max)));
+                filed_preexisting
+                    .push((finding.id, preexisting_ticket(ticket, finding, title, max)));
             } else {
                 warnings.push(format!(
                     "finding {} not found on main as cited; no ticket filed",
@@ -7278,7 +7279,10 @@ mod tests {
             cite("The check drops `RUST_TEST_THREADS` (src/check.rs:9)."),
             pair("src/check.rs", "RUST_TEST_THREADS")
         );
-        assert_eq!(cite("src/list.rs:9: the list loses its last item"), pair("src/list.rs", ""));
+        assert_eq!(
+            cite("src/list.rs:9: the list loses its last item"),
+            pair("src/list.rs", "")
+        );
         assert_eq!(cite("`test_threads` in worker.toml is refused"), None);
     }
 

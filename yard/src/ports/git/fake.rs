@@ -446,8 +446,10 @@ impl FakeGit {
     /// Quotes `main_holds` finds in no file at main from now on, compared
     /// trimmed.
     pub fn set_absent_on_main(&self, quotes: &[&str]) {
-        *self.absent_on_main.borrow_mut() =
-            quotes.iter().map(|quote| quote.trim().to_string()).collect();
+        *self.absent_on_main.borrow_mut() = quotes
+            .iter()
+            .map(|quote| quote.trim().to_string())
+            .collect();
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes

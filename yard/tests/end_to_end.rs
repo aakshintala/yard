@@ -7227,7 +7227,9 @@ fn a_verify_s_titles_name_the_tickets_it_files() {
 fn a_finding_whose_cited_code_main_lacks_files_no_ticket() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.git.set_absent_on_main(&["let fields = text.split(',');"]);
+    world
+        .git
+        .set_absent_on_main(&["let fields = text.split(',');"]);
     world.git.set_not_on_main(&["src/gone.rs"]);
     verify_files(
         &world,
@@ -7258,10 +7260,7 @@ fn a_finding_whose_cited_code_main_lacks_files_no_ticket() {
         .find(|row| row.name == "verify.done")
         .unwrap();
     let warning = verified.payload["warning"].as_str().unwrap();
-    assert!(
-        warning.contains("finding 1 not found on main"),
-        "{warning}"
-    );
+    assert!(warning.contains("finding 1 not found on main"), "{warning}");
     assert!(
         warning.contains("elsewhere:0 not found on main"),
         "{warning}"
