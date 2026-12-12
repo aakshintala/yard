@@ -1087,7 +1087,8 @@ impl LiveGitHub {
                 Some(wait)
                     if attempt < RETRIES
                         && slept + wait <= LONGEST_WAIT
-                        && self.gated_spent() + wait < GATED_START_BEFORE =>
+                        && (self.gated.get().is_none()
+                            || self.gated_spent() + wait < GATED_START_BEFORE) =>
                 {
                     (self.sleep)(wait);
                     slept += wait;
