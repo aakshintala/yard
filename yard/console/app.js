@@ -1,6 +1,7 @@
 "use strict";
 /* Yard console: the board, with the owner on it. Reads the API in docs/design/console-api.md.
-   Three columns from 900px (channels, threads, the open thread); under it a row of chips,
+   From 900px the left column and the list, or a channel, with the open thread beside it, each boundary a handle that
+   drags; under it a row of chips,
    the list, and a thread that covers the list. ?fixtures=1 reads fixtures/ instead and sends nothing. */
 
 const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
@@ -22,6 +23,8 @@ const state = {
   menu: null,                  // the post whose menu is open from 900px: { pid, keyed: when a key opened it }
   jump: null,                  // a post's address being opened: { topic, post }, until the thread is drawn
   marked: null,                // the post a post's address opened, marked for 2 seconds: { id, until }
+  solo: false,                 // from 900px, the open thread by itself, without its channel (?solo=1 in the address)
+  kept: null,                  // the thread kept while System shows, opened again when another place is picked
   blockedAll: false            // System's "Blocked on a ticket" shows every row, not the first ten; the page's alone, never kept
 };
 const data = {};   // endpoint name -> parsed JSON
@@ -491,7 +494,7 @@ function renderNav() {
   const ws = d.works.filter(w => w.kind === "work" && !w.hidden), ss = d.works.filter(w => w.kind === "stream" && !w.hidden);
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
     ${navButton("search", "Search", "", { cls: "search" })}
-    ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
+    ${navButton("needs", "Inbox", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
     <h2>Channels</h2>
     ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "", unseen: rowUnread(w) })).join("")}
     ${navButton("general", "General", d.general.open, { needs: d.general.needs_you, unseen: rowUnread(d.general) })}
@@ -563,7 +566,7 @@ function listHtml() {
   const v = state.view, name = listSource(), d = data[name];
   const newBtn = `<button type="button" class="new" data-go="${esc(v)}/new/thread">New thread</button>`;
   const w = v.startsWith("w/") ? workOf(v.slice(2)) : null;
-  const title = v === "needs" ? "Needs you" : v === "general" ? "General" : v === "all" ? "All threads" : w ? w.name : v.startsWith("w/") ? v.slice(2) : "Threads";
+  const title = v === "needs" ? "Inbox" : v === "general" ? "General" : v === "all" ? "All threads" : w ? w.name : v.startsWith("w/") ? v.slice(2) : "Threads";
   let h = `<header><h2 id="list-title">${esc(title)}</h2>${newBtn}</header>`;
   if (w && w.kind === "stream") h += `<p class="scope">${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>`;
   else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
@@ -893,6 +896,87 @@ function restoreFocus(sel, regions) {
 const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
 const touch = () => !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
 const pane = () => state.view === "system" || chatView();   // System, and a channel or a role's page, span both right columns
+/* ---------- the columns' widths, from 900px (Amendment 2026-12-07 (20), "The thread beside its channel"; Amendment
+   2026-12-09 (23), "Two cards") ----------
+   With no thread open a channel fills the window beside the left column. A thread opens as a second card beside its
+   channel, 560px wide at first, and the channel takes the rest. Each boundary is a handle 8px wide that drags, or moves by
+   16px with the arrow keys, within its limits: the left column 180px to 340px; the thread at least 460px and never so wide
+   that the channel is under 320px. Each width is the device's, kept in local storage. When the left column, 320px of
+   channel and 460px of thread do not fit, the thread covers the channel. Expand shows the thread by itself (state.solo). */
+const HANDLE = 8, STEP = 16, CHANNEL_MIN = 320;
+const NAV_W = { min: 180, max: 340, first: 216, key: "yard.width.nav" };
+const THREAD_W = { min: 460, first: 560, key: "yard.width.thread" };
+const clampTo = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+const keptWidth = w => { const n = Number(store.get(w.key)); return Number.isFinite(n) && n > 0 ? n : w.first; };
+const appWidth = () => Number((document.documentElement || {}).clientWidth) || Number(window.innerWidth) || 0;   // 0: not known (the stub page)
+const navWidth = () => clampTo(keptWidth(NAV_W), NAV_W.min, NAV_W.max);
+const threadMax = () => appWidth() ? Math.max(THREAD_W.min, appWidth() - navWidth() - 2 * HANDLE - CHANNEL_MIN) : Infinity;
+const threadWidth = () => clampTo(keptWidth(THREAD_W), THREAD_W.min, threadMax());
+const fitsBeside = () => !appWidth() || appWidth() >= navWidth() + 2 * HANDLE + CHANNEL_MIN + THREAD_W.min;
+/* "two": a channel and its thread side by side; "cover": the thread over the channel; "solo": the thread by itself; "". */
+function layout() {
+  if (!state.open) return "";
+  if (state.solo && state.open.kind === "topic") return "solo";
+  return chatView() ? (fitsBeside() ? "two" : "cover") : "";
+}
+const setVar = (el, name, v) => { if (el.style && typeof el.style.setProperty === "function") el.style.setProperty(name, v); };
+function sepValues(h, now, min, max) {
+  h.setAttribute("aria-valuenow", String(Math.round(now)));
+  h.setAttribute("aria-valuemin", String(Math.round(min)));
+  h.setAttribute("aria-valuemax", String(Math.round(max === Infinity ? now : max)));
+}
+function syncWidths() {
+  const app = $("#app"), lay = layout(), hn = $("#h-nav"), ht = $("#h-thread");
+  app.dataset.layout = lay;
+  setVar(app, "--nav-w", `${navWidth()}px`);
+  setVar(app, "--thread-w", `${threadWidth()}px`);
+  sepValues(hn, navWidth(), NAV_W.min, NAV_W.max);
+  sepValues(ht, threadWidth(), THREAD_W.min, threadMax());
+  ht.hidden = lay !== "two";
+}
+/* Sets the width a handle bounds, within its limits, keeps it on the device and lays the columns out again. */
+function setWidth(id, px) {
+  const nav = id === "h-nav", w = nav ? NAV_W : THREAD_W;
+  const v = Math.round(nav ? clampTo(px, NAV_W.min, NAV_W.max) : clampTo(px, THREAD_W.min, threadMax()));
+  store.set(w.key, String(v));
+  syncWidths();
+  syncLock();
+}
+/* A handle's keys: the arrows move the boundary by 16px, Home and End take it to its least and greatest width. True when
+   the key was the handle's. The thread's handle is on its left edge, so moving it left widens the thread. */
+function handleKey(h, e) {
+  const nav = h.id === "h-nav", now = nav ? navWidth() : threadWidth();
+  const min = nav ? NAV_W.min : THREAD_W.min, max = nav ? NAV_W.max : threadMax();
+  const by = { ArrowRight: nav ? STEP : -STEP, ArrowLeft: nav ? -STEP : STEP }[e.key];
+  const to = by != null ? now + by : e.key === "Home" ? min : e.key === "End" ? max : null;
+  if (to == null || to === Infinity) return false;
+  e.preventDefault();
+  setWidth(h.id, to);
+  return true;
+}
+let drag = null;   // the handle being dragged: { id, pointer }
+document.addEventListener("pointerdown", e => {
+  const h = e.target && e.target.closest && e.target.closest(".handle");
+  if (!h || e.button !== 0) return;
+  e.preventDefault();
+  drag = { id: h.id, pointer: e.pointerId };
+  try { h.setPointerCapture(e.pointerId); } catch { /* a pointer the browser no longer tracks: the moves still reach the page */ }
+  h.classList.add("drag"); document.body.classList.add("resizing");
+  h.focus({ preventScroll: true });
+});
+document.addEventListener("pointermove", e => {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  const app = $("#app").getBoundingClientRect();
+  setWidth(drag.id, drag.id === "h-nav" ? e.clientX - app.left - HANDLE / 2 : app.right - e.clientX - HANDLE / 2);
+});
+const endDrag = e => {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  const h = $(`#${drag.id}`);
+  h.classList.remove("drag"); document.body.classList.remove("resizing");
+  drag = null;
+};
+document.addEventListener("pointerup", endDrag);
+document.addEventListener("pointercancel", endDrag);
 function render() {
   const regions = [$("#nav"), $("#list")], key = focusKey(regions);
   markSeen();
@@ -900,6 +984,7 @@ function render() {
   const n = data.nav ? data.nav.needs_you : 0;
   document.title = n ? `(${n}) Yard` : "Yard";
   $("#app").dataset.view = pane() && !state.open ? "pane" : "threads";
+  syncWidths();
   if (!pane() || (chatView() && state.open)) {   // a chat stands in the list column beside its open thread
     const list = $("#list"), first = list.dataset.view !== state.view;
     const box = wide() ? list : document.scrollingElement, held = !first && box && box.scrollTop > 0 ? anchorRow(box) : null;
@@ -1043,9 +1128,9 @@ document.addEventListener("scroll", e => {   // the owner scrolled down to the n
 function syncLock() {
   const covered = !!state.open && !wide();
   document.body.classList.toggle("open", !!state.open);
-  $("#nav").inert = covered; $("#list").inert = covered;
+  $("#nav").inert = covered; $("#list").inert = covered || (!!state.open && ["cover", "solo"].includes(layout()));
 }
-window.addEventListener("resize", () => { closeMenu(false); syncLock(); fitBox(); });
+window.addEventListener("resize", () => { closeMenu(false); syncWidths(); syncLock(); fitBox(); });
 /* The reply box grows with its text from two lines to eight, then scrolls, in a thread, a new thread and Direct
    (Amendment 2026-12-05 (2)): app.css holds the two bounds as its min and max height. The posts above stay scrolled to
    where they were as it grows. Called whenever the box's text changes or the box is drawn. */
@@ -1387,13 +1472,24 @@ function peopleButton(t) {
   return `<button type="button" class="people" data-people="${esc(t.id)}" aria-haspopup="dialog" aria-label="${ms.length} ${ms.length === 1 ? "member" : "members"}: ${esc(names)}">
     <span class="marks" aria-hidden="true">${ms.map(m => mark(m, true)).join("")}</span><span class="n" aria-hidden="true">${ms.length}</span><span class="tip" role="tooltip" aria-hidden="true">${esc(names)}</span></button>`;
 }
-/* The thread's bar is one quiet row (Amendment 2026-12-07 (19)): from 900px the place, the title, the members and ⋯;
-   under it Back, the title and ⋯, with the place and the members first in ⋯'s sheet. The title is cut to one line;
-   pressing it shows the whole title, wrapped, in a panel under the bar. */
+/* The thread's bar is one quiet row (Amendment 2026-12-07 (19)): from 900px the place, the title, the members, ⋯, Expand
+   and Close; under it Back, the title and ⋯, with the place and the members first in ⋯'s sheet. The title is cut to one
+   line; pressing it shows the whole title, wrapped, in a panel under the bar. Expand shows the thread by itself and then
+   reads "Collapse thread", which puts the channel back (Amendment 2026-12-09 (23), "The thread card"). */
+const TX = {
+  expand: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5h4.5V8M8 16.5H3.5V12M16.5 3.5 11 9M3.5 16.5 9 11"/></svg>',
+  collapse: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 9h-4.5V4.5M4 11h4.5v4.5M11.5 9 17 3.5M8.5 11 3 16.5"/></svg>',
+  close: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>'
+};
+function soloButton() {
+  const label = state.solo ? "Collapse thread" : "Expand thread";
+  return `<button type="button" class="ico tx" data-solo aria-label="${label}" title="${label}">${state.solo ? TX.collapse : TX.expand}</button>`;
+}
+const closeButton = () => `<button type="button" class="ico tx" data-closethread aria-label="Close thread" title="Close thread">${TX.close}</button>`;
 function threadHead(t, back) {
   const full = state.full === String(t.id);
   return `<header class="one"><div><h2>${back}${placeLink(t)}<span class="sep" aria-hidden="true"> / </span><button type="button" class="ttl" id="thread-title" data-fulltitle aria-expanded="${full}" aria-controls="thread-full" title="${esc(t.title)}">${esc(t.title)}</button></h2></div>
-    ${peopleButton(t)}<button type="button" class="ico dots" data-more="${esc(t.id)}" aria-haspopup="dialog" aria-label="Thread actions" title="Thread actions"><span aria-hidden="true">⋯</span></button>
+    ${peopleButton(t)}<button type="button" class="ico dots" data-more="${esc(t.id)}" aria-haspopup="dialog" aria-label="Thread actions" title="Thread actions"><span aria-hidden="true">⋯</span></button>${soloButton()}${closeButton()}
     <p class="fullpanel" id="thread-full"${full ? "" : " hidden"}>${esc(t.title)}</p></header>`;
 }
 /* Who the next post would start, and who is reading now. */
@@ -1769,14 +1865,22 @@ function renderOpen(full) {
 /* ---------- routing ----------
    The hash names the view and the open item: #needs, #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
    Every change goes through it, so a reload or a pasted link restores the view and Back works. */
-const VIEWS = ["needs", "general", "system", "all", "search"];
+const VIEWS = ["needs", "inbox", "general", "system", "all", "search"];   // #inbox is the page; #needs opens it too (Amendment 2026-12-09 (23), "Inbox")
 const KINDS = ["topic", "new", "t", "r", "s"];
 function parseRoute(hash) {
-  const parts = String(hash || "").replace(/^#\/?/, "").split("/");
+  // ?solo=1 after the route: the open thread by itself (Amendment 2026-12-07 (20), "The thread by itself").
+  const [path, query = ""] = String(hash || "").replace(/^#\/?/, "").split("?");
+  const solo = new URLSearchParams(query).get("solo") === "1";
+  const r = parsePath(path);
+  return solo && r.open && r.open.kind === "topic" ? { ...r, solo: true } : r;
+}
+function parsePath(path) {
+  const parts = path.split("/");
   let view = parts[0], rest = parts.slice(1);
   if ((view === "w" || view === "dm") && parts[1]) { view = `${view}/${parts[1]}`; rest = parts.slice(2); }
   if (!VIEWS.includes(view) && !/^(w|dm)\/[^/]+$/.test(view)) return { view: "needs", open: null };
   try { view = decodeURIComponent(view); } catch { return { view: "needs", open: null }; }
+  if (view === "inbox") view = "needs";
   const [kind, ...id] = rest;
   let open = null;
   if (KINDS.includes(kind) && id.length && id[0]) { try { open = { kind, id: decodeURIComponent(id.join("/")) }; } catch { /* a bad escape: nothing open */ } }
@@ -1787,14 +1891,30 @@ function parseRoute(hash) {
   if (open && open.kind === "new" && !["thread", "work", "stream"].includes(open.id)) open = null;
   return { view, open };
 }
-const enc = v => v.split("/").map(encodeURIComponent).join("/");
-const routeOf = (view, o) => o ? `${enc(view)}/${o.kind}/${encodeURIComponent(o.id)}${o.kind === "s" && o.event != null ? `/event/${o.event}` : ""}` : enc(view);
-function navigate(view, open) {
-  const h = routeOf(view, open);
+const enc = v => v === "needs" ? "inbox" : v.split("/").map(encodeURIComponent).join("/");
+const routeOf = (view, o, solo = state.solo, post = false) => o ? `${enc(view)}/${o.kind}/${encodeURIComponent(o.id)}${o.kind === "s" && o.event != null ? `/event/${o.event}` : ""}${post && o.kind === "topic" && o.post != null ? `/post/${o.post}` : ""}${solo && o.kind === "topic" ? "?solo=1" : ""}` : enc(view);
+function navigate(view, open, solo = state.solo) {
+  const h = routeOf(view, open, solo);
   if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
 }
-function applyRoute({ view, open }) {
+/* The same address with a change that adds no step to Back: the thread by itself, or not. */
+function replaceRoute(h) {
+  if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h));
+  else if (typeof location.replace === "function") location.replace(`#${h}`);
+  else { location.hash = h; applyRoute(parseRoute(h)); }   // a page with no replace (the stub page in app.test.js) fires no hashchange
+}
+function applyRoute({ view, open, solo = false }) {
   closeMenu(false);
+  // System draws no thread, but its address keeps one: #system/topic/10 (with ?solo=1 when it was by itself) shows System,
+  // and the thread, in the state it was, opens again when another place is picked.
+  state.kept = view === "system" && open && open.kind === "topic" ? { open, solo } : null;
+  if (state.kept) { open = null; solo = false; }
+  // The thread stays by itself until it is closed (Amendment 2026-12-09 (23), "The thread card"): a link to another thread
+  // keeps it so, and the address is made to say so; closing it ends it, and so does Collapse on the same thread.
+  const was = state.open, other = !was || was.kind !== (open && open.kind) || String(was.id) !== String(open && open.id);
+  const wasSolo = state.solo, keepSolo = !!open && open.kind === "topic" && (solo || (state.solo && !!was && other));
+  state.solo = keepSolo;
+  if (keepSolo && !solo) { replaceRoute(routeOf(view, open, true, true)); return; }
   state.jump = null;   // set at the end: the first drawing below opens the thread at its newest post
   const viewChanged = view !== state.view;
   if (viewChanged && view === "search") search.from = state.view;   // Escape goes back here
@@ -1817,6 +1937,7 @@ function applyRoute({ view, open }) {
     if (v) standAfter(`topic:${open.id}`, topicSnap(v), null);   // now that the thread is shown, open it at its newest post
   }
   if (viewChanged || !same) { render(); refresh(); }
+  else if (wasSolo !== state.solo) { render(); renderOpen(false); const b = $("#thread [data-solo]"); if (b) b.focus({ preventScroll: true }); }
   if (!open && pane()) renderPane();
   if (open && open.kind === "topic" && open.post != null) { state.jump = { topic: String(open.id), post: open.post }; jumpTo(); }
   if (open && open.kind === "s" && open.event != null) { runJump = { run: String(open.id), n: open.event }; jumpRun(); }
@@ -2761,7 +2882,7 @@ async function copyPost(id) {
   catch (e) { toast("Could not copy"); }
 }
 /* A post's address: the thread's address with /post/<id> after it. Opening it opens the thread at the post (jumpTo). */
-const postLink = (t, id) => `${String(location.href).split("#")[0]}#${routeOf(state.view, { kind: "topic", id: String(t.id) })}/post/${encodeURIComponent(id)}`;
+const postLink = (t, id) => `${String(location.href).split("#")[0]}#${routeOf(state.view, { kind: "topic", id: String(t.id) }, false)}/post/${encodeURIComponent(id)}`;
 async function copyLink(id) {
   const o = postIn(id);
   if (!o || !o.p) return;
@@ -3177,9 +3298,15 @@ document.addEventListener("click", async e => {
     if (d.go === "new-work" || d.go === "new-stream") { navigate(state.view, { kind: "new", id: d.go === "new-work" ? "work" : "stream" }); return; }
     const m = d.go.match(/^(.*)\/new\/thread$/);
     if (m) { navigate(m[1], { kind: "new", id: "thread" }); return; }
-    navigate(d.go, null); return;
+    // From 900px the open thread stays open while another place is picked (Amendment 2026-12-06 (10), "Moving about").
+    // System draws no thread: the thread is kept in the address and opens again, by itself if it was, when the owner picks another place.
+    const o = state.open, keep = wide() && o && o.kind === "topic" ? { kind: "topic", id: o.id } : null;
+    if (d.go === "system") { navigate("system", keep, state.solo); return; }
+    const back = keep || (state.view === "system" && state.kept ? state.kept.open : null);
+    navigate(d.go, back, keep ? state.solo : !!(state.view === "system" && state.kept && state.kept.solo)); return;
   }
-  if (d.back !== undefined) { navigate(state.view, null); return; }
+  if (d.back !== undefined || d.closethread !== undefined) { navigate(state.view, null); return; }
+  if (d.solo !== undefined) { replaceRoute(routeOf(state.view, state.open, !state.solo)); return; }
   if (d.goquote !== undefined) { goToQuote(d.goquote); return; }
   if (d.newest !== undefined) { toNewest(); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
@@ -3458,6 +3585,7 @@ document.addEventListener("keydown", e => {
   // The marks open the member list on Enter and Space: the page presses them itself, so the key is one the page can test.
   if ((e.key === "Enter" || e.key === " ") && a && a.matches && a.matches("button[data-people]") && !e.repeat) { e.preventDefault(); peopleSheet(a.dataset.people); return; }
   if (state.menu) { menuKey(e); return; }   // an open post's menu takes every key (D-389-1)
+  if (a && a.classList && a.classList.contains("handle") && handleKey(a, e)) return;
   const post = focusedPost(a);
   const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel, ticketBox: !!a && a.id === "gt-num", searchBox: !!a && a.id === "sq" });
   gAt = 0;

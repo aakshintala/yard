@@ -3566,8 +3566,9 @@ fn pid_in(file: &Path) -> Option<i32> {
 /// slot, takes it and runs.
 #[test]
 fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
-    // No `{slot}` placeholders, so the guard makes no slot directory and
-    // needs no lane worktree.
+    // No `{slot}` placeholders, so the guard makes no slot directory. It
+    // still runs in the lane's worktree: it records itself under that
+    // worktree's root before it claims the slot (repos.md section 3).
     let world = World::with("slot-caller-killed", |text| {
         text.replacen(
             "base_branch = \"main\"\n",
@@ -3599,8 +3600,18 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
         timeout: Duration::from_secs(120),
     };
     std::thread::spawn(move || console.serve(listener));
+    let worktrees = world.config().worktrees.clone();
+    let lane = worktrees.join("example/widgets").join(a.to_string());
+    std::fs::create_dir_all(&lane).unwrap();
+    let init = hermetic::command("git")
+        .args(["init", "-q"])
+        .current_dir(&lane)
+        .status()
+        .unwrap();
+    assert!(init.success());
     let slot_run = |script: &str| {
         hermetic::command(env!("CARGO_BIN_EXE_yard"))
+            .current_dir(&lane)
             .env("YARD_URL", &url)
             .env("YARD_TOKEN", &token)
             .env("YARD_JOB", &job)
@@ -3624,6 +3635,10 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
         .cloned()
         .expect("the first build holds slot 1");
     assert!(first_key.starts_with(&job), "{first_key}");
+    assert!(
+        worktrees.join(".guards").join(&first_key).exists(),
+        "the first build's guard is not recorded under the worktrees root"
+    );
 
     // The second waits for the one slot; its command says whether any
     // process of the first's group was left when it began, then waits to be
