@@ -294,7 +294,9 @@ impl Store {
                  WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')"
         ))?;
         let merged: Vec<(i64, Tier)> = merged
-            .query_map(params![repo], |row| Ok((row.get(0)?, effective_tier(row, 1)?)))?
+            .query_map(params![repo], |row| {
+                Ok((row.get(0)?, effective_tier(row, 1)?))
+            })?
             .collect::<Result<_, _>>()?;
         let merged = merged
             .into_iter()
