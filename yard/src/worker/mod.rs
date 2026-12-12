@@ -1135,7 +1135,7 @@ impl Worker {
                 .tools
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
-            guards: Some(guards),
+            guards,
             jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
@@ -1812,9 +1812,10 @@ impl Worker {
         serde_json::from_value(listed).map_err(|e| failed(format!("the runner's jobs: {e}")))
     }
 
-    /// The keys of the slot guards the runner finds running. Only the runner
-    /// can enter the lane user's worktrees, where their files are.
-    fn guards(&self, link: &Link) -> Result<Vec<String>, PortError> {
+    /// The keys of the slot guards the runner finds running, or `None` when
+    /// it could not tell. Only the runner can enter the lane user's
+    /// worktrees, where their files are.
+    fn guards(&self, link: &Link) -> Result<Option<Vec<String>>, PortError> {
         let listed = link.value(Message::Cache {
             id: 0,
             call: protocol::CacheCall::Guards,

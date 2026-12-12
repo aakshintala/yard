@@ -152,7 +152,7 @@ pub enum CacheCall {
     /// `[SlotDirSize]`.
     SlotDirs,
     /// The keys of the `yard slot-guard`s still running; the reply is a
-    /// `[String]`. The worker cannot enter the lane user's worktrees, so it
+    /// `[String]`, or null when the host cannot say. The worker cannot enter the lane user's worktrees, so it
     /// asks the runner, which can.
     Guards,
 }
