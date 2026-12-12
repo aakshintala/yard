@@ -32,7 +32,11 @@ fn crate_briefs() -> PathBuf {
 fn install(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    for (program, version) in [("claude", "2.1.337 (Claude Code)"), ("fiber", "0.0.0")] {
+    for (program, version) in [
+        ("claude", "2.1.337 (Claude Code)"),
+        ("fiber", "0.0.0"),
+        ("muse", "Muse Code 1.4.28 (1.4.28-R10562.1)"),
+    ] {
         let file = bin.join(program);
         fs::write(&file, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
@@ -106,6 +110,7 @@ fn a_complete_install_passes_every_check() {
         "[github.agents] key_path",
         "[harness.claude] claude",
         "[harness.fiber] fiber",
+        "[harness.muse] muse",
         "clone example/widgets",
         "example/widgets check: test",
         "example/widgets check_tests: cd",
@@ -550,6 +555,20 @@ fn each_harness_is_listed_with_its_program_and_version() {
     assert_eq!(
         found.note.as_deref(),
         Some(format!("{}: version 2.1.337 (Claude Code)", claude.display()).as_str())
+    );
+    let muse = checks
+        .iter()
+        .find(|check| check.name == "[harness.muse] muse")
+        .unwrap();
+    assert_eq!(
+        muse.note.as_deref(),
+        Some(
+            format!(
+                "{}: version Muse Code 1.4.28 (1.4.28-R10562.1)",
+                dir.join("bin/muse").display()
+            )
+            .as_str()
+        )
     );
     assert!(!checks.iter().any(|check| check.name.contains("delegate")));
 

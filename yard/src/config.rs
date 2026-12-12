@@ -4709,6 +4709,29 @@ mod tests {
         let (name, fiber) = config.harness_for("fiber/provider/model").unwrap();
         assert_eq!(name, "fiber");
         assert!(!fiber.carries_env);
+        let (name, muse) = config.harness_for("muse/muse-spark-1.3").unwrap();
+        assert_eq!(name, "muse");
+        assert_eq!(muse.program, "muse");
+    }
+
+    /// A Muse model loads with `[harness.muse]` and fails without it.
+    #[test]
+    fn a_muse_model_needs_the_muse_harness() {
+        let text = testing::text("yard.db").replacen(
+            "model = \"model-b\"",
+            "model = \"muse/muse-spark-1.3\"",
+            1,
+        );
+        assert!(Config::parse(&text, Path::new("")).is_ok());
+        let without = text.replacen("[harness.muse]\nprogram = \"muse\"\nmodels = [\"muse/\"]\n", "", 1);
+        assert_ne!(without, text);
+        let error = Config::parse(&without, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("model \"muse/muse-spark-1.3\" is served by no harness"),
+            "{error}"
+        );
     }
 
     #[test]
