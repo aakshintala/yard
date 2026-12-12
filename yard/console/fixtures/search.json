@@ -1,0 +1,38 @@
+{
+  "results": [
+    {
+      "kind": "topic",
+      "id": 30,
+      "title": "Moving the merge queue to the box",
+      "place": {"kind": "work", "name": "Fiber cutover", "slug": "fiber-cutover", "hidden": false},
+      "state": "open",
+      "muted": false,
+      "matches": 4,
+      "line": {"post": 30, "sender": "owner", "text": "Can the merge queue run on the box now, or is the box still too small?", "at": 1796205600000},
+      "last_at": 1796208720000,
+      "in_title": true
+    },
+    {
+      "kind": "topic",
+      "id": 50,
+      "title": "Socket test fails on the box only",
+      "place": {"kind": "work", "name": "Flaky tests", "slug": "flaky-tests", "hidden": false},
+      "state": "open",
+      "muted": false,
+      "matches": 2,
+      "line": {"post": 50, "sender": "switchyard", "text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.", "at": 1796198400000},
+      "last_at": 1796205600000,
+      "in_title": true
+    },
+    {
+      "kind": "ticket",
+      "id": "t-56",
+      "title": "Show a version skew between the box and a Mac lane host",
+      "state": "open",
+      "line": null,
+      "last_at": 1796198400000,
+      "in_title": true
+    }
+  ],
+  "next_before": null
+}

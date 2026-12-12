@@ -15,6 +15,13 @@ pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Thread, ReadError
     super::read(fetch, &format!("{origin}/api/topics/{id}"))
 }
 
+/// `GET <origin>/api/topics/<id>?q=<words>`: the thread, with the posts that hold `words` in
+/// `matches` (console-api.md, Amendment 2026-12-06 (11)).
+pub fn find(fetch: &dyn Fetch, origin: &str, id: u64, words: &str) -> Result<Thread, ReadError> {
+    let q = super::topics::escape(words.trim());
+    super::read(fetch, &format!("{origin}/api/topics/{id}?q={q}"))
+}
+
 /// `POST <origin>/api/topics/<id>/reply` with `text`, quoting nothing.
 pub fn reply(
     fetch: &dyn Fetch,
@@ -119,6 +126,9 @@ pub struct Thread {
     #[serde(default)]
     pub owes: Vec<String>,
     pub posts: Vec<Post>,
+    /// With `?q=`: the posts that hold the words, oldest first.
+    #[serde(default)]
+    pub matches: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -365,6 +375,18 @@ mod tests {
             assert_eq!(t.id, *id);
             assert!(!t.posts.is_empty(), "thread {id} has posts");
         }
+    }
+
+    #[test]
+    fn a_thread_read_with_words_lists_the_posts_that_hold_them() {
+        let fake = Fake::console();
+        let t = find(&fake, ORIGIN, 30, " the box ").unwrap();
+        assert_eq!(
+            fake.asked(),
+            [format!("{ORIGIN}/api/topics/30?q=the%20box")]
+        );
+        assert_eq!(t.matches, [30, 32, 34, 35]);
+        assert!(get(&fake, ORIGIN, 30).unwrap().matches.is_empty());
     }
 
     #[test]

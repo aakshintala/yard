@@ -1207,6 +1207,79 @@ fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
     }
 }
 
+/// The first sentence of `text` that names `yard job end` and the word
+/// "once". A soft-wrapped Markdown line is part of its sentence; a blank
+/// line, a list item, a heading or a code fence starts a new one.
+fn sentence_with_once_about_job_end(text: &str) -> Option<String> {
+    let mut blocks = vec![String::new()];
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let starts_block = trimmed.is_empty()
+            || trimmed.starts_with(['#', '-', '*', '>'])
+            || trimmed.starts_with("```")
+            || trimmed
+                .split_once(". ")
+                .is_some_and(|(n, _)| n.parse::<u32>().is_ok());
+        if starts_block {
+            blocks.push(String::new());
+        }
+        let block = blocks.last_mut().unwrap();
+        if !block.is_empty() {
+            block.push(' ');
+        }
+        block.push_str(trimmed);
+    }
+    blocks
+        .iter()
+        .flat_map(|block| block.split(". "))
+        .find(|sentence| {
+            sentence.contains("`yard job end")
+                && sentence
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word.eq_ignore_ascii_case("once"))
+        })
+        .map(str::to_string)
+}
+
+/// t-507: no brief says "once" about `yard job end`. yard already refuses a
+/// second end after `recorded`, and the word led a harness's command
+/// reviewer to refuse the agent's first, or a corrected, closing call.
+#[test]
+fn no_brief_says_once_about_yard_job_end() {
+    let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    for entry in fs::read_dir(&briefs).unwrap() {
+        let path = entry.unwrap().path();
+        let brief = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            sentence_with_once_about_job_end(&brief),
+            None,
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// The check catches "once" on the same line as `yard job end`, and on the
+/// next line of the same sentence, and leaves a separate sentence, list item
+/// or paragraph alone.
+#[test]
+fn the_once_check_follows_sentences_across_soft_line_breaks() {
+    let same_line =
+        "End by running `yard job end <outcome> --form <file>` once, where it holds JSON.";
+    let wrapped =
+        "End by running `yard job end <outcome> --form <file>`\nonce, where the file holds JSON.";
+    let wrapped_earlier = "End with\n`yard job end`. Then, once\nthe file is ready, stop.";
+    for text in [same_line, wrapped] {
+        assert!(sentence_with_once_about_job_end(text).is_some(), "{text}");
+    }
+    let other_sentence = "End with `yard job end`. Run the tests once.";
+    let other_paragraph = "End with `yard job end`.\n\nRun the tests once.";
+    let other_item = "- End with `yard job end`\n- Run the tests once";
+    for text in [wrapped_earlier, other_sentence, other_paragraph, other_item] {
+        assert_eq!(sentence_with_once_about_job_end(text), None, "{text}");
+    }
+}
+
 /// Every brief that carries the ticket names the repo docs: `{{docs}}` is
 /// filled with the section the conductor built, and left empty when there
 /// is none.
@@ -1391,7 +1464,13 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
     assert!(brief.contains("Do not delegate further."));
     // The way to end, which every author brief shares, is not counted.
     let own = &brief[..brief.find("## How to end").unwrap()];
+    // Nor is t-507's open-file limit line, which every brief that runs
+    // tests shares until the harness raises its own limit.
     let words = own
+        .lines()
+        .filter(|line| !line.starts_with("<!-- t-507") && !line.starts_with("On macOS, raise"))
+        .collect::<Vec<_>>()
+        .join("\n")
         .replace("{{brief}}", "")
         .replace("{{docs}}", "")
         .split_whitespace()
@@ -2669,6 +2748,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
 
@@ -2753,6 +2833,7 @@ fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
             flaky: vec!["widgets::a".to_string(), "widgets::b".to_string()],
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     let log = rerun_log(&setup, key);
@@ -3043,6 +3124,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3079,6 +3161,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3121,6 +3204,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: true,
+            token_lost: false,
         }
     );
     assert!(!base.join("checkout").exists());
@@ -3161,6 +3245,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
 }
@@ -3229,6 +3314,7 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: true,
+            token_lost: false,
         }
     );
 }
@@ -3342,6 +3428,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     // The base run gets the names after check_tests' own arguments, on the tip.
@@ -3380,6 +3467,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3480,6 +3568,7 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
             flaky: Vec::new(),
             running: vec!["widgets::b".to_string()],
             base_timed_out: false,
+            token_lost: false,
         }
     );
 }
@@ -3529,6 +3618,7 @@ fn a_base_run_killed_at_its_timeout_fails_the_tests_still_running_there() {
             exit: "timeout".to_string(),
             running: Vec::new(),
             base_timed_out: true,
+            token_lost: false,
             flaky: Vec::new(),
         }
     );
@@ -3562,6 +3652,7 @@ fn a_base_run_killed_at_its_timeout_keeps_the_tests_it_names_the_branch_did_not(
             exit: "timeout".to_string(),
             running: vec!["widgets::b".to_string()],
             base_timed_out: true,
+            token_lost: false,
             flaky: Vec::new(),
         }
     );
@@ -3657,6 +3748,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
 }
@@ -4688,7 +4780,8 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
 
 /// A runner that restarted while a check ran has lost the check's lane token,
 /// which is never on disk. It starts no base run, which would run with none
-/// and could fail to authenticate; the wait fails and says why. A check
+/// and could fail to authenticate: the check fails marked `token_lost`, so
+/// the conductor runs it again with a fresh token (D-497-1). A check
 /// launched with no token has nothing to lose, and its base run starts.
 #[test]
 fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
@@ -4722,8 +4815,7 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
         let base = setup.root.join("state").join(base_key(key));
         match lost {
             true => {
-                let error = waited.unwrap_err().to_string();
-                assert!(error.contains("lost in a restart"), "{error}");
+                assert_eq!(waited.unwrap(), Some(JobState::Failed));
                 assert!(!base.join("lock").exists());
                 // The rerun is stopped before it starts, not an error that
                 // hides the check's own failure.
@@ -4739,6 +4831,42 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
                 assert!(base.join("lock").exists());
             }
         }
+        match restarted.result(&job).unwrap().output {
+            JobOutput::Check {
+                token_lost, failed, ..
+            } => {
+                assert_eq!(token_lost, lost);
+                assert_eq!(failed, vec!["widgets::a".to_string()]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// t-497: a wait on a failed check whose lane token a restart lost must not
+/// be an error. Today `start_base` returns `Err` on every wait, so each pass
+/// that waits on the check fails again (D-497-1: recover, never error).
+#[test]
+fn a_wait_on_a_check_whose_token_a_restart_lost_is_not_an_error() {
+    let setup = Setup::new("lane-token-restart-no-error");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script("check.sh", "echo 'test widgets::a ... FAILED'\nexit 101\n");
+    config.check_tests = Some(config.check.clone());
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: Some(LaneToken("yard_lane_gone".to_string())),
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = LiveJobRunner::new(config.clone())
+        .start(key, &spec)
+        .unwrap();
+    let restarted = LiveJobRunner::new(config);
+    for pass in 1..=2 {
+        let waited = restarted.wait_for(&job, wait::bound());
+        assert!(waited.is_ok(), "pass {pass} errored: {waited:?}");
     }
 }
 
@@ -6248,7 +6376,7 @@ fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
 /// A stand-in formatter for the format tests: every run of spaces in
 /// `lib.rs` becomes one. Its check mode, the check's guard, fails while any
 /// run is left.
-const STAND_IN_FORMAT: &str = "sed -i 's/  */ /g' lib.rs";
+const STAND_IN_FORMAT: &str = "perl -pi -e 's/  +/ /g' lib.rs";
 const STAND_IN_FORMAT_CHECK: &str = "! grep -q '  ' lib.rs";
 
 /// The lane for a format test, with a git identity of its own so a job's

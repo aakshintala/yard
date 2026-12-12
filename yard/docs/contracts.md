@@ -4,48 +4,385 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 
 ## Module map
 
-| Path | Holds | Edit it for |
-|---|---|---|
-| `src/types.rs` | Ids (`TicketId`, `IssueNumber`, `PrNumber`, row ids), `CommitSha`, `Timestamp` (Unix milliseconds) | A new shared id. Additions only |
-| `src/store/mod.rs`, `store/migrations/`, `build.rs` | `Store`, open and migrate, the schema | A schema change: add one file to `store/migrations/` and nothing else (see Migrations below) |
-| `src/store/tickets.rs` | Tickets, dependency edges, `ready_list` | Ticket fields, edges, import, publishing state |
-| `src/store/milestones.rs` | Each repo's milestones and their rank, `yard milestone rank` and `list`, the series-word `area:` label of migration `202612112000_milestones`, the config list read once | The milestone order |
-| `src/store/claims.rs` | `claim`, `claim_for_close` (the same claim, ignoring open blockers; the conductor uses it only for a requested close), `renew_claim`, `release_claim`, `Held` (the claim a write is made under) | Leases, sweep path claims |
-| `src/store/events.rs` | `append_held` (the conductor's append), `append_event` (for anyone else), `events` | Event queries |
-| `src/store/runs.rs`, `slots.rs`, `reviews.rs` | Runs and jobs; caps per host; reviews and findings | Spend, slot accounting, review records |
-| `src/store/decisions.rs` | Decisions on a ticket (`D-<ticket>-<n>`), owner answer or team decision | What the resolution note states |
-| `src/store/posts.rs` | The board: posts, topics, reads and waits | `yard post`, `yard read`, `yard wait`, `yard close` |
-| `src/store/commitments.rs` | Commitments (`C-<n>`): add, list, done, drop; firing in the store call that appends the matching event or writes the matching post, on ticket close, and on the dispatcher's tick for `at:` | `yard commitment`, triggers (`docs/design/roles.md`) |
-| `src/store/lessons.rs`, `experiment.rs` | Lessons (`L-<n>`) with their scopes, the lessons matching a subject and the cut; misses (`M-<n>`; a `spec_gap` miss names a ticket, a finding and `against` in place of a post, written by `yard unpark --ruling`) and session days | `yard lesson`, `yard miss`, `yard session` (`docs/design/roles.md`) |
-| `src/store/journal.rs`, `src/cli/journal.rs` | Journal lines (`J-<n>`): add from an activation, stamped with role, activation, session, ticket or topic and time; close by a later line; read by the line's own role, the owner or admin | `yard journal add`, `list`, `show` (`docs/design/roles.md`, section 10) |
-| `src/store/session_read.rs`, `src/cli/lessons.rs`, `src/service/console/sessions.rs` | Reading the session log: runs listed, a run's events shown, full-text search, each held to the reader the caller's token makes | `yard session list`, `show`, `search`; `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}/events`, `GET /api/sessions/search` (`docs/design/harness.md`, section 3) |
-| `src/store/search.rs`, `src/cli/search.rs` | Looking things up: full-text search over posts, decisions, journal lines, lessons and commitments; one read-only `SELECT` over the listed tables; each run by a role counted with its rows | `yard search`, `yard query`, `yard query --schema` (`docs/design/roles.md`, section 10) |
-| `src/store/standup.rs`, `src/standup.rs`, `src/cli/ledger.rs` | The stand-up and the ledger: an `improve` run's lesson commands held as proposed changes (`LC-<n>`), the stand-up opened from the runs of one tick, `OBJECTION` and `WITHDRAWN` and the one exchange, the close that applies or drops, the ledger (`LE-<n>`) and its figures; the stand-up's brief part and what its token may run | `yard ledger` (`docs/design/roles.md`, section 4) |
-| `src/store/major.rs` | Minor and major decisions: `--major`, the default ratifier, the `Read at` line, `RATIFIED` and `OBJECTION` replies and whether a decision stands | Minor and major decisions (`docs/design/roles.md`, section 2b) |
-| `src/store/reach.rs` | A decision post's reach: the checks of `yard post --kind decision --reach`, the document ticket filed in the post's transaction, `repo` decision states | Decision reach (`docs/design/roles.md`, section 2b) |
-| `src/activations.rs`, `src/store/activations.rs` | Activations: queued on a subject event in the store call that writes it, started by the dispatcher's tick as job kind `activation`, ended with a reason read from the store; topics attached to a session | `yard activation list`, `show`, `start`, `stop`, `cost`; `yard topic attach`, `detach` (`docs/design/roles.md`, sections 3, 5, 6, 7 and 8) |
-| `src/sends.rs`, `src/store/sends.rs` | What `yardd` sends a running job or activation (`docs/design/harness.md` section 2, H6): the `sends` queue, the deliverer thread, `message.delivered`, notes to the lane | What reaches a running session, and how |
-| `src/brief.rs`, `src/store/brief_facts.rs` | An activation's brief: ten parts, each cut to its budget; parts 1 to 3 the stable part | `yard activation brief` (`docs/design/roles.md`, sections 3 and 6) |
-| `src/store/tokens.rs` | Tokens (hash only, never the token), revoke, the conditional rotate, the append-only `audit` record | Token storage |
-| `src/conductor/step.rs` | `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport` | A new park reason or wait. Additions only |
-| `src/conductor/event.rs` | `Event`: the names and payloads below | A new event. Additions only; update this page |
-| `src/conductor/position.rs`, `rounds.rs` | `position` (pure), `Facts`, `Rounds`, `Limit` | Where a ticket is; the round brakes |
-| `src/conductor/pipeline.rs` | `Pipeline` (pure) | The step order as nodes, types and edges; the walk and the merge guard |
-| `src/conductor/drive.rs` | `Conductor::run`: what each step does. A ticket marked `run` gets no pass and no job: the claim, `admit` and the build gate refuse it (`docs/design/parks.md`, "Tickets no lane works") | Step behaviour: reruns, model choice, after-merge work |
-| `src/ports/<port>/mod.rs` | The trait and its value types | A change to the port's contract. Update the fake and the adapter in the same PR |
-| `src/ports/<port>/live.rs`, `fake.rs`, `remote.rs` | The real adapter; the fake; the adapter over a worker's connection | The ticket that builds that adapter |
-| `harness/` (crate), `src/ports/job_runner/builtin.rs` | The harness layer: start, resume, events, send, stop and result of one harness run, its recorded streams and contract tests; `yard supervise --builtin`, which holds every model job with it | A new harness driver; what a builtin job writes (`docs/design/harness.md`) |
-| `src/cli.rs`, `src/main.rs` | The `yard` command; one JSON value per command. `yard ticket mark <t> run` and `run --clear` set and clear the `run` mark (`docs/design/parks.md`, section 3, "Tickets no lane works"); `ticket show` prints `run: closed by hand, no lane` | A new subcommand |
-| `src/cli/doctor.rs` | `yard doctor` and the checks `yardd` will not start without | What an install must have before a ticket runs |
-| `src/cli/check_perms.rs`, `src/accounts.rs` | `yard check-perms`: each path's owner and mode against `deploy/INSTALL.md` section 10; users and groups by name and id | A path `yardd` relies on to keep lanes out |
-| `src/worker/` | `yard worker` and its messages with `yardd` (`protocol.rs`) | The worker protocol; `docs/design/worker.md` |
-| `src/service/`, `src/dispatcher.rs`, `src/bin/yardd.rs` | `yardd`: the socket server, the dispatcher, the build cap and merge hold around a pass, backups | Scheduling, caps, brakes, the CLI's socket |
-| `src/settings.rs`, `src/store/settings.rs` | Operating settings (`docs/design/settings.md`): the keys `yard set` takes and their bounds, the pool, the config in force (the file with every set value), the check at start; the stored rows, admin's rule and the `setting.*` events | A key joining the list, a bound |
-| `src/service/actor.rs`, `src/service/tokens.rs` | The actor per request (peer uid, token), token format and hash; `yard token` | Who is asking (design: `docs/design/identities.md`) |
-| `src/service/authz.rs` | `authorize`: what each identity may do, by the design's table | A new command's row, or a change to who may run one |
-| `tests/end_to_end.rs` | One ticket through the conductor on fakes | A case for new conductor behaviour |
+### `src/types.rs`
 
-One ticket owns one row. A ticket that needs another row's file adds to it and changes nothing that is there.
+Holds: Ids (`TicketId`, `IssueNumber`, `PrNumber`, row ids), `CommitSha`, `Timestamp` (Unix milliseconds).
+
+Edit it for: A new shared id. Additions only.
+
+### `src/store/mod.rs`
+
+Holds: `Store`, open and migrate, the schema.
+
+Edit it for: A schema change: add one file to `store/migrations/` and nothing else (see Migrations below).
+
+### `store/migrations/`
+
+Holds: The schema, one file per migration.
+
+Edit it for: A schema change: add one file here and nothing else (see Migrations below).
+
+### `build.rs`
+
+Holds: The compile-time list of `store/migrations/`.
+
+Edit it for: Nothing: there is no list to edit (see Migrations below).
+
+### `src/store/tickets.rs`
+
+Holds: Tickets, dependency edges, `ready_list`.
+
+Edit it for: Ticket fields, edges, import, publishing state.
+
+### `src/store/milestones.rs`
+
+Holds: Each repo's milestones and their rank, `yard milestone rank` and `list`, the series-word `area:` label of migration `202612112000_milestones`, the config list read once.
+
+Edit it for: The milestone order.
+
+### `src/store/claims.rs`
+
+Holds: `claim`, `claim_for_close` (the same claim, ignoring open blockers; the conductor uses it only for a requested close), `renew_claim`, `release_claim`, `Held` (the claim a write is made under).
+
+Edit it for: Leases, sweep path claims.
+
+### `src/store/events.rs`
+
+Holds: `append_held` (the conductor's append), `append_event` (for anyone else), `events`.
+
+Edit it for: Event queries.
+
+### `src/store/runs.rs`
+
+Holds: Runs and jobs.
+
+Edit it for: Spend.
+
+### `src/store/slots.rs`
+
+Holds: Caps per host.
+
+Edit it for: Slot accounting.
+
+### `src/store/reviews.rs`
+
+Holds: Reviews and findings.
+
+Edit it for: Review records.
+
+### `src/store/decisions.rs`
+
+Holds: Decisions on a ticket (`D-<ticket>-<n>`), owner answer or team decision.
+
+Edit it for: What the resolution note states.
+
+### `src/store/posts.rs`
+
+Holds: The board: posts, topics, reads and waits.
+
+Edit it for: `yard post`, `yard read`, `yard wait`, `yard close`.
+
+### `src/store/commitments.rs`
+
+Holds: Commitments (`C-<n>`): add, list, done, drop; firing in the store call that appends the matching event or writes the matching post, on ticket close, and on the dispatcher's tick for `at:`.
+
+Edit it for: `yard commitment`, triggers (`docs/design/roles.md`).
+
+### `src/store/lessons.rs`
+
+Holds: Lessons (`L-<n>`) with their scopes, the lessons matching a subject and the cut.
+
+Edit it for: `yard lesson` (`docs/design/roles.md`).
+
+### `src/store/experiment.rs`
+
+Holds: Misses (`M-<n>`; a `spec_gap` miss names a ticket, a finding and `against` in place of a post, written by `yard unpark --ruling`) and session days.
+
+Edit it for: `yard miss`, `yard session` (`docs/design/roles.md`).
+
+### `src/store/journal.rs`
+
+Holds: Journal lines (`J-<n>`): add from an activation, stamped with role, activation, session, ticket or topic and time; close by a later line; read by the line's own role, the owner or admin.
+
+Edit it for: What a journal line holds and who reads it (`docs/design/roles.md`, section 10).
+
+### `src/cli/journal.rs`
+
+Holds: The commands over journal lines.
+
+Edit it for: `yard journal add`, `list`, `show` (`docs/design/roles.md`, section 10).
+
+### `src/store/session_read.rs`
+
+Holds: Reading the session log: runs listed, a run's events shown, full-text search, each held to the reader the caller's token makes.
+
+Edit it for: What the session log shows and to whom (`docs/design/harness.md`, section 3).
+
+### `src/cli/lessons.rs`
+
+Holds: The commands over the session log.
+
+Edit it for: `yard session list`, `show`, `search` (`docs/design/harness.md`, section 3).
+
+### `src/service/console/sessions.rs`
+
+Holds: The console's reads of the session log.
+
+Edit it for: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}/events`, `GET /api/sessions/search` (`docs/design/harness.md`, section 3).
+
+### `src/store/search.rs`
+
+Holds: Looking things up: full-text search over posts, decisions, journal lines, lessons and commitments; one read-only `SELECT` over the listed tables; each run by a role counted with its rows.
+
+Edit it for: What can be searched or queried (`docs/design/roles.md`, section 10).
+
+### `src/cli/search.rs`
+
+Holds: The commands over search and query.
+
+Edit it for: `yard search`, `yard query`, `yard query --schema` (`docs/design/roles.md`, section 10).
+
+### `src/store/standup.rs`
+
+Holds: An `improve` run's lesson commands held as proposed changes (`LC-<n>`), `OBJECTION` and `WITHDRAWN` and the one exchange, the close that applies or drops, the ledger (`LE-<n>`) and its figures.
+
+Edit it for: The stand-up's and the ledger's records (`docs/design/roles.md`, section 4).
+
+### `src/standup.rs`
+
+Holds: The stand-up opened from the runs of one tick; the stand-up's brief part and what its token may run.
+
+Edit it for: How a stand-up opens and what its token may run (`docs/design/roles.md`, section 4).
+
+### `src/cli/ledger.rs`
+
+Holds: The commands over the ledger.
+
+Edit it for: `yard ledger` (`docs/design/roles.md`, section 4).
+
+### `src/store/major.rs`
+
+Holds: Minor and major decisions: `--major`, the default ratifier, the `Read at` line, `RATIFIED` and `OBJECTION` replies and whether a decision stands.
+
+Edit it for: Minor and major decisions (`docs/design/roles.md`, section 2b).
+
+### `src/store/reach.rs`
+
+Holds: A decision post's reach: the checks of `yard post --kind decision --reach`, the document ticket filed in the post's transaction, `repo` decision states.
+
+Edit it for: Decision reach (`docs/design/roles.md`, section 2b).
+
+### `src/activations.rs`
+
+Holds: Activations started by the dispatcher's tick as job kind `activation`, ended with a reason read from the store.
+
+Edit it for: `yard activation start`, `stop` (`docs/design/roles.md`, sections 3, 5, 6, 7 and 8).
+
+### `src/store/activations.rs`
+
+Holds: Activations queued on a subject event in the store call that writes it; topics attached to a session.
+
+Edit it for: `yard activation list`, `show`, `cost`; `yard topic attach`, `detach` (`docs/design/roles.md`, sections 3, 5, 6, 7 and 8).
+
+### `src/sends.rs`
+
+Holds: What `yardd` sends a running job or activation (`docs/design/harness.md` section 2, H6): the deliverer thread, `message.delivered`, notes to the lane.
+
+Edit it for: What reaches a running session, and how.
+
+### `src/store/sends.rs`
+
+Holds: The `sends` queue.
+
+Edit it for: What is queued for a running session.
+
+### `src/brief.rs`
+
+Holds: An activation's brief: ten parts, each cut to its budget; parts 1 to 3 the stable part.
+
+Edit it for: `yard activation brief` (`docs/design/roles.md`, sections 3 and 6).
+
+### `src/store/brief_facts.rs`
+
+Holds: The facts the brief's parts are read from.
+
+Edit it for: A fact a brief part needs (`docs/design/roles.md`, sections 3 and 6).
+
+### `src/store/tokens.rs`
+
+Holds: Tokens (hash only, never the token), revoke, the conditional rotate, the append-only `audit` record.
+
+Edit it for: Token storage.
+
+### `src/conductor/step.rs`
+
+Holds: `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport`.
+
+Edit it for: A new park reason or wait. Additions only.
+
+### `src/conductor/event.rs`
+
+Holds: `Event`: the names and payloads below.
+
+Edit it for: A new event. Additions only; update this page.
+
+### `src/conductor/position.rs`
+
+Holds: `position` (pure), `Facts`.
+
+Edit it for: Where a ticket is.
+
+### `src/conductor/rounds.rs`
+
+Holds: `Rounds`, `Limit`.
+
+Edit it for: The round brakes.
+
+### `src/conductor/pipeline.rs`
+
+Holds: `Pipeline` (pure).
+
+Edit it for: The step order as nodes, types and edges; the walk and the merge guard.
+
+### `src/conductor/drive.rs`
+
+Holds: `Conductor::run`: what each step does. A ticket marked `run` gets no pass and no job: the claim, `admit` and the build gate refuse it (`docs/design/parks.md`, "Tickets no lane works").
+
+Edit it for: Step behaviour: reruns, model choice, after-merge work.
+
+### `src/ports/<port>/mod.rs`
+
+Holds: The trait and its value types.
+
+Edit it for: A change to the port's contract. Update the fake and the adapter in the same PR.
+
+### `src/ports/<port>/live.rs`
+
+Holds: The real adapter.
+
+Edit it for: The ticket that builds that adapter.
+
+### `src/ports/<port>/fake.rs`
+
+Holds: The fake.
+
+Edit it for: The ticket that builds that adapter.
+
+### `src/ports/<port>/remote.rs`
+
+Holds: The adapter over a worker's connection.
+
+Edit it for: The ticket that builds that adapter.
+
+### `harness/` (crate)
+
+Holds: The harness layer: start, resume, events, send, stop and result of one harness run, its recorded streams and contract tests.
+
+Edit it for: A new harness driver (`docs/design/harness.md`).
+
+### `src/ports/job_runner/builtin.rs`
+
+Holds: `yard supervise --builtin`, which holds every model job with the harness layer.
+
+Edit it for: What a builtin job writes (`docs/design/harness.md`).
+
+### `src/cli.rs`
+
+Holds: The `yard` command; one JSON value per command. `yard ticket mark <t> run` and `run --clear` set and clear the `run` mark (`docs/design/parks.md`, section 3, "Tickets no lane works"); `ticket show` prints `run: closed by hand, no lane`.
+
+Edit it for: A new subcommand.
+
+### `src/main.rs`
+
+Holds: The `yard` binary's entry.
+
+Edit it for: Nothing but the entry.
+
+### `src/cli/doctor.rs`
+
+Holds: `yard doctor` and the checks `yardd` will not start without.
+
+Edit it for: What an install must have before a ticket runs.
+
+### `src/cli/check_perms.rs`
+
+Holds: `yard check-perms`: each path's owner and mode against `deploy/INSTALL.md` section 10.
+
+Edit it for: A path `yardd` relies on to keep lanes out.
+
+### `src/accounts.rs`
+
+Holds: Users and groups by name and id.
+
+Edit it for: A lookup of a user or group.
+
+### `src/worker/`
+
+Holds: `yard worker` and its messages with `yardd` (`protocol.rs`).
+
+Edit it for: The worker protocol; `docs/design/worker.md`.
+
+### `src/service/`
+
+Holds: `yardd`: the socket server, backups.
+
+Edit it for: The CLI's socket.
+
+### `src/dispatcher.rs`
+
+Holds: The dispatcher, the build cap and merge hold around a pass.
+
+Edit it for: Scheduling, caps, brakes.
+
+### `src/bin/yardd.rs`
+
+Holds: The `yardd` binary's entry.
+
+Edit it for: What `yardd` starts.
+
+### `src/settings.rs`
+
+Holds: Operating settings (`docs/design/settings.md`): the keys `yard set` takes and their bounds, the pool, the config in force (the file with every set value), the check at start.
+
+Edit it for: A key joining the list, a bound.
+
+### `src/store/settings.rs`
+
+Holds: The stored rows, admin's rule and the `setting.*` events.
+
+Edit it for: How a set value is stored.
+
+### `src/service/actor.rs`
+
+Holds: The actor per request (peer uid, token).
+
+Edit it for: Who is asking (design: `docs/design/identities.md`).
+
+### `src/service/tokens.rs`
+
+Holds: Token format and hash; `yard token`.
+
+Edit it for: How a token is made and checked (design: `docs/design/identities.md`).
+
+### `src/service/authz.rs`
+
+Holds: `authorize`: what each identity may do, by the design's table.
+
+Edit it for: A new command's row, or a change to who may run one.
+
+### `src/config/live.rs`, `src/service/reload.rs`, `src/store/reloads.rs`
+
+Holds: The config in force (`Live`), which every component of `yardd` reads at each use; `yard config reload` and its `config.reloaded` record (`docs/design/settings.md`).
+
+Edit it for: What a reload checks, refuses or records.
+
+### `tests/end_to_end.rs`
+
+Holds: One ticket through the conductor on fakes.
+
+Edit it for: A case for new conductor behaviour.
+
+One ticket owns one entry. A ticket that needs another entry's file adds to it and changes nothing that is there.
 
 ## Migrations
 
@@ -80,7 +417,7 @@ A node's event (pipeline.md, section 1) also carries `node`, the pipeline node i
 | `build.done` | `job`, `commit` |
 | `check.done` | `job`, `commit`: the worktree's head when the check started; a check whose head moved while it ran is not recorded. `receipt`, when present, is the earlier check job whose receipt (`check_receipts`, pipeline.md section 5) matched, and no check ran |
 | `check.failed` | `job`, `commit`, `tests`, `log`, optional `running`: the local check on `commit` failed in a way the lane can repair (a failed test the base does not share, or no test named); `tests` are the failed tests and `log` the check's full output. `running` is present for a check killed at `check_timeout_secs`: the tests still running at the kill. The job that made `commit` runs next to repair it |
-| `check.lost` | `job`, `commit`: the check on `commit` was lost (its supervisor ended with no exit, as when the service stops; it exited 75; or a signal other than yard's timeout killed it); the check runs again on `commit` with no repair. A third loss in a row on one head since the last `unparked` parks with `environment` |
+| `check.lost` | `job`, `commit`: the check on `commit` was lost (its supervisor ended with no exit, as when the service stops; it exited 75; or a signal other than yard's timeout killed it); the check runs again on `commit` with no repair. A third loss in a row on one head since the last `unparked` parks with `environment`. With `token_lost` true, the check failed but ran with a lane token its runner lost in a restart, so it had no base run: it runs again once as a new job with a fresh token, not counted among the losses, and a second such loss in a row on the head parks with `job_failed` (D-497-1) |
 | `check.main_red` | `job`, `commit`, `what`: the repair of the failed local check on `commit`, started while main was red, ended `blocked` with kind `main_red` and `details` `<what>`: what fails is main's. Clears the failure; no round is counted. The ticket waits `main_red` while main is red, then main is merged in (`wait_ci.merged_main_before_rerun`) and the check runs on the merge. Written with the job's end (t-147) |
 | `check.repaired` | `job`, `commit`: the repair job made `commit`, the head from here on, not yet checked |
 | `check.unchanged` | `job`, `commit`: the repair job sent back to repair the failed local check on `commit` left the head where it was. The check runs again on `commit`: a pass goes on, and a failure parks `job_failed` with no second repair (parks.md section 3a) |
@@ -114,6 +451,7 @@ A node's event (pipeline.md, section 1) also carries `node`, the pipeline node i
 | `findings.settled` | `findings`, `by`, `cause` (`disputed`, absent on records from before finding causes): a role settled open findings, held for surveyor or not; written by `Store::settle_findings` with closing them and setting each one's `findings.cause` to `disputed`, which nothing changes after; `yard settle` also records the ruling as a `role` decision in that transaction |
 | `tier.raised` | `to` (`deep`), `paths`: the conductor found the branch's diff under a deep path of the repo and raised the ticket's review tier. Written once, the first time a job launches with the diff in place; the effective tier is the higher of the set tier and this raise |
 | `tier.set` | `tier`, `by`: a role set the ticket's tier with `yard ticket tier`, which also writes the tier on the ticket in the same transaction. Not a conductor event |
+| `ticket.blocked` | `blocker`: `yard ticket block` added the edge "the ticket is blocked by `blocker`", in the transaction that writes the edge. Written only for a new edge, so a repeat adds none; a block on or by a closed ticket is refused and writes nothing (t-521). Not a conductor event |
 | `ticket.edited` | `ticket`, `by`, `revision` (the revision the edit made), `title` and `body` (the text it replaced, both, whichever changed): `yard ticket edit` changed the ticket's title or body, writing the new text and revision on the ticket in the same transaction. Not a conductor event; like `park.moved`, it annotates the record and is never its last record |
 | `ticket.body_changed` | `ticket`, `old` (the body it replaced), `ruling` (the decision's name), `by`, `revision` (the revision the change made): `yard unpark --ruling <text> --body <file>` replaced the ticket's body, writing the new body and revision on the ticket in the ruling's transaction, before `unparked`. Every later brief is built from the new body, and the ruling stays in its Amendments as the reason. Like `ticket.edited`, it annotates the record |
 | `ticket.priority` | `level` (`urgent`, `normal`, `low`), `by`, `why` (null when none): `yard ticket priority`, or `yard ticket new --priority`, set the ticket's priority, written on the ticket in the same transaction (`docs/design/order.md`, section 2). The import sets `low` from a `low_labels` label with `by` `import` and `why` `label <name>` (section 5). Not a conductor event |
@@ -278,6 +616,7 @@ A repo's `[repos.<name>.docs]` (`always`, `by_step` keyed by job kind, `by_label
 - `worker.toml` takes `[[disks]]` (`path`, `min_free_gb`; the lanes disk, `worktrees`, is guarded at 20 GB unless an entry names it), `min_avail_mem_pct` (default 10), `max_mem_pressure` (default none; Linux only), `clear_below_gb` (default 30: below the higher of it and the lanes disk's `min_free_gb` on the lanes disk, idle worktrees' build output is cleared before a launch, so a host its disk guard holds still clears; a value under the floor loads but has no effect, and `yard doctor` says so for a host in process, and for a worker with `--worker <worker.toml>` run where the file is) and `check_env` (default none), entries appended after the order's own `check_env` when the runner launches a check: a name the check inherits, or `NAME=value`, which sets it and overrides the repo's, such as `CARGO_BUILD_JOBS=2`. These keys take a restart of the worker. A host that runs in process takes the three guard keys in `[hosts.<name>]`, as `[[hosts.<name>.disks]]`, `min_avail_mem_pct` and `max_mem_pressure`, read against the config's `worktrees`.
 - `[hosts.<name>] worker_token` names `yardd`'s fallback copy of the worker's token, read only while no `worker:<host>` token is issued; the file need not exist. `[identity] worker_token_days` is at least 14, so an issued worker token starts above the worker's 7-day rotate threshold; under 14 fails config load. `worker.toml` `token_file` is in a directory the worker writes (`/var/lib/yard-worker/worker.token` on the box), since the worker rotates it through `<token_file>.next`.
 - `worker.toml` `test_threads` (default 4) is the `RUST_TEST_THREADS` every model job the worker launches gets, set over the order's environment and the host's; an activation, a check and a base run get none, and 0 sets nothing (`docs/design/worker.md`, section 6c). It takes a restart of the worker. A host that runs in process takes it in `[hosts.<name>]`.
+- `yard config reload` (admin only, under every `enforce` value; it needs `yardd`; `docs/design/settings.md`) makes `yardd` read its config file again and puts it in force in one step. The file is loaded and given a start's checks (the places it names, its key credentials, its worker tokens, review trust); a failure is printed and changes nothing. A file that changes `database`, `[service] socket`, `[service] worker_listen`, `[console] listen` or `[console] time_zone` is refused, naming the key and saying a restart is needed. Each component of `yardd` reads the config in force at each use (`config::Live`): a request, a dispatcher tick, a pass, a delivery, a worker call. A running pass keeps the config it started with. An applied reload appends `config.reloaded` to the `audit` record (it has no ticket): `actor` the caller, `subject` the JSON object {`by`, `changed`}, `changed` the dotted names of the file's keys that differ (`waits.alert_after_minutes`, `repos."o/r".check`; an array is one key), never their values.  A zone the system's database lacks fails the reload's checks, as it fails a start.
 
 ## Console
 

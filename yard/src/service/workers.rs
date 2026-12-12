@@ -240,7 +240,7 @@ impl Drop for Unregistered {
 
 /// The listener and what it needs to accept and serve workers.
 pub struct Listener {
-    pub config: Config,
+    pub config: crate::config::Live,
     pub yard: PathBuf,
     pub shared: Arc<Shared>,
     /// How long a registered worker may send nothing before it is dropped.
@@ -384,7 +384,7 @@ impl Listener {
             // The use revokes the token this one replaces, with every gate
             // held.
             let used = self.shared.workers.revoking(|| {
-                Store::open_configured(&self.config, Arc::new(SystemClock))
+                Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                     .and_then(|store| store.token_used(*id, &format!("net:{peer}")))
             });
             match used {
@@ -420,7 +420,7 @@ impl Listener {
             self.shared.slots(&host).await_gauges();
         }
         let registered = Message::Registered {
-            lease_secs: self.config.service.worker_lease_secs,
+            lease_secs: self.config.get().service.worker_lease_secs,
             stop,
             token_expires_at: expires_at,
         };
@@ -508,7 +508,7 @@ impl Listener {
     /// Keep what a worker sent, or when it went, so a restart of yardd still
     /// has it. A store that cannot be written is logged, not fatal.
     fn keep_worker(&self, write: impl FnOnce(&Store) -> Result<(), crate::store::StoreError>) {
-        let result = Store::open_configured(&self.config, Arc::new(SystemClock))
+        let result = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .and_then(|store| write(&store));
         if let Err(error) = result {
             eprintln!("yardd: keeping a worker's state: {error}");
@@ -528,10 +528,10 @@ impl Listener {
             let at = crate::ports::job_runner::remote::now_ms();
             self.keep_worker(|store| store.worker_gone(host, at));
         }
-        if host != self.config.service.host || self.shared.workers.get(host).is_some() {
+        if host != self.config.get().service.host || self.shared.workers.get(host).is_some() {
             return;
         }
-        let expired = Store::open_configured(&self.config, Arc::new(SystemClock))
+        let expired = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .and_then(|store| store.expire_permissions(None, crate::store::ExpiredWhy::WorkerGone));
         if let Err(error) = expired {
             eprintln!("yardd: expiring the permission requests on {host}: {error}");
@@ -606,7 +606,7 @@ impl Listener {
         events: &[serde_json::Value],
     ) -> Result<u64, String> {
         if store.is_none() {
-            let opened = Store::open_configured(&self.config, Arc::new(SystemClock))
+            let opened = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                 .map_err(|e| e.to_string())?;
             *store = Some(opened);
         }
@@ -621,7 +621,7 @@ impl Listener {
             (false, Some(ran_on)) => ran_on == host,
             // An activation runs on `[service] host`; any other job the
             // store does not know is not this worker's to write.
-            (false, None) => kind == JobKind::Activation && host == self.config.service.host,
+            (false, None) => kind == JobKind::Activation && host == self.config.get().service.host,
         };
         if !theirs {
             return Err(format!("{job} did not run on {host}"));
@@ -638,7 +638,7 @@ impl Listener {
     /// ticket is closed, is being closed, or is not placed on `host` (a
     /// ticket `yard host forget` took from it is placed nowhere).
     fn stop_list(&self, host: &str, jobs: &[JobEntry]) -> Result<Vec<String>, StoreError> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
         let closing = store.close_requested()?;
         let mut stop = Vec::new();
         for job in jobs {
@@ -695,7 +695,7 @@ impl Listener {
         proof: &Proof,
     ) -> Result<Vec<Message>, String> {
         let dead = || "the worker's token is no longer live".to_string();
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|e| e.to_string())?;
         let mut tickets = super::hosts::forgotten_on(&store, host).map_err(|e| e.to_string())?;
         for ticket in super::hosts::moved_from(&store, host).map_err(|e| e.to_string())? {
@@ -769,8 +769,10 @@ impl Listener {
     /// changed, so builds already waiting or starting before the next tick
     /// see the new cap.
     fn apply_ceiling(&self, host: &str) {
-        let applied = Store::open_configured(&self.config, Arc::new(SystemClock))
-            .and_then(|store| dispatcher::apply_caps(&store, &self.config, &self.shared, host));
+        let applied =
+            Store::open_configured(&self.config.get(), Arc::new(SystemClock)).and_then(|store| {
+                dispatcher::apply_caps(&store, &self.config.get(), &self.shared, host)
+            });
         if let Err(error) = applied {
             eprintln!("yardd: reading {host}'s caps: {error}");
         }
@@ -860,12 +862,13 @@ impl Listener {
         if scope.review {
             return self.check_review(token, version);
         }
-        let Some(configured) = self.config.hosts.get(host) else {
+        let config = self.config.get();
+        let Some(configured) = config.hosts.get(host) else {
             return Err(Refusal::unproven(format!(
                 "host {host} is not in yard.toml"
             )));
         };
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
         let unread = |error: StoreError| Refusal::unproven(format!("reading the store: {error}"));
         let identity = format!("worker:{host}");
@@ -914,7 +917,7 @@ impl Listener {
     /// taken only once `yard review trust-on` has run. It connects as the
     /// host [`REVIEW_WORKER`].
     fn check_review(&self, token: &str, version: &str) -> Result<(String, Proof), Refusal> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
         let hash = super::actor::hash(token);
         let Some(row) = token_live(&store, &hash, REVIEW_WORKER)
@@ -955,7 +958,7 @@ impl Listener {
         };
         let (config, hash, identity) = (self.config.clone(), hash.clone(), identity.clone());
         Some(Arc::new(move || {
-            Store::open_configured(&config, Arc::new(SystemClock))
+            Store::open_configured(&config.get(), Arc::new(SystemClock))
                 .and_then(|store| token_live(&store, &hash, &identity))
                 .is_ok_and(|row| row.is_some())
         }))
@@ -972,7 +975,7 @@ impl Listener {
     /// Whether the store now holds a `worker:<host>` row, so a worker that
     /// registered with the file is closed at its next heartbeat.
     fn issued_since(&self, host: &str) -> bool {
-        Store::open_configured(&self.config, Arc::new(SystemClock))
+        Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .and_then(|store| store.tokens_of(&format!("worker:{host}")))
             .is_ok_and(|rows| !rows.is_empty())
     }
@@ -998,7 +1001,7 @@ impl Listener {
         if host != REVIEW_WORKER {
             return Ok(());
         }
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
         for job in store.unfinished_review_jobs()? {
             let Some(entry) = listed.iter().find(|entry| entry.key == job.key) else {
                 continue;
@@ -1031,7 +1034,7 @@ impl Listener {
         if !self.shared.lock().awaiting.contains(host) {
             return;
         }
-        let (config, yard) = (self.config.clone(), self.yard.clone());
+        let (config, yard) = (self.config.get(), self.yard.clone());
         let (shared, workers, host) = (
             self.shared.clone(),
             self.shared.workers.clone(),
@@ -1227,7 +1230,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let config = config(&dir, &addr, token);
         let listener = Listener {
-            config,
+            config: config.into(),
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
 
@@ -1489,7 +1492,7 @@ mod tests {
         }
         let shared = Arc::new(Shared::new(1));
         let listener = Listener {
-            config: config.clone(),
+            config: config.clone().into(),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -1584,6 +1587,7 @@ mod tests {
                     flaky: Vec::new(),
                     running: Vec::new(),
                     base_timed_out: false,
+                    token_lost: false,
                 },
                 files: Vec::new(),
             },
@@ -1600,14 +1604,14 @@ mod tests {
     /// A server over `shared`, for `yard` commands as the caller would send them.
     fn server(config: &Config, shared: &Arc<Shared>) -> crate::service::server::Server {
         let lanes = crate::service::LiveLanes {
-            config: config.clone(),
+            config: config.clone().into(),
             yard: PathBuf::from("yard"),
             workers: shared.workers.clone(),
             tokens: Default::default(),
             lane_tokens: Default::default(),
         };
         crate::service::server::Server {
-            config: config.clone(),
+            config: config.clone().into(),
             clock: Arc::new(SystemClock),
             lanes: Arc::new(lanes),
             shared: shared.clone(),
@@ -2081,7 +2085,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
         let listener = Listener {
-            config: config(&dir, &addr, TOKEN),
+            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -2111,7 +2115,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
         let listener = Listener {
-            config: config(&dir, &addr, TOKEN),
+            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -2184,7 +2188,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
         let listener = Listener {
-            config: config(&dir, &addr, TOKEN),
+            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -2261,7 +2265,7 @@ mod tests {
         let shared = Arc::new(Shared::new(1));
         shared.slots("lane-host").set_cap(1);
         let listener = Listener {
-            config: config(&dir, &addr, TOKEN),
+            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -2328,7 +2332,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         config.hosts.get_mut("lane-host").unwrap().worker_token = Some(fifo);
         let listener = Listener {
-            config,
+            config: config.into(),
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
 
@@ -2459,7 +2463,7 @@ mod tests {
         let config = config(&dir, &tcp.local_addr().unwrap().to_string(), TOKEN);
         let host = config.service.host.clone();
         let listener = Listener {
-            config: config.clone(),
+            config: config.clone().into(),
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
             silence: SILENCE,
