@@ -16777,12 +16777,16 @@ fn a_formatter_that_rewrites_an_already_dirty_file_is_fail() {
         if kind == JobKind::Build && checks.get() == 0 {
             world.git.touch();
             world.git.set_uncommitted(&["src/lib.rs"]);
-            world.git.set_worktree_diff("diff --git a/src/lib.rs b/src/lib.rs\n+one");
+            world
+                .git
+                .set_worktree_diff("diff --git a/src/lib.rs b/src/lib.rs\n+one");
         }
         if kind == JobKind::Check {
             checks.set(checks.get() + 1);
             if checks.get() == 1 {
-                world.git.set_worktree_diff("diff --git a/src/lib.rs b/src/lib.rs\n+two");
+                world
+                    .git
+                    .set_worktree_diff("diff --git a/src/lib.rs b/src/lib.rs\n+two");
             }
         }
     };

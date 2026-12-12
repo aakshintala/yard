@@ -305,7 +305,12 @@ fn diff_files_changed(before: &str, after: &str) -> Vec<String> {
         .filter(|(path, part)| before.get(*path) != Some(*part))
         .map(|(path, _)| path.clone())
         .collect();
-    files.extend(before.keys().filter(|path| !after.contains_key(*path)).cloned());
+    files.extend(
+        before
+            .keys()
+            .filter(|path| !after.contains_key(*path))
+            .cloned(),
+    );
     files.sort();
     files
 }
