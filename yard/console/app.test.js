@@ -1260,8 +1260,9 @@ test("every control has a name a screen reader announces, and focus is visible",
 
 test("at 1440 and 900 the page has three columns, and at 390 a row of chips and a thread that covers the list", async () => {
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
-  assert.match(css, /\.app \{ display: grid; grid-template-columns: 216px 348px minmax\(0, 1fr\);/);
-  assert.match(css, /@media \(max-width: 1100px\) \{ \.app \{ grid-template-columns: 190px 300px minmax\(0, 1fr\); \} \}/);
+  // The left column, its handle, the list, the thread's handle (0 while no channel stands beside a thread), the thread.
+  assert.match(css, /\.app \{ display: grid; grid-template-columns: var\(--nav-w, 216px\) 8px 348px 0 minmax\(0, 1fr\);/);
+  assert.match(css, /@media \(max-width: 1100px\) \{ \.app \{ grid-template-columns: var\(--nav-w, 216px\) 8px 300px 0 minmax\(0, 1fr\); \} \}/);
   const phone = css.slice(css.indexOf("@media (max-width: 899px)"));
   assert.match(phone, /\.work \{ flex-direction: row;/);
   assert.match(phone, /body\.open \.work, body\.open \.threads \{ display: none; \}/);
@@ -5349,4 +5350,160 @@ test("search: a key invalidates the answer in flight, before the 200 ms wait end
   release.older(); await page.run(`p2`);
   assert.equal(page.run(`search.answer`), null, "the old hits are not drawn, or opened, for the new query");
   page.run(`clearTimeout(search.timer)`);
+});
+
+/* ---------- Console 61: the thread beside its channel, resizable (Amendment 2026-12-07 (20); Amendment 2026-12-09 (23)) ---------- */
+const layoutOf = page => page.el("#app").dataset.layout;
+/* The thread's bar. A redraw of an open thread replaces the bar alone (outerHTML), a first drawing the whole column: the
+   stub page's bar writes its outerHTML into the column, so the column always holds the bar last drawn. */
+function headOf(page) {
+  const col = page.el("#thread"), bar = page.el("header");
+  if (!Object.getOwnPropertyDescriptor(bar, "outerHTML")?.set) {
+    Object.defineProperty(bar, "outerHTML", { set: v => { col.innerHTML = col.innerHTML.replace(/<header class="one">[^]*?<\/header>/, () => v); }, get: () => "" });
+  }
+  return col.innerHTML.match(/<header class="one">[^]*?<\/header>/)[0];
+}
+
+test("a thread opens as a second card beside its channel, 560px at first; the channel alone has no second card", async () => {
+  const alone = await at("#w/identities");
+  assert.equal(layoutOf(alone), "", "no thread: the channel fills the window");
+  assert.equal(alone.el("#h-thread").hidden, true, "no thread, no thread handle");
+  const page = await at("#w/identities/topic/10");
+  assert.equal(layoutOf(page), "two", "the thread beside its channel");
+  assert.equal(page.el("#h-thread").hidden, false);
+  assert.equal(page.run("threadWidth()"), 560, "560px wide at first");
+  assert.match(page.el("#list").innerHTML, /data-open="topic" data-id="10" aria-current="true"/, "the opened entry is marked");
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.app\[data-layout="two"\] \{ grid-template-columns: var\(--nav-w, 216px\) 8px minmax\(320px, 1fr\) 8px var\(--thread-w, 560px\); \}/, "the channel takes the rest, at least 320px");
+  assert.match(css, /\.thread:has\(> #chat-posts\) \{ --col-pad: max\(28px, calc\(\(100% - 860px\) \/ 2\)\); \}/, "a channel's column is at most 860px, centred");
+});
+
+test("the thread's handle keeps the thread at least 460px and the channel at least 320px; keys move it and the width is kept", async () => {
+  const store = new Map();
+  const page = await at("#w/identities/topic/10", { store });
+  page.run("window.innerWidth = 1440");
+  const h = page.el("#h-thread"), n = page.el("#h-nav");
+  h.id = "h-thread"; n.id = "h-nav"; h.classList.toggle("handle", true); n.classList.toggle("handle", true);
+  page.document.activeElement = h;
+  const max = 1440 - 216 - 16 - 320;
+  assert.equal(page.key("ArrowLeft").prevented, true);
+  assert.equal(page.run("threadWidth()"), 576, "left widens the thread by 16px");
+  page.key("ArrowRight"); page.key("ArrowRight");
+  assert.equal(page.run("threadWidth()"), 544);
+  page.key("Home");
+  assert.equal(page.run("threadWidth()"), 460, "Home: its least width");
+  page.key("ArrowRight");
+  assert.equal(page.run("threadWidth()"), 460, "never under 460px");
+  page.key("End");
+  assert.equal(page.run("threadWidth()"), max, "End: as wide as leaves the channel 320px");
+  page.key("ArrowLeft");
+  assert.equal(page.run("threadWidth()"), max, "never so wide that the channel is under 320px");
+  page.run("setWidth('h-thread', 700)");
+  assert.equal(store.get("yard.width.thread"), "700", "kept on the device");
+  page.document.activeElement = n;
+  page.key("ArrowRight");
+  assert.equal(page.run("navWidth()"), 232);
+  page.key("End"); assert.equal(page.run("navWidth()"), 340);
+  page.key("Home"); assert.equal(page.run("navWidth()"), 180);
+  assert.equal(store.get("yard.width.nav"), "180");
+  assert.equal(page.key("Escape").prevented, false, "other keys are not the handle's");
+  const again = await at("#w/identities/topic/10", { store });
+  assert.deepEqual([again.run("threadWidth()"), again.run("navWidth()")], [700, 180], "both widths are used again after a reload");
+});
+
+test("when the left column, 320px of channel and 460px of thread do not fit, the thread covers the channel", async () => {
+  const page = await at("#w/identities/topic/10");
+  page.run("window.innerWidth = 1000; syncWidths()");
+  assert.equal(layoutOf(page), "cover", "at 1000px the thread covers the channel; the left column stays");
+  page.run("window.innerWidth = 1100; syncWidths()");
+  assert.equal(layoutOf(page), "two");
+});
+
+test("Expand shows the thread by itself and reads Collapse thread, which puts the channel back; ?solo=1 restores it", async () => {
+  const page = await at("#w/identities/topic/10");
+  let head = headOf(page);
+  assert.match(head, /data-more="10"[^>]*>[^]*?<\/button><button type="button" class="ico tx" data-solo aria-label="Expand thread" title="Expand thread">[^]*?<\/button><button type="button" class="ico tx" data-closethread aria-label="Close thread"/, "⋯, then Expand, then Close");
+  await page.click({ dataset: { solo: "" } });
+  assert.equal(page.ctx.location.hash, "w/identities/topic/10?solo=1", "the address keeps it");
+  assert.equal(layoutOf(page), "solo", "the channel's card is hidden");
+  assert.equal(page.el("#h-thread").hidden, true);
+  head = headOf(page);
+  assert.match(head, /data-solo aria-label="Collapse thread"/);
+  assert.doesNotMatch(head, /Expand thread/);
+  assert.match(fs.readFileSync(path.join(__dirname, "app.css"), "utf8"), /\.app\[data-layout="solo"\] \.thread:has\(> header\.one\) \{ --col-pad: max\(28px, calc\(\(100% - 860px\) \/ 2\)\); \}/, "centred at the channel's reading width");
+  await page.click({ dataset: { solo: "" } });
+  assert.equal(page.ctx.location.hash, "w/identities/topic/10");
+  assert.equal(layoutOf(page), "two", "Collapse thread puts the channel back");
+  assert.match(headOf(page), /aria-label="Expand thread"/);
+  const reloaded = await at("#w/identities/topic/10?solo=1");
+  assert.equal(layoutOf(reloaded), "solo", "a reload restores it");
+  assert.match(headOf(reloaded), /aria-label="Collapse thread"/);
+  const none = await at("#w/identities?solo=1");
+  assert.equal(layoutOf(none), "", "with no thread open there is nothing to show by itself");
+});
+
+test("the thread stays by itself until it is closed; closing it and opening another shows the channel again", async () => {
+  const page = await at("#w/identities/topic/10?solo=1");
+  page.go("w/identities/topic/75"); await settle();   // a link in the thread to another thread
+  assert.equal(page.ctx.location.hash, "w/identities/topic/75?solo=1", "still by itself, and the address says so");
+  assert.equal(layoutOf(page), "solo");
+  await page.click({ dataset: { go: "general" } });   // another place on the left
+  page.go(page.ctx.location.hash); await settle();
+  assert.equal(page.ctx.location.hash, "general/topic/75?solo=1");
+  assert.equal(layoutOf(page), "solo");
+  await page.click({ dataset: { closethread: "" } });
+  assert.equal(page.ctx.location.hash, "general");
+  page.go("general"); await settle();
+  assert.equal(layoutOf(page), "");
+  page.go("general/topic/70"); await settle();
+  assert.equal(layoutOf(page), "two", "another thread opens beside the channel");
+  assert.match(headOf(page), /aria-label="Expand thread"/);
+  page.go("general/topic/70?solo=1"); await settle();
+  page.key("Escape");
+  assert.equal(page.ctx.location.hash, "general", "Escape closes the thread");
+  page.go("general"); await settle();
+  page.go("general/topic/70"); await settle();
+  assert.equal(layoutOf(page), "two");
+});
+
+test("from 900px the open thread is kept when another place is picked on the left; System keeps it out of sight", async () => {
+  const page = await at("#w/identities/topic/10");
+  await page.click({ dataset: { go: "general" } });
+  assert.equal(page.ctx.location.hash, "general/topic/10", "the place and the open thread are both in the address");
+  page.go("general/topic/10"); await settle();
+  assert.match(page.el("#thread").innerHTML, /id="post-/, "the thread still shows");
+  assert.match(page.el("#nav").innerHTML, /data-go="general" aria-current="true"/);
+  await page.click({ dataset: { go: "needs" } });
+  assert.equal(page.ctx.location.hash, "needs/topic/10");
+  page.go("needs/topic/10"); await settle();
+  await page.click({ dataset: { go: "system" } });
+  assert.equal(page.ctx.location.hash, "system", "System draws no thread");
+  page.go("system"); await settle();
+  await page.click({ dataset: { go: "w/identities" } });
+  assert.equal(page.ctx.location.hash, "w/identities/topic/10", "the thread is back when another place is picked");
+  page.go("w/identities/topic/10"); await settle();
+  await page.click({ dataset: { go: "general" } });
+  assert.equal(page.ctx.location.hash, "general/topic/10");
+  // Under 900px nothing changes: picking a place leaves the thread.
+  const phone = await at("#w/identities/topic/10", { wide: false });
+  await phone.click({ dataset: { go: "general" } });
+  assert.equal(phone.ctx.location.hash, "general");
+});
+
+test("the place and the open thread are restored from the address after a reload", async () => {
+  const page = await at("#dm/coordinator/topic/90");
+  assert.equal(page.run("state.view"), "dm/coordinator");
+  assert.equal(page.run("state.open.id"), "90");
+  assert.match(page.el("#nav").innerHTML, /data-go="dm\/coordinator" aria-current="true"/);
+  assert.match(page.el("#thread").innerHTML, /id="post-/);
+  assert.equal(layoutOf(page), "two");
+});
+
+test("Needs you lists every thread the owner owes, seven of them, with no limit", async () => {
+  const base = fixture("threads.json"), t = base.topics.find(x => x.id === 60);
+  const seven = Array.from({ length: 7 }, (_, i) => ({ ...t, id: 6000 + i, title: `Owed thread ${i}`, owes: ["owner"], muted: false, last_at: t.last_at + i }));
+  const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/threads\.json$/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ ...base, topics: seven }) } : fromFixtures(url) });
+  await settle();
+  const ids = [...page.el("#list").innerHTML.matchAll(/data-open="topic" data-id="(\d+)"/g)].map(m => Number(m[1]));
+  assert.deepEqual(ids.sort(), seven.map(x => x.id), "all seven are listed");
 });
