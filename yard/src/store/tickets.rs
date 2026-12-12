@@ -1683,7 +1683,11 @@ impl Store {
         // A block that takes is on the ticket's record (t-521); one that
         // exists already changes nothing, so it adds nothing.
         if added > 0 {
-            self.append_event(ticket, "ticket.blocked", &serde_json::json!({ "blocker": by }))?;
+            self.append_event(
+                ticket,
+                "ticket.blocked",
+                &serde_json::json!({ "blocker": by }),
+            )?;
         }
         self.note_ticket_action(ticket, &format!("blocked by {by}"))?;
         // A blocked ticket waits on no limit (worker.md section 6b).
