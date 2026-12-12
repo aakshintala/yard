@@ -2474,6 +2474,7 @@ fn runner_with_files(
                         log: "stdout".to_string(),
                         tokens: None,
                         usage: Default::default(),
+                        cut: false,
                         output: JobOutput::Check {
                             failed: Vec::new(),
                             failed_on_base: Vec::new(),
@@ -3264,6 +3265,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                         log: log.clone(),
                         tokens: None,
                         usage: Default::default(),
+                        cut: false,
                         output: JobOutput::Check {
                             failed: vec!["x".to_string()],
                             failed_on_base: Vec::new(),
