@@ -259,6 +259,31 @@ pub(crate) mod tests {
         assert!(!format!("{reloads:?}").contains("make verify"));
     }
 
+    /// Order O10: `red_main_holds_merges` changes on a reload, no restart.
+    #[test]
+    fn a_reload_turns_a_red_mains_merge_hold_off() {
+        let dir = TempDir::new("reload", "red-main-holds");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        assert!(live.get().repos["example/widgets"].red_main_holds_merges);
+        write(&dir, |text| {
+            text.replacen(
+                "main_checks = [\"ci\"]\n",
+                "main_checks = [\"ci\"]\nred_main_holds_merges = false\n",
+                1,
+            )
+        });
+        match reload(&server) {
+            Response::Ok(output) => assert_eq!(
+                output.value,
+                json!({"changed": ["repos.\"example/widgets\".red_main_holds_merges"]})
+            ),
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(!live.get().repos["example/widgets"].red_main_holds_merges);
+    }
+
     #[test]
     fn a_file_that_fails_to_load_changes_nothing_and_says_why() {
         let dir = TempDir::new("reload", "fails");

@@ -87,6 +87,11 @@ required_checks = ["ci"]
 # to be green, with no fix round. Default none: every failed check on main
 # counts.
 main_checks = ["ci"]
+# Optional: whether a red main holds every merge but a `fixes_main` ticket's.
+# false turns off the hold alone: main is still red by `main_checks`, alerts,
+# sorts its fix first, and a head failing only what fails on main waits for
+# it. Changes with `yard config reload`. Default true.
+# red_main_holds_merges = false
 # Optional: a conflict with main is repaired by a job, and the code and
 # behaviour reviews run again when its resolution adds, or drops, more lines
 # than this, conflict markers left out (at least 1). Under it, one `merge`

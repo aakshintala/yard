@@ -1381,6 +1381,124 @@ fn on_a_red_main_a_marked_ticket_merges_and_an_unmarked_urgent_one_starts_and_wa
     assert_eq!(world.last_event(urgent), "after_merge.done");
 }
 
+/// A world whose repo sets `red_main_holds_merges = false` (order.md,
+/// Amendment 2026-12-12).
+fn unheld_world(name: &str) -> World {
+    World::with(name, |text| {
+        let off = text
+            .replace("lanes = 2", "lanes = 3")
+            .replace("builds = 1", "builds = 3")
+            .replacen(
+                "main_checks = [\"ci\"]\n",
+                "main_checks = [\"ci\"]\nred_main_holds_merges = false\n",
+                1,
+            );
+        assert!(off.contains("red_main_holds_merges = false\n"));
+        off
+    })
+}
+
+/// Order O10: with `red_main_holds_merges = false` a red main holds no
+/// merge, and is red still: its alert fires and a head failing only what
+/// fails on main waits `main_red` with no fix round.
+#[test]
+fn with_red_main_holding_no_merges_a_green_head_merges_and_one_failing_mains_checks_waits() {
+    let mut world = unheld_world("red-unheld");
+    world.pending_ci();
+    let green = world.ticket("green", TicketKind::Task);
+    assert_eq!(world.tick(), [green]);
+
+    // Main turns red on `ci`, for the dispatcher and for the conductor.
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world
+        .lanes
+        .github
+        .lock()
+        .unwrap()
+        .set_main_red("m-red", &["ci"]);
+    let failing = world.ticket("failing", TicketKind::Task);
+    pr_green(&world, green);
+    world.clock.advance(WAIT);
+    // The green head merges through the red main, unmarked and unrecorded.
+    assert_eq!(world.tick(), [green, failing]);
+    assert_eq!(world.last_event(green), "after_merge.done");
+    assert!(hold_passed(&world, green).is_empty());
+    assert!(reports(&world).is_empty());
+    // Main is red still, and says merges are not held.
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["red"], json!(["example/widgets"]));
+    assert_eq!(
+        status.value["red_merges_not_held"],
+        json!(["example/widgets"])
+    );
+    assert!(
+        status.text.contains("red main, merges held: none")
+            && status
+                .text
+                .contains("repo example/widgets:\n  main: red, merges not held"),
+        "{}",
+        status.text
+    );
+    // A head failing only `ci`, which fails on main, waits `main_red`: no
+    // rerun and no fix round.
+    let head = world
+        .lanes
+        .git
+        .lock()
+        .unwrap()
+        .pushed()
+        .last()
+        .cloned()
+        .unwrap();
+    let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+    world
+        .lanes
+        .github
+        .lock()
+        .unwrap()
+        .set_pr(yard::types::PrNumber(2), failed)
+        .unwrap();
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(waits_with(&world, failing).0, "main_red");
+    assert!(world.lanes.github.lock().unwrap().reruns().is_empty());
+    let jobs = world.lanes.jobs.lock().unwrap().started();
+    assert!(
+        !jobs.iter().any(|spec| spec.kind == JobKind::Fix),
+        "{jobs:?}"
+    );
+    // The waiting head holds `main:<repo>`, whose alert fires as for any
+    // red main.
+    assert_eq!(main_holders(&world), Some(vec![failing]));
+    world.clock.advance(Duration::from_secs(31 * 60));
+    world.tick();
+    let alerts = to_flywheel(&world, yard::store::PostKind::Alert);
+    assert!(
+        alerts
+            .iter()
+            .any(|alert| alert.body.contains("Main of example/widgets has been red")),
+        "{alerts:?}"
+    );
+}
+
+/// Order O10: with `red_main_holds_merges = false` a fix for red main still
+/// sorts first while main is red.
+#[test]
+fn a_red_main_that_holds_no_merges_still_sorts_its_fix_first() {
+    let mut world = unheld_world("red-unheld-order");
+    world.pending_ci();
+    let urgent = world.ticket("urgent", TicketKind::Task);
+    set_priority(&world, urgent, "urgent", Some("set first"));
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "ci fails on main");
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world.store.record_main("example/widgets", true).unwrap();
+    let ordered = world.store.ready_ordered().unwrap();
+    let ids: Vec<TicketId> = ordered.iter().map(|(ticket, _)| ticket.id).collect();
+    assert_eq!(ids, [fix, urgent]);
+    assert_eq!(world.tick()[0], fix);
+}
+
 /// Hold `ticket`'s merge, by flywheel, for `why`.
 fn merge_hold(world: &World, ticket: TicketId, why: &str) -> Output {
     let ticket = ticket.to_string();
