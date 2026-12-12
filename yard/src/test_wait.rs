@@ -23,6 +23,7 @@ const STEP: Duration = Duration::from_millis(20);
 
 /// The bound on every wait: `YARD_TEST_WAIT_SECS`, or two minutes.
 pub fn bound() -> Duration {
+    // hermetic: the host's opt-in bound for a slow host, named above
     let secs = std::env::var("YARD_TEST_WAIT_SECS")
         .ok()
         .and_then(|secs| secs.trim().parse().ok())

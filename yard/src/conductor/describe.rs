@@ -4,6 +4,7 @@
 //! note. Pure text: the conductor reads the ticket, the jobs' reports, the
 //! decisions and the evidence, and the GitHub port redacts what is sent.
 
+use crate::templates::{Part, PrTemplate};
 use crate::types::{FindingId, JobId};
 
 /// The most lines a `CHANGED:` or `CHECK:` block shows.
@@ -31,46 +32,23 @@ pub struct Parts<'a> {
     pub note: Option<&'a str>,
 }
 
-/// The body, its parts in section 4's order. Everything but the link line
-/// has its closing keywords made plain text, so only the link line closes
-/// an issue.
-pub fn render(parts: &Parts<'_>) -> String {
-    let mut sections: Vec<String> = Vec::new();
-    let problem = section(parts.ticket_body, "Problem");
-    let after = section(parts.ticket_body, "After this");
+/// The body, `template` filled with the parts (descriptions.md, sections 4
+/// and 7). Everything but the link line has its closing keywords made
+/// plain text, so only the link line closes an issue.
+pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
     let headed =
         has_heading(parts.ticket_body, "Problem") || has_heading(parts.ticket_body, "After this");
-    match (problem, after) {
-        _ if !headed => {
-            let before = before_done_when(parts.ticket_body).trim();
-            if !before.is_empty() {
-                sections.push(before.to_string());
-            }
+    let headed_part = |name: &str| Part {
+        text: section(parts.ticket_body, name)
+            .unwrap_or_default()
+            .to_string(),
+        headless: false,
+    };
+    let block = |lines: &Option<Vec<String>>| lines.as_deref().map(list).unwrap_or_default();
+    let evidence = || {
+        if parts.evidence.is_empty() {
+            return String::new();
         }
-        (problem, after) => {
-            sections.extend(problem.map(|text| format!("## Problem\n\n{text}")));
-            sections.extend(after.map(|text| format!("## After this\n\n{text}")));
-        }
-    }
-    if let Some(lines) = &parts.changed {
-        sections.push(format!("## What changed\n\n{}", list(lines)));
-    }
-    if let Some(lines) = &parts.check {
-        sections.push(format!("## How to check\n\n{}", list(lines)));
-    }
-    if let Some(lines) = &parts.left_out {
-        sections.push(format!("## Left out\n\n{}", list(lines)));
-    }
-    if let Some(lines) = &parts.weakened {
-        sections.push(format!("## Weakened tests\n\n{}", list(lines)));
-    }
-    if let Some(done) = section(parts.ticket_body, "Done when") {
-        sections.push(format!("## Done when\n\n{done}"));
-    }
-    if !parts.decisions.is_empty() {
-        sections.push(format!("## Decisions\n\n{}", parts.decisions.join("\n")));
-    }
-    if !parts.evidence.is_empty() {
         let entries: Vec<String> = parts
             .evidence
             .iter()
@@ -81,20 +59,45 @@ pub fn render(parts: &Parts<'_>) -> String {
                 )
             })
             .collect();
-        sections.push(format!(
-            "## Evidence\n\nWhat a fix job measured or found for a finding that asked for it, \
+        format!(
+            "What a fix job measured or found for a finding that asked for it, \
              the latest for each. It is the job's claim; a verify checks it.\n\n{}",
             entries.join("\n\n")
-        ));
-    }
-    if let Some(note) = parts.note {
-        sections.push(format!("---\n\n{note}"));
-    }
-    let body = unlink_closing(&sections.join("\n\n"));
-    match &parts.link {
-        Some(link) => format!("{link}\n\n{body}"),
-        None => body,
-    }
+        )
+    };
+    let text = |text: String| Part {
+        text,
+        headless: false,
+    };
+    template.fill(
+        |name| match name {
+            "link" => text(parts.link.clone().unwrap_or_default()),
+            // A ticket with neither heading: its text before `## Done
+            // when` stands in, under no heading.
+            "problem" if !headed => Part {
+                text: before_done_when(parts.ticket_body).trim().to_string(),
+                headless: true,
+            },
+            "after" if !headed => Part::default(),
+            "problem" => headed_part("Problem"),
+            "after" => headed_part("After this"),
+            "changed" => text(block(&parts.changed)),
+            "check" => text(block(&parts.check)),
+            "left_out" => text(block(&parts.left_out)),
+            "weakened" => text(block(&parts.weakened)),
+            "done_when" => headed_part("Done when"),
+            "decisions" => text(parts.decisions.join("\n")),
+            "evidence" => text(evidence()),
+            "note" => text(
+                parts
+                    .note
+                    .map(|note| format!("---\n\n{note}"))
+                    .unwrap_or_default(),
+            ),
+            _ => Part::default(),
+        },
+        unlink_closing,
+    )
 }
 
 /// `text` as a Markdown quote, each line after `indent`.
@@ -249,6 +252,38 @@ mod tests {
                           ## Done when\n\n- [ ] a test\n\n## Not in scope\n\nThe rest.\n";
 
     #[test]
+    fn a_closing_phrase_split_across_a_placeholder_is_made_plain() {
+        let template = PrTemplate::parse("{link}\n\nFixes {problem}\n\n{changed} #9\n").unwrap();
+        let body = template.fill(
+            |name| Part {
+                text: match name {
+                    "link" => "Closes #1",
+                    "problem" => "#99",
+                    "changed" => "fixes",
+                    _ => "",
+                }
+                .to_string(),
+                headless: false,
+            },
+            unlink_closing,
+        );
+        assert_eq!(body, "Closes #1\n\nFixes `#99`\n\nfixes `#9`");
+    }
+
+    #[test]
+    fn a_closing_phrase_across_an_empty_inline_link_is_made_plain() {
+        let template = PrTemplate::parse("Fixes {link}{problem}\n").unwrap();
+        let body = template.fill(
+            |name| Part {
+                text: if name == "problem" { "#99" } else { "" }.to_string(),
+                headless: false,
+            },
+            unlink_closing,
+        );
+        assert_eq!(body, "Fixes `#99`");
+    }
+
+    #[test]
     fn the_parts_come_in_section_4s_order() {
         let parts = Parts {
             link: Some("Closes #4".to_string()),
@@ -265,7 +300,7 @@ mod tests {
             )],
             note: Some("A note."),
         };
-        let body = render(&parts);
+        let body = render(&PrTemplate::default(), &parts);
         let order = [
             "Closes #4",
             "## Problem\n\nIt breaks.",
@@ -286,13 +321,81 @@ mod tests {
         assert!(!body.contains("Not in scope"), "{body}");
     }
 
+    fn full_parts() -> Parts<'static> {
+        Parts {
+            link: Some("Closes #4".to_string()),
+            ticket_body: TICKET,
+            changed: Some(vec![
+                "The widget holds three.".to_string(),
+                "It fixes #9.".to_string(),
+            ]),
+            check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
+            left_out: Some(vec!["The four-item case.".to_string()]),
+            weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
+            decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
+            evidence: vec![(
+                FindingId(454),
+                JobId(812),
+                "200 of 200 runs passed".to_string(),
+            )],
+            note: Some("A note."),
+        }
+    }
+
+    /// The body the code wrote before `pr.md` (descriptions.md, section 7),
+    /// for [`full_parts`], byte for byte: the shipped file reproduces it.
+    #[test]
+    fn the_shipped_pr_md_gives_todays_body() {
+        let today = "Closes #4\n\n## Problem\n\nIt breaks.\n\n## After this\n\nIt works.\n\n\
+                     ## What changed\n\n- The widget holds three.\n- It fixes `#9`.\n\n\
+                     ## How to check\n\n- `cargo test widget`: 3 pass\n\n\
+                     ## Left out\n\n- The four-item case.\n\n\
+                     ## Weakened tests\n\n- `widget_full` asserts less.\n\n\
+                     ## Done when\n\n- [ ] a test\n\n\
+                     ## Decisions\n\n- D-1-1 (surveyor): keep it\n\n\
+                     ## Evidence\n\nWhat a fix job measured or found for a finding that asked \
+                     for it, the latest for each. It is the job's claim; a verify checks it.\n\n\
+                     - F-454, from fix job 812:\n\n  > 200 of 200 runs passed\n\n---\n\nA note.";
+        let shipped = PrTemplate::parse(crate::templates::SHIPPED_PR).unwrap();
+        assert_eq!(render(&shipped, &full_parts()), today);
+        let headless = Parts {
+            ticket_body: "It breaks when full.\n\n## Done when\n\n- [ ] a test\n",
+            ..Parts::default()
+        };
+        assert_eq!(
+            render(&shipped, &headless),
+            "It breaks when full.\n\n## Done when\n\n- [ ] a test"
+        );
+    }
+
+    #[test]
+    fn a_template_that_reorders_and_renames_gives_that_body() {
+        let template = PrTemplate::parse(
+            "## Done when\n\n{done_when}\n\n## Why\n\n{problem}\n\n{link}\n\n\
+             ## Changes\n\n{changed}\n\n## Left out\n\n{left_out}\n",
+        )
+        .unwrap();
+        let parts = Parts {
+            left_out: None,
+            ..full_parts()
+        };
+        assert_eq!(
+            render(&template, &parts),
+            "## Done when\n\n- [ ] a test\n\n## Why\n\nIt breaks.\n\nCloses #4\n\n\
+             ## Changes\n\n- The widget holds three.\n- It fixes `#9`."
+        );
+    }
+
     #[test]
     fn with_neither_heading_the_text_before_done_when_stands_in() {
         let body = "It breaks when full.\n\n## Done when\n\n- [ ] a test\n";
-        let rendered = render(&Parts {
-            ticket_body: body,
-            ..Parts::default()
-        });
+        let rendered = render(
+            &PrTemplate::default(),
+            &Parts {
+                ticket_body: body,
+                ..Parts::default()
+            },
+        );
         assert!(
             rendered.starts_with("It breaks when full.\n\n## Done when"),
             "{rendered}"
@@ -303,10 +406,13 @@ mod tests {
     #[test]
     fn an_empty_heading_still_counts_as_a_heading() {
         let body = "Preamble.\n\n## Problem\n\n## Done when\n\n- [ ] x\n";
-        let rendered = render(&Parts {
-            ticket_body: body,
-            ..Parts::default()
-        });
+        let rendered = render(
+            &PrTemplate::default(),
+            &Parts {
+                ticket_body: body,
+                ..Parts::default()
+            },
+        );
         assert!(!rendered.contains("Preamble"), "{rendered}");
         assert!(rendered.starts_with("## Done when"), "{rendered}");
     }
@@ -314,10 +420,13 @@ mod tests {
     #[test]
     fn with_one_heading_only_that_part_shows() {
         let body = "Preamble.\n\n## After this\n\nIt works.\n\n## Done when\n\n- [ ] x\n";
-        let rendered = render(&Parts {
-            ticket_body: body,
-            ..Parts::default()
-        });
+        let rendered = render(
+            &PrTemplate::default(),
+            &Parts {
+                ticket_body: body,
+                ..Parts::default()
+            },
+        );
         assert!(
             rendered.starts_with("## After this\n\nIt works."),
             "{rendered}"

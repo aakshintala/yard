@@ -35,12 +35,14 @@ side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 0 800 720 bg=#e0e0e0 ink=#202020
 needs "" 300 0 800 720 bg=#e0e0e0 ink=#202020
 - "Needs you" 316 14 768 21 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 56 660 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 78 660 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 1020 67 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 106 663 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 128 663 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 1023 117 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 156 663 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 178 663 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1023 167 61 12 bg=#e0e0e0 ink=#808080
+needs-recorded "" 300 48 800 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 56 768 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 92 660 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 350 114 660 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1020 103 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 142 663 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 350 164 663 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1023 153 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 192 663 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 214 663 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1023 203 61 12 bg=#e0e0e0 ink=#808080

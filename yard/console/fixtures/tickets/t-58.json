@@ -1,6 +1,7 @@
 {
   "after": null,
   "decisions": [],
+  "threads": [],
   "done_when": [],
   "group": "ready",
   "host": null,
@@ -8,6 +9,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": "Needs a plan first; surveyor said 2 modules.",
   "park": null,
   "position": "ready, needs a plan first",
@@ -53,5 +55,6 @@
   "findings": [],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
   "waiting": null
 }

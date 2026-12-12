@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Remerged, Resolution, Start, Undone,
-    WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Migrations, Remerged, Renumber,
+    Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -37,6 +37,11 @@ pub struct FakeGit {
     merge_main_after: Cell<u32>,
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
+    /// What the next `renumber_migrations` on a merge of main renames; see
+    /// [`FakeGit::set_renumber`].
+    renumber: RefCell<Vec<Renumber>>,
+    /// How many times `renumber_migrations` was called.
+    renumber_calls: Cell<u32>,
     removed: RefCell<Vec<Worktree>>,
     /// Each ticket whose build output `clear_build` deleted, in order.
     cleared: RefCell<Vec<TicketId>>,
@@ -186,6 +191,8 @@ impl FakeGit {
             merge_main: RefCell::new(MergeMain::UpToDate),
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
+            renumber: RefCell::new(Vec::new()),
+            renumber_calls: Cell::new(0),
             removed: RefCell::new(Vec::new()),
             cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
@@ -441,6 +448,17 @@ impl FakeGit {
     /// What `merge_main` returns from now on. The default is `UpToDate`. A
     /// `Merged` commit becomes the branch head; once it is, merging again is
     /// `UpToDate`.
+    /// The next `renumber_migrations` that finds the head a merge of main
+    /// amends it as a new commit with `renumbers`, once.
+    pub fn set_renumber(&self, renumbers: Vec<Renumber>) {
+        *self.renumber.borrow_mut() = renumbers;
+    }
+
+    /// How many times `renumber_migrations` was called.
+    pub fn renumber_calls(&self) -> u32 {
+        self.renumber_calls.get()
+    }
+
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
     }
@@ -1025,6 +1043,38 @@ impl Git for FakeGit {
             MergeMain::UpToDate => {}
         }
         Ok(result)
+    }
+
+    /// The head amended as a new commit with the same parents, when it is
+    /// a merge and [`FakeGit::set_renumber`] gave renumbers.
+    fn renumber_migrations(
+        &self,
+        _worktree: &Worktree,
+        _migrations: &Migrations,
+    ) -> Result<Option<Renumbered>, PortError> {
+        self.renumber_calls.set(self.renumber_calls.get() + 1);
+        let head = self.branch_head();
+        let onto = self.main_merges.borrow().get(&head).cloned();
+        let parents = self.merges.borrow().get(&head).cloned();
+        if (onto.is_none() && parents.is_none()) || self.renumber.borrow().is_empty() {
+            return Ok(None);
+        }
+        let renumbers = self.renumber.take();
+        let commit = self.new_commit();
+        self.parents
+            .borrow_mut()
+            .insert(commit.clone(), head.clone());
+        if let Some(onto) = onto {
+            self.main_merges.borrow_mut().insert(commit.clone(), onto);
+        }
+        if let Some(parents) = parents {
+            self.merges.borrow_mut().insert(commit.clone(), parents);
+        }
+        if self.by_hand.borrow().contains(&head) {
+            self.by_hand.borrow_mut().push(commit.clone());
+        }
+        *self.head.borrow_mut() = Some(commit.clone());
+        Ok(Some(Renumbered { commit, renumbers }))
     }
 
     fn abort_merge(&self, _worktree: &Worktree) -> Result<(), PortError> {

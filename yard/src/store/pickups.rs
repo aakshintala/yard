@@ -62,6 +62,19 @@ impl Store {
         }
     }
 
+    /// As [`Store::pick_up_for`], for the posts a `yard wait --for <role>`
+    /// returned: they reach `role` when `role` or admin is the caller. Role
+    /// sessions call `yard` as admin until each holds its own token
+    /// (console-api.md, "Whether the role has it"), and `wait` is how a
+    /// session receives its posts. A wait by another role or a lane records
+    /// nothing.
+    pub fn pick_up_for_wait(&self, role: &str, posts: &[i64]) -> Result<(), StoreError> {
+        match self.caller.as_deref() {
+            Some(name) if name != role && name != "admin" => Ok(()),
+            _ => self.pick_up(role, posts),
+        }
+    }
+
     /// The pick-ups of every post in the topic of root `root`, by post, each
     /// list oldest first, ties by role.
     pub fn pickups_in(&self, root: i64) -> Result<HashMap<i64, Vec<Pickup>>, StoreError> {

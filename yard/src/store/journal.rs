@@ -174,7 +174,7 @@ impl Store {
     fn journal_reader(&self) -> Option<&str> {
         self.caller
             .as_deref()
-            .filter(|name| !matches!(*name, "owner" | "admin"))
+            .filter(|name| !matches!(*name, super::OWNER | "admin"))
     }
 
     /// One line, open or closed, held to the caller's reach.

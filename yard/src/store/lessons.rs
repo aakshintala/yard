@@ -1195,7 +1195,7 @@ mod tests {
 
     #[test]
     fn two_concurrent_replaces_of_one_lesson_cannot_both_succeed() {
-        let dir = std::env::temp_dir().join(format!("yard-lessons-{}", std::process::id()));
+        let dir = crate::testing::temp_path("lessons");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
         let _ = std::fs::remove_file(&path);
@@ -1319,6 +1319,7 @@ mod tests {
             | ParkReason::Environment
             | ParkReason::Denied
             | ParkReason::HostLost
+            | ParkReason::HostFit
             | ParkReason::WorkflowEdit
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound

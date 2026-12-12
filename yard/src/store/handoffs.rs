@@ -274,7 +274,7 @@ pub fn node_of(kind: JobKind) -> Option<&'static str> {
         JobKind::Questions => Some("questions"),
         JobKind::Review | JobKind::Behaviour => Some("review"),
         JobKind::Verify => Some("verify"),
-        JobKind::Check | JobKind::Activation | JobKind::Summarise => None,
+        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise => None,
     }
 }
 

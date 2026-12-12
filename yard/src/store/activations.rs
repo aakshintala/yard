@@ -139,6 +139,9 @@ pub enum EndReason {
     Failed,
     /// `yard activation stop` ended it: not restarted, no alert.
     Stopped,
+    /// The harness compacted its session and `restore` did not record it
+    /// (section 10): its session is reset and it is restarted once.
+    Compacted,
 }
 
 impl EndReason {
@@ -146,7 +149,7 @@ impl EndReason {
     pub fn retried(self) -> bool {
         matches!(
             self,
-            EndReason::Unsettled | EndReason::Timeout | EndReason::Failed
+            EndReason::Unsettled | EndReason::Timeout | EndReason::Failed | EndReason::Compacted
         )
     }
 }
@@ -198,11 +201,17 @@ pub struct Activation {
     pub uncapped: bool,
     pub started_by: String,
     pub stop_requested_at: Option<Timestamp>,
+    /// Its helper jobs, summed: `delegated_jobs` and `delegated_tokens`
+    /// (`docs/design/harness.md`, section 1).
+    pub delegated: super::Delegated,
     /// The stand-up it belongs to (section 4): an `improve` run of its
     /// round, or one of its `standup` activations, whose subject is the
     /// stand-up's topic.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub standup: Option<i64>,
+    /// Permission requests refused at once because too many were waiting
+    /// for the owner (harness.md, Amendment 2026-12-05; D-283-1, 2).
+    pub permissions_refused: i64,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -226,7 +235,12 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
      model, family, brief_bytes, stable_bytes, stable_hash, lessons_applied, lessons_left_out, \
      queued_at, started_at, ended_at, tokens, usage_unknown, log, retry_of, again, uncapped, \
      started_by, stop_requested_at, resumes, resumed, tokens_in, cache_read, cache_write, \
-     tokens_out, wall_ms, cost_usd, cost_per_session, session_id, standup";
+     tokens_out, wall_ms, cost_usd, cost_per_session, session_id, standup, permissions_refused, \
+     (SELECT COUNT(*) FROM jobs WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
+     (SELECT SUM(jobs.tokens) FROM jobs \
+       WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
+     (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
+       WHERE jobs.parent = activations.id AND jobs.kind = 'helper')";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -289,6 +303,18 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         cost_per_session: row.get(35)?,
         session_id: row.get(36)?,
         standup: row.get(37)?,
+        permissions_refused: row.get(38)?,
+        delegated: {
+            let jobs: i64 = row.get(39)?;
+            super::Delegated {
+                jobs,
+                tokens: match jobs {
+                    0 => Some(0),
+                    _ => row.get(40)?,
+                },
+                unknown: row.get(41)?,
+            }
+        },
     })
 }
 
@@ -328,6 +354,9 @@ pub enum Exit {
     Timeout,
     /// Stopped by `yard activation stop`.
     Stopped,
+    /// Stopped because its session was compacted and `restore` did not
+    /// record it (section 10).
+    Compacted,
 }
 
 /// What the engine read of the job when it ended.
@@ -345,6 +374,8 @@ pub struct Ended {
     pub cost_usd: Option<f64>,
     /// Whether `cost_usd` is the harness session's total so far (P-467).
     pub cost_per_session: Option<bool>,
+    /// The context in tokens the job's newest turn read (section 10).
+    pub last_context: Option<u64>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -835,7 +866,9 @@ impl Store {
     /// The tokens `role`'s activations have used this UTC day: each one that
     /// ended today, by its reported total, and each running one, by its last
     /// reported figure ([`Store::record_running_tokens`]), whenever it
-    /// started.
+    /// started; and each of their helper jobs that ended today, by its
+    /// reported total, a helper that reported none counting 0
+    /// (`docs/design/harness.md`, section 1).
     pub fn activation_tokens_today(&self, role: &str) -> Result<u64, StoreError> {
         let day = self.now().0 - self.now().0.rem_euclid(DAY_MS);
         let used: i64 = self.conn.query_row(
@@ -844,7 +877,8 @@ impl Store {
             params![role, day],
             |row| row.get(0),
         )?;
-        Ok(used.max(0) as u64)
+        let helpers = self.helper_tokens_since(role, day)?;
+        Ok(used.saturating_add(helpers).max(0) as u64)
     }
 
     /// The queued activations that may start now, in `queued_at` order
@@ -1154,6 +1188,17 @@ impl Store {
         Ok(row)
     }
 
+    /// The context in tokens activation `id`'s newest turn read, when its
+    /// job reported one.
+    pub fn activation_last_context(&self, id: i64) -> Result<Option<u64>, StoreError> {
+        let context: Option<i64> = self.conn.query_row(
+            "SELECT last_context FROM activations WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(context.map(|n| n as u64))
+    }
+
     /// End a running activation, or a queued one whose start failed: record its end reason, read from the
     /// store, and what its job reported, in one transaction. An
     /// `unsettled`, `timeout` or `failed` end queues one fresh restart; a
@@ -1180,6 +1225,7 @@ impl Store {
         let reason = match exit {
             Exit::Stopped => EndReason::Stopped,
             Exit::Timeout => EndReason::Timeout,
+            Exit::Compacted => EndReason::Compacted,
             Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
         };
         let now = self.now();
@@ -1188,7 +1234,7 @@ impl Store {
             "UPDATE activations SET state = 'ended', end_reason = ?2, ended_at = ?3, log = ?4,
                  tokens = ?5, usage_unknown = ?6, tokens_in = ?7, tokens_out = ?8,
                  cache_read = ?9, cache_write = ?10, wall_ms = ?11, cost_usd = ?12,
-                 cost_per_session = ?13
+                 cost_per_session = ?13, last_context = ?14
              WHERE id = ?1",
             params![
                 id,
@@ -1204,11 +1250,36 @@ impl Store {
                 figure(ended.wall_ms),
                 ended.cost_usd,
                 ended.cost_per_session,
+                figure(ended.last_context),
             ],
         )?;
         self.revoke_activation_tokens(id)?;
+        // A request its session put to the owner can no longer be answered
+        // (D-283-1, 1).
+        self.expire_permissions(Some(id), super::ExpiredWhy::SessionEnded)?;
         self.session_ended(row.session_id, now)?;
         let subject = row.subject()?;
+        // A compacted session lost its state: the subject starts again
+        // fresh, and the role is told what the activation wrote (section 10).
+        let writes = match reason {
+            EndReason::Compacted => {
+                if let Some(session) = row.session_id {
+                    self.conn.execute(
+                        "UPDATE sessions SET job = NULL, reset_at = ?2, reset_by = ?3,
+                             reset_why = ?4
+                         WHERE id = ?1",
+                        params![
+                            session,
+                            now.0,
+                            YARDD,
+                            format!("A-{id} was compacted without its state put back")
+                        ],
+                    )?;
+                }
+                Some(self.activation_writes(id)?)
+            }
+            _ => None,
+        };
         // While a live session is attached to its thread, nothing starts
         // for it: no restart and no follow-up (section 8).
         let attached = self.thread_attached(&row)?;
@@ -1243,6 +1314,21 @@ impl Store {
                         "activation A-{id} of {} on {subject} ended {reason} twice in a row",
                         row.role
                     ));
+                    // The last stop of a compacted chain: one alert carries
+                    // both the failure and the writes (D-207-1).
+                    if let Some(writes) = &writes {
+                        card.evidence
+                            .push(super::cards::writes_evidence(id, writes));
+                        let held = card.detail.as_ref().map_or(0, |detail| detail.len() + 2);
+                        let room =
+                            super::cards::POST_MAX_BYTES.saturating_sub(card.body().len() + held);
+                        if let (Some(detail), Some(list)) = (
+                            &mut card.detail,
+                            super::cards::writes_detail(id, writes, room),
+                        ) {
+                            detail.push_str(&format!("\n\n{list}"));
+                        }
+                    }
                     self.raise_alert(super::alerts::Raise {
                         kind: super::alerts::AlertKind::ActivationFailed,
                         key: failed_key(&row.role, subject),
@@ -1253,6 +1339,15 @@ impl Store {
                     })?;
                 }
                 false => {
+                    if let Some(writes) = &writes {
+                        let card = super::cards::compacted_card(
+                            &row.role,
+                            id,
+                            self.subject_words(subject, row.ticket)?,
+                            writes,
+                        );
+                        self.write_card(PostKind::Alert, &row.role, row.ticket, None, &card)?;
+                    }
                     if !attached {
                         let retry = self.insert_activation(
                             &row.role,

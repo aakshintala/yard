@@ -1,5 +1,7 @@
 /* Yard console. Layout, type and colour follow docs/design/console-sketch.html. */
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Medium.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 600; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-SemiBold.woff2") format("woff2"); }
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
 :root {
   --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff; --tint: rgba(28, 42, 36, .04);
@@ -46,7 +48,8 @@ a { color: var(--owner); }
 .work button[aria-current="true"] .n { color: #C9D2CB; }
 .work .needs { font-weight: 700; }
 .work .n.ask, .work button[aria-current="true"] .n.ask { background: var(--lamp); color: var(--ink); border-radius: 10px; padding: 0 7px; font-weight: 700; }
-.work h2 { font-size: 13px; font-weight: 400; color: var(--quiet); margin: 16px 10px 2px; }
+/* Section headings (Amendment 2026-12-07 (20), Spacing): 13px, weight 600, the quiet colour, 14px above and 6px below. */
+.work h2 { font-size: 13px; font-weight: 600; line-height: 1.3; color: var(--quiet); margin: 12px 10px 4px; }   /* with the column's 2px gap */
 .work .dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 9px; background: var(--role, var(--quiet)); }
 .work .dot.ok { background: #2E8B57; border-radius: 50%; }
 .work .dot.paused { background: none; box-shadow: inset 0 0 0 2px var(--quiet); border-radius: 50%; }
@@ -64,18 +67,24 @@ a { color: var(--owner); }
 .threads { background: #F2F4EF; border-left: 1px solid var(--rule); border-right: 1px solid var(--rule); overflow: auto; }
 .threads header { padding: 20px 18px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .threads h2 { font-size: 19px; font-weight: 700; margin: 0; }
-.threads header.sub { padding-top: 26px; }
-.threads header.sub h2 { font-size: 16px; color: var(--quiet); font-weight: 400; }
+.threads header.sub { padding-top: 14px; padding-bottom: 6px; }
+.threads header.sub h2 { font-size: 13px; line-height: 1.3; color: var(--quiet); font-weight: 600; }
 .scope { margin: -6px 18px 14px; color: var(--quiet); font-size: 14px; }
 .new { background: none; border: 1px solid var(--ink); border-radius: 8px; padding: 5px 12px; font-size: 14px; }
 .trow { position: relative; }
-.t { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); padding: 13px 18px 14px; position: relative; }
+/* A channel entry (Amendment 2026-12-07 (20), Spacing): 10px above and below; its text 15px, cut at three lines when the
+   channel is at least 560px wide and at two below. */
+.threads, #dm-posts { container-type: inline-size; }
+.t { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); padding: 10px 18px 10px 64px; position: relative; }
+.t > .mark { position: absolute; left: 18px; top: 10px; width: 34px; height: 34px; margin: 0; }
 .t:hover { background: #E8ECE5; }
 .t[aria-current="true"] { background: var(--sheet); }
 .t .title { display: block; font-weight: 700; font-size: 16px; line-height: 1.3; padding-right: 96px; overflow-wrap: anywhere; }
-.t .last { display: block; color: var(--quiet); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere; }
+.t .root { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; font-size: 15px; margin-top: 3px; overflow-wrap: anywhere; }
+@container (min-width: 560px) { .t .root { -webkit-line-clamp: 3; line-clamp: 3; } }
+.t .last { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--quiet); font-size: 14px; margin-top: 3px; }
 .t .in { display: block; color: var(--quiet); font-size: 13px; margin-top: 5px; padding-right: 80px; }
-.t time { position: absolute; right: 18px; top: 14px; font-size: 13px; color: var(--quiet); }
+.t time { position: absolute; right: 18px; top: 11px; font-size: 13px; color: var(--quiet); }
 .t.ask { box-shadow: inset 5px 0 0 var(--lamp); }
 .t.ask .last { color: var(--ink); }
 .needs-tag { font-weight: 700; }
@@ -98,14 +107,17 @@ a { color: var(--owner); }
    An entry is the starter's mark, name and time, the root's text, and one line of the replies. */
 .chattools { display: flex; gap: 8px; flex: none; align-items: center; }
 .chat .trow.entry { margin: 0 0 6px; }
-.chat .ew { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 12px; border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+.chat .ew { display: grid; grid-template-columns: 34px minmax(0, 1fr); column-gap: 12px; border-radius: 10px; padding: 10px; cursor: pointer; }
+.chat .ew > .mark { width: 34px; height: 34px; margin: 0; }
 .chat .ew:hover, .chat .ew.cur { background: var(--ballast); }
 /* The entry's button is its header line; the root's Markdown stands beside it, outside it. */
 .chat .trow.entry .t.e, .chat .trow.entry .t.e:hover { display: block; width: 100%; border: 0; border-radius: 0; padding: 0; background: none; }
 .ew .eb { display: block; min-width: 0; }
 .ew .eh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .ew .eh time { position: static; font-size: 13px; color: var(--quiet); }
-.ew .etext { margin-top: 3px; overflow-wrap: anywhere; line-height: 1.45; }
+.ew .etext { margin-top: 3px; overflow-wrap: anywhere; line-height: 1.45; font-size: 15px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; overflow: hidden; }
+/* Cut at eight lines at every width (Amendment 2026-12-09 (23), An entry); whole once opened, and never cut where the owner owes. */
+.ew .t.e.ask ~ .etext, .trow.entry:has(.showmore[aria-expanded="true"]) .etext { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
 .ew .eseen, .ew .eact { display: block; margin-top: 4px; font-size: 13px; color: var(--quiet); }
 .ew .rl { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 14px; color: var(--quiet); }
 .ew .rl .mark.sm { width: 20px; height: 20px; font-size: 11px; }
@@ -172,7 +184,11 @@ a { color: var(--owner); }
 .post.cont { margin-top: -14px; }   /* the same writer within five minutes: no mark or name again */
 .post .who time { color: var(--quiet); font-size: 13px; margin-left: 4px; }
 .post .text { margin-top: 3px; font-size: 16px; line-height: 1.45; }
-.day { text-align: center; color: var(--quiet); font-size: 13px; margin: 4px 0 16px; }
+/* A day line (Amendment 2026-12-07 (20), Spacing): 12px, a hairline each side, 14px above and 4px below. */
+.day { text-align: center; color: var(--quiet); font-size: 12px; line-height: 1.3; margin: 14px 0 4px; display: flex; align-items: center; gap: 10px; }
+.day::before, .day::after { content: ""; flex: 1 1 0; border-top: 1px solid var(--rule); }
+.posts > :has(+ .day) { margin-bottom: 0; }
+.posts > .day + .post.cont { margin-top: 0; }   /* the day line's 14px is the space above it, not a post's 20px */
 .post:target { background: var(--ballast); border-radius: 10px; box-shadow: 0 0 0 8px var(--ballast); }
 .mark { width: 30px; height: 30px; border-radius: 7px; color: #fff; background: var(--role); font-weight: 700; font-size: 15px; display: grid; place-items: center; margin-top: 2px; }
 .mark.glyph { background: none; color: var(--role); }
@@ -265,6 +281,7 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 /* The recommendation, on the recommended option: one line in the accent colour. */
 .opt .rec { color: var(--owner); margin: 0 0 6px; }
 .recw { font-size: 14px; margin: 0 0 8px; }
+.mergepast { font-size: 14px; margin: 0 0 8px; max-width: 68ch; }
 .question .qshow { margin-left: auto; background: none; border: 1px solid var(--rule); border-radius: 6px; padding: 2px 10px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
 /* Answered, folded to one row: a tick, the question, the option chosen in a green chip, and Show. */
 .question.folded { padding: 8px 14px; }
@@ -276,7 +293,8 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 .question .picks { margin: 4px 0 6px; }
 .question .answered { margin: 4px 0 8px; font-size: 15px; }
 /* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
-.md { min-width: 0; max-width: 100%; }
+/* A word wider than its post wraps inside it; a code block and a table keep their own scroll (t-361). */
+.md { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 8px; }
@@ -362,6 +380,7 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
   .thread:has(> header.one) .posts > * { max-width: none; }
   /* An event line starts where the posts' text does: after the 30px mark and its 12px gap. */
   .thread:has(> header.one) .posts > .event { margin: 0 0 20px 42px; text-align: left; }
+  .thread:has(> header.one) .posts > .event:has(+ .day) { margin-bottom: 0; }
   /* A question's card spans the column, under its post's mark and name. */
   .post > .question { grid-column: 1 / -1; }
 }
@@ -413,7 +432,7 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .meta, .row .meta { color: var(--quiet); font-size: 13px; }
 .card { border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; margin-top: 10px; background: #fff; }
 .card h3 { margin: 0 0 6px; font-size: 15px; }
-h3.sec { font-size: 14px; color: var(--quiet); font-weight: 400; margin: 18px 0 6px; }
+h3.sec { font-size: 13px; line-height: 1.3; color: var(--quiet); font-weight: 600; margin: 14px 0 6px; }
 .qtitle { font-size: 20px; font-weight: 700; margin: 4px 0 2px; }
 .tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--rule); color: var(--quiet); }
 .id { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--quiet); }
@@ -520,6 +539,20 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 /* Over the columns, not in them: .app is a grid of exactly three. */
 #origin-notice { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 30; margin: 0; max-width: 92%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); }
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
+/* Sessions (Amendment 26): a run's events as plain text, and search's box, chip and hits. */
+.t .meta, .t .snip { display: block; color: var(--quiet); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere; }
+.t .snip b { color: var(--ink); }
+.ev { margin: 0 0 14px; padding: 4px 6px; border-radius: 6px; }
+.ev.hit { box-shadow: inset 4px 0 0 var(--lamp); }
+.ev .evh { margin: 0 0 4px; }
+.ev .evh time { color: var(--quiet); font-size: 13px; margin-left: 6px; }
+.ev.usage, .ev.compacted { color: var(--quiet); font-size: 13px; }
+pre.evt { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0 0 6px; }
+pre.evt.code, pre.evt.result { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
+.threads .field { padding: 0 18px; margin: 0 0 10px; }
+#sq { width: 100%; }
+.kchips { display: flex; gap: 6px; margin: 0 0 12px; padding: 0 18px; }
+.kchip { border: 1px solid var(--rule); border-radius: 99px; padding: 3px 12px; background: var(--sheet); color: var(--ink); font-size: 14px; }
 /* Dark overrides of rules above, last so they win at equal specificity. */
 @media (prefers-color-scheme: dark) {
   .threads, .trow .t { background: var(--ballast); }

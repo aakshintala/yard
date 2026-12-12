@@ -1,0 +1,321 @@
+//! t-456: a job's cost reaches the store, per runner, from a recorded usage
+//! line. The real `yardd supervise` runs a job on each harness that reports
+//! usage: Claude's from a program that plays a recorded stream, Fiber's
+//! from a fake hub that plays a recorded one (the files `harness`'s own
+//! tests use). The job's result is stored as the conductor stores it, and
+//! the row is read back: `cost_usd`, `cost_source` and `harness`.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use yard::ports::clock::SystemClock;
+use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner};
+use yard::ports::job_runner::{JobHandle, JobKind, JobRunner, JobState};
+use yard::store::{NewTicket, Store, TicketKind};
+use yard::types::Tier;
+
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
+const SESSION: &str = "s_36e63d22c39750e1";
+
+fn streams() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("harness/tests/streams")
+}
+
+/// A live runner over the job dirs under `root/state`.
+fn runner(root: &Path) -> LiveJobRunner {
+    LiveJobRunner::new(LiveConfig {
+        builds: None,
+        lease: None,
+        credential_config: None,
+        url: None,
+        token: None,
+        api_url: None,
+        own_uid_sends: false,
+        send_dir: None,
+        test_threads: 1,
+        yard: env!("CARGO_BIN_EXE_yardd").into(),
+        path: "/usr/bin:/bin".into(),
+        state: root.join("state"),
+        briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        models: Default::default(),
+        check: "true".to_string(),
+        check_tests: None,
+        format: None,
+        base_branch: "main".to_string(),
+        clones: root.join("clones"),
+        worktrees: root.join("worktrees"),
+        check_tmp: root.join("tmp"),
+        check_env: Vec::new(),
+        check_timeout: Duration::from_secs(60),
+        base_timeout: Duration::from_secs(60),
+        failed_test_pattern: None,
+        cache_max_gb: None,
+        running_test_pattern: None,
+        job_timeout: None,
+        harness: Harnesses {
+            table: Default::default(),
+            idle_secs: 3600,
+            tool_idle_secs: 3600,
+            refuse: Vec::new(),
+            session_log: Default::default(),
+        },
+    })
+}
+
+/// A fake hub at `<home>/run/hub`: it acks each command and, at the prompt,
+/// plays `lines` (`$C` is the prompt's id). With `hold`, it stops after the
+/// first line of that kind and sends nothing more; else it sends the
+/// stream's `fiber_exited` at `close`.
+fn hub(home: &Path, lines: Vec<String>, hold: Option<&'static str>) {
+    fs::create_dir_all(home.join("run")).unwrap();
+    let listener = UnixListener::bind(home.join("run/hub")).unwrap();
+    std::thread::spawn(move || {
+        let (conn, _) = listener.accept().unwrap();
+        let mut out = conn.try_clone().unwrap();
+        let mut seq = 0u64;
+        let mut send = |out: &mut UnixStream, mut line: Value| {
+            if line["kind"] != "command_accepted" {
+                seq += 1;
+                line["seq"] = json!(seq);
+            }
+            let _ = writeln!(out, "{line}");
+        };
+        let hello =
+            json!({"kind":"hub_hello","schema_version":1,"payload":{"fiber_version":"0.0.0"}});
+        let _ = writeln!(out, "{hello}");
+        let mut exit = None;
+        for line in BufReader::new(conn).lines() {
+            let Ok(line) = line else { return };
+            let cmd: Value = serde_json::from_str(&line).unwrap();
+            let id = cmd["id"].as_str().unwrap().to_string();
+            let accept = |result: Value| json!({"kind":"command_accepted","payload":{"command_id":id,"result":result}});
+            match cmd["command"].as_str().unwrap() {
+                "start" => send(&mut out, accept(json!({"session_id": SESSION}))),
+                "prompt" => {
+                    send(&mut out, accept(Value::Null));
+                    for raw in &lines {
+                        let value: Value = serde_json::from_str(&raw.replace("$C", &id)).unwrap();
+                        if value["kind"] == "fiber_exited" {
+                            exit = Some(value);
+                            continue;
+                        }
+                        send(&mut out, value.clone());
+                        if hold.is_some_and(|kind| value["kind"] == kind) {
+                            break;
+                        }
+                    }
+                }
+                "close" => {
+                    send(&mut out, accept(Value::Null));
+                    if let Some(exit) = exit.take() {
+                        send(&mut out, exit);
+                    }
+                }
+                _ => send(&mut out, accept(json!({}))),
+            }
+        }
+    });
+}
+
+/// A job dir for `harness` on model `model`, as yardd writes one.
+fn job_dir(root: &Path, key: &str, harness: Value, model: &str) -> PathBuf {
+    let dir = root.join("state").join(key);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("kind"), "review").unwrap();
+    fs::write(dir.join("findings"), "[]").unwrap();
+    fs::write(dir.join("prompt.md"), "# Review t-1\n\nReview it.\n").unwrap();
+    let order = json!({
+        "kind": "review", "ticket": "t-1", "worktree": root, "findings": [],
+        "model": model, "start_within_secs": null, "harness": harness,
+    });
+    fs::write(dir.join("order.json"), order.to_string()).unwrap();
+    dir
+}
+
+fn supervise(dir: &Path, home: &Path) -> std::process::Child {
+    hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+        .args(["supervise", "--dir"])
+        .arg(dir)
+        .arg("--builtin")
+        .env("FIBER_HOME", home)
+        .spawn()
+        .unwrap()
+}
+
+/// What a job row holds after its result is stored as the conductor stores
+/// it: `(cost_usd, cost_source, harness, input_tokens)`.
+type Row = (Option<f64>, String, Option<String>, Option<i64>);
+
+fn stored(root: &Path, key: &str, handle: &JobHandle) -> Row {
+    let result = runner(root).result(handle).unwrap();
+    let store = Store::open(&root.join("yard.db"), Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Review the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Review).unwrap();
+    store
+        .finish_job_using(job.id, JobState::Failed, key, result.tokens, &result.usage)
+        .unwrap();
+    let db = rusqlite::Connection::open(root.join("yard.db")).unwrap();
+    db.query_row(
+        "SELECT cost_usd, cost_source, harness, input_tokens FROM jobs WHERE id = ?1",
+        [job.id.0],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    // Short: the hub's socket path has a 103-byte limit.
+    let root = PathBuf::from("/tmp").join(format!("yjc-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// A program that plays the recorded Claude stream `stream` (or none).
+fn claude(root: &Path, stream: Option<&str>) -> PathBuf {
+    let program = root.join("claude");
+    let play = match stream {
+        Some(name) => format!(
+            "cat '{}'",
+            streams().join(format!("{name}.stdout")).display()
+        ),
+        None => "true".to_string(),
+    };
+    fs::write(
+        &program,
+        format!("#!/bin/sh\nhead -n 1 > /dev/null\n{play}\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+fn claude_order(program: &Path, model: &str) -> Value {
+    json!({"name": "claude", "program": program, "model": model,
+        "idle_secs": 60, "tool_idle_secs": 60, "carries_env": true})
+}
+
+fn fiber_order() -> Value {
+    json!({"name": "fiber", "program": "fiber",
+        "model": "fiber/opencode-go/muse-spark-1.3-contributor",
+        "idle_secs": 60, "tool_idle_secs": 60, "carries_env": false})
+}
+
+fn fiber_lines() -> Vec<String> {
+    fs::read_to_string(streams().join("fiber-clean-end.jsonl"))
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+fn ended(root: &Path, key: &str) -> JobHandle {
+    let handle = JobHandle(key.to_string());
+    runner(root).wait(&handle).unwrap();
+    handle
+}
+
+/// A Claude job's recorded result line carries a reported cost.
+#[test]
+fn a_claude_jobs_reported_cost_is_stored() {
+    let root = scratch("claude");
+    let key = "t-1-review-1-1";
+    let program = claude(&root, Some("clean-end"));
+    let dir = job_dir(
+        &root,
+        key,
+        claude_order(&program, "claude-haiku-5-5"),
+        "claude-haiku-5-5",
+    );
+    assert!(supervise(&dir, &root).wait().unwrap().success());
+    let row = stored(&root, key, &ended(&root, key));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(row.0, Some(0.00446546));
+    assert_eq!(row.1, "reported");
+    assert_eq!(row.2.as_deref(), Some("claude"));
+}
+
+/// A Fiber job's recorded `usage_recorded` and exit lines give its cost.
+#[test]
+fn a_fiber_jobs_cost_is_stored() {
+    let root = scratch("fiber");
+    let key = "t-1-review-1-2";
+    let dir = job_dir(&root, key, fiber_order(), "fiber/m");
+    let home = root.join("h");
+    hub(&home, fiber_lines(), None);
+    assert!(supervise(&dir, &home).wait().unwrap().success());
+    let row = stored(&root, key, &ended(&root, key));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(row.0, Some(0.000603378));
+    assert_eq!(row.1, "estimated");
+    assert_eq!(row.2.as_deref(), Some("fiber"));
+    assert_eq!(row.3, Some(5712));
+}
+
+/// A run that reported no usage has no cost, even on a priced model: not an
+/// estimate of $0.
+#[test]
+fn a_run_that_reports_no_usage_stores_no_cost_and_its_runner() {
+    let root = scratch("none");
+    let key = "t-1-review-1-3";
+    let program = claude(&root, None);
+    let dir = job_dir(
+        &root,
+        key,
+        claude_order(&program, "claude-sonnet-5-5"),
+        "claude-sonnet-5-5",
+    );
+    let _ = supervise(&dir, &root).wait().unwrap();
+    let row = stored(&root, key, &ended(&root, key));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(row.0, None);
+    assert_eq!(row.1, "none");
+    assert_eq!(row.2.as_deref(), Some("claude"));
+}
+
+/// A Fiber supervisor killed after the hub reported usage, before the
+/// session ended, still has the tokens it incurred.
+#[test]
+fn a_fiber_job_lost_mid_attempt_keeps_the_usage_the_hub_reported() {
+    let root = scratch("lost");
+    let key = "t-1-review-1-4";
+    let dir = job_dir(&root, key, fiber_order(), "fiber/m");
+    let home = root.join("h");
+    hub(&home, fiber_lines(), Some("usage_recorded"));
+    let mut supervisor = supervise(&dir, &home);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !fs::read_to_string(dir.join("events.jsonl")).is_ok_and(|log| log.contains("\"usage\"")) {
+        assert!(
+            Instant::now() < deadline,
+            "no usage line in the session log"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    supervisor.kill().unwrap();
+    supervisor.wait().unwrap();
+    let row = stored(&root, key, &ended(&root, key));
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(row.3, Some(5542));
+    assert_eq!(row.2.as_deref(), Some("fiber"));
+}

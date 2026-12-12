@@ -11,6 +11,7 @@
       "replaced_by": null
     }
   ],
+  "threads": [],
   "done_when": [
     "A ticket with an expired lease is back on the ready list within one minute",
     "The old lane's events stay in the log"
@@ -21,6 +22,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": {
     "step": "merge",
@@ -122,5 +124,6 @@
   "findings": [],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
   "waiting": null
 }

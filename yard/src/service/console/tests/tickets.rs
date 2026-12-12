@@ -123,7 +123,7 @@ pub(super) fn fixture(name: &str) -> Value {
 /// The fixture `name` is the reply the seeded store gives. Run with
 /// `YARD_WRITE_FIXTURES=1` to write it; otherwise the file must match.
 pub(super) fn rebuilt(name: &str, reply: &Value) {
-    if std::env::var_os("YARD_WRITE_FIXTURES").is_some() {
+    if crate::testing::opt_in("YARD_WRITE_FIXTURES").is_some() {
         let path = format!("{}/console/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let text = serde_json::to_string_pretty(reply).unwrap();
         std::fs::write(path, text + "\n").unwrap();
@@ -157,6 +157,28 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The review counts findings across rounds, and stays once a new head
 /// clears the review the conductor judges by.
+/// A ticket's milestone and labels are in its list row and in its read.
+#[test]
+fn a_ticket_gives_its_milestone_and_labels_in_the_list_and_the_read() {
+    let world = world("ticket-milestone", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Carries things", "", None);
+    world.store.set_milestone(id, Some("v0.0.2")).unwrap();
+    world.store.label(id, "area:console", false).unwrap();
+    world.store.label(id, "hot", false).unwrap();
+    let list = json_of(&world, "/api/tickets");
+    let row = list["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id.to_string())
+        .unwrap();
+    assert_eq!(row["milestone"], "v0.0.2");
+    assert_eq!(row["labels"], json!(["area:console", "hot"]));
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["milestone"], "v0.0.2");
+    assert_eq!(one["labels"], json!(["area:console", "hot"]));
+}
+
 #[test]
 fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
     use crate::store::Cause;
@@ -443,6 +465,11 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             Some("flywheel"),
         )
         .unwrap();
+    // Its merge waits on a measured stretch (move.md, section 3).
+    world
+        .store
+        .set_merge_hold(flight, true, "flywheel", Some("wait for a measured week"))
+        .unwrap();
     at(&world, 1_796_219_400_000);
 
     let list = json_of(&world, "/api/tickets");
@@ -529,6 +556,10 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["problem"], "The notice stays up.");
     assert_eq!(one["after"], "The notice fades.");
     assert_eq!(one["review"], Value::Null);
+    assert_eq!(
+        one["merge_hold"],
+        json!({"by": "flywheel", "why": "wait for a measured week", "since": 1_796_216_280_000_i64})
+    );
 
     let one = json_of(&world, &format!("/api/tickets/{parked}"));
     rebuilt("tickets/t-49.json", &one);
@@ -616,6 +647,20 @@ fn a_ticket_waiting_for_a_harness_says_so_and_the_system_lists_the_wait() {
     world.store.condition_release(&name, id).unwrap();
     let one = json_of(&world, &format!("/api/tickets/{id}"));
     assert_ne!(one["position"], "waits for a harness on mac");
+}
+
+/// parks.md, "Tickets no lane works": a ticket marked `run` says so in its
+/// detail as `run: true`; an unmarked one carries no `run` key.
+#[test]
+fn a_ticket_marked_run_says_so_in_its_detail() {
+    let world = world("tickets-run-mark", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "By hand", "", None);
+    let path = format!("/api/tickets/{id}");
+    assert!(json_of(&world, &path).get("run").is_none());
+    world.store.set_run_mark(id, false, "surveyor").unwrap();
+    assert_eq!(json_of(&world, &path)["run"], true);
+    world.store.set_run_mark(id, true, "surveyor").unwrap();
+    assert!(json_of(&world, &path).get("run").is_none());
 }
 
 /// worker.md 6b: a ticket's detail gives its open wait row as `waiting`,

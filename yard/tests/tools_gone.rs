@@ -2,6 +2,9 @@
 //! section 9) parks its ticket `job_failed` naming the version, whether the
 //! job is a first start or a resume, and not as an anonymous `pass_failed`.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,7 +63,7 @@ impl JobRunner for Gone {
 #[test]
 fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
     let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-    let passes = std::env::temp_dir().join(format!("yard-tools-gone-{}", std::process::id()));
+    let passes = hermetic::temp_path("tools-gone");
     let _ = std::fs::remove_dir_all(&passes);
     let store = Store::in_memory(clock).unwrap();
     let ticket: TicketId = store
@@ -87,6 +90,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
         git: &git,
         config: Config {
             merge_check: None,
+            migrations: None,
             quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
@@ -101,7 +105,10 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             docs: Default::default(),
             merge: Default::default(),
             receipt_days: 0,
+            merge_lock_lease: std::time::Duration::from_secs(60),
             check_timeout: std::time::Duration::from_secs(1800),
+            pr_template: Default::default(),
+            title_max: 80,
         },
     };
     let outcome = conductor.run(ticket).unwrap().outcome;

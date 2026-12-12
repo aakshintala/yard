@@ -1,6 +1,9 @@
 //! Lists `src/store/migrations/*.sql` in name order for the store to include,
 //! so adding a migration is adding a file and no shared line.
 
+#[path = "src/testing/build_env_allow.rs"]
+mod build_env_allow;
+
 use std::error::Error;
 use std::fmt::Write;
 use std::path::Path;
@@ -34,7 +37,43 @@ fn main() -> Result<(), Box<dyn Error>> {
     out.push(']');
     let target = Path::new(&std::env::var("OUT_DIR")?).join("migrations.rs");
     std::fs::write(target, out)?;
+    host_build_env();
     Ok(())
+}
+
+/// Hands the tests the host's cargo and toolchain settings as they are now,
+/// as `YARD_BUILD_ENV`, so the `yard` binary a test builds gets the settings
+/// the tests were built with, not whatever the process holds by then. The rule
+/// is `src/testing/build_env_allow.rs`; the ones cargo sets for a build script
+/// itself are not the host's.
+fn host_build_env() {
+    let names = [
+        "RUSTFLAGS",
+        "RUSTDOCFLAGS",
+        "SDKROOT",
+        "DEVELOPER_DIR",
+        "MACOSX_DEPLOYMENT_TARGET",
+        "CARGO_TARGET_DIR",
+    ];
+    let mut pairs = Vec::new();
+    let mut seen: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    for (name, value) in std::env::vars_os() {
+        let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
+            continue;
+        };
+        let cargo_sets = name.starts_with("CARGO_ENCODED_")
+            || ["RUSTC_LINKER", "RUSTC_WORKSPACE_WRAPPER"].contains(&name);
+        if build_env_allow::passes(name) && !cargo_sets && !value.contains(['\n', '\x1f']) {
+            pairs.push(format!("{name}={value}"));
+            seen.push(name.to_string());
+        }
+    }
+    // The ones set now, and the usual ones: a change or a new one rebuilds.
+    for name in seen {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    pairs.sort();
+    println!("cargo:rustc-env=YARD_BUILD_ENV={}", pairs.join("\x1f"));
 }
 
 /// `<digits>_<slug>`: twelve digits (UTC date and time), or four for the

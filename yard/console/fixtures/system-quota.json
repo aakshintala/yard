@@ -24,7 +24,21 @@
         "min_avail_mem_pct": 10,
         "max_mem_pressure": null
       },
-      "past": []
+      "past": [],
+      "connected": true,
+      "since": 1796190000000,
+      "jobs": 4,
+      "jobs_busy": 2,
+      "waiting": {
+        "lanes": 0,
+        "builds": 0,
+        "jobs": 0
+      },
+      "worker": {
+        "version": "0.1.0",
+        "threads": 4
+      },
+      "worker_token": null
     },
     {
       "name": "mac",
@@ -34,7 +48,21 @@
       "builds": 0,
       "builds_busy": 0,
       "gauges": null,
-      "past": []
+      "past": [],
+      "connected": true,
+      "since": 1796190000000,
+      "jobs": 0,
+      "jobs_busy": 0,
+      "waiting": {
+        "lanes": 0,
+        "builds": 0,
+        "jobs": 0
+      },
+      "worker": {
+        "version": "0.1.0",
+        "threads": 2
+      },
+      "worker_token": null
     }
   ],
   "launching": {
@@ -87,12 +115,14 @@
   },
   "passkeys": [
     {
+      "id": 2,
       "label": "laptop",
       "kind": "separate",
       "created_at": 1796200000000,
       "last_used_at": null
     },
     {
+      "id": 1,
       "label": "phone",
       "kind": "built_in",
       "created_at": 1795900000000,
@@ -159,14 +189,12 @@
     }
   ],
   "roles_running": [],
-  "merged_today": {
-    "count": 1,
-    "latest": {
-      "ticket": "t-38",
-      "title": "Console 44: files in the page",
-      "at": 1796217600000
-    }
+  "version": "0.1.0",
+  "up_since": 1796190000000,
+  "deployed": {
+    "at": 1796100000000
   },
-  "quota_warn_pct": 20,
-  "version": "0.1.0"
+  "db_bytes": 412000000,
+  "silent": [],
+  "start_command": "systemctl --user start yardd"
 }

@@ -257,7 +257,7 @@ impl Store {
     /// token may look things up).
     fn lookup_reader(&self, command: &str) -> Result<Option<String>, StoreError> {
         match self.caller.as_deref() {
-            None | Some("owner" | "admin") => Ok(None),
+            None | Some(super::OWNER | "admin") => Ok(None),
             Some(name) if name.contains(':') => Err(StoreError::Lookup(format!(
                 "{name} may not run yard {command}: only a role, the owner or admin may"
             ))),
@@ -595,8 +595,7 @@ mod tests {
     /// A store in a file of its own, which a query's read-only connection
     /// can open; its files are removed when the guard drops.
     fn on_disk(name: &str) -> (Store, Files) {
-        let path =
-            std::env::temp_dir().join(format!("yard-search-{name}-{}.db", std::process::id()));
+        let path = crate::testing::temp_path(&format!("search-{name}.db"));
         let files = Files(path.clone());
         drop(Files(path.clone()));
         let store = Store::open(&path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();

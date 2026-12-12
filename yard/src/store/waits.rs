@@ -33,6 +33,7 @@ pub enum Reason {
     Github,
     MainRed,
     Merge,
+    MergeLock,
     OwnLimit,
     NoModel,
     Pass,
@@ -40,7 +41,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 22] = [
+    pub const ALL: [Reason; 23] = [
         Reason::LaneCap,
         Reason::Outranked,
         Reason::RepoLanes,
@@ -59,6 +60,7 @@ impl Reason {
         Reason::Github,
         Reason::MainRed,
         Reason::Merge,
+        Reason::MergeLock,
         Reason::OwnLimit,
         Reason::NoModel,
         Reason::Pass,
@@ -86,6 +88,7 @@ impl Reason {
             Reason::Github => "github",
             Reason::MainRed => "main_red",
             Reason::Merge => "merge",
+            Reason::MergeLock => "merge_lock",
             Reason::OwnLimit => "own_limit",
             Reason::NoModel => "no_model",
             Reason::Pass => "pass",
@@ -154,6 +157,16 @@ impl Waiting {
             && self.cause == open.cause
             && self.holds_lane == open.holds_lane
     }
+}
+
+/// The newest run of `yardd`, as [`Store::yardd_run_now`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YarddRun {
+    /// The binary's version; `None` for a run recorded before versions were.
+    pub version: Option<String>,
+    pub started_at: Timestamp,
+    /// When the earliest run with this version started.
+    pub deployed_at: Timestamp,
 }
 
 /// A ticket's open row of `ticket_waits`.
@@ -275,10 +288,16 @@ impl Store {
         Ok(())
     }
 
-    /// Start a run of `yardd`: end every open row at the last run's
-    /// `last_seen_at`, never before the row started, and write the new
-    /// run's row, in one transaction.
+    /// Start a run of `yardd` of this binary's version: see
+    /// [`Store::start_yardd_run_of`].
     pub fn start_yardd_run(&self) -> Result<(), StoreError> {
+        self.start_yardd_run_of(crate::worker::protocol::VERSION)
+    }
+
+    /// Start a run of `yardd` running `version`: end every open row at the
+    /// last run's `last_seen_at`, never before the row started, and write
+    /// the new run's row with its version, in one transaction.
+    pub fn start_yardd_run_of(&self, version: &str) -> Result<(), StoreError> {
         self.joined(|| {
             let last: Option<i64> = self
                 .conn
@@ -293,14 +312,47 @@ impl Store {
                     "UPDATE ticket_waits SET ended_at = MAX(started_at, ?1) WHERE ended_at IS NULL",
                     [last],
                 )?;
+                // A worker still marked connected went when the last run
+                // did: its connection could not outlive yardd.
+                self.conn.execute(
+                    "UPDATE host_workers SET down_at = ?1 WHERE down_at IS NULL",
+                    [last],
+                )?;
             }
+            // No pass of the last run is left, so no merge call is under way.
+            self.conn.execute("DELETE FROM merge_attempts", [])?;
             let now = self.now().0;
             self.conn.execute(
-                "INSERT INTO yardd_runs (started_at, last_seen_at) VALUES (?1, ?1)",
-                [now],
+                "INSERT INTO yardd_runs (started_at, last_seen_at, version) VALUES (?1, ?1, ?2)",
+                params![now, version],
             )?;
             Ok(())
         })
+    }
+
+    /// The newest run of `yardd`: its version, when it started (`up_since`
+    /// on `GET /api/system`), and when the earliest run with that version
+    /// started (`deployed.at`; console-api.md Amendment 23, D-489-1). `None`
+    /// before any run. A run recorded before versions were has none, and
+    /// is then its own deploy.
+    pub fn yardd_run_now(&self) -> Result<Option<YarddRun>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT r.version, r.started_at,
+                        coalesce((SELECT MIN(e.started_at) FROM yardd_runs e
+                                  WHERE e.version = r.version), r.started_at)
+                 FROM yardd_runs r ORDER BY r.id DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok(YarddRun {
+                        version: row.get(0)?,
+                        started_at: Timestamp(row.get(1)?),
+                        deployed_at: Timestamp(row.get(2)?),
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// A tick of the newest run: its first sets `first_tick_at`, and each

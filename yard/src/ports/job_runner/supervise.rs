@@ -177,6 +177,12 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
 
 /// Run `yard supervise <args>` and return its exit code.
 pub fn main(args: &[OsString]) -> i32 {
+    // The permission prompt tool's MCP server (harness.md, H12).
+    if let [flag, socket] = args
+        && flag == "--permission-mcp"
+    {
+        return super::permission::serve_mcp(Path::new(socket));
+    }
     let args = match parse(args) {
         Ok(args) => args,
         Err(message) => {
@@ -449,7 +455,7 @@ mod tests {
 
     #[test]
     fn concurrent_write_atomic_calls_on_one_target_both_succeed() {
-        let dir = std::env::temp_dir().join(format!("yard-write-atomic-{}", std::process::id()));
+        let dir = crate::testing::temp_path("write-atomic");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("exit");

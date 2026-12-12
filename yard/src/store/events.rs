@@ -74,6 +74,7 @@ impl Store {
             payload,
             at,
         };
+        self.note_ticket_action(ticket, name)?;
         self.after_append(&row, after)?;
         self.want_merged_tools(ticket, name, &row.payload)?;
         self.fire_on_event(&row)?;
@@ -179,9 +180,21 @@ impl Store {
         held: Held<'_>,
         decide: impl FnOnce(&[EventRow]) -> Result<Option<(String, Value)>, StoreError>,
     ) -> Result<(), StoreError> {
+        self.append_held_if_then(held, decide, |_| Ok(()))
+    }
+
+    /// [`Store::append_held_if`], and `then` with the event appended, in
+    /// the same transaction.
+    pub fn append_held_if_then(
+        &self,
+        held: Held<'_>,
+        decide: impl FnOnce(&[EventRow]) -> Result<Option<(String, Value)>, StoreError>,
+        then: impl FnOnce(&EventRow) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         self.while_held(held, || {
             if let Some((name, payload)) = decide(&self.events(held.ticket)?)? {
-                self.append_event(held.ticket, &name, &payload)?;
+                let row = self.append_event(held.ticket, &name, &payload)?;
+                then(&row)?;
             }
             Ok(())
         })
