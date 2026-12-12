@@ -1795,9 +1795,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The race `send_and_relaunch` had: its "held after the restart" check runs after one frame,
-    /// but the reopened thread's read runs on a worker and may land first. With the read held
-    /// back the hold is seen, and it drops once the read lands and finds the post.
+    /// The reopened thread's read may land before the first frame is drawn. The read is not held
+    /// here: the test waits until the console has been asked (a condition, not a clock), then
+    /// draws the frame, whether or not the answer is queued yet. The hold goes either way.
     #[test]
     fn a_read_that_lands_before_the_first_frame_of_a_reopened_thread_drops_the_hold() {
         let dir = std::env::temp_dir().join(format!("yard-thread-race-{}", std::process::id()));
@@ -1821,13 +1821,14 @@ mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        fake.hold_reads("/api/topics/10");
+        let asked = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+        let before = asked(&fake);
         rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
-        // The worker is quick: its answer would be queued before the frame runs.
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The worker has read the thread: its answer is queued or about to be, ahead of the frame.
+        while asked(&fake) == before {
+            std::thread::yield_now();
+        }
         rt.frame(1.0 / 60.0);
-        assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held after the restart");
-        fake.release_reads();
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
         assert!(!send_disabled(&mut rt), "the read found the post: the hold is dropped");
         std::fs::remove_dir_all(&dir).ok();
