@@ -319,7 +319,7 @@ impl World {
 
     fn server(&self) -> Server {
         Server {
-            config: self.config().clone(),
+            config: self.config().clone().into(),
             clock: self.clock.clone(),
             lanes: self.lanes.clone(),
             shared: self.shared.clone(),
@@ -12113,7 +12113,7 @@ fn a_prompt_goes_from_the_supervisor_through_yardd_to_the_owner_and_back() {
     let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let console = yard::service::console::Console {
-        config: world.config().clone(),
+        config: world.config().clone().into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),

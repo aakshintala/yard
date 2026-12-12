@@ -1682,7 +1682,7 @@ Nothing found an old thread but scrolling, and Amendment (10) leans on search: a
 | Threads | A thread's title and the text of each post in it that is not an `event`. Open and done threads, muted ones, and threads in hidden channels |
 | Tickets | A ticket's id, title and body, open or closed |
 | Words | Every word of the query must be in the thread or the ticket; the last word matches the start of a word, so results follow typing. Case and accents are ignored. Punctuation separates words; nothing in the query is an operator |
-| Bounds | A query is 2 to 200 bytes after trimming. A shorter one returns nothing and is not an error |
+| Bounds | A query is 2 to 200 bytes after trimming. A shorter one returns nothing and is not an error; a longer one is 400 |
 | Order | Results whose title holds every word come first, then the rest; each group by latest activity, newest first. 20 to a page |
 | The index | A full-text index in the store, written in the same transaction as the post, the title or the ticket it covers, and built from the existing rows when the store is upgraded |
 
