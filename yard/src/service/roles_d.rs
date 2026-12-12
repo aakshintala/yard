@@ -363,7 +363,12 @@ fn remove_with(
         }
         let identity = format!("role:{name}");
         let revoked = store.revoke_tokens(&Revoke::Identity(&identity), by)?;
-        Ok::<_, Why>(revoked.into_iter().map(|token| token.id).collect::<Vec<i64>>())
+        Ok::<_, Why>(
+            revoked
+                .into_iter()
+                .map(|token| token.id)
+                .collect::<Vec<i64>>(),
+        )
     });
     let tokens = match finished {
         Ok(done) => done,
@@ -1188,9 +1193,7 @@ mod tests {
                 // Where the final check runs: a commitment insert from another
                 // request cannot land between it and the revoking.
                 Ok::<_, crate::store::StoreError>(
-                    other
-                        .execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
-                        .is_err(),
+                    other.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").is_err(),
                 )
             })
             .unwrap();
