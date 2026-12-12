@@ -682,17 +682,7 @@ impl LiveGitHub {
     /// `failed_test_pattern`, else the libtest line. GitHub puts a timestamp
     /// before each line; a pattern is matched against the line without it.
     fn log_tests(&self, repo: &str, log: &str) -> Vec<String> {
-        let Some(pattern) = self.patterns.get(repo) else {
-            return super::failed_tests(log);
-        };
-        let plain: Vec<&str> = log
-            .lines()
-            .map(|line| match line.split_once(' ') {
-                Some((stamp, rest)) if is_log_timestamp(stamp) => rest,
-                _ => line,
-            })
-            .collect();
-        pattern.failed_tests(&plain.join("\n"))
+        super::log_failed_tests(self.patterns.get(repo), log)
     }
 
     /// The jobs of one attempt of an Actions run.
@@ -1408,18 +1398,6 @@ struct Job {
 }
 
 /// One Actions run on a commit, at its latest attempt.
-/// Whether `word` is the timestamp GitHub puts before each line of a job log
-/// (`2026-12-01T10:00:01.1234567Z`).
-fn is_log_timestamp(word: &str) -> bool {
-    let b = word.as_bytes();
-    b.len() >= 20
-        && b.ends_with(b"Z")
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[10] == b'T'
-        && b[..4].iter().all(u8::is_ascii_digit)
-}
-
 #[derive(Deserialize)]
 struct CiRun {
     id: i64,
