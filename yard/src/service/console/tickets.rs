@@ -343,6 +343,7 @@ fn summary(read: &Read) -> Value {
         "tone": tone,
         // A ticket a self-improvement run filed carries `improve`.
         "labels": read.ticket.labels,
+        "milestone": read.ticket.milestone,
     })
 }
 
@@ -403,6 +404,7 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "park": park(read),
         "question": question,
         "decisions": decisions,
+        "threads": threads(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
@@ -420,6 +422,22 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         value["run"] = json!(true);
     }
     Ok(value)
+}
+
+/// The threads with a post naming the ticket (console-api.md, Amendment
+/// 22, "Channels are not tied to tickets"), oldest first: each one's root,
+/// title and place, which is `#<slug>` for a channel, the role's name for a
+/// Direct thread, else `General` (the topic endpoints' rule, `Thread::place`).
+fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
+    store
+        .topics_naming(ticket)?
+        .into_iter()
+        .map(|root| {
+            let topic = store.topic(root)?;
+            let place = super::topics::place_of(store, root)?;
+            Ok(json!({ "topic": root, "title": topic.title(), "place": place }))
+        })
+        .collect()
 }
 
 /// `owner/name` → `name`.

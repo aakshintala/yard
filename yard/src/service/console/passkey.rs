@@ -333,6 +333,7 @@ impl Console {
                 | Target::Open
                 | Target::Place(_)
                 | Target::Mute(_)
+                | Target::Summary(_)
                 | Target::Seen(_)
                 | Target::Title(_)
                 | Target::Picture

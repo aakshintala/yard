@@ -130,6 +130,7 @@ impl World {
                 receipt_days: 3,
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
+                pr_template: Default::default(),
                 title_max: 80,
             },
         }
@@ -9292,6 +9293,7 @@ fn try_run_with_deep_paths(
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
             check_timeout: std::time::Duration::from_secs(1800),
+            pr_template: Default::default(),
             title_max: 80,
         },
     };

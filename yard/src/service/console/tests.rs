@@ -180,6 +180,8 @@ fn world_from(
         rp_id: None,
         session_days: 7,
         idle_close_days: 14,
+        summary_reserve_tokens: 20_000,
+        max_summary_tokens_per_day: 200_000,
         signed_writes: false,
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
@@ -204,6 +206,9 @@ fn world_from(
     let store = Store::open(&config.database, clock.clone())
         .unwrap()
         .with_routing(config.park_routing());
+    // yardd's first configured open reads the milestone list once; do it
+    // here so no command's answer is charged with that one-time write.
+    store.seed_milestones(&config.milestones()).unwrap();
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
@@ -214,6 +219,8 @@ fn world_from(
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
             idle_close_days: 14,
+            summary_reserve_tokens: 20_000,
+            max_summary_tokens_per_day: 200_000,
             signed_writes,
             triage: "surveyor".to_string(),
             yardd_replies_to: None,

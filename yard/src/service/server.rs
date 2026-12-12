@@ -2112,6 +2112,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
                 .filter(|path| path.as_os_str() != "-")
                 .map(|_| "body_file"),
             TicketCommand::Show { .. }
+            | TicketCommand::Template { .. }
             | TicketCommand::List { .. }
             | TicketCommand::Label { .. }
             | TicketCommand::Milestone { .. }
@@ -2167,6 +2168,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         Command::Claim { .. }
         | Command::Export { .. }
         | Command::Decision { .. }
+        | Command::Milestone { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
         | Command::Events { .. }
@@ -2316,6 +2318,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
                 DecisionCommand::Record { by, .. }
                 | DecisionCommand::Use { by, .. }
                 | DecisionCommand::End { by, .. },
+        }
+        | Command::Milestone {
+            command: crate::cli::MilestoneCommand::Rank { by, .. },
         }
         | Command::Pause { by, .. }
         | Command::Job {

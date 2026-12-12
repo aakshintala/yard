@@ -41,6 +41,8 @@ mod major;
 mod marks;
 mod merge_holds;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
+mod milestones;
+pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
@@ -75,6 +77,7 @@ pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
 pub use settings::{ADMIN, SettingEvent, SettingRow};
 mod slots;
 mod standup;
+mod summaries;
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
     ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
@@ -198,6 +201,7 @@ pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
 pub use slots::{Caps, SlotHold};
+pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
     Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
     RETURNED, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
@@ -215,6 +219,15 @@ pub use works::{NewWork, Work, WorkKind};
 /// names have run. Add a file named `<YYYYMMDDHHMM>_<slug>.sql` (UTC); never
 /// edit one that has merged.
 const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
+
+/// The part of a migration SQL cannot say, run in its transaction right
+/// after its SQL: by the migration's name.
+fn data_step(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
+    match name {
+        "202612112000_milestones" => milestones::area_labels(tx),
+        _ => Ok(()),
+    }
+}
 
 /// `user_version` once a store records migrations by name. A binary from
 /// before that counted migrations in `user_version`, so this refuses it.
@@ -291,6 +304,17 @@ pub enum StoreError {
     NotInTopic(i64),
     #[error("topic {0} is closed")]
     TopicClosed(i64),
+    /// A post into a topic written against a stale read: `newer` are the
+    /// topic's posts after `seen`, `newest` the topic's newest post.
+    #[error("newer posts since {seen}; read them and post again with --seen {newest}")]
+    Stale {
+        seen: i64,
+        newest: i64,
+        newer: Vec<Post>,
+    },
+    /// A `--seen` that names no post of the topic, or is on a root post.
+    #[error("{0}")]
+    BadSeen(String),
     #[error("topic {0} is open: only a closed topic is reopened")]
     TopicOpen(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]
@@ -423,6 +447,9 @@ pub enum StoreError {
     /// (roles.md, section 10, Looking things up).
     #[error("{0}")]
     Lookup(String),
+    /// `yard milestone rank` refused (console-api.md, Amendment 25).
+    #[error("{0}")]
+    Milestone(String),
     /// The session log's readers (harness.md section 3) refused the call.
     #[error("{0}")]
     SessionRefused(String),
@@ -581,6 +608,7 @@ impl Store {
             );
         store.route_backfilled()?;
         store.alert_old_records()?;
+        store.seed_milestones(&config.milestones())?;
         Ok(store)
     }
 
@@ -666,6 +694,7 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
+                data_step(&tx, name)?;
                 if *name == blocks::MIGRATION {
                     self.backfill_blocks()?;
                 }

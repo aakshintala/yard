@@ -12,13 +12,13 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `rust-toolchain.toml` | The Rust version Rune names at that commit |
 | `src/address.rs` | The address typed at the field, read down to its origin |
 | `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
-| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`, `topics.rs`), `picture.rs`, which reads a picture's bytes and sets or clears the owner's, `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`), and `files.rs`, a file's fields, its bytes and its upload (`Fetch::upload`) |
+| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`, `tickets.rs`, `topics.rs`), `settings.rs`, which also holds the writes Settings makes, `picture.rs`, which reads a picture's bytes and sets or clears the owner's, `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`), and `files.rs`, a file's fields, its bytes and its upload (`Fetch::upload`) |
 | `src/pictures.rs` | Pictures: kept by hash in `pictures/` beside the settings, decoded to draw, and fitted before upload as the console fits them (1024 pixels a side, 512 KB) |
 | `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker and the files picker, from the photo library or the Files picker on iPhone and the open panel on the Mac, opening a page in the browser, and the passkey prompt (`passkey.rs`); tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`) |
 | `src/time.rs` | Times in the device's zone |
 | `src/profile.rs` | The development profile in the app's own bundle, and the day it ends |
 | `src/ui.rs` | The About sheet, the list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
-| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Settings, Your picture, System's "Answers recorded for you" with the confirm card (`system.rs`), and the stub that stands for a screen not built yet |
+| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Settings and the screens its rows open (`section.rs`, `setting.rs`, `passkey.rs`, and `act.rs` for the stopping controls, which send nothing until Confirm), Your picture, System's "Answers recorded for you" with the confirm card (`system.rs`), and the stub that stands for a screen not built yet |
 | `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
 | `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
@@ -138,7 +138,7 @@ Each step names who does it. The owner's steps need the Apple account or a hand 
 7. Owner: on the Mac, turn on the developer mode of associated domains: `sudo swcutil developer-mode -e true`.
 8. The design role: copy `signing.example.toml` to `~/.config/yard/app/signing.toml`, fill it in, and run `python3 app/install.py mac --check` and `python3 app/install.py iphone --check` until both say they are ready.
 9. The design role, with the owner answering Keychain prompts: `python3 app/install.py mac`, then, with the iPhone connected by cable, unlocked, and trusting this Mac, `python3 app/install.py iphone`.
-10. Owner: on the iPhone, trust the developer under Settings, General, VPN & Device Management, then open Yard. On each device, open About (the app's menu on the Mac, the foot of Home on the iPhone) and check the commit and the day the profile ends.
+10. Owner: on the iPhone, trust the developer under Settings, General, VPN & Device Management, then open Yard. On each device, open About (the app's menu on the Mac, or the version at the foot of Settings) and check the commit and the day the profile ends.
 
 ## Keeping up with Rune
 

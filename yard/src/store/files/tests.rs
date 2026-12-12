@@ -221,6 +221,41 @@ fn a_file_over_the_size_the_total_or_the_disk_floor_is_refused() {
 }
 
 #[test]
+fn the_space_used_is_the_count_the_upload_check_refuses_at() {
+    let world = world("used");
+    let at = |max_total| FileLimits {
+        max_total,
+        ..limits()
+    };
+    assert_eq!(world.store.files_used_bytes().unwrap(), 0);
+    world
+        .store
+        .add_file("a.txt", &[b'a'; 10], "r", &at(15))
+        .unwrap();
+    world
+        .store
+        .add_file("b.txt", &[b'b'; 5], "r", &at(15))
+        .unwrap();
+    // The same bytes again are held once.
+    world
+        .store
+        .add_file("c.txt", &[b'a'; 10], "r", &at(15))
+        .unwrap();
+    let used = world.store.files_used_bytes().unwrap();
+    assert_eq!(used, 15);
+    // The check refuses at the figure it reads: one more byte over it, none under.
+    assert_eq!(
+        code(world.store.add_file("d.txt", b"d", "r", &at(used))),
+        "size"
+    );
+    world
+        .store
+        .add_file("d.txt", b"d", "r", &at(used + 1))
+        .unwrap();
+    assert_eq!(world.store.files_used_bytes().unwrap(), used + 1);
+}
+
+#[test]
 fn a_post_takes_its_own_uploads_and_up_to_ten() {
     let world = world("attach");
     let store = &world.store;
