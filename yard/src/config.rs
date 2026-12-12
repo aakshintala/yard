@@ -129,6 +129,143 @@ pub struct Config {
     /// One pointer, so a config held by value stays its old size.
     #[serde(skip)]
     pub file: std::sync::Arc<(String, PathBuf)>,
+    /// The roles whose table is a file in [`ROLES_DIR`] beside the config
+    /// file, each with that file (`docs/design/roles.md`, Amendment
+    /// 2026-12-09). Empty when parsed from text.
+    #[serde(skip)]
+    pub role_files: BTreeMap<String, PathBuf>,
+}
+
+/// The directory beside the config file that holds one file per role's
+/// table, `<name>.toml`, and its charter, `<name>.md`
+/// (`docs/design/roles.md`, Amendment 2026-12-09).
+pub const ROLES_DIR: &str = "roles.d";
+
+/// The `.toml` files of `dir`, by role name in name order: none when `dir`
+/// does not exist. Subdirectories (`removed/`) are not read.
+fn role_files(dir: &Path) -> std::io::Result<BTreeMap<String, PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error),
+    };
+    let mut files = BTreeMap::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "toml")
+            && path.is_file()
+            && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+        {
+            files.insert(name.to_string(), path.clone());
+        }
+    }
+    Ok(files)
+}
+
+/// `value` as TOML writes it inline: a table as `{ k = v }`, so a nested
+/// table stays on its key's line.
+pub fn inline(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => {
+            let mut out = String::from("\"");
+            for c in text.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\t' => out.push_str("\\t"),
+                    '\r' => out.push_str("\\r"),
+                    c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        }
+        toml::Value::Integer(n) => n.to_string(),
+        toml::Value::Float(f) if f.is_nan() => "nan".to_string(),
+        toml::Value::Float(f) if f.is_infinite() => {
+            (if *f > 0.0 { "inf" } else { "-inf" }).to_string()
+        }
+        toml::Value::Float(f) => format!("{f:?}"),
+        toml::Value::Boolean(b) => b.to_string(),
+        toml::Value::Datetime(at) => at.to_string(),
+        toml::Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(inline).collect();
+            format!("[{}]", items.join(", "))
+        }
+        toml::Value::Table(table) => {
+            let keys: Vec<String> = table
+                .iter()
+                .map(|(key, value)| format!("{} = {}", live::key_name(key), inline(value)))
+                .collect();
+            match keys.is_empty() {
+                true => "{}".to_string(),
+                false => format!("{{ {} }}", keys.join(", ")),
+            }
+        }
+    }
+}
+
+/// The config file's `text` with each role file of `dir` after it as the
+/// `[roles.<name>]` table it holds, and those files by role name. A file
+/// that does not parse as one role's table fails here, naming it; a name
+/// that is also a `[roles.<name>]` table of the config file at `path` fails,
+/// naming both.
+fn with_role_files(
+    text: &str,
+    path: &Path,
+    dir: &Path,
+) -> Result<(String, BTreeMap<String, PathBuf>), ConfigError> {
+    let files = role_files(dir).map_err(|source| ConfigError::Read {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    // A config file that does not parse fails on its own text, with its line.
+    let table = match text.parse::<toml::Table>() {
+        Ok(table) if !files.is_empty() => table,
+        _ => return Ok((text.to_string(), BTreeMap::new())),
+    };
+    let in_file = table.get("roles").and_then(toml::Value::as_table);
+    let mut combined = text.to_string();
+    for (name, file) in &files {
+        let parse = |source: toml::de::Error| ConfigError::Parse {
+            path: file.clone(),
+            source: Box::new(source),
+        };
+        if in_file.is_some_and(|roles| roles.contains_key(name)) {
+            return Err(ConfigError::Roles {
+                path: path.to_path_buf(),
+                message: format!(
+                    "role {name} is in both {} ([roles.{name}]) and {}: keep one",
+                    path.display(),
+                    file.display()
+                ),
+            });
+        }
+        if STANDUP_KEYS.contains(&name.as_str()) {
+            return Err(ConfigError::Roles {
+                path: file.clone(),
+                message: format!("{name} is a key of [roles], not a role's name"),
+            });
+        }
+        let body = std::fs::read_to_string(file).map_err(|source| ConfigError::Read {
+            path: file.clone(),
+            source,
+        })?;
+        let role: toml::Table = body.parse().map_err(parse)?;
+        // Read alone first, so a bad key is named in its own file.
+        toml::Value::Table(role.clone())
+            .try_into::<Role>()
+            .map_err(parse)?;
+        // One header, then each key with its value inline: a nested table
+        // stays inside the role's.
+        combined.push_str(&format!("\n[roles.{}]\n", live::key_name(name)));
+        for (key, value) in &role {
+            combined.push_str(&format!("{} = {}\n", live::key_name(key), inline(value)));
+        }
+    }
+    Ok((combined, files))
 }
 
 /// `[tools]` (`docs/design/worker.md`, section 9).
@@ -2727,6 +2864,8 @@ pub enum ConfigError {
     },
     #[error("config {path}: {message}")]
     Template { path: PathBuf, message: String },
+    #[error("config {path}: {message}")]
+    Roles { path: PathBuf, message: String },
 }
 
 /// Names that are not roles: the owner, yardd's own uid and every
@@ -3031,6 +3170,28 @@ impl Config {
             .collect()
     }
 
+    /// What a load from a file warns about until each role's table is
+    /// moved: one line per `[roles.<name>]` table in the config file, naming
+    /// the role and the file it moves to (`docs/design/roles.md`, Amendment
+    /// 2026-12-09). None for a config parsed from text.
+    pub fn move_warnings(&self) -> Vec<String> {
+        if self.source.is_none() {
+            return Vec::new();
+        }
+        self.roles
+            .iter()
+            .flatten()
+            .map(|(name, _)| name)
+            .filter(|name| !self.role_files.contains_key(*name))
+            .map(|name| {
+                format!(
+                    "role {name}'s table is in the config file: move it to \
+                     {ROLES_DIR}/{name}.toml (deploy/INSTALL.md, \"Moving a role to roles.d\")"
+                )
+            })
+            .collect()
+    }
+
     /// What an upload may be: `[console]`'s file settings, or their
     /// defaults with no console, and the floor of the disk `files/` is on:
     /// the `[[disks]]` entry, of a host that runs in `yardd` (no
@@ -3163,6 +3324,7 @@ impl Config {
             source,
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
+        let (text, role_files) = with_role_files(&text, path, &base.join(ROLES_DIR))?;
         let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
@@ -3183,7 +3345,8 @@ impl Config {
             message,
         })?;
         config.source = Some(absolute);
-        for warning in config.warnings() {
+        config.role_files = role_files;
+        for warning in config.warnings().into_iter().chain(config.move_warnings()) {
             eprintln!("yard: config {}: {warning}", path.display());
         }
         // It parsed as a config, so it parses as a table.
@@ -3640,6 +3803,22 @@ impl Config {
             .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
             .map(|entry| entry.model.clone())
             .collect()
+    }
+
+    /// The entry named `model` that `[models]` lists or `[[models.pool]]`
+    /// holds, the pool's first: what `yard role add --model` puts in a new
+    /// role's `model` (`docs/design/roles.md`, Amendment 2026-12-09).
+    pub fn model_entry(&self, model: &str) -> Option<Model> {
+        let steps = self.models.steps();
+        let listed = steps
+            .iter()
+            .flat_map(|(_, step)| Tier::ALL.iter().flat_map(|tier| step.get(*tier)));
+        self.models
+            .pool
+            .iter()
+            .chain(listed)
+            .find(|entry| entry.model == model)
+            .cloned()
     }
 
     /// Every model of every list, `[models]` and the roles', is served by

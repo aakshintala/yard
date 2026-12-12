@@ -514,6 +514,14 @@ pub fn authorize(
         Command::Work {
             command: WorkCommand::List,
         } => Ok(()),
+        // A role's rights are kept settings: no role adds or removes one
+        // (roles.md, Amendment 2026-12-09).
+        Command::Role {
+            command: RoleCommand::Add { .. } | RoleCommand::Remove { .. },
+        } => match who {
+            Admin => Ok(()),
+            _ => refuse("add or remove a role: only admin does"),
+        },
         // A role's mark (console-api.md, Role marks): anyone reads one or
         // the set; a role sets its own, admin any role's.
         Command::Role {

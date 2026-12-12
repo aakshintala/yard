@@ -1,5 +1,6 @@
 //! `config.reloaded`: the record of each `yard config reload`
-//! (`docs/design/settings.md`, "`yard config reload`"). It has no ticket, so
+//! (`docs/design/settings.md`, "`yard config reload`"), and `role.added` and
+//! `role.removed`, of `yard role add` and `remove`. It has no ticket, so
 //! it is a row of the append-only `audit` record, whose `subject` is the
 //! JSON object {`by`, `changed`}: the key names that differ, never their
 //! values.
@@ -12,28 +13,92 @@ use super::{Store, StoreError};
 /// The `audit` action of a reload.
 pub const CONFIG_RELOADED: &str = "config.reloaded";
 
+/// The `audit` action of `yard role add` (`docs/design/roles.md`,
+/// Amendment 2026-12-09): {`name`, `by`}.
+pub const ROLE_ADDED: &str = "role.added";
+
+/// The `audit` action of `yard role remove`: {`name`, `by`,
+/// `tokens_revoked`, `topics_closed`}.
+pub const ROLE_REMOVED: &str = "role.removed";
+
 impl Store {
     /// Append `config.reloaded` for a reload `by` ran that changed the keys
     /// `changed`.
     pub fn record_config_reloaded(&self, by: &str, changed: &[String]) -> Result<(), StoreError> {
-        let subject = json!({ "by": by, "changed": changed });
-        self.conn.execute(
-            "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
-            params![by, CONFIG_RELOADED, subject.to_string(), self.now().0],
-        )?;
-        Ok(())
+        self.record(
+            by,
+            CONFIG_RELOADED,
+            &json!({ "by": by, "changed": changed }),
+        )
     }
 
     /// Every `config.reloaded`, oldest first, as its payload.
     pub fn config_reloads(&self) -> Result<Vec<serde_json::Value>, StoreError> {
+        self.audit_payloads(CONFIG_RELOADED)
+    }
+
+    /// Append `role.added` for `name`, added by `by`.
+    pub fn record_role_added(&self, name: &str, by: &str) -> Result<(), StoreError> {
+        self.record(by, ROLE_ADDED, &json!({ "name": name, "by": by }))
+    }
+
+    /// Append `role.removed` for `name`, removed by `by`, with the ids of
+    /// the tokens it revoked and the roots of the topics it closed.
+    pub fn record_role_removed(
+        &self,
+        name: &str,
+        by: &str,
+        tokens_revoked: &[i64],
+        topics_closed: &[i64],
+    ) -> Result<(), StoreError> {
+        let subject = json!({
+            "name": name,
+            "by": by,
+            "tokens_revoked": tokens_revoked,
+            "topics_closed": topics_closed,
+        });
+        self.record(by, ROLE_REMOVED, &subject)
+    }
+
+    /// Every `role.added` and `role.removed`, oldest first, each as its
+    /// action and payload.
+    pub fn role_changes(&self) -> Result<Vec<(String, serde_json::Value)>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT action, subject FROM audit WHERE action IN (?1, ?2) ORDER BY seq")?;
+        let rows = statement.query_map([ROLE_ADDED, ROLE_REMOVED], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut changes = Vec::new();
+        for row in rows {
+            let (action, subject) = row?;
+            changes.push((action, serde_json::from_str(&subject).unwrap_or_default()));
+        }
+        Ok(changes)
+    }
+
+    fn record(
+        &self,
+        by: &str,
+        action: &str,
+        subject: &serde_json::Value,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
+            params![by, action, subject.to_string(), self.now().0],
+        )?;
+        Ok(())
+    }
+
+    fn audit_payloads(&self, action: &str) -> Result<Vec<serde_json::Value>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT subject FROM audit WHERE action = ?1 ORDER BY seq")?;
-        let rows = statement.query_map([CONFIG_RELOADED], |row| row.get::<_, String>(0))?;
-        let mut reloads = Vec::new();
+        let rows = statement.query_map([action], |row| row.get::<_, String>(0))?;
+        let mut payloads = Vec::new();
         for subject in rows {
-            reloads.push(serde_json::from_str(&subject?).unwrap_or_default());
+            payloads.push(serde_json::from_str(&subject?).unwrap_or_default());
         }
-        Ok(reloads)
+        Ok(payloads)
     }
 }

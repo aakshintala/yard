@@ -629,6 +629,44 @@ impl Server {
             Command::Config {
                 command: ConfigCommand::Reload,
             } => self.config_reload(caller),
+            Command::Role {
+                command:
+                    crate::cli::RoleCommand::Add {
+                        name,
+                        model,
+                        max_tokens_per_day,
+                        ..
+                    },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let added = super::roles_d::NewRole {
+                    name,
+                    charter: &request.stdin,
+                    model,
+                    max_tokens_per_day: *max_tokens_per_day,
+                };
+                super::roles_d::add(
+                    &self.config,
+                    &store,
+                    &self.shared,
+                    &caller.actor.name(),
+                    &added,
+                )
+                .map_err(|why| CliError::Service(format!("role add {name}: {why}")))
+            }
+            Command::Role {
+                command: crate::cli::RoleCommand::Remove { name },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                super::roles_d::remove(
+                    &self.config,
+                    &store,
+                    &self.shared,
+                    &caller.actor.name(),
+                    name,
+                )
+                .map_err(|why| CliError::Service(format!("role remove {name}: {why}")))
+            }
             Command::Host {
                 command: HostCommand::Forget { .. },
             } => self.host_forget(&request.command),
@@ -2135,6 +2173,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "file"),
+        Command::Role {
+            command: crate::cli::RoleCommand::Add { charter, .. },
+        } => (charter.as_os_str() != "-").then_some("charter"),
         Command::Ticket { command } => match command {
             TicketCommand::New(new) => new
                 .body_file
@@ -2224,7 +2265,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Work { .. }
         | Command::Topic { .. }
         | Command::Role {
-            command: crate::cli::RoleCommand::Mark { .. },
+            command: crate::cli::RoleCommand::Mark { .. } | crate::cli::RoleCommand::Remove { .. },
         }
         | Command::Token { .. }
         | Command::Owner { .. }
