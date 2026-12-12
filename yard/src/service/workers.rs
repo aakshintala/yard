@@ -2854,7 +2854,11 @@ mod tests {
             (stream, reader) = review_worker(&addr, &token, &shared);
         }
         let nonce_of = |key: &str| store.review_order_of(key).unwrap().unwrap().0;
-        for no_handle in [serde_json::Value::Null, serde_json::json!(false), serde_json::json!({})] {
+        for no_handle in [
+            serde_json::Value::Null,
+            serde_json::json!(false),
+            serde_json::json!({}),
+        ] {
             // A `find` with the right nonce and head but no job (a null or a non-string handle)
             // is no positive answer: it writes no receipt.
             let kept = nonce_of(&dropped.key);
