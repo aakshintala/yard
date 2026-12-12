@@ -2426,16 +2426,28 @@ impl Git for LiveGit {
     }
 
     fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
-        // Intent-to-add puts each untracked file in the index with no
+        // Intent-to-add puts each untracked file in an index with no
         // content, so the diff shows it as a new file; ignored files stay
-        // out.
-        self.git(&worktree.path, &["add", "--intent-to-add", "--", "."])?;
-        let args = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
-        let output = self.run(&worktree.path, &args)?;
-        if !output.success {
-            return Err(output.failure(&args));
-        }
-        Ok(output.stdout)
+        // out. The index is a copy: the worktree's own is not touched.
+        let index = self.git(&worktree.path, &["rev-parse", "--git-path", "index"])?;
+        let index = worktree.path.join(index);
+        let mut copy = index.clone().into_os_string();
+        copy.push(format!(".yard-diff-{}", std::process::id()));
+        let copy = PathBuf::from(copy);
+        // No index yet: git starts the copy empty.
+        let _ = fs::copy(&index, &copy);
+        let env = [("GIT_INDEX_FILE", copy.as_os_str())];
+        let result = (|| {
+            self.git_env(&worktree.path, &["add", "--intent-to-add", "--", "."], &env)?;
+            let args = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
+            let output = self.run_env(&worktree.path, &args, &env)?;
+            if !output.success {
+                return Err(output.failure(&args));
+            }
+            Ok(output.stdout)
+        })();
+        let _ = fs::remove_file(&copy);
+        result
     }
 
     fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
@@ -6216,6 +6228,9 @@ mod tests {
         assert!(diff.contains("+fn two() {}"), "{diff}");
         assert!(diff.contains("+++ b/tests/drops.rs"), "{diff}");
         assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
+        // The read leaves the real index as it was: no intent-to-add entry.
+        let staged = sandbox.run(&worktree.path, &["ls-files", "--", "tests/drops.rs"]);
+        assert_eq!(staged, "", "the real index was changed");
         // A save after the read holds the new file.
         let saved = sandbox.git.save_wip(&worktree).unwrap();
         let file = format!("{}:tests/drops.rs", saved.0);

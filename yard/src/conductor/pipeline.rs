@@ -616,12 +616,19 @@ impl Pipeline {
             // own on the head.
             NodeType::Command
                 if head.is_some_and(|head| {
+                    let receipted = node.command.as_ref().is_some_and(|command| command.receipt);
+                    // Without a receipt, only passes since the last fix count.
+                    let skip = if receipted {
+                        0
+                    } else {
+                        facts.commands_before_fix
+                    };
                     let passes = facts
                         .commands
                         .iter()
+                        .skip(skip)
                         .filter(|(name, commit)| *name == node.name && commit == head)
                         .count() as u32;
-                    let receipted = node.command.as_ref().is_some_and(|command| command.receipt);
                     passes >= if receipted { 1 } else { visit }
                 }) =>
             {

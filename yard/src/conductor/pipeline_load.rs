@@ -1228,7 +1228,7 @@ pass = "review"
 type = "merge"
 "#;
         has(&refused(review), "starts at the review review");
-        let merge = "[pipeline.p]\nunreviewed = true\n\n[pipeline.p.merge]\ntype = \"merge\"\n";
+        let merge = "[pipeline.p.merge]\ntype = \"merge\"\n";
         has(&refused(merge), "starts at the merge node merge");
     }
 

@@ -266,6 +266,10 @@ pub struct Facts {
     /// Each `command` node's passes, by node, with the commit each passed
     /// on: the node is done only on the head.
     pub commands: Vec<(String, CommitSha)>,
+    /// How many of `commands` came before the last fix: a command with no
+    /// receipt does not count those, since a fix that changed no file
+    /// leaves the head as it was and the walk's laps are not kept.
+    pub commands_before_fix: usize,
     /// The `command` node whose failure `check_failed` holds; `None` when it
     /// is the check's own.
     pub command_failed: Option<String>,
@@ -806,6 +810,7 @@ impl Facts {
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
                     facts.commands.clear();
+                    facts.commands_before_fix = 0;
                     facts.park_releases = 0;
                 }
                 Event::CheckLost {
@@ -1083,6 +1088,7 @@ impl Facts {
                     facts.check_failed = None;
                     facts.fix_unverified = true;
                     facts.unquoted.clear();
+                    facts.commands_before_fix = facts.commands.len();
                 }
                 Event::FindingEvidence { job, finding, text } => {
                     match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {
@@ -5008,6 +5014,43 @@ mod tests {
             .unwrap()
             .receipt = true;
         assert_ne!(walked(&pipeline, &events[..4]), Step::Command);
+    }
+
+    /// A fix that changes no file leaves the head as it was; a command with
+    /// no `receipt` that the walk comes to after it runs again, and one
+    /// with a receipt does not.
+    #[test]
+    fn a_fix_that_changes_no_file_makes_a_command_without_a_receipt_run_again() {
+        let mut pipeline = with_format();
+        let mut events = built_to("c1");
+        events.push(Event::CommandPassed {
+            job: JobId(4),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            receipt: None,
+        });
+        assert_eq!(walked(&pipeline, &events), Step::Check);
+        events.push(Event::Fixed {
+            job: JobId(5),
+            commit: sha("c1"),
+            round: 1,
+            report: None,
+            findings: Vec::new(),
+            unclaimed: Vec::new(),
+            claims: Vec::new(),
+            evidence_notes: Vec::new(),
+        });
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+        pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "format")
+            .unwrap()
+            .command
+            .as_mut()
+            .unwrap()
+            .receipt = true;
+        assert_ne!(walked(&pipeline, &events), Step::Command);
     }
 
     /// A `park` node parks the ticket with its reason; an unpark of that
