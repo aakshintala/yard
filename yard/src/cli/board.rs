@@ -1,0 +1,842 @@
+use super::*;
+
+pub(super) fn post_command(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let Command::Post(PostArgs {
+        from,
+        to,
+        kind,
+        ticket,
+        reply_to,
+        text,
+        text_file,
+        reach,
+        repo,
+        doc,
+        doc_ticket,
+        replaces,
+        major,
+        tags,
+        cc,
+        work,
+        key,
+        headline,
+        quiet,
+        seen,
+        files,
+        file_ids,
+        quote,
+    }) = command
+    else {
+        return Err(not_this_command(command));
+    };
+    // A quote is a post of the reply's own thread; a new root has
+    // none (D-289-1, 2).
+    if quote.is_some() && reply_to.is_none() {
+        return Err(CliError::Usage(
+            "--quote needs --reply-to: a post quotes only one of its own thread, \
+             and a new thread has none"
+                .into(),
+        ));
+    }
+    if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
+        return Err(CliError::Usage(format!(
+            "a post takes at most {} files",
+            crate::store::FILES_PER_POST
+        )));
+    }
+    let body = match (text, text_file.as_deref()) {
+        (Some(text), _) => text.clone(),
+        (None, Some(path)) => read_text(path, stdin)?,
+        (None, None) => return Err(CliError::Usage("give --text or --text-file".into())),
+    };
+    if *kind == PostKind::Question {
+        QuestionBody::parse_new(&body).map_err(|error| {
+            CliError::Usage(format!(
+                "a question's body is a JSON object with topic, keep_list, title, \
+                     context, options (key, label, recommended, and body, the option's \
+                     prose as paragraphs) and recommendation: {error}"
+            ))
+        })?;
+    }
+    let asked = (reach.is_some()
+        || *major
+        || repo.is_some()
+        || doc.is_some()
+        || doc_ticket.is_some()
+        || replaces.is_some())
+    .then(|| NewReach {
+        reach: *reach,
+        repo: repo.clone(),
+        doc: doc.clone(),
+        doc_ticket: *doc_ticket,
+        replaces: *replaces,
+        major: *major,
+        repos: config.repos.keys().cloned().collect(),
+    });
+    let new = NewPost {
+        sender: from.clone(),
+        addressee: to.clone(),
+        kind: *kind,
+        ticket: *ticket,
+        reply_to: *reply_to,
+        body,
+    };
+    // `--direct` stores the files here; through yardd the client
+    // uploaded them first and sends their ids.
+    let mut ids = file_ids.clone();
+    for path in files {
+        let bytes = std::fs::read(path)
+            .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let row = store
+            .add_file(&name, &bytes, from, &config.file_limits())
+            .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
+        ids.push(row.id);
+    }
+    // The quote is checked in the post's transaction: a refused one
+    // leaves no post behind.
+    let written = store.joined(|| {
+        let post = store.write_post_seen(
+            &new,
+            tags,
+            cc,
+            headline.as_deref(),
+            (work.as_deref(), key.as_deref()),
+            asked.as_ref(),
+            *quiet,
+            *seen,
+            &[],
+        )?;
+        store.attach_files(post.id, &ids, from)?;
+        if let Some(quoted) = quote {
+            store.quote_post(&post, *quoted)?;
+        }
+        Ok::<_, StoreError>(post)
+    });
+    let post = match written {
+        Err(StoreError::Stale {
+            seen,
+            newest,
+            newer,
+        }) => return stale_output(store, seen, newest, &newer),
+        written => written?,
+    };
+    let mut notes: Vec<String> = store
+        .post_activations(&post)
+        .into_iter()
+        .filter_map(|activation| match activation {
+            crate::store::PostActivation::Unbudgeted(role) => Some(format!(
+                "{role} was not started: it has activations on and no \
+                 max_tokens_per_day in [roles.{role}]; it reads this post when \
+                 something else starts it"
+            )),
+            crate::store::PostActivation::Starts(_) => None,
+        })
+        .collect();
+    notes.extend(plain_text_layout(&post.body));
+    // A reply that asks the owner something tags the owner
+    // (console-api.md): a question mark is not always a question, so
+    // this only says so.
+    if post.kind == PostKind::Reply
+        && !post.quiet
+        && post.body.contains('?')
+        && !post.tags.iter().any(|tag| tag == OWNER)
+        && config.role_names().contains(&post.sender.as_str())
+        && let Some(root) = post.topic
+        && store.members(root)?.iter().any(|name| name == OWNER)
+    {
+        notes.push(
+            "this reply holds a question mark and does not tag the owner, so the \
+             owner will not be shown as owing an answer; if it asks the owner \
+             anything, post it with --tag owner"
+                .to_string(),
+        );
+    }
+    let text = post.id.to_string();
+    Ok(Output {
+        notes,
+        ..Output::new(post, text)?
+    })
+}
+
+pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, CliError> {
+    let Command::Read(ReadArgs {
+        for_name,
+        after,
+        kind,
+        open_questions,
+        open_topics,
+        work,
+        decisions,
+        ticket,
+        repo,
+        by,
+        since,
+        id,
+        topic,
+    }) = command
+    else {
+        return Err(not_this_command(command));
+    };
+    match (id, topic, for_name) {
+        (None, None, name) if let Some(slug) = work => {
+            let mut topics = store.open_topics_in(slug)?;
+            let name = name.as_deref().unwrap_or_default();
+            topics.sort_by_key(|topic| !topic.owed_by(name));
+            let text = topics
+                .iter()
+                .map(|topic| open_topic_line(topic, name))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Output::new(topics, text)
+        }
+        (Some(id), _, _) => {
+            let post = store.post(*id)?;
+            store.pick_up_as_caller(&[post.id])?;
+            let text = post.body.clone();
+            let id = post.id;
+            file::with_files(store, Output::raw(post, text)?, &[id])
+        }
+        (None, Some(_), _) if by.is_some() => Err(CliError::Usage(BY_USAGE.into())),
+        (None, None, None) if let Some(role) = by => {
+            // The socket skips clap's `requires` and conflicts.
+            if ticket.is_some() || repo.is_some() {
+                return Err(CliError::Usage(BY_USAGE.into()));
+            }
+            let from = since.map_or(Timestamp(0), |since| since.from(store.now()));
+            if !*decisions {
+                // What a headline's left-out line names (roles.md,
+                // section 10).
+                let writes = store.role_writes_since(role, from)?;
+                let now = store.now();
+                let text = writes
+                    .iter()
+                    .map(|write| crate::brief::write_line(write, now))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Output::new(writes, text);
+            }
+            // The read and the move of `seen_at` stand or fall together.
+            store.atomically(|| {
+                let listed = store.decisions_by(role, from)?;
+                let new = new_decisions(store)?;
+                let text = new
+                    .iter()
+                    .cloned()
+                    .chain(
+                        listed
+                            .iter()
+                            .map(|decision| crate::brief::role_decision_line(role, decision)),
+                    )
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let mut value = serde_json::to_value(&listed)?;
+                if let Value::Array(items) = &mut value {
+                    items.splice(..0, new.into_iter().map(Value::String));
+                }
+                Output::new(value, text)
+            })
+        }
+        (None, topic, None)
+            if *decisions && (ticket.is_some() || repo.is_some() || topic.is_some()) =>
+        {
+            // What is asked is read first and the new decisions after, in
+            // one transaction: a read that fails moves nothing.
+            store.atomically(|| {
+                let mut lines = Vec::new();
+                if let Some(ticket) = ticket {
+                    lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
+                }
+                if let Some(repo) = repo {
+                    lines.extend(crate::brief::repo_decision_lines(store, repo)?);
+                }
+                if let Some(topic) = topic {
+                    lines.extend(crate::brief::topic_decision_lines(store, *topic)?);
+                }
+                lines.splice(..0, new_decisions(store)?);
+                let text = lines.join("\n");
+                Output::new(lines, text)
+            })
+        }
+        (None, Some(id), _) => {
+            let topic = store.topic(*id)?;
+            let ids: Vec<i64> = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .map(|post| post.id)
+                .collect();
+            store.pick_up_as_caller(&ids)?;
+            let newest = ids.iter().copied().max().unwrap_or(topic.root.id);
+            let text = format!("{}\nseen: {newest}", topic_lines(&topic));
+            let mut value = serde_json::to_value(&topic)?;
+            value["seen"] = json!(newest);
+            file::with_files(store, Output::new(value, text)?, &ids)
+        }
+        (None, None, Some(name)) if *decisions => store.atomically(|| {
+            let answers = store.owner_answers(name)?;
+            let session = store.session_answers(name)?;
+            let new = new_decisions(store)?;
+            let lines = new.iter().cloned().chain(answers.iter().map(|answer| {
+                let signed = answer.how();
+                let passkey = answer.passkey.as_deref().unwrap_or("-");
+                let holds = if answer.holds { "holds" } else { "replaced" };
+                format!("{}\t{signed}\t{passkey}\t{holds}", post_line(&answer.post))
+            }));
+            let text = lines
+                .chain(session.iter().map(session_answer_line))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut value = serde_json::to_value(&answers)?;
+            if let Value::Array(items) = &mut value {
+                items.splice(..0, new.into_iter().map(Value::String));
+                items.extend(session.iter().map(|answer| json!(answer)));
+            }
+            Output::new(value, text)
+        }),
+        (None, None, Some(name)) if *open_topics => {
+            let mut topics = store.open_topics(name)?;
+            // The ones the name owes in first.
+            topics.sort_by_key(|topic| !topic.owed_by(name));
+            let text = topics
+                .iter()
+                .map(|topic| open_topic_line(topic, name))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Output::new(topics, text)
+        }
+        (None, None, Some(name)) => {
+            let posts = store.read_posts(&PostFilter {
+                addressee: name,
+                after: after.unwrap_or(0),
+                kind: *kind,
+                open_questions: *open_questions,
+            })?;
+            let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
+            store.pick_up_for(name, &ids)?;
+            file::with_files(store, Output::new(posts.clone(), post_lines(&posts))?, &ids)
+        }
+        (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
+    }
+}
+
+pub(super) fn answer_command(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let Command::Answer(AnswerArgs {
+        ticket,
+        by,
+        text,
+        text_file,
+        owner_said,
+        said_at,
+        then,
+    }) = command
+    else {
+        return Err(not_this_command(command));
+    };
+    let by = named(by)?;
+    let said = match owner_said {
+        Some(words) => Some((words, owner_said_at(store, config, by, said_at)?)),
+        None => None,
+    };
+    let answer = match (text, text_file.as_deref(), &said) {
+        (Some(text), _, _) => text.clone(),
+        (None, Some(path), _) => read_text(path, stdin)?,
+        (None, None, Some((words, _))) => (*words).clone(),
+        (None, None, None) => String::new(),
+    };
+    if answer.trim().is_empty() {
+        return Err(CliError::Service("the answer is blank".to_string()));
+    }
+    // Only a ticket whose last record is the question pass's park,
+    // or a job's `question` park, takes an answer: the park and
+    // `questions.done` go in together, so an answer cannot land
+    // between them and be parked over.
+    let last_park = |rows: &[EventRow]| match crate::store::last_record(rows).map(Event::from_row) {
+        Some(Ok(Event::Parked(report)))
+            if matches!(report.reason, ParkReason::Questions | ParkReason::Question) =>
+        {
+            Ok(report.reason)
+        }
+        _ => Err(format!(
+            "{ticket} has no unanswered questions: its last record is not a questions \
+             or question park"
+        )),
+    };
+    let reason = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
+    // A default answer runs the node that asked again: it is
+    // recorded as that node, so a head an earlier send-back left
+    // standing cannot read the node as done.
+    let mut then = then.clone();
+    if let (None, ParkReason::Question) = (&then, reason) {
+        let asked = store
+            .newest_question(*ticket)?
+            .map_or_else(String::new, |asked| asked.node);
+        let pipeline = crate::conductor::Pipeline::default_pipeline();
+        if !asked.is_empty() && pipeline.refuse_then(&asked, &asked).is_none() {
+            then = Some(asked);
+        }
+    }
+    if let Some(then) = &then {
+        if reason != ParkReason::Question {
+            return Err(CliError::Service(format!(
+                "`--then {then}`: only a job's `question` park sends the ticket to \
+                 another node"
+            )));
+        }
+        let asked = store
+            .newest_question(*ticket)?
+            .map_or_else(String::new, |asked| asked.node);
+        let pipeline = crate::conductor::Pipeline::default_pipeline();
+        if let Some(refused) = pipeline.refuse_then(then, &asked) {
+            return Err(CliError::Service(refused));
+        }
+    }
+    let answered = match reason {
+        ParkReason::Question => Event::QuestionAnswered {
+            by: by.to_string(),
+            then,
+        },
+        _ => Event::QuestionsAnswered { by: by.to_string() },
+    }
+    .to_row()?;
+    let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
+    // Checked again in the write's transaction: the park read above
+    // may have been released since.
+    let before = |rows: &[EventRow]| match last_park(rows) {
+        Ok(now) if now == reason => Ok(Vec::new()),
+        Ok(_) => Err(format!(
+            "{ticket}'s park changed while the answer was written"
+        )),
+        Err(error) => Err(error),
+    };
+    let events = |_: &crate::store::Decision| vec![answered, unparked];
+    let decision = match said {
+        Some((_, said_at)) => store.record_owner_answer(
+            &OwnerSaid {
+                ticket: Some(*ticket),
+                topic: None,
+                text: &answer,
+                recorded_by: by,
+                said_at,
+            },
+            before,
+            events,
+        )?,
+        None => store.record_answer(
+            *ticket,
+            crate::store::DecisionKind::Role,
+            by,
+            answer.trim(),
+            before,
+            events,
+        )?,
+    };
+    let text = format!("{} recorded; {ticket} may run again", decision.name());
+    Output::new(decision, text)
+}
+
+/// How often a wait reads the board: two a second at most.
+pub(super) const POLL: Duration = Duration::from_millis(500);
+
+/// Where a wait takes its time from: the clock that sets its deadline, and
+/// the sleep between reads. A test passes its own, so it moves both.
+pub struct Pace<'a> {
+    pub clock: &'a dyn Clock,
+    pub sleep: &'a dyn Fn(Duration),
+}
+
+impl Pace<'static> {
+    /// The host's clock and real sleeps.
+    pub fn real() -> Pace<'static> {
+        Pace {
+            clock: &SystemClock,
+            sleep: &std::thread::sleep,
+        }
+    }
+}
+
+/// One ask of `yardd`: the request and how long the answer may take.
+pub(super) type Ask<'a> = dyn FnMut(&Request, Option<Duration>) -> Result<Output, CliError> + 'a;
+
+/// The first pause before `yard wait` asks `yardd` again, and the longest.
+pub(super) const RETRY_FIRST: Duration = Duration::from_secs(1);
+pub(super) const RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// How long the one ask of a `--timeout 0` wait may take: that wait has no
+/// time left to bound it, and is asked once so that it returns a post that is
+/// there already.
+pub(super) const ASK_ZERO: Duration = Duration::from_secs(1);
+
+/// `yard wait` through `yardd`, asked again while `yardd` gives no answer
+/// ([`CliError::Unreachable`]), as across a restart: after 1 s, doubling to
+/// 30 s, with one line to `warn` per retry. Each ask keeps `--after`, so no
+/// post is skipped or given twice. `--timeout` bounds the whole wait: the
+/// first ask carries it as given, each retry what is left of it (rounded down
+/// to a whole second), no ask starts once it has run out, and `ask` is given
+/// only the time left to take in all, so a `yardd` that accepts and says
+/// nothing, or answers a byte at a time, does not hold the wait past it. An
+/// ask that is cut off at the deadline ([`CliError::TimedOut`]) reached
+/// `yardd`: the wait ends empty, and an answer that comes after the cut is
+/// never read. When the time runs out and the last ask did not reach `yardd`,
+/// the wait fails with [`CliError::WaitUnreachable`]. Any other error is
+/// returned at once.
+pub(super) fn wait_retrying(
+    pace: &Pace<'_>,
+    request: &Request,
+    ask: &mut Ask<'_>,
+    warn: &mut dyn FnMut(&str),
+) -> Result<Output, CliError> {
+    let deadline = match &request.command {
+        // A timeout too long to count from now sets no deadline here:
+        // `yardd` refuses it, and that answer is returned as it is.
+        Command::Wait { timeout, .. } => timeout.and_then(|secs| {
+            pace.clock
+                .monotonic()
+                .checked_add(Duration::from_secs(secs))
+        }),
+        _ => None,
+    };
+    let mut request = request.clone();
+    let mut pause = RETRY_FIRST;
+    // When the first failed ask ended, and what the last one said.
+    let mut down: Option<(Duration, String)> = None;
+    loop {
+        let now = pace.clock.monotonic();
+        let left = deadline.map(|deadline| deadline.saturating_sub(now));
+        if let (Some(Duration::ZERO), Some((since, error))) = (left, &down) {
+            return Err(CliError::WaitUnreachable(format!(
+                "yardd was unreachable for {}s when --timeout ran out: {error}",
+                now.saturating_sub(*since).as_secs()
+            )));
+        }
+        if let (Some(left), Some(_), Command::Wait { timeout, .. }) =
+            (left, &down, &mut request.command)
+        {
+            *timeout = Some(left.as_secs());
+        }
+        let within = left.map(|left| match (left.is_zero(), &down) {
+            (true, None) => ASK_ZERO,
+            _ => left,
+        });
+        let error = match ask(&request, within) {
+            Err(CliError::Unreachable(error)) => error,
+            // Cut off at the deadline while `yardd` held the wait: the wait
+            // ended with nothing for the waiter, as `yardd` would have ended it.
+            Err(CliError::TimedOut(_)) => {
+                return Output::new(
+                    json!({ "posts": Vec::<Post>::new(), "seen": json!({}) }),
+                    String::new(),
+                );
+            }
+            answer => return answer,
+        };
+        let now = pace.clock.monotonic();
+        let since = down.as_ref().map_or(now, |(since, _)| *since);
+        down = Some((since, error.clone()));
+        let left = deadline.map(|deadline| deadline.saturating_sub(now));
+        if left == Some(Duration::ZERO) {
+            continue;
+        }
+        let sleep = left.map_or(pause, |left| left.min(pause));
+        warn(&format!("{error}; asking again in {sleep:?}"));
+        (pace.sleep)(sleep);
+        pause = (pause * 2).min(RETRY_MAX);
+    }
+}
+
+/// `yard wait`: the posts for `for_name` once there are any, or nothing at
+/// the timeout. `gone` reports that the waiter has left, so it stops.
+pub fn wait_output(
+    store: &Store,
+    pace: &Pace<'_>,
+    for_name: &str,
+    after: i64,
+    timeout: Option<u64>,
+    gone: &mut dyn FnMut() -> bool,
+) -> Result<Output, CliError> {
+    let timeout = timeout.map(Duration::from_secs);
+    let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    store.pick_up_for_wait(
+        for_name,
+        &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
+    )?;
+    // The newest post printed from each topic: what a reply in it passes
+    // as `--seen` (contracts.md, Board).
+    let mut seen = std::collections::BTreeMap::new();
+    for post in &posts {
+        let newest = seen.entry(post.topic.unwrap_or(post.id)).or_insert(post.id);
+        *newest = (*newest).max(post.id);
+    }
+    let text = std::iter::once(post_lines(&posts))
+        .filter(|lines| !lines.is_empty())
+        .chain(seen.iter().map(|(topic, id)| format!("seen: {topic} {id}")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(json!({ "posts": posts, "seen": seen }), text)
+}
+
+/// `yard post` refused as stale: exit 3, the newer posts in the `read`
+/// format, then the line saying what to pass next.
+pub(super) fn stale_output(store: &Store, seen: i64, newest: i64, newer: &[Post]) -> Result<Output, CliError> {
+    let ids: Vec<i64> = newer.iter().map(|post| post.id).collect();
+    let mut output = file::with_files(
+        store,
+        Output::new(
+            json!({ "error": "stale", "newer": newer, "seen": newest }),
+            post_lines(newer),
+        )?,
+        &ids,
+    )?;
+    output.text = format!(
+        "{}\nnewer posts since {seen}; read them and post again with --seen {newest}",
+        output.text
+    );
+    output.code = 3;
+    Ok(output)
+}
+
+/// The posts for `addressee` or `all` with an id above `after` that were
+/// written by the deadline, oldest first. The deadline is the clock's time
+/// at the start plus the timeout, and a post was written by it when its `at`
+/// is no later. So a read that comes after the deadline still returns a post
+/// written before it, and leaves out one written after it.
+pub(super) fn wait_for_posts(
+    store: &Store,
+    pace: &Pace<'_>,
+    addressee: &str,
+    after: i64,
+    timeout: Option<Duration>,
+    gone: &mut dyn FnMut() -> bool,
+) -> Result<Vec<Post>, CliError> {
+    let deadline = timeout
+        .map(|timeout| {
+            i64::try_from(timeout.as_millis())
+                .ok()
+                .and_then(|millis| pace.clock.now().0.checked_add(millis))
+                .map(Timestamp)
+                .ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "--timeout {} is too long to count from now",
+                        timeout.as_secs()
+                    ))
+                })
+        })
+        .transpose()?;
+    let filter = PostFilter {
+        addressee,
+        after,
+        kind: None,
+        open_questions: false,
+    };
+    loop {
+        let posts: Vec<Post> = store
+            .read_posts(&filter)?
+            .into_iter()
+            .filter(|post| deadline.is_none_or(|deadline| post.at.0 <= deadline.0))
+            .collect();
+        if !posts.is_empty() {
+            return Ok(posts);
+        }
+        if gone() || deadline.is_some_and(|deadline| pace.clock.now().0 >= deadline.0) {
+            return Ok(Vec::new());
+        }
+        (pace.sleep)(POLL);
+    }
+}
+
+/// The posts as `yard read` prints them: one line each.
+pub(super) fn post_lines(posts: &[Post]) -> String {
+    posts.iter().map(post_line).collect::<Vec<_>>().join("\n")
+}
+
+/// An owner answer recorded in session, in the columns of [`post_line`]:
+/// the decision's name, when the owner said it, `owner`, the role that
+/// recorded it, `owner_session`, the ticket or `-`, the topic or `-`, the
+/// words escaped; then `in_session`, its state (`pending`, `holds`,
+/// `used`, `expired`, `ended`, `replaced`), what was asked, what it covers
+/// and its life.
+pub(super) fn session_answer_line(answer: &crate::store::SessionAnswer) -> String {
+    let decision = &answer.decision;
+    let ticket = decision.ticket.map_or("-".to_string(), |t| t.to_string());
+    let topic = decision.topic.map_or("-".to_string(), |id| id.to_string());
+    format!(
+        "{}\t{}\towner\t{}\towner_session\t{ticket}\t{topic}\t{}\tin_session\t{}\t{}\t{}\t{}",
+        decision.name(),
+        decision.said_at.map_or(0, |at| at.0),
+        decision.recorded_by.as_deref().unwrap_or("-"),
+        escape(&decision.text),
+        answer.state.word(),
+        escape(answer.record.asked_line()),
+        escape(answer.record.covers_line()),
+        escape(&answer.record.life_line()),
+    )
+}
+
+/// A post's text as the CLI prints it: the body, then a blank line and the
+/// detail when it has one.
+pub(super) fn post_text(post: &Post) -> String {
+    match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
+        Some(detail) => format!("{}\n\n{detail}", post.body),
+        None => post.body.clone(),
+    }
+}
+
+/// One post: id, at, sender, addressee, kind, ticket or `-`, reply_to or `-`,
+/// and the body and detail ([`post_text`]) escaped, tab-separated.
+pub(super) fn post_line(post: &Post) -> String {
+    let ticket = post
+        .ticket
+        .map_or("-".to_string(), |ticket| ticket.to_string());
+    let reply_to = post.reply_to.map_or("-".to_string(), |id| id.to_string());
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{ticket}\t{reply_to}\t{}",
+        post.id,
+        post.at.0,
+        post.sender,
+        post.addressee,
+        post.kind.word(),
+        escape(&post_text(post))
+    )
+}
+
+/// A topic as `yard read --topic` prints it: `topic`, the root's id, `open`
+/// and who owes the next post, or `closed` and `-`; then each post in the
+/// `read` format.
+pub(super) fn topic_lines(topic: &Topic) -> String {
+    let state = match (topic.open, &topic.owes) {
+        (true, Some(owes)) => format!("open\t{owes}"),
+        (true, None) => "open\t-".to_string(),
+        (false, _) => "closed\t-".to_string(),
+    };
+    let mut lines = vec![format!("topic\t{}\t{state}", topic.root.id)];
+    lines.extend(
+        std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .map(post_line),
+    );
+    lines.join("\n")
+}
+
+/// One open topic as `yard read --open-topics` prints it for `name`: root
+/// id, kind, ticket or `-`, the other members comma-separated (`all` for a
+/// topic for `all` no one else has written in), who owes comma-separated or
+/// `-`, and the root's first line escaped, tab-separated.
+pub(super) fn open_topic_line(topic: &Topic, name: &str) -> String {
+    let root = &topic.root;
+    let ticket = root
+        .ticket
+        .map_or("-".to_string(), |ticket| ticket.to_string());
+    // A renamed thread shows its title in place of the root's first line.
+    let first = match &topic.stored_title {
+        Some(title) => title.as_str(),
+        None => root.body.lines().next().unwrap_or_default(),
+    };
+    format!(
+        "{}\t{}\t{ticket}\t{}\t{}\t{}",
+        root.id,
+        root.kind.word(),
+        topic.others(name),
+        topic.owes.as_deref().unwrap_or("-"),
+        escape(first)
+    )
+}
+
+/// A body on one line: backslash, newline, tab and carriage return become
+/// `\\`, `\n`, `\t` and `\r`, so the line reverses to the body.
+pub(crate) fn escape(body: &str) -> String {
+    let mut escaped = String::with_capacity(body.len());
+    for c in body.chars() {
+        match c {
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            '\r' => escaped.push_str("\\r"),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+/// The warning `yard post` prints when a body looks written as plain text
+/// (contracts.md, Board): the first line outside a ``` or ~~~ fence that
+/// starts with two or more spaces and is neither a list item nor a list
+/// item's continuation, or that holds a run of three or more spaces between
+/// two other characters and is not a table row. A tab is not a space.
+pub(super) fn plain_text_layout(body: &str) -> Option<String> {
+    let mut fence: Option<char> = None;
+    let mut list = false;
+    // Markdown ends a line at `\r\n`, `\n` or a lone `\r`.
+    let body = body.replace("\r\n", "\n").replace('\r', "\n");
+    for (index, line) in body.lines().enumerate() {
+        let rest = line.trim_start_matches(' ');
+        let opens = |c: char| rest.chars().take_while(|&x| x == c).count() >= 3;
+        if let Some(c) = fence {
+            if opens(c) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(c) = ['`', '~'].into_iter().find(|&c| opens(c)) {
+            fence = Some(c);
+            // A fence with no indent is not part of a list item: it ends the list.
+            if rest.len() == line.len() {
+                list = false;
+            }
+            continue;
+        }
+        if rest.trim().is_empty() {
+            continue;
+        }
+        let indent = line.len() - rest.len();
+        let item = list_item(rest);
+        if item {
+            list = true;
+        } else if indent == 0 {
+            list = false;
+        }
+        let indented = indent >= 2 && !list;
+        let run = !rest.starts_with('|') && rest.trim_end_matches(' ').contains("   ");
+        if indented || run {
+            let shown: String = line.chars().take(40).collect();
+            return Some(format!(
+                "line {} looks laid out as plain text (\"{shown}\"): a post's body is \
+                 Markdown, which collapses spaces; put it inside a ``` fence",
+                index + 1
+            ));
+        }
+    }
+    None
+}
+
+/// Whether `line`, its indent removed, starts a Markdown list item: `- `,
+/// `* `, `+ `, or digits then `. ` or `) `.
+pub(super) fn list_item(line: &str) -> bool {
+    if ["- ", "* ", "+ "]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+    {
+        return true;
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && (line[digits..].starts_with(". ") || line[digits..].starts_with(") "))
+}
+
+pub(super) fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
+    if path.as_os_str() == "-" {
+        let mut text = String::new();
+        stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(path).map_err(CliError::Body)
+}

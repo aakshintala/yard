@@ -1,0 +1,577 @@
+use super::*;
+
+/// A helper's `YARD_DELEGATED` makes the CLI refuse writes and allow reads.
+#[test]
+fn a_delegated_job_may_read_and_is_refused_every_write() {
+    let flag = std::ffi::OsStr::new("1");
+    let parse = |args: &[&str]| {
+        let mut full = vec!["yard"];
+        full.extend(args);
+        Cli::try_parse_from(full).unwrap().command
+    };
+    let write = parse(&["note", "t-1", "--text", "hi"]);
+    let start = parse(&["activation", "stop", "3"]);
+    let read = parse(&["read", "--for", "surveyor"]);
+    let wait = parse(&["job", "wait", "7"]);
+    for command in [&write, &start] {
+        let error = delegated_refuses_writes(command, Some(flag)).unwrap_err();
+        assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
+        assert!(delegated_refuses_writes(command, None).is_ok());
+    }
+    for command in [&read, &wait] {
+        assert!(delegated_refuses_writes(command, Some(flag)).is_ok());
+    }
+}
+
+/// Clap builds the whole command tree on every parse, and a debug build
+/// gives each derived builder a frame as large as all its flags: before
+/// t-470 `Command`'s and `TicketCommand`'s took 1.8 MiB of a test
+/// thread's 2 MiB. `clippy::large_stack_frames` does not see derived
+/// code, so this holds the parse to 1.5 MiB. A variant with many flags
+/// keeps them in an `Args` struct, as `PostArgs` does, whose builder is
+/// a frame of its own. Over budget, the thread overflows and aborts the
+/// test binary, naming this thread.
+#[test]
+fn a_ticket_command_parses_in_a_bounded_stack() {
+    const BUDGET: usize = 1536 * 1024;
+    let parsed = std::thread::Builder::new()
+        .name("cli parse stack budget".to_string())
+        .stack_size(BUDGET)
+        .spawn(|| {
+            // The trait method, not `Cli::try_parse_from`: that one hops to
+            // `on_parser_stack`'s own thread and would dodge the budget.
+            <Cli as clap::Parser>::try_parse_from(["yard", "ticket", "show", "t-1"])
+                .map(|cli| cli.command)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(matches!(
+        parsed,
+        Ok(Command::Ticket {
+            command: TicketCommand::Show { .. }
+        })
+    ));
+}
+
+/// Building the root parser takes about 1.6 MiB of stack in a debug build,
+/// most of the 2 MiB a test thread has by default (t-493). `Cli::try_parse_from` and
+/// `Cli::command` build it on their own thread, so a caller with a
+/// 256 KiB stack, an eighth of a test thread's, parses and gets the
+/// command; a new root `Command` variant grows only the parser's stack.
+#[test]
+fn the_parser_builds_on_its_own_stack_not_the_callers() {
+    let small = std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(|| {
+            let cli = Cli::try_parse_from(["yard", "--config", "c", "ticket", "list"]).unwrap();
+            assert!(matches!(cli.command, Command::Ticket { .. }));
+            assert!(Cli::try_parse_from(["yard", "no-such-command"]).is_err());
+            assert!(Cli::command().find_subcommand("ticket").is_some());
+        })
+        .unwrap();
+    small.join().unwrap();
+}
+
+/// Console 43: `post --file` stores the files and puts them on the post,
+/// a refused one posts nothing, and the client's chunked upload and
+/// `file get` carry the bytes whole.
+#[test]
+fn post_file_stores_reads_and_gets_its_files() {
+    let mut world = World::new("cli-files");
+    for host in world.config.hosts.values_mut() {
+        host.disks.push(crate::gauges::DiskFloor {
+            path: world.dir.to_path_buf(),
+            min_free_gb: 0,
+        });
+    }
+    let page = world.dir.join("page.html");
+    std::fs::write(&page, "<p>hi</p>").unwrap();
+    let bad = world.dir.join("bad.txt");
+    std::fs::write(&bad, b"a\0b").unwrap();
+    let post = |file: &Path| {
+        let file = file.to_str().unwrap();
+        let args = [
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "x",
+            "--file", file,
+        ];
+        world.yard(&args)
+    };
+    let error = post(&bad).unwrap_err().to_string();
+    assert!(error.contains("bad.txt"), "{error}");
+    let none = world.yard(&["read", "--for", "owner"]).unwrap();
+    assert_eq!(none.value, json!([]));
+
+    let posted = post(&page).unwrap();
+    let read = world.yard(&["read", "--for", "owner"]).unwrap();
+    assert_eq!(read.value[0]["files"][0]["name"], json!("page.html"));
+    assert_eq!(read.value[0]["files"][0]["kind"], json!("html"));
+    let lines: Vec<&str> = read.text.lines().collect();
+    assert!(lines[1].starts_with("file\t"), "{}", read.text);
+    assert!(lines[1].ends_with("\thtml\t9\tpage.html"), "{}", read.text);
+
+    // The client's path: chunks up, parts down, through `execute`.
+    let mut ask = |command: Command, stdin: String| {
+        let mut command = command;
+        set_by(&mut command, "surveyor", true);
+        world.yard_command(&command, &stdin)
+    };
+    let big = world.dir.join("big.csv");
+    let bytes = b"a,b\n".repeat(300_000);
+    std::fs::write(&big, &bytes).unwrap();
+    let id = file::upload(&big, None, &mut ask).unwrap();
+    let out = world.dir.join("out.csv");
+    file::get(id, &out, None, &mut ask).unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    assert_eq!(posted.value["sender"], json!("surveyor"));
+
+    // Bytes cut after the row was made are an error, and the output
+    // keeps what it held.
+    let hash = world.store.file(id).unwrap().unwrap().hash;
+    let stored = world.store.files_dir().unwrap().join(hash);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stored)
+        .unwrap()
+        .set_len(1_000)
+        .unwrap();
+    let error = file::get(id, &out, None, &mut ask).unwrap_err().to_string();
+    assert!(error.contains("1000 bytes of the 1200000"), "{error}");
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+}
+
+/// descriptions.md section 7: `yard ticket template` prints the
+/// directory's `ticket.md` with no `--repo`, and with one that names
+/// none of its own.
+#[test]
+fn ticket_template_prints_the_ticket_md() {
+    let mut world = World::new("ticket-template");
+    let shipped = crate::templates::SHIPPED_TICKET.trim_end();
+    let shown = world.yard(&["ticket", "template"]).unwrap();
+    assert_eq!(shown.text, shipped);
+    let repo = ["ticket", "template", "--repo", "example/widgets"];
+    assert_eq!(world.yard(&repo).unwrap().text, shipped);
+    assert!(
+        world
+            .yard(&["ticket", "template", "--repo", "no/such"])
+            .is_err()
+    );
+
+    // A repo that names its own gets it; the directory's is unchanged.
+    std::fs::write(world.dir.join("own.md"), "## Why\n\nSay why.\n").unwrap();
+    let path = world.dir.join("yard.toml");
+    let text = testing::text("yard.db").replacen(
+        "[repos.\"example/widgets\"]\n",
+        "[repos.\"example/widgets\"]\nticket_template = \"own.md\"\n",
+        1,
+    );
+    std::fs::write(&path, text).unwrap();
+    world.config = Config::load(&path).unwrap();
+    assert_eq!(world.yard(&repo).unwrap().text, "## Why\n\nSay why.");
+    assert_eq!(world.yard(&["ticket", "template"]).unwrap().text, shipped);
+}
+
+/// worker.md 6b: `yard ticket show` gives the ticket's open wait row,
+/// in its text and as `waiting` in its JSON; null with none open.
+#[test]
+fn ticket_show_gives_why_the_ticket_waits_now() {
+    let world = World::new("show-waiting");
+    let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let waiting = crate::store::Waiting::new(crate::store::Reason::LaneCap)
+        .on("lane-host")
+        .cause("unplaced")
+        .detail("lanes are full");
+    world.store.wait_set(id, &waiting).unwrap();
+
+    let shown = world.yard(&["ticket", "show", &id.to_string()]).unwrap();
+    assert!(
+        shown
+            .text
+            .contains("\nwaiting: lane_cap on lane-host since 1970-01-01T00:00Z"),
+        "{}",
+        shown.text
+    );
+    assert_eq!(
+        world.value(&["ticket", "show", &id.to_string(), "--json"])["waiting"],
+        json!({
+            "reason": "lane_cap",
+            "host": "lane-host",
+            "cause": "unplaced",
+            "detail": "lanes are full",
+            "since": 1_000,
+        })
+    );
+
+    world.store.wait_end(id).unwrap();
+    let shown = world.yard(&["ticket", "show", &id.to_string()]).unwrap();
+    assert!(!shown.text.contains("waiting:"), "{}", shown.text);
+    assert_eq!(
+        world.value(&["ticket", "show", &id.to_string(), "--json"])["waiting"],
+        Value::Null
+    );
+}
+
+/// `yard waits`: each reason and host's time, the time not recorded,
+/// and since when it counts when the window is longer than the record.
+#[test]
+fn yard_waits_says_where_waiting_went() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let world = World::new("waits");
+    world.clock.advance(DAY * 10);
+    let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let shown = world.yard(&["waits"]).unwrap().text;
+    assert!(shown.contains("\nno waits recorded"), "{shown}");
+
+    let job_cap = crate::store::Waiting::new(crate::store::Reason::JobCap)
+        .on("lane-host")
+        .cause("placed")
+        .holding(true);
+    world.store.wait_set(id, &job_cap).unwrap();
+    world.clock.advance(Duration::from_secs(1800));
+    let shown = world.yard(&["waits", "--days", "1"]).unwrap().text;
+    assert_eq!(
+        shown,
+        "where waiting went, last 1 days (since 1970-01-11)\n\
+             job_cap on lane-host: 0.5h over 1 tickets, median 0.5h, p90 0.5h, \
+             at most 1 at once, 0.5h holding a lane\n\
+             not recorded: 0.0h\n\
+             \n\
+             blocked on a ticket, last 1 days\n\
+             no ticket was blocked by another"
+    );
+    let value = world.value(&["waits", "--days", "1", "--json"]);
+    assert_eq!(value["held"][0]["reason"], "job_cap");
+    assert_eq!(value["held"][0]["total_secs"], 1800);
+    assert_eq!(value["unseen_secs"], 0);
+    assert_eq!(value["held_from"], world.store.now().0 - 1_800_000);
+
+    // A week back takes in no run before this one: it counts from it.
+    let shown = world.yard(&["waits"]).unwrap().text;
+    assert!(
+        shown.starts_with("where waiting went, last 7 days (since 1970-01-11)"),
+        "{shown}"
+    );
+    for days in ["0", "91"] {
+        assert!(world.yard(&["waits", "--days", days]).is_err(), "{days}");
+    }
+}
+
+/// `yard waits`: the second table, blocked time by the ticket that
+/// blocks, with since when it counts and `blocked[]` in `--json`.
+#[test]
+fn yard_waits_gives_blocked_time_by_the_ticket_that_blocks() {
+    let world = World::new("waits-blocked");
+    let blocker = crate::store::testing::ticket(&world.store, "blocker", &[]).id;
+    crate::store::testing::ticket(&world.store, "waiting", &[blocker]);
+    world.clock.advance(Duration::from_secs(3600));
+    let shown = world.yard(&["waits"]).unwrap().text;
+    let table = shown.split("\n\n").nth(1).unwrap();
+    assert_eq!(
+        table,
+        format!(
+            "blocked on a ticket, last 7 days (since 1970-01-01)\n\
+                 ticket\tstate\ttickets\ttotal\tOnly blocker (upper bound)\ttitle\n\
+                 {blocker}\topen\t1\t1.0h\t1.0h\tblocker"
+        )
+    );
+    let value = world.value(&["waits", "--json"]);
+    assert_eq!(value["blocked"][0]["ticket"], blocker.to_string());
+    assert_eq!(value["blocked"][0]["sole_secs"], 3600);
+    assert_eq!(value["blocked_from"], 1_000);
+}
+
+/// The root parser's own build fits in a quarter of [`PARSER_STACK`]. This
+/// builds clap's tree with clap's own functions, not `Cli::command`, which
+/// would build it on the 32 MiB thread, and parses on the same small stack.
+/// It replaces the old budget of 1.8 MB, which guarded the caller's stack:
+/// the callers no longer build the parser, so what needs guarding is the
+/// margin of the reserved stack. Measured in a debug build (t-493): the
+/// build and a parse peak at about 1.6 MiB, so a quarter is 5 times
+/// that. When this overflows, the tree has grown past what 32 MiB is
+/// meant to cover: raise [`PARSER_STACK`] with it.
+#[test]
+fn the_command_tree_builds_in_a_quarter_of_the_parser_stack() {
+    std::thread::Builder::new()
+        .stack_size(PARSER_STACK / 4)
+        .spawn(|| {
+            <Cli as clap::CommandFactory>::command().debug_assert();
+            let cli =
+                <Cli as Parser>::try_parse_from(["yard", "--config", "c", "ticket", "list"])
+                    .unwrap();
+            assert!(matches!(cli.command, Command::Ticket { .. }));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The three tests that overflowed a Linux debug test thread (t-493) pass
+/// with the parser thread at half its stack, 16 MiB, so the margin is
+/// shown on every CI host, Linux included. Each runs alone in a child of
+/// this test binary, with [`PARSER_STACK_TEST_VAR`] set. The control runs
+/// one at 256 KiB, below the 1.6 MiB the build needs, and it must fail:
+/// that shows the child honours the variable, so the passes above are at
+/// 16 MiB and not at the default.
+#[test]
+fn the_overflowing_network_api_tests_pass_at_half_the_parser_stack() {
+    const TESTS: [&str; 3] = [
+        "service::console::tests::command::the_network_api_answers_each_command_as_the_socket_does",
+        "worker::tests::park_bundle::a_remote_hosts_bundle_comes_back_over_the_network_api",
+        "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
+    ];
+    let run = |test: &str, stack: usize| {
+        crate::testing::command(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--test-threads", "1"])
+            .env(PARSER_STACK_TEST_VAR, stack.to_string())
+            .env(
+                crate::testing::YARD_TEST_BINARY,
+                crate::testing::handed(crate::testing::yard_binary()),
+            )
+            .output()
+            .unwrap()
+    };
+    let control = run(TESTS[1], 256 << 10);
+    assert!(
+        !control.status.success(),
+        "{} at 256 KiB passed, so the variable is not read",
+        TESTS[1]
+    );
+    for test in TESTS {
+        let output = run(test, PARSER_STACK / 2);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{test} at 16 MiB:\n{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// `yard flake list` gives each test seen flaky with its ticket, marked
+/// `closed` when it is, or `-`, its sightings in the window by host, and its total, most first.
+#[test]
+fn yard_flake_list_gives_each_flaky_test_by_host_most_first() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let world = World::new("flake-list");
+    let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+    let seen = |test: &str, host: &str| {
+        let payload = json!({"test": test, "commit": "c1", "host": host, "source": "local"});
+        world
+            .store
+            .append_event(id, "flake.seen", &payload)
+            .unwrap();
+    };
+    assert!(
+        world
+            .yard(&["flake", "list"])
+            .unwrap()
+            .text
+            .ends_with("\nno flakes seen")
+    );
+    seen("widgets::old", "box");
+    world.clock.advance(DAY * 10);
+    seen("widgets::a", "box");
+    seen("widgets::b", "box");
+    seen("widgets::b", "ci");
+    let flake = crate::store::testing::ticket(&world.store, "Flaky test: widgets::b", &[]).id;
+    let old = crate::store::testing::ticket(&world.store, "Flaky test: widgets::old", &[]).id;
+    world.store.close_ticket(old).unwrap();
+
+    let shown = world.yard(&["flake", "list"]).unwrap().text;
+
+    assert_eq!(
+        shown,
+        format!(
+            "flaky tests, last 7 days\n\
+                 widgets::b {flake}: box 1, ci 1; 2 in all\n\
+                 widgets::a -: box 1; 1 in all\n\
+                 widgets::old {old} closed: none recent; 1 in all"
+        )
+    );
+    let value = world.value(&["flake", "list", "--json"]);
+    assert_eq!(value["flakes"][0]["hosts"]["ci"], 1);
+    assert_eq!(value["flakes"][0]["total"], 2);
+    assert_eq!(value["flakes"][0]["closed"], false);
+    assert_eq!(value["flakes"][2]["closed"], true);
+}
+
+/// `yard settle` refuses a finding of another ticket and one already
+/// closed, writing nothing; it takes an open finding no verify held.
+/// `yard role mark`: `--list` prints the set; with no flag it prints the
+/// role's mark, the same derived one each time; one flag keeps the other
+/// part and stores the pair; a taken pair names its holder; an unknown
+/// name is refused.
+#[test]
+fn role_mark_lists_prints_sets_and_refuses_a_taken_pair_or_an_unknown_name() {
+    let world = World::new("role-mark");
+    let roles = world.config.role_names();
+    let (one, two) = (roles[0], roles[1]);
+    let list = world.yard(&["role", "mark", "--list"]).unwrap();
+    assert!(list.text.starts_with("glyphs:\n  circle"), "{}", list.text);
+    assert!(list.text.contains("colours:\n  crimson"), "{}", list.text);
+    assert_eq!(list.value["glyphs"].as_array().unwrap().len(), 24);
+    let shown = world.value(&["role", "mark", "--role", one]);
+    assert_eq!(world.value(&["role", "mark", "--role", one]), shown);
+    assert_eq!(shown["picked"], false);
+    let colour = shown["mark"]["colour"].as_str().unwrap().to_string();
+    let glyph = if shown["mark"]["glyph"] == "star" {
+        "moon"
+    } else {
+        "star"
+    };
+    let set = world
+        .yard(&["role", "mark", "--role", one, "--glyph", glyph])
+        .unwrap();
+    assert_eq!(
+        set.value["new"],
+        serde_json::json!({"glyph": glyph, "colour": colour})
+    );
+    let now = world.value(&["role", "mark", "--role", one]);
+    assert_eq!(
+        (&now["mark"], &now["picked"]),
+        (&set.value["new"], &Value::Bool(true))
+    );
+    let taken = world
+        .yard(&[
+            "role", "mark", "--role", two, "--glyph", glyph, "--colour", &colour,
+        ])
+        .unwrap_err()
+        .to_string();
+    assert!(taken.contains(one), "{taken}");
+    for flag in [
+        ["--glyph", "blob"],
+        ["--colour", "yellow"],
+        ["--glyph", "owner"],
+    ] {
+        let refused = world
+            .yard(&["role", "mark", "--role", two, flag[0], flag[1]])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(flag[1]), "{refused}");
+    }
+}
+
+/// `yard role picture`: a file is told by its bytes, not its name; a
+/// wrong type, an SVG, a file over 512 KB and one outside the pixel
+/// bounds are refused and store nothing; `--clear` clears; only a
+/// configured role's own name.
+#[test]
+fn role_picture_sets_by_the_bytes_and_refuses_a_bad_file_storing_nothing() {
+    use crate::store::picture_samples::{SVG, gif, jpeg, png};
+    let world = World::new("role-picture");
+    let role = world.config.role_names()[0].to_string();
+    let file = |name: &str, bytes: &[u8]| {
+        let path = world.dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let picture = |path: &str| world.yard(&["role", "picture", path, "--by", &role]);
+    // A PNG named .gif is a PNG.
+    let set = picture(&file("face.gif", &png(128, 128))).unwrap();
+    assert_eq!(set.value["type"], "image/png", "{}", set.text);
+    let stored = world.store.picture(&role).unwrap().unwrap();
+    let mut large = png(200, 200);
+    large.resize(crate::store::PICTURE_MAX_BYTES + 1, 0);
+    for (name, bytes, why) in [
+        ("face.png", gif(), "PNG, JPEG or WebP"),
+        ("face.png", SVG.to_vec(), "SVG"),
+        ("face.svg", SVG.to_vec(), "SVG"),
+        ("big.png", large, "512 KB"),
+        ("small.jpg", jpeg(40, 40), "40 by 40"),
+        ("wide.png", png(1500, 300), "1500 by 300"),
+    ] {
+        let refused = picture(&file(name, &bytes)).unwrap_err().to_string();
+        assert!(refused.contains(why), "{name}: {refused}");
+        assert_eq!(world.store.picture(&role).unwrap().as_ref(), Some(&stored));
+    }
+    // The bytes as the socket carries them: base64 on stdin.
+    let path = file("face.jpg", &jpeg(100, 100));
+    let cli = Cli::try_parse_from(["yard", "role", "picture", &path, "--by", &role]).unwrap();
+    let sent = request(&cli.command).unwrap();
+    assert!(matches!(
+        &sent.command,
+        Command::Role { command: RoleCommand::Picture { file: Some(file), .. } } if file.as_os_str() == "-"
+    ));
+    world
+        .yard_with_stdin(&["role", "picture", "-", "--by", &role], &sent.stdin)
+        .unwrap();
+    assert_eq!(
+        world.store.picture(&role).unwrap().unwrap().bytes,
+        jpeg(100, 100)
+    );
+    // A file over the limit is refused before it is sent.
+    let mut large = jpeg(100, 100);
+    large.resize(crate::store::PICTURE_MAX_BYTES + 1, 0);
+    let path = file("large.jpg", &large);
+    let cli = Cli::try_parse_from(["yard", "role", "picture", &path, "--by", &role]).unwrap();
+    assert!(
+        request(&cli.command)
+            .unwrap_err()
+            .to_string()
+            .contains("512 KB")
+    );
+    // A name that is no role, the owner's included, sets nothing.
+    for name in ["owner", "nobody"] {
+        let refused = world
+            .yard(&["role", "picture", &path, "--by", name])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("not a configured role"), "{refused}");
+        assert_eq!(world.store.picture(name).unwrap(), None);
+    }
+    let cleared = world
+        .yard(&["role", "picture", "--clear", "--by", &role])
+        .unwrap();
+    assert_eq!(cleared.value["cleared"], true);
+    assert_eq!(world.store.picture(&role).unwrap(), None);
+    let args = ["yard", "--config", "unused.toml", "role", "picture"];
+    assert!(Cli::try_parse_from(args).is_err(), "a file or --clear");
+}
+
+#[test]
+fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
+    let text = testing::text("yard.db").replacen(
+        "[client]\n",
+        "[client]\nurl = \"https://config.example.ts.net\"\n",
+        1,
+    );
+    let with = Config::parse(&text, Path::new("/nonexistent")).unwrap();
+    let without = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
+    let env = || Some("https://env.example.ts.net".to_string());
+    let status = Command::Status {
+        role: None,
+        doing: None,
+        waiting: Vec::new(),
+    };
+    let gh_token = Command::GhToken {
+        repo: "example/widgets".to_string(),
+        workflows: false,
+        read_only: false,
+    };
+    let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
+        api_url(config, command, env)
+    };
+    // No config: the environment's address, for every command.
+    assert_eq!(url(None, &status, env()).as_deref(), env().as_deref());
+    // A config named: an ordinary command goes where the config says, or
+    // to the socket, never to YARD_URL.
+    assert_eq!(
+        url(Some(&with), &status, env()).as_deref(),
+        Some("https://config.example.ts.net")
+    );
+    assert_eq!(url(Some(&without), &status, env()), None);
+    // gh-token, which the credential helper asks, takes YARD_URL first.
+    assert_eq!(
+        url(Some(&with), &gh_token, env()).as_deref(),
+        env().as_deref()
+    );
+    assert_eq!(
+        url(Some(&with), &gh_token, None).as_deref(),
+        Some("https://config.example.ts.net")
+    );
+    assert_eq!(url(Some(&without), &gh_token, Some(String::new())), None);
+}

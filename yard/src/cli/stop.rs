@@ -1,0 +1,269 @@
+use super::*;
+
+/// The headline of the report a stop sends (console-api.md,
+/// Headlines): "<ticket> was stopped by <by>: <reason>", the reason being
+/// the first non-empty line of `why`, trimmed. One over 140 bytes has the
+/// reason cut at a character boundary and ended with "…", so the whole is at
+/// most 140 bytes; the template's words and the id are never cut.
+pub fn stop_headline(ticket: TicketId, by: &str, why: &str) -> String {
+    let reason = why
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let head = format!("{ticket} was stopped by {by}: ");
+    let whole = format!("{head}{reason}");
+    if whole.len() <= crate::store::HEADLINE_MAX {
+        return whole;
+    }
+    let room = crate::store::HEADLINE_MAX.saturating_sub(head.len() + "…".len());
+    let mut end = room.min(reason.len());
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{head}{}…", reason[..end].trim_end())
+}
+
+/// Tell the role that takes `ticket`'s `stopped` park (flywheel unless a
+/// role's `parks` list holds `stopped`; an open `stopped` park keeps its
+/// own taker) that `by` stopped `jobs` of it and
+/// why; nothing when no job was stopped or that role is the stopper.
+/// The post's headline is [`stop_headline`] (the owner's posts carry none);
+/// its body holds the whole of `why`.
+pub fn report_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    jobs: &[JobId],
+) -> Result<(), StoreError> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let taker = store.stopped_taker(ticket)?;
+    if by == taker {
+        return Ok(());
+    }
+    let jobs: Vec<String> = jobs.iter().map(ToString::to_string).collect();
+    let headline = (by != OWNER).then(|| stop_headline(ticket, by, why));
+    store.new_post_headed(
+        &NewPost {
+            sender: by.to_string(),
+            addressee: Some(taker),
+            kind: PostKind::Report,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: format!(
+                "{by} stopped {ticket}'s job {}: {why}. It parks `stopped` for you.",
+                jobs.join(", ")
+            ),
+        },
+        &[],
+        &[],
+        headline.as_deref(),
+    )?;
+    Ok(())
+}
+
+/// [`report_stop`], once the stop is recorded: a failure to post is a
+/// warning to print beside the stop's success, never an error, since a retry
+/// would record the stop again.
+pub(super) fn report_recorded_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    jobs: &[JobId],
+) -> Option<String> {
+    report_stop(store, ticket, by, why, jobs)
+        .err()
+        .map(|error| {
+            format!(
+                "warning: the stop is recorded, but its report to the role that takes the park was not posted: {error}"
+            )
+        })
+}
+
+/// The reason a stop gives, trimmed; blank is a usage error.
+pub fn stop_why(why: &str) -> Result<&str, CliError> {
+    match why.trim() {
+        "" => Err(CliError::Usage(
+            "give --why: why the job is stopped".to_string(),
+        )),
+        why => Ok(why),
+    }
+}
+
+/// Record `job.stopped` for every job of `ticket` that has not ended, with
+/// `why` and what the worktree held (read before anything stops), and report
+/// it to the role that takes the `stopped` park. For a stop that parks the ticket itself (`yard lane stop`
+/// and the console's Stop): the jobs are stopped by the caller afterwards.
+/// Returns the jobs recorded, and a warning when the report could not be posted: the stop stands, so it is no error.
+pub fn record_lane_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    state: Option<&WorktreeState>,
+) -> Result<(Vec<JobId>, Option<String>), StoreError> {
+    let mut recorded = Vec::new();
+    for job in store.unfinished_jobs(ticket)? {
+        let began = store.now();
+        let wrote = store.append_unless_ended_before(ticket, job.id, began, || {
+            let event = Event::JobStopped {
+                job: job.id,
+                by: by.to_string(),
+                why: Some(why.to_string()),
+                head: state.map(|state| state.head.clone()),
+                uncommitted: state
+                    .map(|state| state.uncommitted.clone())
+                    .unwrap_or_default(),
+            };
+            Ok(event.to_row()?)
+        })?;
+        if wrote {
+            recorded.push(job.id);
+        }
+    }
+    let warning = report_recorded_stop(store, ticket, by, why, &recorded);
+    Ok((recorded, warning))
+}
+
+/// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
+/// by key and, once that succeeds, append `job.stopped`. The check that the
+/// job has not ended and the append are one transaction. A job whose stop
+/// fails records nothing, and the loop goes on to the next; the first
+/// failure is returned once all were tried. Each event is written when the
+/// loop reaches its job, so a process that dies mid-loop leaves the later
+/// jobs unfinished in the record. A job that ended before its stop began
+/// gets no event: the output names it and the command fails. One that ended
+/// after the stop began is taken as ended by it, and is recorded.
+///
+/// `why` is required. `state` is what the worktree held, read before any
+/// stop: each `job.stopped` records it with `why`. Once a stop is recorded
+/// the role the ticket parks `stopped` for (parks.md) gets a `report` from
+/// `by` with the reason, unless `by` is that role.
+pub fn stop_jobs(
+    store: &Store,
+    ticket: TicketId,
+    by: &Option<String>,
+    why: &str,
+    state: Option<WorktreeState>,
+    stop: &dyn Fn(&str) -> Result<(), ConductorError>,
+) -> Result<Output, CliError> {
+    let by = named(by)?;
+    let why = stop_why(why)?;
+    let jobs = store.unfinished_jobs(ticket)?;
+    if jobs.is_empty() {
+        return Err(CliError::Service(format!("{ticket} has no job running")));
+    }
+    let mut lines = Vec::new();
+    let mut stopped = Vec::new();
+    let mut failed = None;
+    let mut ended = false;
+    for job in &jobs {
+        let began = store.now();
+        if let Err(error) = stop(&job.key) {
+            failed.get_or_insert(error);
+            continue;
+        }
+        let recorded = store.append_unless_ended_before(ticket, job.id, began, || {
+            let event = Event::JobStopped {
+                job: job.id,
+                by: by.to_string(),
+                why: Some(why.to_string()),
+                head: state.as_ref().map(|state| state.head.clone()),
+                uncommitted: state
+                    .as_ref()
+                    .map(|state| state.uncommitted.clone())
+                    .unwrap_or_default(),
+            };
+            Ok(event.to_row()?)
+        })?;
+        if recorded {
+            lines.push(format!(
+                "stopped {} job {} of {ticket}; its pass parks it",
+                job.kind, job.id
+            ));
+            stopped.push(job);
+        } else {
+            let result = match store
+                .jobs(ticket)?
+                .iter()
+                .find(|row| row.id == job.id)
+                .and_then(|row| row.state)
+            {
+                Some(JobState::Succeeded) => "succeeded",
+                Some(JobState::Failed) => "failed",
+                None => "unknown",
+            };
+            lines.push(format!(
+                "job {} had already ended ({result}); not stopped",
+                job.id
+            ));
+            ended = true;
+        }
+    }
+    let stopped_ids: Vec<JobId> = stopped.iter().map(|job| job.id).collect();
+    let warning = report_recorded_stop(store, ticket, by, why, &stopped_ids);
+    if let Some(error) = failed {
+        if lines.is_empty() {
+            return Err(error.into());
+        }
+        lines.extend(warning);
+        lines.push(error.to_string());
+        return Err(CliError::Service(lines.join("\n")));
+    }
+    if ended {
+        lines.extend(warning);
+        return Err(CliError::Service(lines.join("\n")));
+    }
+    let mut output = Output::new(stopped, lines.join("\n"))?;
+    output.notes.extend(warning);
+    Ok(output)
+}
+
+/// `yard set` and `yard settings`, as `by` (`docs/design/settings.md`).
+/// yardd's own config is the file's: the value in force is read from the
+/// store at each use.
+pub fn settings_command(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    by: &str,
+) -> Result<Output, CliError> {
+    match command {
+        Command::Set(SetArgs {
+            key,
+            value,
+            clear,
+            why,
+        }) => {
+            let value = (!clear).then_some(value.as_deref()).flatten();
+            let event = crate::settings::set(config, store, key, value, by, why)?;
+            let text = match value {
+                Some(_) => format!(
+                    "{key} = {}: the next use takes it",
+                    event.payload["to"].as_str().unwrap_or_default()
+                ),
+                None => format!("{key}: the file's value is back in force"),
+            };
+            Output::new(&event.payload, text)
+        }
+        _ => {
+            let rows = crate::settings::view(config, store)?;
+            let text = crate::settings::text(&rows, store.now());
+            Output::new(&rows, text)
+        }
+    }
+}
+
+/// Set the `by` a command's record carries to `name`: where the caller gave
+/// none, or with `overwrite` whatever the caller gave.
+pub fn set_by(command: &mut Command, name: &str, overwrite: bool) {
+    if let Some(by) = by_of(command)
+        && (overwrite || by.is_none())
+    {
+        *by = Some(name.to_string());
+    }
+}

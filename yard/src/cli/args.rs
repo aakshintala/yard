@@ -1,0 +1,1027 @@
+use super::*;
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlakeCommand {
+    /// One line per test ever seen flaky: its open flake ticket or `-`, its
+    /// sightings over the last 7 days by host, and its total, most recent
+    /// sightings first.
+    List,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckCommand {
+    /// Delete the receipts a ticket's passed checks left, so no later check
+    /// of the same tree is taken as passed without running. A role's.
+    Forget {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineCommand {
+    /// Print a pipeline as a table of node, type and edges. Only the
+    /// built-in `default`, today's order, exists yet.
+    Show {
+        /// The pipeline. Default: `default`.
+        name: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportCommand {
+    /// For each open ticket of the repo: push its saved head to its branch,
+    /// write its blockers, park, decisions and notes as one comment on its
+    /// issue, and put back a process label the old tools read. Refuses, and
+    /// writes nothing, while any ticket runs or any state has no label. A
+    /// second run edits the same comments.
+    Github {
+        /// The repo, `owner/name`, as the config names it.
+        repo: String,
+        /// The role exporting. Checked against the caller's token. Default:
+        /// the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportCommand {
+    /// Make a ticket of each open issue of the repo that has none, with
+    /// its kind, labels, holds, edges, gates, park, rulings and plan. A
+    /// second run writes nothing; a stopped run, run again, finishes.
+    Github {
+        /// The repo, `owner/name`, as the config names it.
+        repo: String,
+        /// A directory of park files, `<issue number>.md`: `for:`, `round:`
+        /// and `branch:` lines, a blank line, then what the ticket waits on.
+        #[arg(long)]
+        parks: Option<PathBuf>,
+        /// Print every ticket the run would make, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// The role importing: the tickets' filer. Checked against the
+        /// caller's token. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MilestoneCommand {
+    /// Move a milestone to place `n` of its repo's order; those between
+    /// shift by one. A place past the end moves it to the end. The next
+    /// dispatcher tick reads the new order; no running ticket stops.
+    Rank {
+        name: String,
+        n: i64,
+        /// Why the order changes.
+        #[arg(long)]
+        why: Option<String>,
+        /// The repo, as `<owner>/<name>`: needed only when more than one
+        /// repo has a milestone of that name.
+        #[arg(long)]
+        repo: Option<String>,
+        /// The role ranking. Checked against the caller's token: it must be
+        /// the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Print each repo's milestones in order, with open and done counts.
+    List {
+        /// Only this repo, as `<owner>/<name>`.
+        #[arg(long)]
+        repo: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionCommand {
+    /// Record an answer the owner gave in this role's session as the
+    /// owner's (kind `owner_session`), on a ticket or a board topic. Of two
+    /// owner answers on one subject, the one the owner said later holds.
+    /// yardd reports each record to the owner, who can retract it.
+    Record {
+        /// The owner's words, quoted, with nothing added.
+        #[arg(long)]
+        owner_said: String,
+        /// When the owner said it: RFC 3339 with an offset, or Unix
+        /// milliseconds. Default: now.
+        #[arg(long)]
+        said_at: Option<String>,
+        /// What the owner was asked, in a line.
+        #[arg(long)]
+        asked: String,
+        /// What the answer covers: the actions it plainly allows.
+        #[arg(long)]
+        covers: String,
+        /// How long it holds: `once` (until used, its ticket closes, or
+        /// `[owner] once_days` pass on a topic), `until:<time>` (RFC 3339
+        /// with an offset, or Unix milliseconds), or `standing` (until
+        /// ended or replaced: only the owner's stated rule).
+        #[arg(long)]
+        life: String,
+        /// What ends a `standing` record, in the owner's words.
+        #[arg(long)]
+        ends_when: Option<String>,
+        /// The keep-list item it approves: credentials, spend, deletion,
+        /// permissions, merge_override, user_visible, persistent or
+        /// owner_rules. The record is pending, and approves nothing, until
+        /// the owner confirms it on the console.
+        #[arg(long)]
+        keep_list: Option<String>,
+        /// A role that acts on it: alerted when it is written, or when the
+        /// owner confirms a pending record. Repeat for each role.
+        #[arg(long = "for")]
+        for_roles: Vec<String>,
+        /// Open a topic with this title for it, as its subject.
+        #[arg(long, conflicts_with_all = ["ticket", "topic"])]
+        title: Option<String>,
+        /// The ticket it is about.
+        #[arg(long, value_parser = parse_ticket, required_unless_present_any = ["topic", "title"])]
+        ticket: Option<TicketId>,
+        /// Any post in the topic it answers.
+        #[arg(long)]
+        topic: Option<i64>,
+        /// The role recording it. Checked against the caller's token: it
+        /// must be the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Say that this role ran a `once` record: what it did. The record is
+    /// used when every role it is for has run it, or at its first use when
+    /// it names none.
+    Use {
+        /// The record, `D-<ticket>-<n>` or `D-P<topic>-<n>`.
+        id: String,
+        /// What the role did under it.
+        #[arg(long)]
+        did: String,
+        /// The role. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// End a record that holds or is replaced: it no longer counts.
+    End {
+        /// The record, `D-<ticket>-<n>` or `D-P<topic>-<n>`.
+        id: String,
+        /// Why it ends.
+        #[arg(long)]
+        why: String,
+        /// The role. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobCommand {
+    /// Stop every job of the ticket that has not ended. Its pass then parks
+    /// the ticket `stopped` for flywheel, or the role whose `parks` list
+    /// holds `stopped`, who gets a `report` with the reason; `yard unpark`
+    /// lets it run again. `job cancel` is the same.
+    #[command(visible_alias = "cancel")]
+    Stop {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Who stops it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why: recorded on `job.stopped` and sent to the role that takes the park.
+        #[arg(long)]
+        why: String,
+    },
+    /// Move a running job to another tools version: the host's current one,
+    /// or `--to`. Appends `tools.changed` and reports to flywheel.
+    Retool {
+        /// The job's id.
+        job: i64,
+        /// The version to move to. Default: the host's current one.
+        #[arg(long)]
+        to: Option<String>,
+        /// Why: recorded on `tools.changed`.
+        #[arg(long)]
+        why: String,
+        /// Who moves it. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// A job's record: its ticket, host, state and tools version.
+    Show {
+        /// The job's id.
+        job: i64,
+    },
+    /// End the job you are running with an outcome and its handoff form, a
+    /// JSON file (`docs/design/pipeline.md`, sections 2 and 3). yardd checks
+    /// the form against the job's node and stores it, or refuses with one
+    /// line per fault: correct the file and run it again. It runs once per
+    /// job, and only for the lane's own job.
+    End {
+        /// `done`, `question` or `blocked` for an author's job.
+        outcome: String,
+        /// The form, a JSON file; `-` reads it from stdin.
+        #[arg(long, required = true)]
+        form: Option<PathBuf>,
+        /// The job, by the key it was started under. Default: `YARD_JOB`,
+        /// which yard sets in every model job's environment.
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+    },
+    /// Start a helper job from an activation: a model session that reads
+    /// and computes for you and writes nothing to the store
+    /// (`docs/design/harness.md`, section 1). Prints its id and returns;
+    /// `yard job wait <id>` reads its answer. It runs on the control host
+    /// as your role's user, with `YARD_ACTIVATION`, `YARD_DELEGATED=1` and
+    /// no token, counts against your role's day and is stopped when your
+    /// activation ends. Refused outside an activation, and for a model
+    /// whose harness does not carry the environment (`carries_env =
+    /// false`).
+    Run {
+        /// The model it runs on, as a model list names it.
+        #[arg(long)]
+        model: String,
+        /// Its prompt, a file; `-` reads it from stdin.
+        #[arg(long = "prompt-file", required = true)]
+        prompt_file: Option<PathBuf>,
+        /// The directory it runs in, on the control host. Default: the
+        /// one your activation runs in.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Wait for a helper job of your role to end. Done: prints its final
+    /// text and exits 0; with no text, prints nothing and says so on
+    /// stderr. Failed or cancelled: prints nothing, exits 1 and says on
+    /// stderr `failed: <reason>` or `cancelled: <why>`.
+    Wait {
+        /// The id `yard job run` printed.
+        job: i64,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildCommand {
+    /// Run a build in one of the host's build slots (repos.md section 3).
+    Slot {
+        #[command(subcommand)]
+        command: SlotCommand,
+    },
+    /// A repo's build cache on a host. yardd only.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotCommand {
+    /// Run `<command>` in a build slot of the caller's host, waiting while
+    /// every slot is held. Its environment gets the repo's `check_env`, filled
+    /// for the slot by its `job_build_dir`. The slot is freed when the
+    /// command exits; at the repo's check timeout, or when this process dies,
+    /// the command's process group is killed and the slot freed once it is
+    /// gone.
+    Run {
+        /// The job it runs for, by the key it was started under. Default:
+        /// `YARD_JOB`.
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+        /// The command and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Take a slot for `slot run`, waiting a while for one. yardd only.
+    #[command(hide = true)]
+    Take {
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+    },
+    /// Claim the slot `slot run` took, as its guard; refused once it was
+    /// given back. yardd only.
+    #[command(hide = true)]
+    Claim {
+        key: String,
+        /// The guard's process id, or its command's group once it runs,
+        /// kept so a restart of yardd can tell a build still running from
+        /// one gone.
+        #[arg(long)]
+        pid: Option<u32>,
+    },
+    /// Free the slot `slot run` took. yardd only.
+    #[command(hide = true)]
+    Free { key: String },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheCommand {
+    /// Remove the repo's whole build cache on a host. Refused while a build
+    /// of the repo runs there.
+    Clear {
+        /// The repo, `owner/name`.
+        #[arg(long)]
+        repo: String,
+        /// The host. Default: `[service] host`.
+        #[arg(long)]
+        host: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolsCommand {
+    /// Ask every worker to install the tools repo at `sha`, a commit on its
+    /// base branch, and make it the version new jobs start with.
+    Deploy {
+        sha: String,
+        /// Who deploys. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartCommand {
+    /// Cancel a role's running session; the next tag, note or commitment
+    /// starts a fresh one. Nothing runs through yardd until roles.md R5, so
+    /// it says the role has nothing running.
+    Role { role: String },
+    /// Send `restart` to the worker of every connected host: each re-execs
+    /// itself and its jobs keep running.
+    Workers,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneCommand {
+    /// Park a ticket that holds a live claim with `stopped` for flywheel, or
+    /// the role whose `parks` list holds `stopped`, then cancel its running job, if one runs. A ticket waiting on CI can
+    /// be stopped; `yard job stop` needs a job.
+    Stop {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Who stops it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why: recorded on `job.stopped` and sent to the role that takes the park.
+        #[arg(long)]
+        why: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewCommand {
+    /// From now on, count only the review worker's review and verify
+    /// records, run those jobs on it, and post `yard/review` only from its
+    /// records. Refused while `[identity] enforce` is not `on`, while yardd
+    /// runs jobs as its own children, or while the store holds any
+    /// `worker:review` token or record. It is never turned off. Admin only.
+    TrustOn,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertCommand {
+    /// Hand yardd's alert to the owner: their card opens with your words,
+    /// and you join its thread, so their reply reaches you. Only for the
+    /// host, GitHub, queued-check, token-cap and failed-activation alerts,
+    /// while the cause is open and the owner does not have it yet.
+    Hand {
+        /// The alert yardd posted to a role.
+        post: i64,
+        /// Why the owner should have it, one line: what you need of them.
+        #[arg(long)]
+        why: String,
+        /// The role handing it on. Checked against the caller's token: it must be the caller's own
+        /// name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostCommand {
+    /// Park every open ticket placed on the host with `host_lost`, and run
+    /// their later git calls on this box's clone. Refused while the host's
+    /// worker is connected, and until its lease has ended: `worker_lease_secs`
+    /// plus 60 s after the last heartbeat yardd answered, or after yardd
+    /// started.
+    Forget {
+        host: String,
+        /// Who forgets it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushCommand {
+    /// Make a new key pair for notifications and remove every subscribed
+    /// device: the answer to a leaked key. Each device turns notifications
+    /// on again.
+    Rotate,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerCommand {
+    /// Print a one-time code, good for 10 minutes, that enrols one passkey
+    /// on the console's /enrol page.
+    Enroll {
+        /// What to call the passkey: phone, mac.
+        #[arg(long)]
+        label: String,
+    },
+    /// Print the live passkeys.
+    List,
+    /// Revoke a passkey by its id.
+    Revoke { id: i64 },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitmentCommand {
+    /// Add an open commitment. Prints its id, `C-<n>`.
+    Add {
+        /// The role that owns it.
+        #[arg(long)]
+        role: String,
+        /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
+        /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
+        /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
+        /// in:<n>h, in:<n>d (stored as at:). With --repeat: ticket:*:new,
+        /// ticket:*:closed, ticket:*:merged, ticket:*:parked[:<reason>],
+        /// post:<kind> (not post:due), every:<n>h or every:<n>d.
+        #[arg(long)]
+        when: String,
+        /// What to do when it fires, at most 400 bytes.
+        #[arg(long)]
+        then: String,
+        /// Fire on every match and stay open until dropped. Needs the
+        /// role's max_tokens_per_day; every: is at least 1 hour; at most
+        /// 10 per role.
+        #[arg(long)]
+        repeat: bool,
+    },
+    /// Print commitments, oldest first. Default: open and fired.
+    List {
+        /// Only this role's.
+        #[arg(long)]
+        role: Option<String>,
+        /// open, fired or all.
+        #[arg(long, value_parser = ["open", "fired", "all"])]
+        state: Option<String>,
+    },
+    /// Mark an open or fired commitment done.
+    Done {
+        /// `C-<n>` or `<n>`.
+        #[arg(value_parser = parse_commitment)]
+        id: i64,
+        /// What was done.
+        #[arg(long)]
+        text: Option<String>,
+    },
+    /// Drop an open or fired commitment.
+    Drop {
+        /// `C-<n>` or `<n>`.
+        #[arg(value_parser = parse_commitment)]
+        id: i64,
+        /// Why it is dropped.
+        #[arg(long)]
+        why: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenCommand {
+    /// Issue a token and print it. It is shown this once; yardd keeps only
+    /// its hash. Admin only.
+    Issue {
+        /// surveyor, flywheel, switchyard, worker:<host> or worker:review.
+        #[arg(long)]
+        identity: String,
+        /// The only Unix uid the token is accepted from.
+        #[arg(long)]
+        bind_uid: Option<u32>,
+        /// Days until it expires. Default from [identity] in the config.
+        #[arg(long)]
+        expires_days: Option<u32>,
+    },
+    /// Print the live tokens, never their hashes. Admin only.
+    List,
+    /// Revoke a token by id, every live token of an identity, or all. Admin only.
+    Revoke {
+        #[arg(required_unless_present_any = ["identity", "all"], conflicts_with_all = ["identity", "all"])]
+        id: Option<i64>,
+        #[arg(long, conflicts_with = "all")]
+        identity: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Replace the token this request carries with a new one and print it.
+    Rotate,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkCommand {
+    /// Open a piece of work, or with `--stream` a stream. Any role opens a
+    /// piece of work; the triage role opens a stream.
+    Open {
+        /// Its name, in one line of at most 140 bytes.
+        #[arg(long)]
+        name: String,
+        /// `[a-z][a-z0-9-]*`, unique.
+        #[arg(long)]
+        slug: String,
+        /// What belongs in it, in one line of at most 140 bytes.
+        #[arg(long)]
+        scope: String,
+        /// Open a stream: a standing flow of like threads that never ends.
+        #[arg(long, requires = "keeper")]
+        stream: bool,
+        /// A stream's keeper: the role that moves a thread out of it when it
+        /// stops being routine.
+        #[arg(long, requires = "stream")]
+        keeper: Option<String>,
+        /// The role opening it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// List every piece of work, then every stream: slug, kind, `current` or
+    /// `finished`, open threads, keeper or `-`, and name.
+    List,
+}
+
+/// `yard file` (console-api.md, Amendment 2026-12-06 (12)). `begin`,
+/// `chunk`, `end` and `read` are the messages a file travels in on the
+/// socket (contracts.md, Board): the client sends them for `yard post
+/// --file` and `yard file get`.
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileCommand {
+    /// Write a file's bytes to `--out`: a file of any post, or the caller's
+    /// own upload.
+    Get {
+        id: i64,
+        /// Where to write it.
+        #[arg(long)]
+        out: PathBuf,
+        /// Who reads it: the caller. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Remove a file from its post: the owner any, a role one on its own
+    /// post. It is no longer served; the bytes stay until `purge`.
+    Rm {
+        id: i64,
+        /// Who removes it: the caller. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// List the stored hashes no file uses, with their sizes; delete them
+    /// with `--yes`. An upload waiting for its post keeps its bytes. The
+    /// owner's.
+    Purge {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Begin an upload of `--size` bytes named `--name`: its id.
+    #[command(hide = true)]
+    Begin {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        size: u64,
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Add the bytes on stdin, base64, at `--offset` of an upload: at most
+    /// 512 KiB of bytes, in order.
+    #[command(hide = true)]
+    Chunk {
+        upload: i64,
+        #[arg(long)]
+        offset: u64,
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// End an upload whose bytes hash to `--hash` (SHA-256, hex): checked
+    /// as the console's upload is, it waits an hour for its post.
+    #[command(hide = true)]
+    End {
+        upload: i64,
+        #[arg(long)]
+        hash: String,
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Read `--length` bytes of a file from `--offset`, as base64.
+    #[command(hide = true)]
+    Read {
+        id: i64,
+        #[arg(long)]
+        offset: u64,
+        #[arg(long)]
+        length: u64,
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleCommand {
+    /// Print a role's mark, or set it with `--glyph`, `--colour` or both:
+    /// the part not given stays as the mark has it now, and the whole pair
+    /// is stored as picked. A pair another role holds is refused with its
+    /// name. `--list` prints the glyphs and colours to pick from.
+    Mark {
+        /// The role. Default: the caller. A role sets only its own; admin
+        /// any role's.
+        #[arg(long)]
+        role: Option<String>,
+        /// A glyph name from `--list`.
+        #[arg(long, conflicts_with = "list")]
+        glyph: Option<String>,
+        /// A colour name from `--list`.
+        #[arg(long, conflicts_with = "list")]
+        colour: Option<String>,
+        /// Print the glyphs and colours of the set.
+        #[arg(long)]
+        list: bool,
+        /// Who sets it. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Set the caller's own picture from a PNG, JPEG or WebP file, or clear
+    /// it with `--clear`. The file is told by its leading bytes, not its
+    /// name; at most 512 KB, 64 to 1024 pixels a side. The console draws it
+    /// in place of the mark.
+    #[command(group(clap::ArgGroup::new("picture").required(true).args(["file", "clear"])))]
+    Picture {
+        /// The picture file; `-` reads it from stdin.
+        file: Option<PathBuf>,
+        /// Clear the picture: the console draws the mark again.
+        #[arg(long)]
+        clear: bool,
+        /// Whose picture: the caller's own name, checked against its token.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopicCommand {
+    /// Set the piece of work or stream of the topic a post is in, and write
+    /// an event in it naming who placed it. The triage role places any
+    /// thread; any role places one out of a stream.
+    Place {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The piece of work or stream, by slug.
+        #[arg(long, required_unless_present = "general", conflicts_with = "general")]
+        work: Option<String>,
+        /// Put it in General: out of any piece of work, or a thread not
+        /// yet placed.
+        #[arg(long)]
+        general: bool,
+        /// The role placing it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Rename the thread a post is in: store the title on its root and
+    /// write an event naming who renamed it. A role renames a thread it is
+    /// a member of.
+    Rename {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The new title: one line, 1 to 120 bytes after trimming.
+        #[arg(long)]
+        title: String,
+        /// The role renaming it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Attach a live session to a topic: no activation starts for it while
+    /// the session's heartbeat is fresh. Run it again as the heartbeat.
+    /// With `--new`, open the topic first.
+    Attach {
+        /// The topic's root, or any post in it.
+        #[arg(required_unless_present = "new", conflicts_with = "new")]
+        topic: Option<i64>,
+        /// Open a topic with `--to`, `--kind` and `--text`, and attach to it.
+        #[arg(long, requires_all = ["to", "text"])]
+        new: bool,
+        /// The new topic's addressee.
+        #[arg(long)]
+        to: Option<String>,
+        /// The new topic's kind: question or note.
+        #[arg(long, value_parser = parse_post_kind, default_value = "note")]
+        kind: PostKind,
+        /// The new topic's text.
+        #[arg(long)]
+        text: Option<String>,
+        /// The role whose session attaches. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Reopen a closed topic you are a member of: every post and member
+    /// stays, an event says who reopened it and why, and nobody owes a reply
+    /// but the asked party of a question still unanswered.
+    Reopen {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// Why it is open again: required, and written in the event.
+        #[arg(long)]
+        why: String,
+        /// The role reopening it. Checked against the caller's token: it must be the caller's
+        /// own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Detach a live session from a topic: a later reply starts an
+    /// activation again.
+    Detach {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The role whose session detaches. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParkCommand {
+    /// Hand a parked ticket to another role: appends `park.moved`, closes
+    /// the park's topic and opens one to the new taker.
+    Move {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The new taker: a role, or `owner`.
+        #[arg(long)]
+        to: String,
+        /// Why it moves.
+        #[arg(long)]
+        why: String,
+        /// The role moving it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Get the commit a `workflow_edit` park holds, for its taker to push
+    /// (parks.md section 3b): the held head, or what a close saves. The
+    /// runner on the ticket's host writes a git bundle holding one ref at
+    /// that commit; it lands at `--out`. Prints the commit and the ref to
+    /// push it to, and records `park.bundled`. Only the park's taker may,
+    /// and `admin` while roles share `yardd`'s user (identities.md section 5).
+    Bundle {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Where to write the bundle.
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnoseCommand {
+    /// Release a `cause_not_found` park by running the diagnosis once more,
+    /// on the `deep` list of `[models.diagnose]`: appends `diagnose.again`
+    /// and `unparked`. Once per ticket; refused when no deep list other than
+    /// the one the first diagnosis used is configured.
+    Again {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role asking. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
+/// A note's text: refused when blank.
+/// The longest CI job name `yard unpark --ci-job` takes, in bytes.
+pub(super) const CI_JOB_MAX: usize = 100;
+
+/// A `yard unpark --ci-job` name: letters, digits, `.`, `_`, ` ` and `-`,
+/// at most [`CI_JOB_MAX`] bytes (review-rounds.md, section 2c).
+pub(super) fn parse_ci_job(name: &str) -> Result<String, String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-');
+    if name.is_empty() || !name.chars().all(allowed) {
+        return Err(format!(
+            "the CI job name {name:?} may hold only letters, digits, `.`, `_`, ` ` and `-`"
+        ));
+    }
+    if name.len() > CI_JOB_MAX {
+        return Err(format!("the CI job name is over {CI_JOB_MAX} bytes"));
+    }
+    Ok(name.to_string())
+}
+
+pub(super) fn parse_text(text: &str) -> Result<String, String> {
+    match text.trim().is_empty() {
+        true => Err("the text is blank".to_string()),
+        false => Ok(text.to_string()),
+    }
+}
+
+/// A resolution note: refused when blank.
+pub(super) fn parse_note(text: &str) -> Result<String, String> {
+    match text.trim().is_empty() {
+        true => Err("the resolution note is blank".to_string()),
+        false => Ok(text.to_string()),
+    }
+}
+
+pub(super) fn parse_why(text: &str) -> Result<String, String> {
+    match text.trim().is_empty() {
+        true => Err("--why is blank".to_string()),
+        false => Ok(text.to_string()),
+    }
+}
+
+pub(super) fn parse_kind(text: &str) -> Result<TicketKind, serde_json::Error> {
+    serde_json::from_value(Value::String(text.to_string()))
+}
+
+pub(super) fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
+    serde_json::from_value(Value::String(text.to_string()))
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImproveCommand {
+    /// Print one input of the role's self-improvement run for the current
+    /// period, whole, with no budget: what a "left out" line leaves out.
+    Inputs {
+        #[arg(long)]
+        role: String,
+        /// owner, misses, parks, retries, refusals, cost, activations,
+        /// repeating, commitments, cross, reach, lessons or report.
+        #[arg(long)]
+        input: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationCommand {
+    /// Print the brief an activation of the role would get for the subject,
+    /// starting nothing and recording nothing.
+    Brief {
+        #[arg(long)]
+        role: String,
+        /// topic:<root>, post:<id>, park:<event seq>, due:<commitment> or improve.
+        #[arg(long)]
+        subject: String,
+    },
+    /// List activations, newest first.
+    List {
+        #[arg(long)]
+        role: Option<String>,
+        /// Only those queued in the last this many days.
+        #[arg(long)]
+        days: Option<u32>,
+    },
+    /// One activation, with its log path.
+    Show {
+        #[arg(value_parser = parse_activation)]
+        id: i64,
+    },
+    /// Queue an activation by hand. Not held by `max_tokens_per_day`.
+    Start {
+        #[arg(long)]
+        role: String,
+        /// topic:<root>, post:<id>, park:<event seq> or due:<commitment>.
+        #[arg(long)]
+        subject: String,
+        /// Who starts it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// End an activation: a queued one now, a running one once yardd stops
+    /// its job. End reason `stopped`; nothing starts again for it.
+    Stop {
+        #[arg(value_parser = parse_activation)]
+        id: i64,
+    },
+    /// Print the instruction the harness's summary follows at a compaction
+    /// (roles.md, section 10). Run by the `PreCompact` hook yardd writes.
+    CompactNote,
+    /// After a compaction: print the brief as built now, with the subject
+    /// header in place of part 6 and its newest posts, and record the
+    /// compaction. Run by the `SessionStart` hook yardd writes, from the
+    /// activation, with the hook's input on stdin.
+    Restore,
+    /// Record the compaction `restore` printed the brief for. Run by
+    /// `yard activation restore` itself once its text is out, so a restore
+    /// that never reached the harness is not recorded as one that did.
+    #[command(hide = true)]
+    Restored {
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long)]
+        after: Option<u64>,
+        #[arg(long)]
+        mark: Option<String>,
+        /// The store sequence number the printed brief was built at.
+        #[arg(long)]
+        shown_seq: i64,
+        /// The hash of the fixed part the printed brief carried.
+        #[arg(long)]
+        fixed_hash: Option<String>,
+    },
+    /// Per role and UTC day: the activations' tokens, wall time and cost,
+    /// the count of unprompted notes, and the long session's recorded day
+    /// beside them.
+    Cost {
+        #[arg(long)]
+        role: Option<String>,
+        /// How many days back, today included. Default: 7.
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+        /// Print the ruling-quality figures instead (roles.md section 9):
+        /// review rounds after the role's answers and unparks, its decisions
+        /// replaced or corrected within 7 days, and those the owner replaced.
+        #[arg(long)]
+        quality: bool,
+        /// With --quality, only this UTC day (`YYYY-MM-DD`), in place of
+        /// --days.
+        #[arg(long, requires = "quality")]
+        day: Option<String>,
+    },
+    /// A tool call a role's session asks the owner for: run by `yard
+    /// supervise` with the activation's token (harness.md, H12). It sits
+    /// here, not at the top: a variant of the root `Command` adds its
+    /// builder's whole frame to the one clap builds the parser in, and a
+    /// debug test thread's stack has no room left for it.
+    #[command(hide = true)]
+    Permission {
+        #[command(subcommand)]
+        command: permission::PermissionCommand,
+    },
+}
+
+/// An activation id: `A-<n>` or `<n>`.
+pub(super) fn parse_activation(text: &str) -> Result<i64, String> {
+    text.strip_prefix("A-")
+        .unwrap_or(text)
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("`{text}` is not an activation: write A-<n>"))
+}
+
+pub(super) fn parse_reach(text: &str) -> Result<ReachKind, String> {
+    serde_json::from_value(Value::String(text.to_string()))
+        .map_err(|_| format!("`{text}` is not a reach: ticket or repo"))
+}
+
+pub(super) fn parse_tier(text: &str) -> Result<Tier, serde_json::Error> {
+    serde_json::from_value(Value::String(text.to_string()))
+}
+
+pub(super) fn parse_priority(text: &str) -> Result<Priority, serde_json::Error> {
+    serde_json::from_value(Value::String(text.to_string()))
+}
+
+/// A commitment id, written `C-<n>` or `<n>`.
+pub(super) fn parse_commitment(text: &str) -> Result<i64, String> {
+    text.strip_prefix("C-")
+        .unwrap_or(text)
+        .parse()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("`{text}` is not a commitment id (expected C-<n>)"))
+}

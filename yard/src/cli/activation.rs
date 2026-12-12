@@ -1,0 +1,407 @@
+use super::*;
+
+/// One line of `yard activation cost`: the activations' figures, then the
+/// long session's recorded day. An unknown figure prints as `-`.
+pub fn cost_line(day: &crate::store::CostDay) -> String {
+    let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
+    let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
+    let session = match &day.session {
+        Some(session) => format!(
+            "in {} cache read {} cache write {} out {} wall {} ms {} turns cost {}",
+            session.tokens_in,
+            session.cache_read,
+            session.cache_write,
+            session.tokens_out,
+            session.wall_ms,
+            session.turns,
+            usd(session.cost_usd)
+        ),
+        None => "none recorded".to_string(),
+    };
+    let late = match day.late_wakes.as_slice() {
+        [] => "none".to_string(),
+        wakes => wakes
+            .iter()
+            .map(|wake| format!("A-{} cache write {}", wake.activation, n(wake.cache_write)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let kinds = match day.cost_by_kind.is_empty() {
+        true => "-".to_string(),
+        false => day
+            .cost_by_kind
+            .iter()
+            .map(|(kind, cost)| format!("{kind} ${cost:.2}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let by_session = match day.compactions_by_session.as_slice() {
+        [] => String::new(),
+        each => format!(
+            " ({})",
+            each.iter()
+                .map(|each| match each.session {
+                    Some(session) => format!("session {session}: {}", each.compactions),
+                    None => format!("no session: {}", each.compactions),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let park = day
+        .park_answer_median_ms
+        .map_or("-".to_string(), |ms| format!("{:.0} s", ms / 1000.0));
+    let per = match day.activations {
+        0 => "-".to_string(),
+        n => format!("{:.1}", day.journal_lines as f64 / n as f64),
+    };
+    format!(
+        "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
+         helpers {} tokens in {} jobs ({} with no usage)\t\
+         cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
+         journal {} lines, {per} per activation, {} activations wrote none\t\
+         lookups {} searches, {} queries, {} found nothing, {} session shows\t\
+         compactions {} in {} sessions{by_session}\tlate wakes {late}\tcost by kind {kinds}\t\
+         park to answer median {park}\t\
+         improve runs {} tokens, stand-up {} tokens\t\
+         long session: {session}",
+        day.role,
+        day.day,
+        day.activations,
+        n(day.tokens_in),
+        n(day.cache_read),
+        n(day.cache_write),
+        n(day.tokens_out),
+        n(day.wall_ms),
+        n(day.delegated_tokens),
+        day.delegated_jobs,
+        day.delegated_missing,
+        usd(day.cost_usd),
+        day.cost_missing,
+        day.unprompted_notes,
+        day.misses_by_role,
+        day.misses_by_others,
+        day.journal_lines,
+        day.journal_none,
+        day.searches,
+        day.queries,
+        day.lookups_empty,
+        day.session_shows,
+        day.compactions,
+        day.sessions,
+        day.improve_tokens,
+        day.standup_tokens,
+    )
+}
+
+/// The GitHub API budget left for each App as of `yardd`'s last call that
+/// reported one: the model quota and this budget are what the two roles
+/// that operate lanes share (roles.md section 1, "Areas").
+pub(super) fn github_budget_lines(budgets: &[(String, i64, crate::types::Timestamp)]) -> Vec<String> {
+    if budgets.is_empty() {
+        return vec!["GitHub API budget: no call has reported one".to_string()];
+    }
+    budgets
+        .iter()
+        .map(|(app, remaining, at)| {
+            format!(
+                "GitHub API budget of App {app}: {remaining} requests left as of {}",
+                crate::store::format_at(*at)
+            )
+        })
+        .collect()
+}
+
+/// One day of `yard activation cost --quality`: a heading line, then each
+/// figure with the ids it counted.
+pub(super) fn quality_lines(day: &crate::store::QualityDay) -> String {
+    let ids = |ids: &[String]| match ids {
+        [] => String::new(),
+        ids => format!(": {}", ids.join(" ")),
+    };
+    let median = day
+        .rounds_median
+        .map_or("-".to_string(), |median| format!("{median}"));
+    let counted: Vec<String> = day
+        .rounds
+        .iter()
+        .map(|ruling| format!("{} ({})", ruling.id, ruling.rounds))
+        .collect();
+    let open = match day.rounds_open.as_slice() {
+        [] => String::new(),
+        open => format!("; open: {}", open.join(" ")),
+    };
+    format!(
+        "{} {}\n\
+         \x20 review rounds after a ruling, median {median} of {}{}{open}\n\
+         \x20 replaced by another role or the owner within 7 days {}{}\n\
+         \x20 replaced by itself (corrections) {}{}\n\
+         \x20 replaced by the owner {}{}\n\
+         \x20 (decision posts only: a D- ruling has no replace path, so none is counted)\n\
+         \x20 objections to its decisions {}{}\n\
+         \x20 ratifications with conditions {}{}\n\
+         \x20 major decisions replaced after an objection {}{}",
+        day.role,
+        day.day,
+        counted.len(),
+        ids(&counted),
+        day.replaced.len(),
+        ids(&day.replaced),
+        day.corrected.len(),
+        ids(&day.corrected),
+        day.overridden.len(),
+        ids(&day.overridden),
+        day.objections.len(),
+        ids(&day.objections),
+        day.conditioned.len(),
+        ids(&day.conditioned),
+        day.replaced_after_objection.len(),
+        ids(&day.replaced_after_objection),
+    )
+}
+
+/// One line of `yard activation list`.
+pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
+    let state = match row.end_reason {
+        Some(reason) => format!("ended {}", word(&reason).unwrap_or_default()),
+        None => word(&row.state).unwrap_or_default(),
+    };
+    let tokens = match (&row.usage, row.tokens) {
+        (Some(_), _) => " tokens unknown".to_string(),
+        (None, Some(tokens)) => format!(" {tokens} tokens"),
+        (None, None) => String::new(),
+    };
+    // Requests refused past `[owner] permission_open` (D-283-1, 2).
+    let refused = match row.permissions_refused {
+        0 => String::new(),
+        n => format!(" {n} permission requests refused"),
+    };
+    // Its helper jobs (harness.md section 1), when it started any.
+    let delegated = match row.delegated.jobs {
+        0 => String::new(),
+        _ => format!(" delegated {}", row.delegated.words()),
+    };
+    format!(
+        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}",
+        row.id,
+        row.role,
+        row.subject,
+        state,
+        crate::store::format_at(row.queued_at)
+    )
+}
+
+/// `yard activation restore`: for the caller's activation, the brief put
+/// back after a compaction. `stdin` is the hook's input, or the caller's
+/// reading of it (see [`request`]).
+pub(super) fn restore_command(
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let id = store.caller_activation().ok_or_else(|| {
+        CliError::Usage("yard activation restore runs from an activation's token".to_string())
+    })?;
+    let mut input = String::new();
+    stdin.read_to_string(&mut input).map_err(CliError::Body)?;
+    let hook: Value = match input.trim() {
+        "" => Value::Null,
+        text => serde_json::from_str(text)
+            .map_err(|error| CliError::Usage(format!("the hook's input is not JSON: {error}")))?,
+    };
+    let (text, shown_seq, fixed_hash) =
+        crate::activations::restore(store, config, id).map_err(CliError::Usage)?;
+    // What the caller records once the text is out: `yardd` records nothing
+    // until then (see [`restored_after`]).
+    let (before, after, mark) = crate::activations::compaction_of(&hook);
+    Output::raw(
+        json!({ "brief": text, "brief_bytes": text.len(), "shown_seq": shown_seq,
+                "fixed_hash": fixed_hash, "before": before, "after": after, "mark": mark }),
+        text,
+    )
+}
+
+/// After `yard activation restore` printed its text: the command that
+/// records the compaction, built from what `yardd` answered with.
+pub fn restored_after(cli: &Cli, output: &Output) -> Option<Cli> {
+    let Command::Activation {
+        command: ActivationCommand::Restore,
+    } = &cli.command
+    else {
+        return None;
+    };
+    Some(Cli {
+        config: cli.config.clone(),
+        json: cli.json,
+        direct: cli.direct,
+        command: Command::Activation {
+            command: ActivationCommand::Restored {
+                before: output.value["before"].as_u64(),
+                after: output.value["after"].as_u64(),
+                mark: output.value["mark"].as_str().map(str::to_string),
+                shown_seq: output.value["shown_seq"].as_i64()?,
+                fixed_hash: output.value["fixed_hash"].as_str().map(str::to_string),
+            },
+        },
+    })
+}
+
+pub(super) fn activation_command(
+    command: &ActivationCommand,
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let (role, subject) = match command {
+        ActivationCommand::Permission { command } => {
+            return permission::permission_command(command, store, config, stdin);
+        }
+        ActivationCommand::Brief { role, subject } => (role, subject),
+        ActivationCommand::List { role, days } => {
+            let since = days.map(|days| {
+                crate::types::Timestamp(store.now().0 - i64::from(days) * 24 * 60 * 60 * 1000)
+            });
+            let rows = store.activations(role.as_deref(), since)?;
+            let text = rows
+                .iter()
+                .map(activation_line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Output::new(rows, text);
+        }
+        ActivationCommand::Cost {
+            role,
+            days,
+            quality,
+            day,
+        } => {
+            let roles = match role {
+                Some(role) => vec![role.as_str()],
+                None => config.role_names(),
+            };
+            if *quality {
+                let window = match day {
+                    Some(day) => vec![day.clone()],
+                    None => store.last_days(*days)?,
+                };
+                let rows = store.quality_days(&roles, &config.role_names(), &window)?;
+                let text = rows
+                    .iter()
+                    .map(quality_lines)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Output::new(rows, text);
+            }
+            let rows = store.cost_days(&roles, *days)?;
+            let mut lines: Vec<String> = rows.iter().map(cost_line).collect();
+            lines.extend(github_budget_lines(&store.github_budgets()?));
+            return Output::new(rows, lines.join("\n"));
+        }
+        ActivationCommand::CompactNote => {
+            let text = crate::brief::COMPACT_NOTE.trim_end().to_string();
+            return Output::raw(json!({ "note": text }), text);
+        }
+        ActivationCommand::Restore => {
+            return restore_command(store, config, &mut std::io::empty());
+        }
+        ActivationCommand::Restored {
+            before,
+            after,
+            mark,
+            shown_seq,
+            fixed_hash,
+        } => {
+            let id = store.caller_activation().ok_or_else(|| {
+                CliError::Usage("a compaction is recorded from an activation's token".to_string())
+            })?;
+            let hook = json!({ "before": before, "after": after, "mark": mark });
+            let added =
+                crate::activations::restored(store, id, &hook, *shown_seq, fixed_hash.as_deref())
+                    .map_err(CliError::Usage)?;
+            return Output::new(json!({ "recorded": added }), String::new());
+        }
+        ActivationCommand::Show { id } => {
+            let row = store.activation(*id)?;
+            let text = format!(
+                "{}\nlog: {}",
+                activation_line(&row),
+                row.log.as_deref().unwrap_or("-")
+            );
+            return Output::new(row, text);
+        }
+        ActivationCommand::Start { role, subject, by } => {
+            let subject = crate::store::Subject::parse(subject)?;
+            let row = store.start_activation(role, subject, named(by)?)?;
+            let text = activation_line(&row);
+            return Output::new(row, text);
+        }
+        ActivationCommand::Stop { id } => {
+            let row = store.stop_activation(*id)?;
+            let text = match row.state {
+                crate::store::ActivationState::Ended => format!("A-{id} stopped"),
+                _ => format!("A-{id} stops once yardd stops its job"),
+            };
+            return Output::new(row, text);
+        }
+    };
+    if !config.role_names().contains(&role.as_str()) {
+        return Err(CliError::Usage(format!(
+            "{role} is not a role in the config"
+        )));
+    }
+    let settings = config.role(role);
+    let charter_path = settings.charter.as_ref().ok_or_else(|| {
+        CliError::Usage(format!(
+            "[roles.{role}] names no charter, so it has no brief"
+        ))
+    })?;
+    let read = |path: &Path| {
+        std::fs::read_to_string(path)
+            .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))
+    };
+    let charter = read(charter_path)?;
+    let subject = crate::store::Subject::parse(subject)?;
+    if subject.kind == crate::store::SubjectKind::Improve {
+        let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+        let brief = crate::improve::build(store, role, &settings, &preamble, &charter)
+            .map_err(CliError::Usage)?;
+        let text = brief.text();
+        let value = json!({
+            "brief": text,
+            "brief_bytes": text.len(),
+            "stable_bytes": brief.stable_bytes,
+            "lessons_applied": brief.lessons_applied,
+            "lessons_left_out": brief.lessons_left_out,
+        });
+        return Output::raw(value, text);
+    }
+    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+    let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
+    let mut brief = crate::brief::build(
+        store, role, &settings, subject, &preamble, &charter, &triage,
+    )
+    .map_err(|error| match error {
+        crate::brief::BriefError::Store(error) => CliError::from(error),
+        other => CliError::Usage(other.to_string()),
+    })?;
+    // A stand-up's topic ends on the stand-up's text and ask (roles.md
+    // section 4), as its activation's brief does.
+    if subject.kind == crate::store::SubjectKind::Topic
+        && let Some(id) = subject.id
+        && let Some(standup) = store.standup_of_topic(id)?
+    {
+        let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
+        let chair = role == store.standup_chair();
+        let part = crate::standup::part(&text, standup, id, chair).map_err(CliError::Usage)?;
+        crate::standup::into_brief(&mut brief, part);
+    }
+    let text = brief.text();
+    let value = json!({
+        "brief": text,
+        "brief_bytes": text.len(),
+        "stable_bytes": brief.stable_bytes,
+        "lessons_applied": brief.lessons_applied,
+        "lessons_left_out": brief.lessons_left_out,
+    });
+    Output::raw(value, text)
+}
