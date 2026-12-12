@@ -310,15 +310,7 @@ impl Listener {
                             version,
                             ..
                         } => (host, proof, jobs, guards, pinned, tools, version),
-                        _ => (
-                            host,
-                            proof,
-                            Vec::new(),
-                            Vec::new(),
-                            false,
-                            None,
-                            String::new(),
-                        ),
+                        _ => (host, proof, Vec::new(), None, false, None, String::new()),
                     },
                     Err(refusal) => {
                         eprintln!("yardd: refused a worker: {}", refusal.detail);
@@ -1029,7 +1021,7 @@ impl Listener {
         host: &str,
         connection: Arc<Connection>,
         listed: Vec<JobEntry>,
-        guards: Vec<String>,
+        guards: Option<Vec<String>>,
     ) {
         if !self.shared.lock().awaiting.contains(host) {
             return;
@@ -1059,7 +1051,7 @@ impl Listener {
                     &shared,
                     &jobs,
                     Some(&listed),
-                    &guards,
+                    guards.as_deref(),
                 )
             };
             let what = format!("reserving jobs on {host}");
@@ -1269,7 +1261,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
-            guards: Vec::new(),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1290,7 +1282,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
-            guards: Vec::new(),
+            guards: Some(Vec::new()),
             jobs: (0..2000)
                 .map(|n| JobEntry {
                     key: format!("job-directory-key-{n:08}"),
@@ -1319,7 +1311,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
-            guards: Vec::new(),
+            guards: Some(Vec::new()),
             jobs: (0..jobs)
                 .map(|n| JobEntry {
                     key: format!("job-directory-key-{n:08}"),
@@ -1417,7 +1409,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
-            guards: Vec::new(),
+            guards: Some(Vec::new()),
             jobs: keys
                 .iter()
                 .map(|key| JobEntry {
@@ -1450,7 +1442,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
-            guards: Vec::new(),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1531,7 +1523,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
-            guards: Vec::new(),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -2144,7 +2136,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
-            guards: Vec::new(),
+            guards: Some(Vec::new()),
             // The third is not listed: the worker has no such job.
             jobs: vec![
                 entry(&keys[0], JobDirState::Running),
@@ -2205,7 +2197,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
-            guards: Vec::new(),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -2347,7 +2339,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
-            guards: Vec::new(),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,

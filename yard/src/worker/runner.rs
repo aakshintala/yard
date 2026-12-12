@@ -377,6 +377,11 @@ impl Runner {
             super::protocol::CacheCall::SlotDirs => {
                 serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
             }
+            super::protocol::CacheCall::Guards => {
+                let guards = slots::running_guards(&self.config.worktrees)
+                    .map_err(|error| failed(format!("listing the slot guards: {error}")))?;
+                serde_json::to_value(guards)
+            }
         };
         value
             .map(Answer::Value)

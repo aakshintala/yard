@@ -583,7 +583,7 @@ fn register(dir: &Path, addr: &str) -> (TcpStream, Message) {
         version: protocol::VERSION.to_string(),
         clones: config.clones,
         worktrees: config.worktrees,
-        guards: Vec::new(),
+        guards: Some(Vec::new()),
         jobs: Vec::new(),
         pinned: false,
         tools: None,
@@ -4213,6 +4213,33 @@ fn connected_with(
     (worker, listener, yardd, thread)
 }
 
+/// The worker cannot enter the lane user's worktrees (deploy/INSTALL.md,
+/// sections 2 and 9), so the guards its `register` names come from the
+/// runner, which can: the runner's list reaches yardd, and a dead guard's file
+/// is not in it.
+#[test]
+fn a_register_names_the_guards_the_runner_finds_running() {
+    let dir = temp_dir("register-guards");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
+    let worktrees = worker.config.worktrees.clone();
+    crate::ports::job_runner::slots::mark_guard(&worktrees, "job.slot.1-1", &[std::process::id()])
+        .unwrap();
+    // A pid past any real one stands for a guard that was killed.
+    crate::ports::job_runner::slots::mark_guard(&worktrees, "job.slot.1-2", &[999_999_999])
+        .unwrap();
+    let serving = worker.clone();
+    std::thread::spawn(move || drop(serving.connect_once()));
+    let (yardd, register) = accept_with(&listener, 7200, Vec::new());
+    let Message::Register { guards, .. } = register else {
+        unreachable!()
+    };
+    assert_eq!(guards, Some(vec!["job.slot.1-1".to_string()]));
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A runner that dies while yardd's connection stays up leaves the worker
 /// with a dead link: it hangs up on yardd, so it reconnects and registers
 /// again with a link to the runner that is there.
@@ -4496,7 +4523,7 @@ fn register_raw_with(dir: &Path, addr: &str, token: &str) -> FakeYardd {
         version: protocol::VERSION.to_string(),
         clones: config.clones,
         worktrees: config.worktrees,
-        guards: Vec::new(),
+        guards: Some(Vec::new()),
         jobs: Vec::new(),
         pinned: false,
         tools: None,

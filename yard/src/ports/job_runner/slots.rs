@@ -149,17 +149,32 @@ pub fn unmark_guard(worktrees: &Path, key: &str) {
     let _ = fs::remove_file(guards_dir(worktrees).join(key));
 }
 
-/// The keys of the guards under `worktrees` still running: one of a guard
-/// file's pids is alive as a process or as a process group. A file whose
-/// pids are all gone is left by a guard that was killed; it is removed.
-pub fn running_guards(worktrees: &Path) -> Vec<String> {
+/// The keys of the guards on this host still running: those of the guard
+/// files under `worktrees` with one pid alive as a process or a process
+/// group, and those of `yard slot-guard` processes found in `/proc` (a guard
+/// the executable before the guard files started has no file). A file whose
+/// pids are all gone is left by a guard that was killed; it is removed. A file
+/// that cannot be read is kept and its guard counted as running: nothing
+/// says its pids are gone. An error is a guard directory that cannot be
+/// listed, which is not the same as holding no guard.
+pub fn running_guards(worktrees: &Path) -> io::Result<Vec<String>> {
+    let mut keys = guard_files_running(worktrees)?;
+    keys.extend(guards_in_proc(Path::new("/proc")));
+    keys.sort();
+    keys.dedup();
+    Ok(keys)
+}
+
+fn guard_files_running(worktrees: &Path) -> io::Result<Vec<String>> {
     let alive = |pid: libc::pid_t| {
         // SAFETY: signal 0 only asks whether the process or group exists.
         let sent = unsafe { libc::kill(pid, 0) };
         sent == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     };
-    let Ok(entries) = fs::read_dir(guards_dir(worktrees)) else {
-        return Vec::new();
+    let entries = match fs::read_dir(guards_dir(worktrees)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
     let mut keys = Vec::new();
     for entry in entries.flatten() {
@@ -167,7 +182,15 @@ pub fn running_guards(worktrees: &Path) -> Vec<String> {
         if key.starts_with('.') {
             continue;
         }
-        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+        let text = match fs::read_to_string(entry.path()) {
+            Ok(text) => text,
+            // Freed between the listing and the read.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                keys.push(key);
+                continue;
+            }
+        };
         let runs = text
             .split_whitespace()
             .filter_map(|pid| pid.parse::<libc::pid_t>().ok())
@@ -179,8 +202,27 @@ pub fn running_guards(worktrees: &Path) -> Vec<String> {
             }
         }
     }
-    keys.sort();
-    keys
+    Ok(keys)
+}
+
+/// The slot keys of the `yard slot-guard <key> ...` processes under `proc`,
+/// a `/proc`. Each is a guard, whatever executable started it.
+fn guards_in_proc(proc: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(proc) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().parse::<u32>().is_ok())
+        .filter_map(|entry| {
+            let line = fs::read(entry.path().join("cmdline")).ok()?;
+            let mut args = line.split(|byte| *byte == 0);
+            let (_exe, verb, key) = (args.next()?, args.next()?, args.next()?);
+            let key = std::str::from_utf8(key).ok()?;
+            (verb == b"slot-guard" && !key.starts_with('-') && !key.is_empty())
+                .then(|| key.to_string())
+        })
+        .collect()
 }
 
 /// The bytes of the files under `path`, symlinks not followed; 0 when it
@@ -255,11 +297,56 @@ mod tests {
         // A pid past any real one stands for a guard that was killed.
         mark_guard(&root, "job.slot.1-2", &[999_999_999]).unwrap();
         mark_guard(&root, "job.slot.1-3", &[999_999_999, std::process::id()]).unwrap();
-        assert_eq!(running_guards(&root), ["job.slot.1-1", "job.slot.1-3"]);
+        assert_eq!(
+            guard_files_running(&root).unwrap(),
+            ["job.slot.1-1", "job.slot.1-3"]
+        );
         // The dead one's file is gone; a freed guard's file is removed.
         assert!(!root.join(".guards/job.slot.1-2").exists());
         unmark_guard(&root, "job.slot.1-1");
-        assert_eq!(running_guards(&root), ["job.slot.1-3"]);
+        assert_eq!(guard_files_running(&root).unwrap(), ["job.slot.1-3"]);
+    }
+
+    #[test]
+    fn a_guard_file_that_cannot_be_read_counts_as_running_and_is_kept() {
+        let root = crate::testing::TempDir::new("slots", "unreadable");
+        mark_guard(&root, "job.slot.1-1", &[999_999_999]).unwrap();
+        // A directory in a file's place: reading it fails, as a transient
+        // read error does.
+        fs::create_dir_all(root.join(".guards/job.slot.1-4")).unwrap();
+        assert_eq!(guard_files_running(&root).unwrap(), ["job.slot.1-4"]);
+        assert!(root.join(".guards/job.slot.1-4").exists());
+    }
+
+    #[test]
+    fn a_guard_directory_that_cannot_be_listed_is_an_error_and_no_directory_is_none() {
+        let root = crate::testing::TempDir::new("slots", "unlisted");
+        assert_eq!(guard_files_running(&root).unwrap(), Vec::<String>::new());
+        // `.guards` is a file: listing it fails for a reason other than
+        // there being no guards.
+        fs::write(root.join(".guards"), "").unwrap();
+        assert!(guard_files_running(&root).is_err());
+    }
+
+    #[test]
+    fn a_guard_the_old_executable_started_is_found_by_its_command_line() {
+        let proc = crate::testing::TempDir::new("slots", "proc");
+        let process = |pid: &str, args: &[&str]| {
+            fs::create_dir_all(proc.join(pid)).unwrap();
+            fs::write(proc.join(pid).join("cmdline"), args.join("\0")).unwrap();
+        };
+        process(
+            "11",
+            &["/usr/bin/yard", "slot-guard", "job.slot.1-1", "60", "x"],
+        );
+        // The freer is not a guard; nor is anything else.
+        process(
+            "12",
+            &["/usr/bin/yard", "slot-guard", "--free", "job.slot.1-2"],
+        );
+        process("13", &["/usr/bin/yard", "status"]);
+        fs::create_dir_all(proc.join("self")).unwrap();
+        assert_eq!(guards_in_proc(&proc), ["job.slot.1-1"]);
     }
 
     #[test]
