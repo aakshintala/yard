@@ -1641,12 +1641,26 @@ impl Store {
     }
 
     /// Add the edge "`ticket` is blocked by `by`". Refuses an edge that would
-    /// close a cycle, including a ticket blocking itself. Adding an edge that
-    /// exists changes nothing.
+    /// close a cycle, including a ticket blocking itself, and an edge from or
+    /// to a closed ticket: every reader counts only an open blocker on an open
+    /// ticket, so that edge would be stored but show nowhere (t-521). Adding
+    /// an edge that exists changes nothing.
     pub fn block(&self, ticket: TicketId, by: TicketId) -> Result<(), StoreError> {
         let tx = self.transaction()?;
-        self.ticket(ticket)?;
+        let blocked = self.ticket(ticket)?;
         let blocker = self.ticket(by)?;
+        for (closed, side) in [(&blocked, "the ticket"), (&blocker, "its blocker")] {
+            if closed.state == TicketState::Closed {
+                return Err(StoreError::Refused {
+                    ticket,
+                    reason: format!(
+                        "cannot block {ticket} by {by}: {side} {} is closed, \
+                         so the block would record nothing",
+                        closed.id
+                    ),
+                });
+            }
+        }
         let cycle = ticket == by
             || tx.query_row(
                 "WITH RECURSIVE waits_on(id) AS (
@@ -1667,9 +1681,7 @@ impl Store {
         self.open_block(ticket, by)?;
         self.note_ticket_action(ticket, &format!("blocked by {by}"))?;
         // A blocked ticket waits on no limit (worker.md section 6b).
-        if blocker.state == TicketState::Open {
-            self.end_open_wait(ticket)?;
-        }
+        self.end_open_wait(ticket)?;
         tx.commit()?;
         Ok(())
     }
@@ -2168,6 +2180,27 @@ mod tests {
         store.close_ticket(target).unwrap();
         assert_eq!(ready_ids(&store), vec![old, deeper, other]);
         assert_eq!(store.effective_priority(blocker).unwrap().from, None);
+    }
+
+    /// t-521: a block on a closed ticket returns `Ok` but shows nowhere: no
+    /// open blocker, still on the ready list, no `ticket_blocks` row. It must
+    /// be refused, or take.
+    #[test]
+    fn a_block_that_records_nothing_is_refused() {
+        let (store, _) = store();
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let target = ticket(&store, "target", &[]).id;
+        store.close_ticket(blocker).unwrap();
+
+        let result = store.block(target, blocker);
+
+        let took = store.open_blockers(target).unwrap() == vec![blocker];
+        assert!(
+            result.is_err() || took,
+            "block returned Ok yet open_blockers is {:?} and ready is {:?}",
+            store.open_blockers(target).unwrap(),
+            ready_ids(&store)
+        );
     }
 
     fn ready_in(store: &Store) -> Vec<TicketId> {
