@@ -286,6 +286,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
+        // Which role may approve is the repo's `second_review.role`, which
+        // the command checks against `--by`, itself the caller's own name.
+        Command::Approve { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("approve a head for merge"),
+        },
         // pipeline.md section 5: a role that distrusts a receipt.
         Command::Check { .. } => match who {
             Admin => Ok(()),

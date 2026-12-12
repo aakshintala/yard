@@ -133,6 +133,7 @@ impl World {
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
                 title_max: 80,
+                second_review: None,
             },
         }
     }
@@ -9558,6 +9559,7 @@ fn try_run_with_deep_paths(
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
             title_max: 80,
+            second_review: None,
         },
     };
     conductor.run(ticket)
@@ -16463,4 +16465,369 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
     assert_eq!(parked(&world), ["surveyor", "surveyor"]);
     let kinds = world.job_kinds();
     assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 1);
+}
+
+/// A conductor whose repo names `crates/loop/src/reviewer` for a second
+/// review by `surveyor`, and `scripts/check` as a file a required check
+/// runs (move.md, "A second review for named paths").
+fn second_review_conductor(world: &World) -> Conductor<'_> {
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.second_review = Some(yard::config::SecondReviewGate {
+        paths: vec!["crates/loop/src/reviewer".to_string()],
+        check_paths: vec!["scripts/check".to_string()],
+        role: "surveyor".to_string(),
+    });
+    conductor
+}
+
+/// A world whose build runs on family `a` and whose reviews take `reviews`.
+fn second_review_world(reviews: &[(&str, &str)]) -> World {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-1", "a")]);
+    let reviews = reviews
+        .iter()
+        .map(|(model, family)| entry(model, family))
+        .collect();
+    world.jobs.use_list(JobKind::Review, Tier::Normal, reviews);
+    world
+}
+
+/// The models of the ticket's review jobs, oldest first.
+fn review_models(world: &World, ticket: TicketId) -> Vec<String> {
+    let jobs = world.store.jobs(ticket).unwrap();
+    jobs.into_iter()
+        .filter(|job| job.kind == JobKind::Review)
+        .filter_map(|job| job.model)
+        .collect()
+}
+
+/// The ticket's pushed head, as its newest `push.done` names it.
+fn pushed_head(world: &World, ticket: TicketId) -> String {
+    let events = world.store.events(ticket).unwrap();
+    let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+    pushed.payload["commit"].as_str().unwrap().to_string()
+}
+
+fn approve(world: &World, ticket: TicketId, role: &str, head: &str) {
+    append(
+        world,
+        ticket,
+        &Event::SecondReviewApproved {
+            role: role.to_string(),
+            head: CommitSha(head.to_string()),
+        },
+    );
+}
+
+/// A diff that touches a named path waits at merge for a review by a family
+/// neither the build (`a`) nor the first review (`b`) used, and merges once
+/// that review ends with no finding.
+#[test]
+fn a_named_path_merges_after_a_third_family_reviews_it() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs", "README.md"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_with(&world, &second_review_conductor(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(review_models(&world, ticket), ["b-1", "c-1"]);
+    let started = world.jobs.started();
+    let second = started
+        .iter()
+        .filter(|spec| spec.kind == JobKind::Review)
+        .nth(1)
+        .unwrap();
+    assert_eq!(second.authors, ["a", "b"]);
+    assert!(second.brief.contains("crates/loop/src/reviewer/mod.rs"));
+    let events = world.store.events(ticket).unwrap();
+    let due = events
+        .iter()
+        .find(|e| e.name == "second_review.due")
+        .unwrap();
+    assert_eq!(
+        due.payload,
+        serde_json::json!({
+            "head": pushed_head(&world, ticket),
+            "paths": ["crates/loop/src/reviewer/mod.rs"],
+            "role": "surveyor",
+        })
+    );
+    let nodes: Vec<_> = events
+        .iter()
+        .filter(|e| e.name == "review.done")
+        .map(|e| e.payload["node"].clone())
+        .collect();
+    assert!(
+        nodes.contains(&serde_json::json!("second_review")),
+        "{nodes:?}"
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// The second review's findings go through the usual fix round, and its
+/// own verify judges the fix.
+#[test]
+fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .jobs
+        .use_list(JobKind::Verify, Tier::Normal, vec![entry("c-2", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    // The first review approves; the second finds one thing.
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review { findings: vec![] },
+    );
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            findings: vec![(
+                "The reviewer drops a finding it cannot parse.".to_string(),
+                Cause::Implementation,
+            )],
+        },
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_with(&world, &second_review_conductor(&world), ticket),
+        Outcome::Done
+    );
+
+    let kinds = world.job_kinds();
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 1);
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Verify).count(), 1);
+    let events = world.store.events(ticket).unwrap();
+    let verify = events.iter().find(|e| e.name == "verify.done").unwrap();
+    assert_eq!(verify.payload["node"], "second_review");
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// With no third family on the review list, the merge waits with cause
+/// `second_review`, saying so, until `role` approves the head being merged.
+/// A test file under a named prefix is a match too.
+#[test]
+fn a_named_path_with_no_third_family_merges_on_the_role_s_approval() {
+    let world = second_review_world(&[("b-1", "b")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/tests/parse.rs"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("no third model family"), "{why}");
+    assert!(why.contains("surveyor's approval"), "{why}");
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+
+    // An approval of another head, or by another role, does not count.
+    let head = pushed_head(&world, ticket);
+    approve(&world, ticket, "surveyor", "0ld");
+    approve(&world, ticket, "flywheel", &head);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+
+    approve(&world, ticket, "surveyor", &head);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(review_models(&world, ticket), ["b-1"]);
+}
+
+/// A diff that touches no named path merges as it does today.
+#[test]
+fn a_diff_touching_no_named_path_merges_with_no_second_review() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewers.rs", "README.md"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_with(&world, &second_review_conductor(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(review_models(&world, ticket), ["b-1"]);
+    assert!(
+        !world
+            .record(ticket)
+            .contains(&"second_review.due".to_string())
+    );
+}
+
+/// A diff that changes what a required check does waits for `role`'s
+/// approval, whatever the paths: no review stands in for it.
+#[test]
+fn a_change_to_a_required_check_waits_for_the_role_s_approval() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world.git.set_changed_paths(&["scripts/check"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("required check"), "{why}");
+    assert_eq!(review_models(&world, ticket), ["b-1"]);
+
+    approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
+/// An approval by a role the repo no longer names does not stop the review:
+/// after `role` changes, a head approved by the old role is reviewed by a
+/// third family when one is configured.
+#[test]
+fn an_approval_by_a_role_the_repo_dropped_does_not_stop_the_second_review() {
+    let world = second_review_world(&[("b-1", "b")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let surveyor = second_review_conductor(&world);
+    assert!(matches!(
+        drive_with(&world, &surveyor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+
+    // The repo now names flywheel, and a third family is configured.
+    world.jobs.use_list(
+        JobKind::Review,
+        Tier::Normal,
+        vec![entry("b-1", "b"), entry("c-1", "c")],
+    );
+    let mut flywheel = second_review_conductor(&world);
+    flywheel.config.second_review.as_mut().unwrap().role = "flywheel".to_string();
+    assert_eq!(drive_with(&world, &flywheel, ticket), Outcome::Done);
+
+    assert_eq!(review_models(&world, ticket), ["b-1", "c-1"]);
+}
+
+/// A first review that failed on family `b` and was done by `c` still rules
+/// `b` out of the second review.
+#[test]
+fn a_failed_first_review_attempt_s_family_is_left_out_of_the_second_review() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Failed, JobOutput::None);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Park(_)
+    ));
+
+    // The retry can only run on `c`; the second review then has no family
+    // left, and waits.
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("c-1", "c")]);
+    unpark(&world, ticket);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    // `b` is available again, but its failed first review attempt rules it
+    // out.
+    world.jobs.use_list(
+        JobKind::Review,
+        Tier::Normal,
+        vec![entry("b-1", "b"), entry("c-1", "c")],
+    );
+    let outcome = drive_with(&world, &conductor, ticket);
+    let models = review_models(&world, ticket);
+    assert_eq!(models, ["b-1", "c-1"], "{models:?}");
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("no third model family"), "{why}");
+}
+
+/// A fix run on the second reviewer's own family takes that review's
+/// standing away: the merge waits for `role`.
+#[test]
+fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .jobs
+        .use_list(JobKind::Fix, Tier::Normal, vec![entry("c-2", "c")]);
+    world
+        .jobs
+        .use_list(JobKind::Verify, Tier::Normal, vec![entry("b-2", "b")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review { findings: vec![] },
+    );
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            findings: vec![(
+                "The reviewer drops a finding it cannot parse.".to_string(),
+                Cause::Implementation,
+            )],
+        },
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("also wrote a fix"), "{why}");
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+
+    approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
 }

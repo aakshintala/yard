@@ -38,6 +38,10 @@ fn pushed(events: &[EventRow]) -> bool {
         .any(|event| event.name == "push.done" || event.name == "head.adopted")
 }
 
+/// A role's approval of a head for merge (`yard approve`): it is no act of
+/// the ticket, so it leaves a park the last record.
+pub const SECOND_REVIEW_APPROVED: &str = "second_review.approved";
+
 /// Whether `name` is a wip save's event.
 pub fn is_wip(name: &str) -> bool {
     name == WIP_SAVED || name == WIP_FAILED
@@ -78,7 +82,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// (`ticket.marked`) names where it runs, a placement move
 /// (`placement.moved`) moves it there, a harness mark
 /// (`ticket.not_harness`) names where it does not, a run mark
-/// (`ticket.run_marked`) says roles work it by hand, a wip save records
+/// (`ticket.run_marked`) says roles work it by hand, an approval
+/// (`second_review.approved`) says a role accepts a head, a wip save records
 /// where a job's work is kept, and a clear (`build.cleared`) deleted its
 /// build output; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
@@ -94,6 +99,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_FIXES_MAIN,
         super::TICKET_MERGE_HOLD,
         super::TICKET_MARKED,
+        SECOND_REVIEW_APPROVED,
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         super::TICKET_RUN_MARKED,
@@ -1766,6 +1772,25 @@ mod tests {
         store.set_fixes_main(id, false, "surveyor", None).unwrap();
         let events = store.events(id).unwrap();
         assert_eq!(events.last().unwrap().name, "ticket.fixes_main");
+        assert_eq!(last_record(&events).unwrap().name, "parked");
+    }
+
+    /// A role's approval of a head leaves a park the last record, so
+    /// `yard answer` still finds the question.
+    #[test]
+    fn the_last_record_looks_past_a_second_review_approval() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "questions", "q");
+        store
+            .append_event(
+                id,
+                SECOND_REVIEW_APPROVED,
+                &json!({"role": "surveyor", "head": "c1"}),
+            )
+            .unwrap();
+        let events = store.events(id).unwrap();
+        assert_eq!(events.last().unwrap().name, SECOND_REVIEW_APPROVED);
         assert_eq!(last_record(&events).unwrap().name, "parked");
     }
 

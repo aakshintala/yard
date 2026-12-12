@@ -822,6 +822,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         migrations: settings.and_then(|repo| repo.migrations.clone()),
         pr_template: config.templates.pr(repo).clone(),
         title_max: config.tickets.title_max,
+        second_review: settings.and_then(|repo| repo.second_review_gate()),
     }
 }
 
