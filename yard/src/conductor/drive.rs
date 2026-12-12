@@ -7306,7 +7306,9 @@ fn quoted_spans(text: &str) -> Vec<&str> {
             let (start, c) = chars[at];
             let opens = c == quote
                 && (at == 0 || !chars[at - 1].1.is_alphanumeric())
-                && chars.get(at + 1).is_some_and(|(_, next)| !next.is_whitespace());
+                && chars
+                    .get(at + 1)
+                    .is_some_and(|(_, next)| !next.is_whitespace());
             if !opens {
                 at += 1;
                 continue;
@@ -7314,7 +7316,9 @@ fn quoted_spans(text: &str) -> Vec<&str> {
             let close = (at + 2..chars.len()).find(|&to| {
                 chars[to].1 == quote
                     && !chars[to - 1].1.is_whitespace()
-                    && chars.get(to + 1).is_none_or(|(_, next)| !next.is_alphanumeric())
+                    && chars
+                        .get(to + 1)
+                        .is_none_or(|(_, next)| !next.is_alphanumeric())
             });
             match close {
                 Some(to) => {

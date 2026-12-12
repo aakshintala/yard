@@ -7443,7 +7443,11 @@ fn a_preexisting_finding_not_found_on_main_is_older_and_every_quote_and_file_is_
 
     let filed = world.store.list_tickets().unwrap();
     assert_eq!(filed.len(), 2, "{filed:?}");
-    assert!(filed[1].body.contains("`parse()` leaks"), "{}", filed[1].body);
+    assert!(
+        filed[1].body.contains("`parse()` leaks"),
+        "{}",
+        filed[1].body
+    );
     let causes: Vec<_> = world
         .store
         .findings(ticket)
