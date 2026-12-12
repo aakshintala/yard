@@ -585,3 +585,8 @@ pre.evt.code, pre.evt.result { font: 13px/1.45 ui-monospace, Menlo, Consolas, mo
   .md code, .md pre { background: rgba(255, 255, 255, .08); }
   .body { color: var(--ink); }
 }
+/* The notification sheet's devices (ticket 37): a name and its last send, with Remove beside it. */
+.devices { list-style: none; margin: 0 0 12px; padding: 0; }
+.devices li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.devices li > span { min-width: 0; overflow-wrap: anywhere; }
+.devices .bad { color: var(--red); }

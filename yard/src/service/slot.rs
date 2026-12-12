@@ -813,7 +813,7 @@ mod tests {
     fn a_claimed_hold_past_its_end_whose_command_group_survives_is_extended_and_kept() {
         use std::os::unix::process::CommandExt;
         // A group leader that exits at once leaves a member running in its group.
-        let mut leader = std::process::Command::new("sh")
+        let mut leader = crate::testing::command("sh")
             .args(["-c", "sleep 30 &"])
             .process_group(0)
             .spawn()
@@ -897,7 +897,8 @@ mod tests {
         store.keep_slot_hold(&hold(&old, 1, Some(1))).unwrap();
         let shared = Shared::new(2);
         let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
-        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None).unwrap();
+        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None, Some(&[]))
+            .unwrap();
         let slots = shared.slots(&host);
         assert_eq!(slots.number(&key), Some(2));
         assert_eq!(slots.number(&old), None);
@@ -971,7 +972,8 @@ mod tests {
         }
         let shared = Shared::new(8);
         let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
-        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None).unwrap();
+        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None, Some(&[]))
+            .unwrap();
         let slots = shared.slots(&host);
         assert_eq!(slots.number(&unclaimed.key), Some(1));
         assert!(slots.is_unclaimed(&unclaimed.key));
@@ -1004,8 +1006,169 @@ mod tests {
         }
         store.extend_slot_hold(&group.key, 1).unwrap();
         let again = Shared::new(8);
-        crate::service::reserve_unfinished(&store, &config, &host, &again, &jobs, None).unwrap();
+        crate::service::reserve_unfinished(&store, &config, &host, &again, &jobs, None, Some(&[]))
+            .unwrap();
         assert_eq!(again.slots(&host).number(&group.key), None);
+    }
+
+    /// On a worker host the guard runs on the worker's machine, so yardd
+    /// cannot ask after it: the worker names the guards it finds running, and
+    /// a hold past its end is kept for one of them and dropped for none.
+    #[test]
+    fn a_restart_keeps_a_worker_hosts_hold_whose_guard_still_runs() {
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "\n[github]\n",
+                "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/far.token\"\n\n[github]\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        let config = Config::parse(&text, Path::new("/tmp")).unwrap();
+        let host = "far-host".to_string();
+        assert!(config.remote(&host));
+        let (store, _) = store();
+        let (id, job) = lane(&store, &host);
+        let hold = |tag: &str, slot: u32, guard_pid: Option<i64>| SlotHold {
+            key: format!("{job}{MARK}{tag}"),
+            host: host.clone(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid,
+        };
+        let running = hold("running", 1, Some(i64::from(std::process::id())));
+        let gone = hold("gone", 2, None);
+        for held in [&running, &gone] {
+            store.keep_slot_hold(held).unwrap();
+        }
+        let shared = Shared::new(8);
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let reported = [running.key.clone()];
+        crate::service::reserve_unfinished(
+            &store,
+            &config,
+            &host,
+            &shared,
+            &jobs,
+            Some(&[]),
+            Some(&reported),
+        )
+        .unwrap();
+        let slots = shared.slots(&host);
+        assert_eq!(slots.number(&gone.key), None);
+        assert_eq!(slots.number(&running.key), Some(1));
+    }
+
+    /// A hold whose guard is found running is kept as claimed, with no
+    /// deadline to give it back at: a guard stuck before its claim for longer
+    /// than any deadline still has its slot. The same for a hold not yet past
+    /// its deadline, which a restart just before it would otherwise hand a
+    /// fresh one. A hold with no guard found is dropped past its deadline and
+    /// keeps its own before it.
+    #[test]
+    fn a_restart_keeps_an_unclaimed_hold_whose_guard_runs_as_claimed() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let host = config.service.host.clone();
+        let (store, _) = store();
+        let (id, job) = lane(&store, &host);
+        let now = crate::ports::job_runner::remote::now_ms();
+        let hold = |tag: &str, slot: u32, claim_by_ms: i64| SlotHold {
+            key: format!("{job}{MARK}{tag}"),
+            host: host.clone(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(i64::MAX),
+            claim_by_ms: Some(claim_by_ms),
+            guard_pid: None,
+        };
+        let overdue = hold("overdue", 1, 1);
+        let soon = hold("soon", 2, now + 5_000);
+        let gone = hold("gone", 3, 1);
+        let waiting = hold("waiting", 4, now + 30_000);
+        for held in [&overdue, &soon, &gone, &waiting] {
+            store.keep_slot_hold(held).unwrap();
+        }
+        let shared = Shared::new(8);
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let found = [overdue.key.clone(), soon.key.clone()];
+        crate::service::reserve_unfinished(
+            &store,
+            &config,
+            &host,
+            &shared,
+            &jobs,
+            None,
+            Some(&found),
+        )
+        .unwrap();
+        let slots = shared.slots(&host);
+        assert_eq!(slots.number(&gone.key), None);
+        for running in [&overdue, &soon] {
+            assert_eq!(slots.number(&running.key), Some(running.slot));
+            assert!(!slots.is_unclaimed(&running.key), "{}", running.key);
+        }
+        assert!(slots.is_unclaimed(&waiting.key));
+        let kept = store.slot_holds(&host).unwrap();
+        let claim_by = |key: &str| {
+            kept.iter()
+                .find(|hold| hold.key == key)
+                .map(|hold| hold.claim_by_ms)
+        };
+        assert_eq!(claim_by(&overdue.key), Some(None));
+        assert_eq!(claim_by(&soon.key), Some(None));
+        assert_eq!(claim_by(&gone.key), None);
+        assert!(claim_by(&waiting.key).flatten().is_some());
+        // The guard that gets to its claim later still finds its slot.
+        assert_eq!(slots.claim(&overdue.key, Some(7)), Ok(true));
+    }
+
+    /// A worker that does not report its guards cannot say which run: no hold
+    /// of its host is dropped for want of one.
+    #[test]
+    fn a_restart_drops_no_hold_when_the_guards_cannot_be_told() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let host = config.service.host.clone();
+        let (store, _) = store();
+        let (id, job) = lane(&store, &host);
+        let hold =
+            |tag: &str, slot: u32, until_ms: Option<i64>, claim_by_ms: Option<i64>| SlotHold {
+                key: format!("{job}{MARK}{tag}"),
+                host: host.clone(),
+                ticket: Some(id.0),
+                repo: "example/widgets".to_string(),
+                slot,
+                builds: None,
+                mem_mb: 0,
+                disk_gb: 0,
+                until_ms,
+                claim_by_ms,
+                guard_pid: None,
+            };
+        let ended = hold("ended", 1, Some(1), None);
+        let unclaimed = hold("unclaimed", 2, Some(i64::MAX), Some(1));
+        for held in [&ended, &unclaimed] {
+            store.keep_slot_hold(held).unwrap();
+        }
+        let shared = Shared::new(8);
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None, None)
+            .unwrap();
+        let slots = shared.slots(&host);
+        assert_eq!(slots.number(&ended.key), Some(1));
+        assert_eq!(slots.number(&unclaimed.key), Some(2));
     }
 
     #[test]

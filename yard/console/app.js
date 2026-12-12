@@ -80,7 +80,12 @@ function fixtureThreads(name, text) {
   const page = rows.slice(0, 20);
   return JSON.stringify({ topics: page, next_before: rows.length > 20 ? cursor(page[19]) : null });
 }
-const getJSON = url => fetch(url, { cache: "no-store", headers: { Accept: "application/json" }, signal: AbortSignal.timeout(FETCH_MS) });
+/* A poll names this browser's notification device while the page is in view, so yardd sends that device nothing. */
+function getJSON(url) {
+  const headers = { Accept: "application/json" }, device = !FIXTURES && !document.hidden && store.get(PUSH_DEVICE);
+  if (device) headers["X-Yard-Visible"] = device;
+  return fetch(url, { cache: "no-store", headers, signal: AbortSignal.timeout(FETCH_MS) });
+}
 async function load(name) {
   try {
     const r = await getJSON(source(name));
@@ -126,7 +131,7 @@ const ROUNDS = "rounds?days=7";
 const missSource = name => `roles/${encodeURIComponent(name)}/activations?days=7`;
 function systemSources() {
   if (state.view !== "system") return [];
-  return ["roles", ROUNDS, ...(data.roles ? data.roles.roles.filter(r => r.name !== OWNER).map(r => missSource(r.name)) : [])];
+  return ["roles", ROUNDS, "push", ...(data.roles ? data.roles.roles.filter(r => r.name !== OWNER).map(r => missSource(r.name)) : [])];
 }
 /* The open thread is read as soon as it is on screen: the page tells yardd the newest post it shows, when the
    thread opens and when a post arrives in it (console-api.md, Amendment 5). yardd keeps the highest.
@@ -176,6 +181,7 @@ async function refresh() {
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
+      syncBadge();
       renderFoot();
       Object.keys(unsure).forEach(k => { if (unsure[k].failed) readBack(k); });   // a read-back that could not read tries again
       if (![...names].some(n => errors[n])) retryPictures();   // yardd answered every read: a picture that failed may be asked for again
@@ -1991,6 +1997,15 @@ function confirmCard(a, buttons, thread) {
       <dl class="kv"><dt>Covers</dt><dd>${esc(covers || "What was asked.")}</dd><dt>Lasts</dt><dd>${esc(lifeWords(a))}</dd><dt>Recorded by</dt><dd>${esc(nameOf(a.role))}, said ${when(a.said_at)}${thread}</dd></dl>
       <div class="linkrow">${buttons}</div></li>`;
 }
+/* System's notifications card: the devices, and the key's fingerprint and when it was made, as yardd gives and logs them,
+   so a new key, which ends every subscription, is seen. */
+function pushCard(p) {
+  if (!p) return `<div><h3>Notifications</h3>${failed("push")}</div>`;
+  const made = Date.parse(p.key_made_at);
+  return `<div><h3>Notifications</h3><p>${p.devices.length ? `On for ${plural(p.devices.length, "device", "devices")}.` : "Off on every device."}</p>
+    <dl><dt>Key</dt><dd><code id="push-fingerprint">${esc(p.key_fingerprint)}</code></dd><dt>Made</dt><dd>${Number.isNaN(made) ? esc(p.key_made_at) : `${esc(day(made))}, ${hm(made)}`}</dd></dl>
+    <button type="button" class="new" data-push="sheet">Notifications</button></div>`;
+}
 function systemHtml(d) {
   const l = d.launching, on = l.on, held = d.hosts.reduce((n, h) => n + h.lanes_held_parked, 0), merged = data.nav ? data.nav.merged_today : null;
   const cards = [];
@@ -2021,6 +2036,7 @@ function systemHtml(d) {
     <a class="btn" href="enrol">Add another passkey</a>` : `<p>None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</p>`}</div>`);
   cards.push(`<div><h3>Your picture</h3><p class="picrow">${mark("owner")}<span>${ownPicture() ? "Shown beside your posts in place of your mark." : "None: your mark is shown."}</span></p>
     <button type="button" class="new" data-picture="sheet">Your picture</button></div>`);
+  cards.push(pushCard(data.push));
   cards.push(`<div><h3>Controls</h3><p>${on ? "Pause stops new work from starting. Work in flight finishes." : pausedBy(l)}</p><div class="linkrow">${[["pause", "Pause yard"], ["resume", "Resume yard"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, t]) =>
     `<button type="button" class="new${k === "stop-lane" || k === "restart-workers" ? " danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${t}</button>`).join("")}</div></div>`);
   const banner = on ? "" : `<div class="banner" role="status"><div><p><b>Yard is paused.</b> ${pausedBy(l)}</p><p class="q">New work waits. Work already running finishes.</p></div>
@@ -2496,6 +2512,143 @@ async function sendBytes(method, path, body, done) {
       return j;
     }
   } catch (e) { toast(`Not sent: ${e.message}`); return false; }
+}
+/* ---------- notifications (Amendment 2026-12-05 (9), ticket 37) ----------
+   The sheet reads GET /api/push: the key, the four switches and the devices. "Turn on" is a press, since a device grants
+   permission only to one: it asks for permission, subscribes with yardd's key and sends the subscription with the label.
+   Notifications come only to the console added to the Home Screen; in a browser tab the sheet says how to add it, and
+   still lists the devices, holds the switches and sends a test. This browser's own device is the id yardd gave it,
+   kept in localStorage: a poll sends it in X-Yard-Visible while the page is in view, so yardd skips this device. */
+const PUSH_DEVICE = "yard.push.device";
+const LABEL_MAX = 40;   // characters (D-288-1); yardd holds the same
+const PUSH_SWITCHES = [
+  ["permission", "A role asks to run a command"],
+  ["needs_you", "A thread needs you: a question, a post that tags you, a record to confirm"],
+  ["alerts", "An alert"],
+  ["replies", "Every reply in my threads"],
+];
+const installed = () => !!((window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true);
+const canPush = () => !!(navigator.serviceWorker && typeof PushManager !== "undefined" && typeof Notification !== "undefined");
+/* What a device and browser call themselves, for the label field: "iPhone, Safari"; "This device" when unknown. */
+function deviceLabel(ua = String(navigator.userAgent || "")) {
+  const device = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Macintosh|Mac OS X/.test(ua) ? "Mac"
+    : /Windows/.test(ua) ? "Windows" : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "Linux" : null;
+  let browser = /Edg(e|A|iOS)?\//.test(ua) ? "Edge" : /Firefox\/|FxiOS/.test(ua) ? "Firefox" : /Chrome\/|CriOS/.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : null;
+  if (!browser && (device === "iPhone" || device === "iPad") && /AppleWebKit/.test(ua)) browser = "Safari";   // a Home Screen app drops "Safari/"
+  return device && browser ? `${device}, ${browser}` : device || browser || "This device";
+}
+/* The label as sent, or why it is refused. */
+function labelCheck(v) {
+  const t = String(v == null ? "" : v).trim();
+  if (!t) return { why: "Name this device" };
+  if ([...t].length > LABEL_MAX) return { why: `A name of at most ${LABEL_MAX} characters` };
+  return { label: t };
+}
+/* This browser's device, while yardd still lists it. */
+function thisDevice(p = data.push) {
+  const id = store.get(PUSH_DEVICE);
+  return id && p ? p.devices.find(d => String(d.id) === id) || null : null;
+}
+function pushSheet() {
+  const p = data.push;
+  if (!p) {
+    actionSheet("Notifications", `<p class="q">${errors.push ? `Could not load: ${esc(errors.push)}` : "Loading…"}</p>`);
+    return;
+  }
+  const mine = thisDevice(p), perm = typeof Notification !== "undefined" ? Notification.permission : null;
+  const contact = `<p class="note" id="push-contact">Yard tells the service that carries a notification, Apple's, Google's or Mozilla's, a contact for the sender: <code>push_contact</code> in the config file. That address goes to Apple, Google and Mozilla. The notification itself is encrypted to this device, and holds only the role's name and the thread's title.</p>`;
+  let here;
+  if (!installed()) here = `<p class="q" id="push-install">Notifications come only to Yard added to the Home Screen. On an iPhone, open Yard in Safari, press Share, then Add to Home Screen, and open Yard from there to turn them on.</p>`;
+  else if (!canPush()) here = `<p class="q">This device's browser cannot receive notifications.</p>`;
+  else if (mine) here = `<p class="q">On for this device, as ${esc(mine.label)}.</p><button type="button" class="new" data-push="off">Turn off</button>`;
+  else if (!p.contact) here = `<p class="q" id="push-nocontact">Notifications cannot be turned on until <code>push_contact</code> is set in the config file: a <code>mailto:</code> address or an <code>https</code> address, which need not be yours.</p>`;
+  else here = `${perm === "denied" ? `<p class="q">Notifications are blocked for Yard in this device's settings. Allow them there, then turn them on here.</p>` : ""}
+    <div class="field"><label for="push-label">This device <span class="note">Its name in the list below.</span></label><input type="text" id="push-label" maxlength="${LABEL_MAX}" value="${esc(deviceLabel())}"></div>
+    <button type="button" class="send" data-push="on">Turn on</button>`;
+  const devices = p.devices.length ? `<ul class="devices">${p.devices.map(d => `<li><span><b>${esc(d.label)}</b>${mine && mine.id === d.id ? " (this device)" : ""}<br><span class="note">${d.last_sent_at ? `Last sent to ${when(d.last_sent_at)}` : "Nothing sent yet"}${d.failing ? `. <span class="bad">Sends are failing</span>` : ""}</span></span>
+      <button type="button" class="new" data-push="remove" data-device="${esc(d.id)}" aria-label="Remove ${esc(d.label)}">Remove</button></li>`).join("")}</ul>` : `<p class="note">No device has notifications on.</p>`;
+  const switches = PUSH_SWITCHES.map(([k, t]) => `<div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" data-pushset="${k}"${p.settings[k] ? " checked" : ""}>${esc(t)}</label></div>`).join("");
+  actionSheet("Notifications", `${here}${contact}<h4>Send a notification when</h4>${switches}<h4>Devices</h4>${devices}
+    <button type="button" class="new" data-push="test"${p.devices.length ? "" : " disabled"}>Send a test</button>`);
+}
+async function openPushSheet() { pushSheet(); await load("push"); if ($("#sheet").open) pushSheet(); }
+const keyBytes = b64 => Uint8Array.from(atob(b64.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - b64.length % 4) % 4)), c => c.charCodeAt(0));
+/* Turn on. Nothing is awaited before the permission prompt: a device asks only from a press. */
+async function pushOn() {
+  const c = labelCheck(($("#push-label") || {}).value);
+  if (c.why) { toast(c.why); const i = $("#push-label"); if (i) i.focus(); return; }
+  const p = data.push;
+  if (!installed() || !canPush() || !p || !p.contact) return;
+  if (FIXTURES) { toast("fixtures: nothing was sent"); return; }
+  let perm;
+  try { perm = await Notification.requestPermission(); } catch (e) { toast(`Not turned on: ${e.message}`); return; }
+  if (perm !== "granted") { toast("Not turned on: this device did not allow notifications for Yard"); pushSheet(); return; }
+  let sub;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const old = await reg.pushManager.getSubscription();
+    if (old) await old.unsubscribe();   // made with another key, or for a device yardd no longer lists
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(p.public_key) });
+  } catch (e) { toast(`Not turned on: ${e.message}`); return; }
+  const j = sub.toJSON();
+  const done = await send("push/subscriptions", { endpoint: j.endpoint, keys: { p256dh: j.keys.p256dh, auth: j.keys.auth }, label: c.label }, "Notifications are on for this device");
+  if (!done) { sub.unsubscribe().catch(() => {}); return; }
+  store.set(PUSH_DEVICE, String(done.id));
+  await load("push");
+  if ($("#sheet").open) pushSheet();
+}
+/* This browser's subscription ends with its device: turned off here, or removed from the list. */
+async function dropSubscription() {
+  store.set(PUSH_DEVICE, "");
+  try { const reg = navigator.serviceWorker && await navigator.serviceWorker.ready; const sub = reg && await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch { /* yardd no longer sends to it */ }
+}
+async function pushRemove(id) {
+  const mine = String(id) === store.get(PUSH_DEVICE);
+  const done = await sendBytes("DELETE", `push/subscriptions/${encodeURIComponent(id)}`, null, mine ? "Notifications are off for this device" : "The device is removed");
+  if (!done) return;
+  if (mine) await dropSubscription();
+  await load("push");
+  if ($("#sheet").open) pushSheet();
+}
+/* Saves go one at a time, each reading the switches when its turn comes, so an older request never lands after a newer one. */
+let pushSaving = Promise.resolve();
+function pushSwitch() {
+  const run = pushSaving.then(pushSave, pushSave);
+  pushSaving = run.catch(() => {});
+  return run;
+}
+async function pushSave() {
+  const p = data.push;
+  if (!p) return;
+  const body = {};
+  for (const [k] of PUSH_SWITCHES) { const i = $(`[data-pushset="${k}"]`); body[k] = i && typeof i.checked === "boolean" ? i.checked : !!p.settings[k]; }
+  const done = await send("push/settings", body, "Saved");
+  if (done && done.settings) p.settings = done.settings;
+  else if (!done && $("#sheet").open) pushSheet();   // put the switch back as yardd holds it
+}
+async function pushAct(b) {
+  const how = b.dataset.push;
+  if (how === "sheet") { await openPushSheet(); return; }
+  if (how === "on") { await pushOn(); return; }
+  if (how === "off") { const mine = thisDevice(); if (mine) await pushRemove(mine.id); else { await dropSubscription(); pushSheet(); } return; }
+  if (how === "remove") { await pushRemove(b.dataset.device); return; }
+  if (how === "test" && !b.disabled) await send("push/test", {}, "A test is on its way to every device");
+}
+/* The icon's badge is the Needs you count, cleared at zero. Set only when the count changes. */
+let badgeShown = null;
+function syncBadge() {
+  if (!data.nav || typeof navigator.setAppBadge !== "function") return;
+  const n = Math.max(0, Number(data.nav.needs_you) || 0);
+  if (n === badgeShown) return;
+  badgeShown = n;
+  const set = n > 0 ? navigator.setAppBadge(n) : typeof navigator.clearAppBadge === "function" ? navigator.clearAppBadge() : navigator.setAppBadge(0);
+  Promise.resolve(set).catch(() => { badgeShown = null; });
+}
+/* The service worker shows the notifications; a press on one asks an open console to show its thread. */
+if (!FIXTURES && navigator.serviceWorker) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", e => { const to = e.data && e.data.open; if (typeof to === "string" && pageRoute(to)) location.hash = to; });
+  if (navigator.serviceWorker.startMessages) navigator.serviceWorker.startMessages();
 }
 /* ---------- files in the box (Amendment 2026-12-06 (12), ticket 44) ----------
    The reply box and the new-thread box take a file, a photo or a pasted image. Each is uploaded when picked and shown in
@@ -3110,6 +3263,7 @@ document.addEventListener("input", e => {
   if (ta.id === "reply-text") boxInput(ta, e.data, e.inputType); else draft.set(k, ta.value);
 });
 document.addEventListener("change", e => {
+  if (e.target.dataset && e.target.dataset.pushset !== undefined) { pushSwitch(); return; }
   if (e.target.id === "attach-input") { const fs = Array.from(e.target.files || []); e.target.value = ""; attachFiles(composerCtx().id, fs); return; }
   if (e.target.dataset && e.target.dataset.stream !== undefined) {
     const s = e.target.checked;
@@ -3220,6 +3374,7 @@ document.addEventListener("click", async e => {
   if (d.confirmAnswer) { confirmAnswerSheet(d.confirmAnswer); return; }
   if (d.endAnswer) { endAnswerSheet(d.endAnswer); return; }
   if (d.picture) { if (d.picture === "sheet") pictureSheet(); else await pictureWrite(d.picture); return; }
+  if (d.push) { await pushAct(b); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.chatOlder) { if (!b.disabled) { b.disabled = true; await loadChatOlder(d.chatOlder); b.disabled = false; } return; }
   if (d.unreadStep !== undefined) { stepNewReplies(); return; }
