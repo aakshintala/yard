@@ -2561,6 +2561,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
