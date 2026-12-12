@@ -514,7 +514,7 @@ fn a_fix_cut_short_is_retried_in_a_new_session_with_the_full_brief() {
     assert!(
         fixes[1]
             .brief
-            .starts_with(&fixes[0].brief.split("\n\n## Earlier work").next().unwrap())
+            .starts_with(fixes[0].brief.split("\n\n## Earlier work").next().unwrap())
     );
 }
 
