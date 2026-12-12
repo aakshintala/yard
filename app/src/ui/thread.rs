@@ -105,11 +105,12 @@ pub enum Read {
     Failed,
 }
 
-/// A reply whose send got no answer (console-api.md, Amendment 2026-12-07 (17), "A send that
-/// got no answer").
+/// A reply sent and not yet known to have arrived: on its way, or with no answer
+/// (console-api.md, Amendment 2026-12-07 (17), "A send that got no answer").
 ///
-/// It is kept with the app's settings as well, so leaving the thread or the app does not turn it
-/// into a draft that Send offers again before a read has said whether the reply went through.
+/// It belongs to the thread, not to one screen of it (D-475-1): it is kept with the app's
+/// settings, beside the draft, before the request goes out, so a screen of the thread opened
+/// again, or after a restart, holds Send and reads back before a retry is offered.
 #[derive(Serialize, Deserialize)]
 struct Unsure {
     /// The draft as it stood, and what was sent of it.
@@ -118,8 +119,15 @@ struct Unsure {
     /// The ids of the files it carried (D-319-1).
     #[serde(default)]
     files: Vec<u64>,
+    /// How many files it carried. Their ids are known only once the answer is lost, so until
+    /// then a restarted app matches the post by this count.
+    #[serde(default)]
+    attached: usize,
     /// When the send started, on the device's clock.
     at: i64,
+    /// The number of the send, so its answer settles this one and not a later one.
+    #[serde(default)]
+    send: u64,
     #[serde(skip)]
     check: Check,
     /// The read that checks it.
@@ -162,6 +170,9 @@ impl Thread {
 
     /// The line under the posts: why the last send failed, or that one may not have gone.
     fn said(&self) -> Option<String> {
+        if self.sending {
+            return None;
+        }
         match &self.unsure {
             Some(u) if u.check == Check::Reading => None,
             Some(_) => Some("This may not have sent.".into()),
@@ -262,6 +273,10 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
             .unwrap_or_default(),
     );
     let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
+    // A send of this thread still on its way from another screen: Send is held until it answers.
+    let sending = unsure
+        .as_ref()
+        .is_some_and(|u| st.going.get(&(origin.clone(), id)) == Some(&u.send));
     let files = attach::restored(st, &draft_key(&origin, id));
     let cards = cards::Cards::restored(
         st.prefs
@@ -280,7 +295,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         last: None,
         draft,
         files,
-        sending: false,
+        sending,
         error: None,
         unsure,
         seq: 0,
@@ -363,7 +378,8 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         taken(st, id, &sent.draft, &sent.files, tx);
     }
     keep_unsure_answers(st, id);
-    if find(st, id).is_some_and(|t| !t.checking()) {
+    // A send still on its way stays kept even when a read did not find it: it may land yet.
+    if find(st, id).is_some_and(|t| t.unsure.is_none() || (!t.checking() && !t.sending)) {
         let _ = st.prefs.remove(&unsure_key(&origin, id));
     }
     mark_seen(st, id);
@@ -376,7 +392,9 @@ impl Unsure {
         let mut mine = self.files.clone();
         files.sort_unstable();
         mine.sort_unstable();
-        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && files == mine
+        // The ids are not kept yet (the app went away before the answer): the count stands in.
+        let same = if mine.is_empty() && self.attached > 0 { files.len() == self.attached } else { files == mine };
+        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && same
     }
 }
 
@@ -634,6 +652,9 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
 /// every upload has gone. The draft stays until the console takes it, and a failed upload
 /// leaves the reply unsent. With an option picked on a question, the write is the answer to it:
 /// the option, the draft as its note, and the files.
+///
+/// The send is kept, by thread, before the request goes out (D-475-1): whichever screen of the
+/// thread is open when the answer comes, or none, the answer settles it.
 pub fn send(st: &mut State, id: u64) {
     send_as(st, id, false);
 }
@@ -663,11 +684,37 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let Some(t) = find(st, id) else { return };
     let (uid, origin) = (t.uid, t.origin.clone());
     let files = t.files.clone();
-    let _ = st.prefs.remove(&unsure_key(&origin, id));
     let kept = origin.clone();
+    let key = unsure_key(&origin, id);
+    let thread = (origin.clone(), id);
+    // A plain reply is kept, by thread, before the request goes out: a screen opened while it is
+    // out, or after a restart, holds Send and reads back. An answer to an option is the cards'.
+    let number = if pick.is_none() {
+        st.sends += 1;
+        let unsure = Unsure {
+            draft: draft.clone(),
+            words: words.clone(),
+            files: Vec::new(),
+            attached: files.len(),
+            at: now,
+            send: st.sends,
+            check: Check::Reading,
+            read: None,
+        };
+        let _ = st.prefs.set(&key, &unsure);
+        st.going.insert(thread.clone(), st.sends);
+        if let Some(t) = find(st, id) {
+            t.unsure = Some(unsure);
+        }
+        st.sends
+    } else {
+        let _ = st.prefs.remove(&key);
+        0
+    };
     let sent = words.clone();
     let picked = pick.clone();
     let passkey = std::sync::Arc::clone(&st.passkey);
+    let (going, mine) = (thread.clone(), thread);
     let work = move |fetch: &dyn crate::client::Fetch| {
         let up = attach::upload(fetch, &origin, dir.as_deref(), &files, now, &wake);
         let wrote = match (&up.failed, &pick) {
@@ -688,7 +735,17 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let started = super::run(st, work, move |st, (up, wrote), tx| {
         let to = Target::Reply(id);
         let open = find_uid(st, id, uid).is_some();
-        if let Some(t) = find_uid(st, id, uid) {
+        // Whether the kept send is still this one: a read-back may have settled it already.
+        let ours = number != 0 && st.prefs.get::<Unsure>(&key).is_some_and(|u| u.send == number);
+        if number != 0 && st.going.get(&going) == Some(&number) {
+            st.going.remove(&going);
+        }
+        if number != 0 {
+            // Whichever screen of the thread is open now, its Send is held no longer.
+            if let Some(t) = find(st, id) {
+                t.sending = false;
+            }
+        } else if let Some(t) = find_uid(st, id, uid) {
             t.sending = false;
         }
         if open {
@@ -697,10 +754,19 @@ fn send_as(st: &mut State, id: u64, again: bool) {
             attach::uploaded_closed(st, &draft_key(&kept, id), &up);
         }
         let ids = up.all();
+        let settle = |st: &mut State| {
+            if ours {
+                let _ = st.prefs.remove(&key);
+                if let Some(t) = find(st, id) {
+                    t.unsure = None;
+                }
+            }
+        };
         match wrote {
             // An upload failed: its chip says why and offers Retry.
-            None => {}
+            None => settle(st),
             Some(Ok(())) => {
+                settle(st);
                 if picked.is_some()
                     && let Some(c) = find(st, id).map(|t| &mut t.cards)
                 {
@@ -728,24 +794,21 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                     }
                 }
             }
-            // Nothing answered: the console may have it. The next read says.
+            // Nothing answered: the console may have it. The kept send stays, with the files it
+            // carried; the screen of the thread open now, if any, reads back, and one opened
+            // later reads back on opening.
             Some(Err(WriteError::NoAnswer)) => {
-                let unsure = Unsure {
-                    draft,
-                    words,
-                    files: ids,
-                    at: now,
-                    check: Check::Reading,
-                    read: None,
-                };
-                // Kept even when the thread has closed: it is opened with Send held.
-                let _ = st.prefs.set(&unsure_key(&kept, id), &unsure);
-                if let Some(t) = find_uid(st, id, uid) {
-                    t.unsure = Some(unsure);
+                if ours && let Some(mut unsure) = st.prefs.get::<Unsure>(&key) {
+                    unsure.files = ids;
+                    let _ = st.prefs.set(&key, &unsure);
+                    if let Some(t) = find(st, id) {
+                        t.unsure = Some(unsure);
+                    }
                     refresh(st, id);
                 }
             }
             Some(Err(WriteError::SignIn)) if !again => {
+                settle(st);
                 let then: super::signin::Again = Box::new(move |st, signed| {
                     if signed {
                         send_as(st, id, true);
@@ -756,20 +819,28 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                 super::signin::refused(st, then);
             }
             Some(Err(e)) => {
+                settle(st);
                 if open {
                     attach::forget_ids(st, to);
                 }
                 if let Some((post, _)) = &picked {
                     cards::refused(st, id, *post, e.line());
-                } else if let Some(t) = find_uid(st, id, uid) {
+                } else if let Some(t) = find(st, id) {
                     t.error = Some(e.line());
                 }
             }
         }
     });
-    if !started && let Some(t) = find(st, id) {
-        t.sending = false;
-        t.error = Some(WriteError::NoAnswer.line());
+    if !started {
+        st.going.remove(&mine);
+        if number != 0 {
+            let _ = st.prefs.remove(&unsure_key(&mine.0, id));
+        }
+        if let Some(t) = find(st, id) {
+            t.sending = false;
+            t.unsure = None;
+            t.error = Some(WriteError::NoAnswer.line());
+        }
     }
 }
 
@@ -1906,6 +1977,157 @@ mod tests {
         assert_eq!(draft_text(&mut rt), "", "the post is there: the draft is done with");
         assert_eq!(kept_draft(&mut rt, 10), None);
         assert_eq!(writes(&fake, 10, "reply").len(), 1);
+    }
+
+    /// Sends "Yes" from thread 10 and opens the thread again before the send's answer can
+    /// arrive: the answer lands on a later frame than this update.
+    fn send_and_reopen(rt: &mut Runtime<State>) {
+        rt.update(|st, _| {
+            set_draft(st, "Yes");
+            send(st, 10);
+            crate::ui::back(st);
+            open(st, KEPT.into(), 10, "Again".into());
+            let t = find(st, 10).unwrap();
+            assert!(t.sending && t.unsure.is_some(), "the reopened screen starts with Send held");
+            // A press on the reopened screen before the answer posts nothing.
+            send(st, 10);
+        });
+    }
+
+    /// Whether the thread shown holds Send, as its button does.
+    fn send_disabled(rt: &mut Runtime<State>) -> bool {
+        read(rt, |st| shown(st).is_some_and(|t| t.sending || t.checking()))
+    }
+
+    #[test]
+    fn a_screen_reopened_before_a_lost_answer_of_a_reply_yardd_stored_holds_send_and_finds_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        send_and_reopen(&mut rt);
+        rt.frame(1.0 / 60.0);
+        assert!(send_disabled(&mut rt), "Send is held");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
+        assert!(has(&rt, "post-99"), "the read-back found the post");
+        assert_eq!(draft_text(&mut rt), "");
+        assert!(read(&mut rt, |st| st.prefs.get::<Unsure>(&unsure_key(KEPT, 10)).is_none()), "the kept send is settled");
+        rt.click("send");
+        rt.update(|st, _| send(st, 10));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "a second press posts nothing");
+    }
+
+    #[test]
+    fn a_screen_reopened_before_a_lost_answer_of_a_reply_yardd_lost_offers_send_again_with_the_draft() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(false);
+        send_and_reopen(&mut rt);
+        rt.frame(1.0 / 60.0);
+        assert!(send_disabled(&mut rt), "Send is held");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert_eq!(draft_text(&mut rt), "Yes");
+        assert!(!send_disabled(&mut rt), "Send is offered again");
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        rt.click("send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.draft.text.is_empty()));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "the retry posts once");
+    }
+
+    /// Sends "Yes" from thread 10 with the settings in `file`, then drops the app before the
+    /// answer lands and opens thread 10 in a new one loaded from the same settings.
+    fn send_and_relaunch(fake: &Arc<Fake>, file: &std::path::Path) -> Runtime<State> {
+        let mut prefs = rune::prefs::Prefs::at(file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        rt.update(|st, _| {
+            set_draft(st, "Yes");
+            send(st, 10);
+        });
+        drop(rt);
+        // The request the old app made reaches the console, or is lost, after it is gone.
+        for _ in 0..400 {
+            if !writes(fake, 10, "reply").is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut rt = runtime(fake, rune::prefs::Prefs::at(file), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held after the restart");
+        assert!(send_disabled(&mut rt));
+        rt
+    }
+
+    #[test]
+    fn a_reply_sent_before_a_restart_is_held_and_read_back_both_ways() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // yardd holds the post: the read-back finds it.
+        let file = dir.join("held.json");
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        let mut rt = send_and_relaunch(&fake, &file);
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert_eq!(draft_text(&mut rt), "");
+        rt.update(|st, _| send(st, 10));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "nothing is sent again");
+        drop(rt);
+        // yardd does not hold it: Send is offered again with the draft.
+        let file = dir.join("lost.json");
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        let mut rt = send_and_relaunch(&fake, &file);
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(draft_text(&mut rt), "Yes");
+        assert!(!send_disabled(&mut rt), "Send is offered again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_reply_with_files_sent_before_a_restart_is_found_by_its_file_count() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-pending-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("files.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        // What a send with one attached file saved when it started: no file ids yet.
+        let unsure = Unsure {
+            draft: "Yes".into(),
+            words: "Yes".into(),
+            files: Vec::new(),
+            attached: 1,
+            at: crate::ui_tests::NOW,
+            send: 1,
+            check: Check::Reading,
+            read: None,
+        };
+        prefs.set(&unsure_key(KEPT, 10), &unsure).unwrap();
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/10", with_owner_files("Yes", Some(101)));
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert!(writes(&fake, 10, "reply").is_empty(), "nothing is sent again");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
