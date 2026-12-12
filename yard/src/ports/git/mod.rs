@@ -456,6 +456,19 @@ pub trait Git {
         line: &str,
     ) -> Result<bool, PortError>;
 
+    /// Whether file `path` is at main as it is now (`origin/<main>`, fetched
+    /// first under the clone lock; nothing is merged) and holds every one of
+    /// `quotes`, each trimmed and found anywhere in the file's text: what a
+    /// finding filed as its own ticket cites must be on main as it describes
+    /// (t-506). No quotes asks only that the file is there. An unreadable
+    /// base is an error.
+    fn main_holds(
+        &self,
+        worktree: &Worktree,
+        path: &str,
+        quotes: &[String],
+    ) -> Result<bool, PortError>;
+
     /// Whether `path` is a file on the repo's base branch: fetches the base
     /// into the repo's clone first, then reads `origin/<main>`. A file only
     /// on a lane's branch is not there. `yard unpark --not-a-gap` asks it,
