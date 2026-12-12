@@ -77,6 +77,17 @@ impl Store {
         Ok(changes)
     }
 
+    /// Whether `name`'s latest role change is `role.removed`: it was a role
+    /// and `yard role remove` took it away.
+    pub fn role_was_removed(&self, name: &str) -> Result<bool, StoreError> {
+        let last = self
+            .role_changes()?
+            .into_iter()
+            .rev()
+            .find(|(_, subject)| subject["name"] == name);
+        Ok(last.is_some_and(|(action, _)| action == ROLE_REMOVED))
+    }
+
     fn record(
         &self,
         by: &str,

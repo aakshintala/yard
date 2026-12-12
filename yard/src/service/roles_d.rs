@@ -4,7 +4,6 @@
 //! moved aside and put in force by a reload, with no restart.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde_json::json;
 
@@ -35,9 +34,6 @@ pub const MAY_DECIDE: &str = "## May decide";
 
 /// The directory under `roles.d` a removed role's files move to.
 pub const REMOVED_DIR: &str = "removed";
-
-/// One add or remove at a time: each reads the files the last one wrote.
-static CHANGING: Mutex<()> = Mutex::new(());
 
 /// What `yard role add` was given.
 #[derive(Debug, Clone)]
@@ -121,15 +117,31 @@ fn roles_dir(live: &Live) -> Result<PathBuf, String> {
 fn create(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
+    create_with(path, |file| {
+        file.set_permissions(std::fs::Permissions::from_mode(0o640))?;
+        file.write_all(text.as_bytes())
+    })
+}
+
+/// Create `path`, which must not exist, and `fill` it. When `fill` fails
+/// the file this made is removed: a failure leaves no file, and a file that
+/// was there before is never touched.
+fn create_with(
+    path: &Path,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("{}: {error}", path.display());
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(failed)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o640))
-        .map_err(failed)?;
-    file.write_all(text.as_bytes()).map_err(failed)
+    if let Err(error) = fill(&mut file) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(failed(error));
+    }
+    Ok(())
 }
 
 /// `yard role add`: write the role's two files, check the whole config with
@@ -143,9 +155,9 @@ pub fn add(
     by: &str,
     new: &NewRole<'_>,
 ) -> Result<Output, String> {
-    let _one = CHANGING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Held from the first file written to the last reload: no other reload
+    // reads the files half changed.
+    let held = super::reload::hold();
     let config = live.get();
     let name = new.name;
     if let Some(why) = name_refusal(name, &config.role_names()) {
@@ -172,7 +184,7 @@ pub fn add(
         let _ = std::fs::remove_file(&charter);
         return Err(why);
     }
-    let changed = match super::reload::reload(live, store, shared, by) {
+    let changed = match super::reload::reload_held(&held, live, store, shared, by) {
         Ok(changed) => changed,
         Err(why) => {
             let _ = std::fs::remove_file(&table);
@@ -180,9 +192,16 @@ pub fn add(
             return Err(why);
         }
     };
-    store
-        .record_role_added(name, by)
-        .map_err(|error| error.to_string())?;
+    if let Err(error) = store.record_role_added(name, by) {
+        // Without its record the role is not added: take it back, so a
+        // retry can finish.
+        let _ = std::fs::remove_file(&table);
+        let _ = std::fs::remove_file(&charter);
+        return Err(undone(
+            format!("recording role.added failed: {error}"),
+            super::reload::reload_held(&held, live, store, shared, by),
+        ));
+    }
     Ok(Output {
         value: json!({ "name": name, "changed": changed }),
         text: format!(
@@ -257,9 +276,28 @@ pub fn remove(
     by: &str,
     name: &str,
 ) -> Result<Output, String> {
-    let _one = CHANGING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    remove_with(live, store, shared, by, name, &|| {})
+}
+
+/// `why`, with what the reload that took the change back said, when it failed.
+fn undone(why: String, reloaded: Result<Vec<String>, String>) -> String {
+    match reloaded {
+        Ok(_) => why,
+        Err(again) => format!("{why}; putting the config back failed too: {again}"),
+    }
+}
+
+/// [`remove`], calling `checked` once the role is found to be at no work and
+/// before its files move: where a test starts work the check missed.
+fn remove_with(
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+    name: &str,
+    checked: &dyn Fn(),
+) -> Result<Output, String> {
+    let held = super::reload::hold();
     let config = live.get();
     let Some(table) = config.role_files.get(name).cloned() else {
         let source = config
@@ -278,10 +316,11 @@ pub fn remove(
             },
         );
     };
-    let held = holds(store, name)?;
-    if !held.is_empty() {
-        return Err(format!("{name} is still at work: {}", held.join("; ")));
+    let at_work = holds(store, name)?;
+    if !at_work.is_empty() {
+        return Err(format!("{name} is still at work: {}", at_work.join("; ")));
     }
+    checked();
     let dir = table.parent().unwrap_or(Path::new("/")).to_path_buf();
     let removed = dir.join(REMOVED_DIR);
     std::fs::create_dir_all(&removed).map_err(|error| format!("{}: {error}", removed.display()))?;
@@ -298,33 +337,37 @@ pub fn remove(
         return Err(format!("{} already exists", to.display()));
     }
     move_all(&moves)?;
-    if let Err(why) = super::reload::reload(live, store, shared, by) {
+    if let Err(why) = super::reload::reload_held(&held, live, store, shared, by) {
         move_back(&moves);
         return Err(why);
     }
-    let error = |error: crate::store::StoreError| error.to_string();
-    let identity = format!("role:{name}");
-    let tokens: Vec<i64> = store
-        .revoke_tokens(&Revoke::Identity(&identity), by)
-        .map_err(error)?
-        .into_iter()
-        .map(|token| token.id)
-        .collect();
-    let why = format!("{name} was removed as a role (yard role remove)");
-    let mut closed = Vec::new();
-    let mut notes = Vec::new();
-    for topic in store.open_topics(name).map_err(error)? {
-        if topic.root.addressee != name {
-            continue;
-        }
-        match store.close_topic(topic.root.id, YARDD, Some(&why)) {
-            Ok(_) => closed.push(topic.root.id),
-            Err(error) => notes.push(format!("topic {} is still open: {error}", topic.root.id)),
-        }
+    // Work that began between the check and the reload is caught here, and
+    // anything the rest fails on takes the role back: with it live again a
+    // retry finishes what this began.
+    let take_back = |why: String| {
+        move_back(&moves);
+        undone(
+            why,
+            super::reload::reload_held(&held, live, store, shared, by),
+        )
+    };
+    let at_work = match holds(store, name) {
+        Ok(at_work) => at_work,
+        Err(why) => return Err(take_back(why)),
+    };
+    if !at_work.is_empty() {
+        return Err(take_back(format!(
+            "{name} is still at work: {}",
+            at_work.join("; ")
+        )));
     }
-    store
-        .record_role_removed(name, by, &tokens, &closed)
-        .map_err(error)?;
+    let (tokens, closed) = match revoke_and_close(store, name, by) {
+        Ok(done) => done,
+        Err(why) => return Err(take_back(why)),
+    };
+    if let Err(error) = store.record_role_removed(name, by, &tokens, &closed) {
+        return Err(take_back(format!("recording role.removed failed: {error}")));
+    }
     Ok(Output {
         value: json!({
             "name": name,
@@ -340,8 +383,33 @@ pub fn remove(
         ),
         code: 0,
         raw: false,
-        notes,
+        notes: Vec::new(),
     })
+}
+
+/// Revoke every live token of `name` and close each open topic addressed to
+/// it, as `yardd`. Returns the ids of the tokens and the roots of the topics.
+fn revoke_and_close(store: &Store, name: &str, by: &str) -> Result<(Vec<i64>, Vec<i64>), String> {
+    let error = |error: crate::store::StoreError| error.to_string();
+    let identity = format!("role:{name}");
+    let tokens: Vec<i64> = store
+        .revoke_tokens(&Revoke::Identity(&identity), by)
+        .map_err(error)?
+        .into_iter()
+        .map(|token| token.id)
+        .collect();
+    let why = format!("{name} was removed as a role (yard role remove)");
+    let mut closed = Vec::new();
+    for topic in store.open_topics(name).map_err(error)? {
+        if topic.root.addressee != name {
+            continue;
+        }
+        store
+            .close_topic(topic.root.id, YARDD, Some(&why))
+            .map_err(|failed| format!("topic {} is still open: {failed}", topic.root.id))?;
+        closed.push(topic.root.id);
+    }
+    Ok((tokens, closed))
 }
 
 #[cfg(test)]
@@ -352,6 +420,7 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command, RoleCommand};
     use crate::config::Config;
+    use crate::ports::clock::fake::FakeClock;
     use crate::ports::clock::{Clock, SystemClock};
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::service::actor::{self, Actor};
@@ -359,6 +428,7 @@ mod tests {
     use crate::service::reload::tests::{live, write};
     use crate::store::{LessonKind, NewLesson, NewPost, NewToken, PostKind};
     use crate::testing::TempDir;
+    use crate::types::Timestamp;
 
     const CHARTER: &str = "# Scout\n\nScout the repos for stale tickets.\n\n## May decide\n\nWhich ticket to look at first.\n";
 
@@ -368,6 +438,42 @@ mod tests {
 
     fn store(live: &Live) -> Store {
         Store::open_configured(&live.get(), clock()).unwrap()
+    }
+
+    /// The store as `yardd` opens one for each request, on `clock`.
+    fn store_on(live: &Live, clock: &Arc<FakeClock>) -> Store {
+        Store::open_configured(&live.get(), clock.clone()).unwrap()
+    }
+
+    /// Make every later append of `action` to the audit record fail, as a
+    /// full disk would.
+    fn fail_audit_of(live: &Live, action: &str) {
+        let db = rusqlite::Connection::open(&live.get().database).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER fail_{n} BEFORE INSERT ON audit WHEN NEW.action = '{action}' \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            n = action.replace('.', "_")
+        ))
+        .unwrap();
+    }
+
+    /// Every row of the tokens table, as text.
+    fn token_rows(live: &Live) -> Vec<String> {
+        let db = rusqlite::Connection::open(&live.get().database).unwrap();
+        let mut statement = db
+            .prepare("SELECT id || '|' || identity || '|' || ifnull(revoked_at, '') FROM tokens ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn mend_audit_of(live: &Live, action: &str) {
+        let db = rusqlite::Connection::open(&live.get().database).unwrap();
+        db.execute_batch(&format!("DROP TRIGGER fail_{}", action.replace('.', "_")))
+            .unwrap();
     }
 
     fn new_role(name: &str) -> NewRole<'_> {
@@ -617,7 +723,10 @@ mod tests {
         let path = write(&dir, |text| text);
         let live = live(&path);
         let store = store(&live);
-        let tokens = store.audit_rows().unwrap();
+        token(&store, "surveyor");
+        let audit = store.audit_rows().unwrap();
+        let tokens = token_rows(&live);
+        assert_eq!(tokens.len(), 1);
         let output = add(&live, &store, &Shared::new(1), "admin", &new_role("scout")).unwrap();
         assert_eq!(output.value["name"], "scout");
         assert_eq!(files(&path), ["scout.md", "scout.toml"]);
@@ -650,13 +759,15 @@ mod tests {
         // No token is issued: the audit record holds no token row.
         let after = store.audit_rows().unwrap();
         assert!(
-            after
+            after[audit.len()..]
                 .iter()
                 .all(|(_, action, _)| !action.starts_with("token.")),
             "{after:?}"
         );
         assert!(store.tokens_of("role:scout").unwrap().is_empty());
-        assert_eq!(tokens.len() + 2, after.len(), "{after:?}");
+        assert_eq!(audit.len() + 2, after.len(), "{after:?}");
+        // The whole tokens table is as it was, for every identity.
+        assert_eq!(token_rows(&live), tokens);
     }
 
     /// With no restart: a post to the new role is accepted and starts an
@@ -805,8 +916,16 @@ mod tests {
         let path = write(&dir, |text| text);
         let live = live(&path);
         let shared = Shared::new(1);
-        add(&live, &store(&live), &shared, "admin", &new_role("scout")).unwrap();
-        let store = store(&live);
+        let clock = Arc::new(FakeClock::new(Timestamp(1_700_000_000_000)));
+        add(
+            &live,
+            &store_on(&live, &clock),
+            &shared,
+            "admin",
+            &new_role("scout"),
+        )
+        .unwrap();
+        let store = store_on(&live, &clock);
         let token = token(&store, "scout");
         let config = live.get();
         let caller = actor::resolve(&store, &config, Some(&token), 4242, 0).unwrap();
@@ -815,23 +934,17 @@ mod tests {
         let topic = post(&store, "surveyor", "scout").unwrap();
         let output = remove(&live, &store, &shared, "admin", "scout").unwrap();
         assert_eq!(files(&path), ["removed"]);
-        let ms = store.now().0;
         let mut moved: Vec<String> = std::fs::read_dir(dir.join("roles.d/removed"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
             .collect();
         moved.sort();
-        assert_eq!(moved.len(), 2, "{moved:?}");
-        let stamp: i64 = moved[0]
-            .strip_prefix("scout-")
-            .and_then(|rest| rest.strip_suffix(".md"))
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert!(stamp <= ms);
-        assert_eq!(moved[1], format!("scout-{stamp}.toml"));
+        assert_eq!(
+            moved,
+            ["scout-1700000000000.md", "scout-1700000000000.toml"]
+        );
         assert!(!live.get().role_names().contains(&"scout"));
-        let store = super::tests::store(&live);
+        let store = store_on(&live, &clock);
         // The revoked token is refused on its next use.
         let caller = actor::resolve(&store, &live.get(), Some(&token), 4242, 0).unwrap();
         assert_eq!(caller.actor, Actor::Uid(4242));
@@ -844,12 +957,14 @@ mod tests {
             (PostKind::Closed, "yardd")
         );
         assert!(last.body.contains("scout was removed"), "{}", last.body);
-        // A post to the name is as one to any name that is no role: a tag
-        // of it is refused, and a note to it starts nothing.
+        // A post to the removed name is refused, and so is a tag of it; a
+        // post to a name that was never a role is not.
+        let queued = store.activations(Some("scout"), None).unwrap().len();
+        let refused = post(&store, "surveyor", "scout").unwrap_err().to_string();
+        assert!(refused.contains("removed as a role"), "{refused}");
         let refused = tag(&store, "scout").unwrap_err().to_string();
         assert!(refused.contains("not a configured role"), "{refused}");
-        let queued = store.activations(Some("scout"), None).unwrap().len();
-        post(&store, "surveyor", "scout").unwrap();
+        assert!(post(&store, "surveyor", "lane-t-1").is_ok());
         assert_eq!(
             store.activations(Some("scout"), None).unwrap().len(),
             queued
@@ -954,5 +1069,93 @@ mod tests {
         add(&live, &store(&live), &shared, "admin", &new_role("scout")).unwrap();
         let brief = brief_of_a_post(&live, "scout");
         assert!(brief.contains("the stale ones are labelled old"), "{brief}");
+    }
+
+    #[test]
+    fn a_file_that_fails_to_fill_is_removed_and_one_that_was_there_is_kept() {
+        let dir = TempDir::new("roles-d", "create");
+        let made = dir.join("scout.md");
+        let error = create_with(&made, |_| {
+            Err(std::io::Error::other("no space left on device"))
+        })
+        .unwrap_err();
+        assert!(error.contains("no space left"), "{error}");
+        assert!(!made.exists());
+        let theirs = dir.join("theirs.md");
+        std::fs::write(&theirs, "kept").unwrap();
+        create_with(&theirs, |_| Ok(())).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "kept");
+    }
+
+    #[test]
+    fn add_that_cannot_record_takes_the_role_back_and_a_retry_adds_it() {
+        let dir = TempDir::new("roles-d", "add-record");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let store = store(&live);
+        let shared = Shared::new(1);
+        fail_audit_of(&live, "role.added");
+        let error = add(&live, &store, &shared, "admin", &new_role("scout")).unwrap_err();
+        assert!(error.contains("recording role.added failed"), "{error}");
+        assert!(files(&path).is_empty(), "{:?}", files(&path));
+        assert!(!live.get().role_names().contains(&"scout"));
+        mend_audit_of(&live, "role.added");
+        add(&live, &store, &shared, "admin", &new_role("scout")).unwrap();
+        assert!(live.get().role_names().contains(&"scout"));
+        assert_eq!(store.role_changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn remove_that_cannot_record_takes_the_role_back_and_a_retry_removes_it() {
+        let dir = TempDir::new("roles-d", "remove-record");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let store = store(&live);
+        let shared = Shared::new(1);
+        add(&live, &store, &shared, "admin", &new_role("scout")).unwrap();
+        let topic = post(&store, "surveyor", "scout").unwrap();
+        fail_audit_of(&live, "role.removed");
+        let error = remove(&live, &store, &shared, "admin", "scout").unwrap_err();
+        assert!(error.contains("recording role.removed failed"), "{error}");
+        assert_eq!(files(&path), ["removed", "scout.md", "scout.toml"]);
+        assert!(live.get().role_names().contains(&"scout"));
+        mend_audit_of(&live, "role.removed");
+        let output = remove(&live, &store, &shared, "admin", "scout").unwrap();
+        // The first try closed the topic; the retry has none left to close.
+        assert_eq!(output.value["topics_closed"], serde_json::json!([]));
+        assert_eq!(store.closed_topics("scout").unwrap()[0].root.id, topic);
+        assert!(!live.get().role_names().contains(&"scout"));
+    }
+
+    /// Work that starts after the check and before the reload still refuses
+    /// the removal, and the role stays.
+    #[test]
+    fn remove_refuses_work_that_began_after_its_check() {
+        let dir = TempDir::new("roles-d", "late-work");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let store = store(&live);
+        let shared = Shared::new(1);
+        add(&live, &store, &shared, "admin", &new_role("scout")).unwrap();
+        let started = std::cell::Cell::new(0);
+        let begin = || {
+            // As a request opens it: with the role in force.
+            let store = self::store(&live);
+            post(&store, "surveyor", "scout").unwrap();
+            let jobs = FakeJobRunner::new();
+            let [id] = crate::activations::tick(&store, &live.get(), &jobs)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            started.set(id);
+        };
+        let error = remove_with(&live, &store, &shared, "admin", "scout", &begin).unwrap_err();
+        assert!(
+            error.contains(&format!("activation {} is running", started.get())),
+            "{error}"
+        );
+        assert_eq!(files(&path), ["removed", "scout.md", "scout.toml"]);
+        assert!(live.get().role_names().contains(&"scout"));
+        assert_eq!(store.role_changes().unwrap().len(), 1);
     }
 }
