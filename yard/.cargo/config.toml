@@ -1,0 +1,5 @@
+# The default 2 MiB test-thread stack is the edge for the conductor tests that drive a whole
+# ticket (`cli::tests::a_bare_unpark_of_a_round_limit_park_runs_every_later_round` needs about
+# 2.0 MiB in a debug build): a few new fields on `Command` tipped it into a stack overflow on CI.
+[env]
+RUST_MIN_STACK = "8388608"

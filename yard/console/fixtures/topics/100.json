@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796195000000,
+  "ci_failed": null,
   "closed_at": null,
   "closed_by": null,
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "owner",
@@ -26,7 +26,10 @@
     {
       "answered": null,
       "at": 1796195000000,
-      "card": false,
+      "card": null,
+      "card_answer": null,
+      "card_rule": false,
+      "card_text": null,
       "cc": [],
       "detail": null,
       "files": [],
@@ -46,7 +49,10 @@
     {
       "answered": null,
       "at": 1796210000000,
-      "card": false,
+      "card": null,
+      "card_answer": null,
+      "card_rule": false,
+      "card_text": null,
       "cc": [],
       "detail": null,
       "files": [],
@@ -72,20 +78,20 @@
   "replies": 1,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "Can t-55 go before t-56? It is the smaller change.",
   "sightings_7d": null,
   "state": "open",
   "summary": {
-    "text": null,
-    "upto": null,
     "at": null,
+    "error": null,
     "pending": false,
-    "error": null
+    "text": null,
+    "upto": null
   },
   "ticket": null,
   "title": "Can t-55 go before t-56? It is the smaller change.",
   "to": "flywheel",
+  "triage_note": false,
   "unread": true,
   "work": null
 }

@@ -869,7 +869,7 @@ impl Console {
                     let triage = self.config.triage();
                     let limits = self.config.summary_limits();
                     by.run(&store, || {
-                        writes::run(&store, &roles, triage, target, body, limits)
+                        writes::run(&store, &roles, triage, target, body, by.signed(), limits)
                     })
                 }),
         };

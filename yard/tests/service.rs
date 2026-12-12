@@ -3214,6 +3214,26 @@ fn a_request_naming_a_path_is_refused_and_the_file_is_not_read() {
 }
 
 #[test]
+fn a_forged_card_check_naming_a_path_is_refused_and_the_file_is_not_read() {
+    let world = World::new("card-check-path");
+    let card = world.dir.join("card.json");
+    std::fs::write(
+        &card,
+        r#"{"fields": [{"key": "note", "type": "text", "label": "Note"}], "buttons": [{"id": "go", "label": "Go", "says": "Go"}], "values": {"note": ""}}"#,
+    )
+    .unwrap();
+    let raw = json!({
+        "command": {"card": {"command": {"check": {"file": card}}}},
+        "stdin": "",
+    });
+    let request: Request = serde_json::from_value(raw).unwrap();
+    match world.server().answer(&request) {
+        Response::Error(error) => assert!(error.contains("file names a path"), "{error}"),
+        Response::Ok(output) => panic!("answered: {}", output.value),
+    }
+}
+
+#[test]
 fn an_unpark_naming_a_body_path_is_refused_and_the_file_is_not_read() {
     let world = World::new("unpark-body-path");
     let secret = world.dir.join("secret.pem");
@@ -4233,6 +4253,47 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     wait_until("the wait has ended", || {
         world.shared.waits.load(Ordering::SeqCst) == 0
     });
+}
+
+#[test]
+fn a_card_posted_through_the_socket_goes_as_its_text_and_is_stored() {
+    let world = World::new("board-card");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    let path = world.config_path.clone();
+    let card = world.dir.join("card.json");
+    std::fs::write(
+        &card,
+        r#"{"fields": [{"key": "ok", "type": "check", "label": "Restart the box"}],
+            "buttons": [{"id": "go", "label": "Go", "says": "Go ahead"}],
+            "values": {"ok": true}}"#,
+    )
+    .unwrap();
+    let posted = cli::run(&cli(
+        &path,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "question",
+            "--text",
+            &question("Restart?"),
+            "--card",
+            card.to_str().unwrap(),
+        ],
+    ))
+    .unwrap();
+    let stored = world.store.post(posted.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.card.unwrap()["v"], 1);
+    assert_eq!(
+        stored.card_text.as_deref(),
+        Some("Restart the box: yes\n[Go]")
+    );
 }
 
 #[test]

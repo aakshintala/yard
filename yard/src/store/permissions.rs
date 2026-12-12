@@ -156,6 +156,9 @@ impl Store {
             headline: None,
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         let id: i64 = self.conn.query_row(
             "INSERT INTO permission_requests
@@ -413,6 +416,9 @@ impl Store {
             headline: Some(super::posts::closed_headline(by, Some(line))),
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         Ok(())
     }

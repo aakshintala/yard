@@ -603,6 +603,11 @@ pub enum Command {
         #[command(subcommand)]
         command: PipelineCommand,
     },
+    /// Cards on a question to the owner (`docs/design/console-cards.md`).
+    Card {
+        #[command(subcommand)]
+        command: CardCommand,
+    },
     /// The local check's receipts (`docs/design/pipeline.md`, section 5).
     Check {
         #[command(subcommand)]
@@ -632,6 +637,17 @@ pub enum CheckCommand {
     Forget {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardCommand {
+    /// Run the checks `yard post --card` runs on a card file, posting
+    /// nothing, and print the card's text form.
+    Check {
+        /// The card file: a JSON object with fields, buttons and values.
+        file: PathBuf,
     },
 }
 
@@ -1454,6 +1470,18 @@ pub struct PostArgs {
     #[arg(long = "file-id", hide = true)]
     #[serde(default)]
     pub file_ids: Vec<i64>,
+    /// On a role's question to `owner`: a card file, a JSON object of
+    /// fields, buttons and starting values the owner answers by a button
+    /// (docs/design/console-cards.md). Check it first with `yard card
+    /// check`. With a card the question's options may be empty.
+    #[arg(long)]
+    #[serde(default)]
+    pub card: Option<PathBuf>,
+    /// The card file's text: what `--card` becomes once the client has
+    /// read it.
+    #[arg(long = "card-body", hide = true)]
+    #[serde(default)]
+    pub card_body: Option<String>,
     /// An earlier post of the same thread that this one answers, shown
     /// above it as a quote line. Only for a post inside a thread; use it
     /// when the post answered is not the latest in a long thread.
@@ -2980,6 +3008,9 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     if let Command::Pipeline { command } = &cli.command {
         return pipeline_command(command);
     }
+    if let Command::Card { command } = &cli.command {
+        return card_command(command);
+    }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         let output = run_live(cli, &yard)?;
@@ -3143,6 +3174,18 @@ fn config_path(cli: &Cli) -> Result<&Path, CliError> {
 
 /// `yard pipeline show`: the named pipeline as a table, and as JSON its
 /// nodes with their type, edges, `when` and `limit`.
+/// `yard card check`: the verdict `yard post --card` gives the file, and
+/// its text form.
+fn card_command(command: &CardCommand) -> Result<Output, CliError> {
+    let CardCommand::Check { file } = command;
+    let text = std::fs::read_to_string(file)
+        .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?;
+    let card = crate::store::QuestionCard::parse_file(&text)
+        .map_err(|why| CliError::Usage(format!("--card: {why}")))?;
+    let form = card.text_form();
+    Output::new(json!({ "ok": true, "card_text": form }), form)
+}
+
 fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
     use conductor::pipeline::{NodeType, When};
     let PipelineCommand::Show { name } = command;
@@ -3399,6 +3442,17 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
     } = &mut command
     {
         *out = PathBuf::from("-");
+    }
+    // A card file is read here into the card's text, beside the body.
+    if let Command::Post(PostArgs {
+        card, card_body, ..
+    }) = &mut command
+        && let Some(path) = card.take()
+    {
+        *card_body = Some(
+            std::fs::read_to_string(&path)
+                .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?,
+        );
     }
     let file = match &mut command {
         Command::Ticket {
@@ -3981,6 +4035,7 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command),
+        Command::Card { command } => card_command(command),
         Command::Waits { days } => waits(store, *days),
         Command::Flake {
             command: FlakeCommand::List,
@@ -4358,10 +4413,22 @@ fn post_command(
         seen,
         files,
         file_ids,
+        card,
+        card_body,
         quote,
     }) = command
     else {
         return Err(not_this_command(command));
+    };
+    // `--direct` reads the card file here; through yardd the client
+    // read it and sends its text.
+    let card = match (card_body, card) {
+        (Some(text), _) => Some(text.clone()),
+        (None, Some(path)) => Some(
+            std::fs::read_to_string(path)
+                .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?,
+        ),
+        (None, None) => None,
     };
     // A quote is a post of the reply's own thread; a new root has
     // none (D-289-1, 2).
@@ -4444,6 +4511,10 @@ fn post_command(
             *seen,
             &[],
         )?;
+        let post = match &card {
+            Some(card) => store.put_card(post, card)?,
+            None => post,
+        };
         store.attach_files(post.id, &ids, from)?;
         if let Some(quoted) = quote {
             store.quote_post(&post, *quoted)?;
@@ -6027,11 +6098,16 @@ fn session_answer_line(answer: &crate::store::SessionAnswer) -> String {
 }
 
 /// A post's text as the CLI prints it: the body, then a blank line and the
-/// detail when it has one.
+/// detail when it has one, then a blank line and the card's text form under
+/// `Card:` when it has one.
 fn post_text(post: &Post) -> String {
-    match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
+    let text = match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
         Some(detail) => format!("{}\n\n{detail}", post.body),
         None => post.body.clone(),
+    };
+    match &post.card_text {
+        Some(card) => format!("{text}\n\nCard:\n{card}"),
+        None => text,
     }
 }
 
@@ -12995,6 +13071,9 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             headline: None,
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();
@@ -15480,6 +15559,206 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let body = world.yard(&["read", "--id", "1"]).unwrap();
         assert!(body.raw);
         assert_eq!(body.text, "hello\n");
+    }
+
+    /// The design's card (console-cards.md, Example), as a role writes it.
+    const CARD: &str = r#"{"fields": [
+        {"key": "day", "type": "date", "label": "Day"},
+        {"key": "hosts", "type": "pick", "label": "Machines to restart", "many": true,
+         "options": [{"label": "The box", "value": "box"}, {"label": "The Mac", "value": "mac"}]},
+        {"key": "note", "type": "text", "label": "Anything to keep running", "lines": "many"}],
+      "buttons": [
+        {"id": "go", "label": "Schedule it", "says": "Schedule the maintenance window", "primary": true},
+        {"id": "skip", "label": "Not this week", "says": "No maintenance window this week"}],
+      "values": {"day": "2026-12-10", "hosts": ["box", "mac"], "note": ""}}"#;
+
+    const CARD_TEXT: &str = "Day: 2026-12-10\nMachines to restart (any of: The box, The Mac): \
+        The box, The Mac\nAnything to keep running: (empty)\n[Schedule it] [Not this week]";
+
+    /// A question body with no options: with a card they may be empty.
+    const CARD_QUESTION: &str = r#"{"topic": "t", "keep_list": false, "title": "Schedule the window?", "context": ["Both machines have updates."], "options": [], "recommendation": "Thursday."}"#;
+
+    /// `yard post ... --card <file>` from `sender` to `to` of `kind`, as
+    /// `caller` when given.
+    fn post_card(
+        world: &World,
+        caller: Option<&str>,
+        (sender, to, kind): (&str, &str, &str),
+        card: &str,
+    ) -> Result<Output, CliError> {
+        let file = world.dir.join("card.json");
+        std::fs::write(&file, card).unwrap();
+        let file = file.to_str().unwrap();
+        let mut args = vec![
+            "post",
+            "--from",
+            sender,
+            "--to",
+            to,
+            "--kind",
+            kind,
+            "--text",
+            CARD_QUESTION,
+            "--card",
+            file,
+        ];
+        if kind != "question" {
+            args.extend(["--headline", "Schedule the window"]);
+        }
+        match caller {
+            Some(caller) => world.yard_as(caller, &args),
+            None => world.yard(&args),
+        }
+    }
+
+    #[test]
+    fn a_card_on_a_question_to_the_owner_is_stored_with_its_version_and_read_as_text() {
+        let world = World::new("card-post");
+        let posted = post_card(&world, None, ("surveyor", "owner", "question"), CARD).unwrap();
+        let id = posted.value["id"].as_i64().unwrap();
+        let stored = world.store.post(id).unwrap();
+        let card = stored.card.unwrap();
+        assert_eq!(card["v"], 1);
+        assert_eq!(card["buttons"][0]["id"], "go");
+        assert_eq!(stored.card_text.as_deref(), Some(CARD_TEXT));
+        assert_eq!(stored.card_answer, None);
+        // `yard read` prints the text form under the question.
+        let read = world.yard(&["read", "--topic", &id.to_string()]).unwrap();
+        assert!(
+            read.text.contains(&escape(&format!("Card:\n{CARD_TEXT}"))),
+            "{}",
+            read.text
+        );
+        let read = world.yard(&["read", "--for", "owner"]).unwrap();
+        assert!(
+            read.text.contains("[Schedule it] [Not this week]"),
+            "{}",
+            read.text
+        );
+        // `yard card check` gives the same verdict and prints the text form.
+        let file = world.dir.join("card.json");
+        let checked = world
+            .yard(&["card", "check", file.to_str().unwrap()])
+            .unwrap();
+        assert_eq!(checked.text, CARD_TEXT);
+        assert_eq!(checked.value["card_text"], CARD_TEXT);
+    }
+
+    #[test]
+    fn a_card_is_refused_off_a_roles_question_to_the_owner_and_check_agrees() {
+        let world = World::new("card-refused");
+        for (caller, post, names) in [
+            (Some("lane:t-1"), ("surveyor", "owner", "question"), "lane"),
+            (None, ("surveyor", "flywheel", "question"), "flywheel"),
+            (None, ("surveyor", "owner", "note"), "note"),
+            (None, ("owner", "surveyor", "question"), "configured role"),
+        ] {
+            let error = post_card(&world, caller, post, CARD)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("--card") && error.contains(names),
+                "{post:?}: {error}"
+            );
+        }
+        // A card the format refuses: the post and `yard card check` give
+        // the same error, naming the key.
+        let bad = CARD.replace(r#""id": "skip""#, r#""id": "go""#);
+        let posted = post_card(&world, None, ("surveyor", "owner", "question"), &bad)
+            .unwrap_err()
+            .to_string();
+        let file = world.dir.join("card.json");
+        let checked = world
+            .yard(&["card", "check", file.to_str().unwrap()])
+            .unwrap_err()
+            .to_string();
+        assert!(posted.contains("two buttons have id `go`"), "{posted}");
+        assert!(checked.contains("two buttons have id `go`"), "{checked}");
+        // Nothing was posted.
+        assert!(world.store.posts_since(Timestamp(0)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_card_question_answered_in_session_has_no_card_answer_and_closes_as_any() {
+        let world = parked_on_questions("card-owner-said");
+        let file = world.dir.join("card.json");
+        std::fs::write(&file, CARD).unwrap();
+        let file = file.to_str().unwrap();
+        // The card question is about t-1, whose park `yard answer` answers.
+        let post = |title: &str| {
+            let text = CARD_QUESTION.replace("Schedule the window?", title);
+            let posted = world
+                .yard(&[
+                    "post", "--from", "surveyor", "--to", "owner", "--kind", "question",
+                    "--ticket", "t-1", "--text", &text, "--card", file,
+                ])
+                .unwrap();
+            posted.value["id"].as_i64().unwrap()
+        };
+        let first = post("Schedule the window?");
+        world
+            .yard(&[
+                "answer",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--owner-said",
+                "Thursday.",
+            ])
+            .unwrap();
+        let said = world.store.session_answers("surveyor").unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(
+            said[0].record.asked.as_deref(),
+            Some("Schedule the window?"),
+            "yard answer answers the card question: {said:?}"
+        );
+        // `decision record --topic` answers a card question named by its topic.
+        let second = post("Which machines?");
+        let recorded = world
+            .yard(&[
+                "decision",
+                "record",
+                "--owner-said",
+                "Thursday, both machines.",
+                "--asked",
+                "Which machines?",
+                "--covers",
+                "the move",
+                "--life",
+                "once",
+                "--topic",
+                &second.to_string(),
+                "--by",
+                "surveyor",
+            ])
+            .unwrap();
+        assert_eq!(recorded.value["topic"], second, "{}", recorded.value);
+        let said = world.store.session_answers("surveyor").unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        // The owner closes: a role's own close waits on an unanswered question
+        // to the owner, and `--owner-said` writes no answer post, card or not.
+        for id in [first, second] {
+            world
+                .yard(&[
+                    "close",
+                    &id.to_string(),
+                    "--by",
+                    "owner",
+                    "--text",
+                    "Settled in session.",
+                ])
+                .unwrap();
+            let card_question = world.store.post(id).unwrap();
+            assert!(card_question.card.is_some(), "{card_question:?}");
+            assert_eq!(card_question.card_answer, None, "{card_question:?}");
+            assert!(!world.store.topic(id).unwrap().open);
+        }
+        let posts = world.store.posts_since(Timestamp(0)).unwrap();
+        assert!(
+            posts.iter().all(|post| post.card_answer.is_none()),
+            "{posts:?}"
+        );
     }
 
     /// A ticket parked on questions, which `yard answer` answers.

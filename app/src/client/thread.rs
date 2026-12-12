@@ -132,8 +132,11 @@ pub struct Post {
     /// A card's fold from `yardd`: a command and log names (Amendment 14, "The detail").
     #[serde(default)]
     pub detail: Option<String>,
-    /// `true` on a card `yardd` wrote (Amendment 14); a role's form card on a question
-    /// (console-cards.md), drawn when [`FormCard::of`] reads it; null on any other post.
+    /// `yardd` wrote this post by the card rule (Amendment 14).
+    #[serde(default)]
+    pub card_rule: bool,
+    /// A role's form card on a question (console-cards.md), drawn when [`FormCard::of`] reads it;
+    /// null on any other post.
     #[serde(default)]
     pub card: Value,
     /// A form card's text form, for a client that does not draw its version.
@@ -165,7 +168,7 @@ pub struct Post {
 impl Post {
     /// A card `yardd` wrote, with its detail.
     pub fn alert(&self) -> bool {
-        self.card == Value::Bool(true)
+        self.card_rule
     }
 
     /// A role's form card, whatever its version.

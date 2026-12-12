@@ -56,6 +56,7 @@ mod pickups;
 mod pictures;
 mod posts;
 mod push;
+mod question_card;
 mod quota;
 mod reach;
 mod receipts;
@@ -180,6 +181,7 @@ pub use posts::{
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
+pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
 pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};

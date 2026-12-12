@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796192000000,
+  "ci_failed": null,
   "closed_at": 1796204000000,
   "closed_by": "owner",
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "switchyard",
@@ -26,7 +26,10 @@
     {
       "answered": 199,
       "at": 1796192000000,
-      "card": false,
+      "card": null,
+      "card_answer": null,
+      "card_rule": false,
+      "card_text": null,
       "cc": [],
       "detail": null,
       "files": [],
@@ -76,7 +79,10 @@
     {
       "answered": null,
       "at": 1796204000000,
-      "card": false,
+      "card": null,
+      "card_answer": null,
+      "card_rule": false,
+      "card_text": null,
       "cc": [],
       "detail": null,
       "files": [],
@@ -130,20 +136,20 @@
   "replies": 1,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "Should lanes on the Mac pause while it runs on battery?",
   "sightings_7d": null,
   "state": "closed",
   "summary": {
-    "text": null,
-    "upto": null,
     "at": null,
+    "error": null,
     "pending": false,
-    "error": null
+    "text": null,
+    "upto": null
   },
   "ticket": null,
   "title": "Should lanes on the Mac pause while it runs on battery?",
   "to": "owner",
+  "triage_note": false,
   "unread": false,
   "work": null
 }

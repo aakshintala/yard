@@ -263,6 +263,7 @@ pub fn authorize(
         Command::Events { .. }
         | Command::Status { .. }
         | Command::Pipeline { .. }
+        | Command::Card { .. }
         | Command::Waits { .. }
         | Command::Flake { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {

@@ -1006,6 +1006,9 @@ impl Store {
             )),
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         let roles: Vec<String> = self.routing.activating.keys().cloned().collect();
         for role in &roles {
@@ -1607,6 +1610,9 @@ impl Store {
                 )),
                 quiet: false,
                 detail: None,
+                card: None,
+                card_text: None,
+                card_answer: None,
             })?;
         }
         tx.commit()?;

@@ -1,0 +1,167 @@
+{
+  "activity": [],
+  "at": 1796200000000,
+  "ci_failed": null,
+  "closed_at": 1796200600000,
+  "closed_by": "owner",
+  "continued_in": [],
+  "continues": null,
+  "from": "coordinator",
+  "headline": null,
+  "id": 40,
+  "keep_list": false,
+  "kind": "question",
+  "label": "Maintenance window",
+  "last": "Schedule the maintenance window",
+  "last_at": 1796200600000,
+  "last_from": "owner",
+  "last_id": 41,
+  "members": [
+    "coordinator",
+    "owner"
+  ],
+  "muted": false,
+  "owes": [],
+  "posts": [
+    {
+      "answered": 41,
+      "at": 1796200000000,
+      "card": {
+        "buttons": [
+          {
+            "id": "go",
+            "label": "Schedule it",
+            "primary": true,
+            "says": "Schedule the maintenance window"
+          },
+          {
+            "id": "skip",
+            "label": "Not this week",
+            "says": "No maintenance window this week"
+          }
+        ],
+        "fields": [
+          {
+            "key": "day",
+            "label": "Day",
+            "type": "date"
+          },
+          {
+            "key": "hosts",
+            "label": "Machines to restart",
+            "many": true,
+            "options": [
+              {
+                "label": "The box",
+                "value": "box"
+              },
+              {
+                "label": "The Mac",
+                "value": "mac"
+              }
+            ],
+            "type": "pick"
+          },
+          {
+            "key": "note",
+            "label": "Anything to keep running",
+            "lines": "many",
+            "type": "text"
+          }
+        ],
+        "v": 1,
+        "values": {
+          "day": "2026-12-10",
+          "hosts": [
+            "box",
+            "mac"
+          ],
+          "note": ""
+        }
+      },
+      "card_answer": null,
+      "card_rule": false,
+      "card_text": "Day: 2026-12-10\nMachines to restart (any of: The box, The Mac): The box, The Mac\nAnything to keep running: (empty)\n[Schedule it] [Not this week]",
+      "cc": [],
+      "detail": null,
+      "files": [],
+      "headline": "Schedule the maintenance window this week?",
+      "id": 40,
+      "kind": "question",
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "question": {
+        "context": [
+          "The box and the Mac both have updates waiting.",
+          "A restart stops the lanes on that machine for about ten minutes."
+        ],
+        "options": [],
+        "recommendation": "Thursday, both machines: the queue is shortest then."
+      },
+      "quote": null,
+      "reply_to": null,
+      "sender": "coordinator",
+      "tags": [],
+      "text": "Schedule the maintenance window this week?",
+      "to": "owner"
+    },
+    {
+      "answered": null,
+      "at": 1796200600000,
+      "card": null,
+      "card_answer": {
+        "changed": [
+          "hosts",
+          "note"
+        ],
+        "signed": false,
+        "source": "go",
+        "values": {
+          "day": "2026-12-10",
+          "hosts": [
+            "box"
+          ],
+          "note": "the review lane on t-231"
+        }
+      },
+      "card_rule": false,
+      "card_text": null,
+      "cc": [],
+      "detail": null,
+      "files": [],
+      "headline": null,
+      "id": 41,
+      "kind": "answer",
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "question": null,
+      "quote": null,
+      "reply_to": 40,
+      "sender": "owner",
+      "tags": [],
+      "text": "Schedule the maintenance window\nMachines to restart: The box\nAnything to keep running: the review lane on t-231",
+      "to": null
+    }
+  ],
+  "question": {
+    "context": [
+      "The box and the Mac both have updates waiting.",
+      "A restart stops the lanes on that machine for about ten minutes."
+    ],
+    "options": [],
+    "recommendation": "Thursday, both machines: the queue is shortest then."
+  },
+  "reading": [],
+  "repliers": [],
+  "replies": 1,
+  "root_more": false,
+  "root_text": "Schedule the maintenance window this week?",
+  "sightings_7d": null,
+  "state": "closed",
+  "summary": null,
+  "ticket": null,
+  "title": "Schedule the maintenance window this week?",
+  "to": "owner",
+  "unread": false,
+  "work": null
+}

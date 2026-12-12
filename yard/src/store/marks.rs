@@ -662,9 +662,14 @@ mod tests {
             .iter()
             .find(|(name, _)| name.ends_with("_standup"))
             .unwrap();
+        // And the question cards' columns, which a post read selects.
+        let cards = all
+            .iter()
+            .find(|(name, _)| name.ends_with("_question_cards"))
+            .unwrap();
         let before: Vec<_> = all[..upto]
             .iter()
-            .chain([detail, sends, major, standup])
+            .chain([detail, sends, major, standup, cards])
             .copied()
             .collect();
         store.migrate_with(&before).unwrap();

@@ -2129,6 +2129,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         },
         // A post's files go up in chunks first and travel as ids.
         Command::Post(crate::cli::PostArgs { files, .. }) if !files.is_empty() => Some("file"),
+        // The client reads a card file and sends its text as `card_body`.
+        Command::Post(crate::cli::PostArgs { card: Some(_), .. }) => Some("card"),
+        // `card check` is local: the client opens the file, never yardd.
+        Command::Card {
+            command: crate::cli::CardCommand::Check { .. },
+        } => Some("file"),
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),

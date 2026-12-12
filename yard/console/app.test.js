@@ -930,6 +930,21 @@ test("on a question with a whole change, the answer buttons follow the change", 
   assert.match(html, /The whole change[\s\S]*<div class="picks"[\s\S]*<\/section>$/, "the change, then the buttons, closing the card");
 });
 
+/* ---------- t-255: a question with a card is answered by the card, never by an option button ---------- */
+test("an open card question draws no option buttons and shows the card's text form; the same question without a card keeps its buttons", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const text = "Day: 2026-12-10\n[Schedule it] [Not this week]";
+  const p = qpost({ options: [{ key: "A", label: "Thursday", recommended: false, body: ["Quiet."] }] },
+    { card: { v: 1 }, card_text: text, card_answer: null, card_rule: false, sender: "surveyor" });
+  const draw = post => { const t = { state: "open", owes: ["owner"], posts: [post] }; return page.run(`questionHtml(${JSON.stringify(post)}, ${JSON.stringify(t)}, { thread: ${JSON.stringify(t)}, posts: [], ids: new Set() })`); };
+  const withCard = draw(p);
+  assert.doesNotMatch(withCard, /data-pick|class="picks"/, "no option button beside a card");
+  assert.match(withCard, /class="opt"/, "the option stays as text");
+  assert.match(withCard, /class="cardtext md"[^]*Day: 2026-12-10[^]*\[Schedule it\] \[Not this week\]/, "the text form is shown");
+  assert.match(draw({ ...p, card: null, card_text: null }), /data-pick="A"/, "no card: the buttons stay");
+});
+
 /* ---------- t-484: a role's question to merge past a failing check ---------- */
 test("a question to the owner while its ticket is parked on a failing check carries the console's line with the pull request; no other does", async () => {
   const page = boot({ fixtures: true, fetch: down });
@@ -1714,7 +1729,7 @@ test("a role's post with no headline, in a thread the owner is not in, is drawn 
 
 test("a card shows its text open and its detail closed under Show the detail, as written and never as Markdown", async () => {
   const page = await at("#needs");
-  const card = post({ sender: "yardd", kind: "park", card: true, headline: "Fix it (t-5) is stopped: CI failed",
+  const card = post({ sender: "yardd", kind: "park", card_rule: true, headline: "Fix it (t-5) is stopped: CI failed",
     text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on **you**.", detail: "reason: ci_failed\nseen: *not* <b>bold</b>" });
   const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
   assert.match(html, /<p class="head">Fix it \(t-5\) is stopped: CI failed<\/p>/);
@@ -1730,12 +1745,12 @@ test("a card shows its text open and its detail closed under Show the detail, as
 test("a card with no detail, such as a GitHub outage, shows what it means and that nothing is needed, not a closed disclosure", async () => {
   const page = await at("#needs");
   const text = "GitHub has not answered for o/r for 45 minutes\n\n2 tickets wait.\n\nNothing is needed from you: Yard carries on when it answers.";
-  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "GitHub has not answered for o/r for 45 minutes", text, detail: null });
+  const card = post({ sender: "yardd", kind: "alert", card_rule: true, headline: "GitHub has not answered for o/r for 45 minutes", text, detail: null });
   const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
   assert.match(html, /<div class="body"><div class="md"><p>2 tickets wait\.<\/p>\n?<p>Nothing is needed from you/);
   assert.doesNotMatch(html, /<details/);
   // A post from before cards, with the same shape and no card flag, is drawn whole, with no fold (Amendment 2026-12-07 (16)).
-  const old = page.run(`postHtml(${JSON.stringify({ ...card, card: false })}, { posts: [], ids: new Set() })`);
+  const old = page.run(`postHtml(${JSON.stringify({ ...card, card_rule: false })}, { posts: [], ids: new Set() })`);
   assert.doesNotMatch(old, /<details/);
   assert.match(old, /<div class="text md"><p>GitHub has not answered for o\/r for 45 minutes<\/p>\n<p>2 tickets wait\.<\/p>/);
 });
@@ -1743,7 +1758,7 @@ test("a card with no detail, such as a GitHub outage, shows what it means and th
 test("a card's [max_tokens_per_day](#settings) draws as a same-page link, with no new tab and no button", async () => {
   const page = await at("#needs");
   const text = "Builder has used its tokens for today\n\nIts work waits until 05:00.\n\nThe cap is the setting [max_tokens_per_day](#settings).\n\nAsk builder: starts a thread to builder with this card quoted";
-  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "Builder has used its tokens for today", text, detail: null });
+  const card = post({ sender: "yardd", kind: "alert", card_rule: true, headline: "Builder has used its tokens for today", text, detail: null });
   const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
   assert.match(html, /<a href="#settings">max_tokens_per_day<\/a>/);
   assert.doesNotMatch(html, /\]\(#|data-go="settings"|Open Settings/);
@@ -4106,7 +4121,7 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   assert.match(postOf(html, 52), /<div class="text md"><p>The path was too long for Linux\. Fixed in the config\.<\/p>/);
   assert.doesNotMatch(html, /Show the detail|<p class="head">/, "no role's post is headline first or folded");
   // A card from yardd in the same thread keeps its detail fold (Amendment 14); a role's post beside it has none.
-  const card = post({ id: 53, sender: "yardd", kind: "alert", card: true, headline: "Socket test (t-9) is stopped: CI failed", text: "Socket test (t-9) is stopped: CI failed\n\nIt waits on a role.", detail: "seen: socket path 126 bytes" });
+  const card = post({ id: 53, sender: "yardd", kind: "alert", card_rule: true, headline: "Socket test (t-9) is stopped: CI failed", text: "Socket test (t-9) is stopped: CI failed\n\nIt waits on a role.", detail: "seen: socket path 126 bytes" });
   const role = post({ id: 54, sender: "flywheel", headline: "First line", text: "First line\nSecond line" });
   const drawn = page.run(`(() => { const t = JSON.parse(JSON.stringify(data["topics/50"])); t.posts.push(${JSON.stringify(card)}, ${JSON.stringify(role)}); return postsHtml(threadCtx(t)); })()`);
   assert.match(postOf(drawn, 53), /<details><summary><span class="more">Show the detail<\/span>[^]*<pre class="detail">seen: socket path 126 bytes<\/pre><\/details>/);

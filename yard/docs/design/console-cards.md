@@ -37,10 +37,10 @@ Field types:
 |---|---|---|---|
 | `note` | A paragraph of plain text | `text` | None; it has no `key` |
 | `text` | A text box | `lines`: `one` (default) or `many` | A string of at most 8 KB |
-| `number` | A number box, or a slider when both bounds are given | `min`, `max`, `step`, each optional | A number inside the bounds |
-| `date` | A date picker | `time`: true adds a time; `min`, `max`, each optional | `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time` |
+| `number` | A number box, or a slider when both bounds are given | `min`, `max`, `step`, each optional. `step` is greater than 0 and `min` is at most `max` | A number inside the bounds and, with `step`, on its grid counted from `min` (or 0 without one), within 1e-9 × `step`; a step so small that a double cannot tell its grid points apart (the value is 2^53 steps or more from the start) puts every value on the grid |
+| `date` | A date picker | `time`: true adds a time; `min`, `max`, each optional, each in the field's format, `min` at most `max` | `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time`, inside the bounds |
 | `check` | One tick box | | true or false |
-| `pick` | A list to choose from | `options`: 2 to 50 of `{"label", "value"}`; `many`: true allows several | One option's `value` or `null` (nothing chosen), or an array of them with `many`, which may be empty |
+| `pick` | A list to choose from | `options`: 2 to 50 of `{"label", "value"}`, each `value` unique (labels may repeat); `many`: true allows several | One option's `value` or `null` (nothing chosen), or an array of them with `many`, which may be empty and holds no value twice |
 
 Every field but `note` has a `key`, unique in the card, and a `label`. A key is lowercase letters, digits and `_`.
 
@@ -52,6 +52,8 @@ Every field but `note` has a `key`, unique in the card, and a `label`. A key is 
 | Nothing loaded | No field type takes a URL, an image or markup. A `note` and a `label` are drawn as plain text |
 | No secrets | There is no hidden or password field. No secret goes through the board |
 | Version | `v` is 1. A client that meets another shows the text form |
+| The same checks everywhere | `yard card check`, the post and the answer run the same checks: the field types' rules above. Each refusal names the field's key and the rule it breaks |
+| Options with a card | A question with a card may have `options`, but they are arguments in its text, not answers. The card's buttons are the only way to answer it by button: an answer with `option` to a card's question is 400 and names the card, and `source` or `values` to a question with no card is 400 as an unknown key. A reply in words stays allowed on both |
 
 Rejected for now: A2UI (`a2ui-project/a2ui`), the open format for agent-built interfaces. It has stock renderers for SwiftUI, Flutter and React, and a card in it would draw in any of them. No client planned here uses one: the page draws cards with its own code, and the app's toolkit is not chosen. Without a stock renderer A2UI costs more and buys nothing yet. The same card is about twice the JSON (1,010 characters against 506 for the example below), a role must get 19 objects right where this needs 9, and each client implements thirteen components and thirteen functions where this needs six controls.
 

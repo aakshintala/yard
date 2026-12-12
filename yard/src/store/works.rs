@@ -464,6 +464,9 @@ impl Store {
             cc: Vec::new(),
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         if let Some(tx) = tx {
             tx.commit()?;

@@ -984,7 +984,12 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
             // A card from `yardd` stores a detail, empty when it has none:
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
-            value["card"] = json!(post.detail.is_some());
+            value["card_rule"] = json!(post.detail.is_some());
+            // A role's card on a question, and the owner's answer by its
+            // button (console-cards.md, Reads).
+            value["card"] = json!(post.card);
+            value["card_text"] = json!(post.card_text);
+            value["card_answer"] = json!(post.card_answer);
             if let Some(request) = permissions.get(&post.id) {
                 value["permission"] = permission_json(store, request)?;
             }
