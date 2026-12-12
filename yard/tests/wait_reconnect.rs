@@ -2,13 +2,16 @@
 //! answer, or refused, is asked again with the same `--after`, after a
 //! pause; a real error ends the wait at once; `--timeout` bounds it all.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
-use yard::cli::Command as YardCommand;
+use yard::cli::Command;
 use yard::service::server::{Request, Response};
 
 /// A config in a fresh dir under `/tmp` (a socket path has a short limit),
@@ -24,7 +27,7 @@ fn setup(name: &str) -> (PathBuf, PathBuf) {
 }
 
 fn wait(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_yard"))
+    hermetic::command(env!("CARGO_BIN_EXE_yard"))
         .arg("--config")
         .arg(dir.join("yard.toml"))
         .args(["wait", "--for", "surveyor", "--after", "7"])
@@ -70,7 +73,7 @@ fn post() -> Response {
 
 fn after(request: &Request) -> (i64, Option<u64>) {
     match &request.command {
-        YardCommand::Wait { after, timeout, .. } => (*after, *timeout),
+        Command::Wait { after, timeout, .. } => (*after, *timeout),
         other => panic!("not a wait: {other:?}"),
     }
 }
@@ -78,7 +81,7 @@ fn after(request: &Request) -> (i64, Option<u64>) {
 /// Run the binary once, so a timed run does not include the host's first
 /// start of it, which can take a second or more.
 fn warm() {
-    Command::new(env!("CARGO_BIN_EXE_yard"))
+    hermetic::command(env!("CARGO_BIN_EXE_yard"))
         .arg("--help")
         .output()
         .unwrap();
@@ -125,7 +128,7 @@ fn a_wait_started_while_yardd_is_down_asks_again_until_it_answers() {
     let (dir, socket) = setup("down");
     // A socket file nothing listens on: the connection is refused.
     drop(UnixListener::bind(&socket).unwrap());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
+    let mut child = hermetic::command(env!("CARGO_BIN_EXE_yard"))
         .arg("--config")
         .arg(dir.join("yard.toml"))
         .args(["wait", "--for", "surveyor", "--after", "7"])
@@ -241,7 +244,7 @@ fn a_network_reply_that_is_not_json_or_not_text_ends_the_wait_at_once() {
         let (url, peer) = serve_http(reply);
         // A retry would find nothing listening, print a line and end at the
         // timeout with exit 3.
-        let out = Command::new(env!("CARGO_BIN_EXE_yard"))
+        let out = hermetic::command(env!("CARGO_BIN_EXE_yard"))
             .args([
                 "wait",
                 "--for",
@@ -267,7 +270,7 @@ fn a_network_reply_that_is_not_json_or_not_text_ends_the_wait_at_once() {
 fn an_ask_that_gets_no_answer_in_the_time_it_is_given_is_unreachable() {
     use yard::cli::CliError;
     let request = Request {
-        command: YardCommand::Wait {
+        command: Command::Wait {
             for_name: "surveyor".to_string(),
             after: 7,
             timeout: None,
@@ -310,7 +313,7 @@ fn an_ask_that_gets_no_answer_in_the_time_it_is_given_is_unreachable() {
 fn an_ask_whose_answer_trickles_in_is_cut_off_at_the_time_it_is_given() {
     use yard::cli::CliError;
     let request = Request {
-        command: YardCommand::Wait {
+        command: Command::Wait {
             for_name: "surveyor".to_string(),
             after: 7,
             timeout: None,
@@ -350,7 +353,7 @@ fn a_listener_that_comes_up_after_the_deadline_is_never_asked() {
     drop(UnixListener::bind(&socket).unwrap());
     warm();
     let started = Instant::now();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
+    let mut child = hermetic::command(env!("CARGO_BIN_EXE_yard"))
         .arg("--config")
         .arg(dir.join("yard.toml"))
         .args([
