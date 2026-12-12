@@ -318,6 +318,12 @@ fn every_wait_maps_to_its_reason() {
         ),
         (Wait::MainRed("lint".into()), false, Reason::MainRed, None),
         (Wait::StaleConflict, false, Reason::Github, None),
+        (
+            Wait::SecondReview("surveyor's approval".into()),
+            false,
+            Reason::Merge,
+            Some("second_review"),
+        ),
     ];
     for (wait, queued, reason, cause) in cases {
         let waiting = wait_waiting(&wait, queued, Some("box"));
