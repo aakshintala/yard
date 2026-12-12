@@ -1123,6 +1123,7 @@ impl Worker {
                 .tools
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
+            guards: crate::ports::job_runner::slots::running_guards(&self.config.worktrees),
             jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
