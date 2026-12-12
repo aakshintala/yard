@@ -634,9 +634,10 @@ impl Listener {
                 let (Some(nonce), Some(head)) = (field("nonce"), field("head")) else {
                     return;
                 };
-                // A `find` that reports no job (a null handle) is not the
-                // positive answer a receipt needs.
-                if *how == ReceiptAnswer::Find && ok.get("handle").is_none_or(|h| h.is_null()) {
+                // A `find` that reports no job is not the positive answer a
+                // receipt needs: the runner's `find` reads the handle as a
+                // string, so only a string handle is a job found.
+                if *how == ReceiptAnswer::Find && field("handle").is_none() {
                     return;
                 }
                 let answer = ReviewAnswer {
@@ -2852,28 +2853,30 @@ mod tests {
             (stream, reader) = review_worker(&addr, &token, &shared);
         }
         let nonce_of = |key: &str| store.review_order_of(key).unwrap().unwrap().0;
-        let kept = nonce_of(&dropped.key);
-        // A `find` with the right nonce and head but no job (a null handle)
-        // is no positive answer: it writes no receipt.
-        std::thread::scope(|scope| {
-            let start = scope.spawn(|| runner.start(&dropped.key, &spec(JobKind::Review)));
-            let Message::Find { id, .. } = call_of(&mut reader) else {
-                panic!("no find");
-            };
-            let no_job = serde_json::json!({"handle": null, "nonce": kept, "head": head});
-            answer(&mut stream, &Message::Reply { id, ok: no_job });
-            let Message::Launch { .. } = call_of(&mut reader) else {
-                panic!("no launch");
-            };
-            stream.shutdown(std::net::Shutdown::Both).unwrap();
-            assert!(start.join().unwrap().is_err());
-        });
-        assert!(receipt(&dropped.key).is_none());
-        assert!(!granted(&dropped.key));
-        wait_until("the dropped connection to go", || {
-            shared.workers.get(REVIEW_WORKER).is_none()
-        });
-        (stream, reader) = review_worker(&addr, &token, &shared);
+        for no_handle in [serde_json::Value::Null, serde_json::json!(false), serde_json::json!({})] {
+            // A `find` with the right nonce and head but no job (a null or a non-string handle)
+            // is no positive answer: it writes no receipt.
+            let kept = nonce_of(&dropped.key);
+            std::thread::scope(|scope| {
+                let start = scope.spawn(|| runner.start(&dropped.key, &spec(JobKind::Review)));
+                let Message::Find { id, .. } = call_of(&mut reader) else {
+                    panic!("no find");
+                };
+                let no_job = serde_json::json!({"handle": no_handle, "nonce": kept, "head": head});
+                answer(&mut stream, &Message::Reply { id, ok: no_job });
+                let Message::Launch { .. } = call_of(&mut reader) else {
+                    panic!("no launch");
+                };
+                stream.shutdown(std::net::Shutdown::Both).unwrap();
+                assert!(start.join().unwrap().is_err());
+            });
+            assert!(receipt(&dropped.key).is_none());
+            assert!(!granted(&dropped.key));
+            wait_until("the dropped connection to go", || {
+                shared.workers.get(REVIEW_WORKER).is_none()
+            });
+            (stream, reader) = review_worker(&addr, &token, &shared);
+        }
         // The launch above gave the order a new nonce.
         let kept = nonce_of(&dropped.key);
         std::thread::scope(|scope| {
