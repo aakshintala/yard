@@ -136,6 +136,37 @@ fn a_limit_message_is_a_limit() {
     );
 }
 
+/// The edited stream cannot show that a real limit message carries both the
+/// 429 facet and the limit text, so the parser must call a limit on either
+/// signal alone. The two tests drop one of them from `muse-limit`.
+fn limit_variant(edit: impl Fn(&str) -> String) -> Outcome {
+    let stdout = std::fs::read_to_string(streams().join("muse-limit.stdout")).unwrap();
+    let mut parser = Parser::new();
+    for l in edit(&stdout).lines() {
+        parser.line(l);
+    }
+    parser.finish(false, String::new(), None)
+}
+
+#[test]
+fn a_429_alone_is_a_limit() {
+    let out =
+        limit_variant(|s| s.replace("usage limit reached for this window", "request refused"));
+    assert!(out.limit);
+    assert_eq!(out.api_error_status, Some(429));
+    assert_eq!(out.error.as_deref(), Some("request refused"));
+}
+
+#[test]
+fn limit_text_alone_is_a_limit() {
+    let out = limit_variant(|s| s.replace("\"http_status\":429", "\"http_status\":500"));
+    assert!(out.limit);
+    assert_eq!(out.api_error_status, Some(500));
+    let out = limit_variant(|s| s.replace("\"http_status\":429,", ""));
+    assert!(out.limit);
+    assert_eq!(out.api_error_status, None);
+}
+
 /// The stream shows no compaction; Muse's session log does, for this run.
 #[test]
 fn a_compaction_is_read_from_the_session_log() {
