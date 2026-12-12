@@ -2,9 +2,13 @@
 //! the result the parser must give. No test starts a model, except the
 //! ignored live test at the end.
 //!
-//! `muse-limit` is not a real recording: no limit message was available to
-//! record. It is `muse-harness-error` with its HTTP status edited to 429,
-//! its reason to a limit's text and its model to a real one. The others are
+//! `muse-limit` is not a recording of `muse exec --json`: the account had
+//! quota and a limit cannot be made on demand. It is `muse-harness-error`
+//! with its model, its HTTP status 429, its `error_kind` (`tier_limit`) and
+//! its reason (`API error 429 [request_id=..]: Subscription quota exhausted.
+//! Your usage window resets at .. (rate_limit_error)`) set to what Muse's own
+//! session log recorded for a real limit (2026-11-08, `muse-spark-1.3`). The
+//! others are
 //! real recordings made with `scripts/record-muse.sh`, and
 //! `muse-compaction.session.jsonl` is the two records of that run's Muse
 //! session log that name a compaction, cut to the fields read.
@@ -124,16 +128,15 @@ fn a_harness_error_is_never_the_text() {
     assert_eq!(out.usage, Usage::default());
 }
 
+const LIMIT_TEXT: &str = "API error 429 [request_id=a22a784a-a68a-4462-93eb-63e3743384ac]: Subscription quota exhausted. Your usage window resets at 2026-11-09T00:00:00Z. (rate_limit_error)";
+
 #[test]
 fn a_limit_message_is_a_limit() {
     let (out, _, _) = replay("limit", false);
     assert!(out.limit);
     assert_eq!(out.api_error_status, Some(429));
     assert_eq!(out.text, "");
-    assert_eq!(
-        out.error.as_deref(),
-        Some("usage limit reached for this window")
-    );
+    assert_eq!(out.error.as_deref(), Some(LIMIT_TEXT));
 }
 
 /// The edited stream cannot show that a real limit message carries both the
@@ -150,8 +153,7 @@ fn limit_variant(edit: impl Fn(&str) -> String) -> Outcome {
 
 #[test]
 fn a_429_alone_is_a_limit() {
-    let out =
-        limit_variant(|s| s.replace("usage limit reached for this window", "request refused"));
+    let out = limit_variant(|s| s.replace(LIMIT_TEXT, "request refused"));
     assert!(out.limit);
     assert_eq!(out.api_error_status, Some(429));
     assert_eq!(out.error.as_deref(), Some("request refused"));

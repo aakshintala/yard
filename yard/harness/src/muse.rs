@@ -212,10 +212,18 @@ impl Parser {
             .to_string();
         out.is_error = Some(true);
         out.api_error_status = self.http_status;
-        out.limit = self.http_status == Some(429) || is_limit(&error);
+        out.limit = self.http_status == Some(429) || is_limit(&error) || is_muse_limit(&error);
         out.error = Some(error);
         out
     }
+}
+
+/// Muse's own wording of a limit, from a limit its session log recorded:
+/// "API error 429 [request_id=..]: Subscription quota exhausted. Your usage
+/// window resets at .. (rate_limit_error)". `is_limit` matches none of it.
+fn is_muse_limit(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("quota exhausted") || t.contains("rate_limit_error")
 }
 
 impl process::Stream for Parser {
