@@ -2157,6 +2157,8 @@ mod tests {
         });
     }
 
+    /// The gate gives the slot numbers; which checkout a number runs in is the
+    /// live runner's, tested in `two_checks_at_once_run_in_their_slots_own_checkouts`.
     #[test]
     fn two_checks_at_once_get_different_slots_and_a_later_one_reuses_a_freed_one() {
         let jobs = Held::default();
