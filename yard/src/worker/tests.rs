@@ -2475,6 +2475,7 @@ fn runner_with_files(
                             flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
+                            token_lost: false,
                         },
                         files: files
                             .iter()
@@ -3264,6 +3265,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
+                            token_lost: false,
                         },
                         files: Vec::new(),
                     };
@@ -7329,6 +7331,43 @@ fn a_job_holding_its_token_file_has_no_result_yet_and_finishes_when_another_cons
     });
     assert!(!token.exists());
     assert!(runner.ended(key).unwrap().is_some());
+    yardd.drop_connection();
+}
+
+/// The same end, with the worker not yet the live connection when the runner
+/// reports it (the window `connected_with` leaves on a loaded host, held open
+/// here with `stop_hold`): yardd was told at `register` that the job was
+/// running, so its `finished` must still reach yardd.
+#[test]
+fn a_job_that_ends_while_its_worker_is_still_registering_is_still_finished_to_yardd() {
+    let dir = temp_dir("token-held-registering");
+    let key = "t-1-build-1000-1";
+    let (hold, held) = std::sync::mpsc::channel();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        *worker.stop_hold.lock().unwrap() = Some(held);
+        let _ = ended_with_held_token(&worker.config.state, key);
+    });
+    let at = worker.config.state.join(key);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    wait_until("the runner's retry of the removal", || {
+        crate::ports::job_runner::builtin::failed_removals(&at) >= 3
+    });
+    fs::remove_dir_all(&token).unwrap();
+    assert_eq!(runner::dir_state(&at), JobDirState::Ended);
+    wait_until("the runner's end to reach the worker", || {
+        worker.lock_finished().keys.contains_key(key)
+    });
+    // The worker becomes the live connection; its first `capacity` follows.
+    hold.send(()).unwrap();
+    let finished_first = yardd.until(
+        "the job's end or the worker's capacity",
+        |line| match line {
+            Message::Finished { key: got, .. } if got == key => Some(true),
+            Message::Capacity { .. } => Some(false),
+            _ => None,
+        },
+    );
+    assert!(finished_first, "the worker dropped the job's `finished`");
     yardd.drop_connection();
 }
 

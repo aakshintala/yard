@@ -1553,6 +1553,7 @@ mod tests {
                     flaky: Vec::new(),
                     running: Vec::new(),
                     base_timed_out: false,
+                    token_lost: false,
                 },
                 files: Vec::new(),
             },
