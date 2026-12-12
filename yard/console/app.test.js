@@ -5350,3 +5350,25 @@ test("search: a key invalidates the answer in flight, before the 200 ms wait end
   assert.equal(page.run(`search.answer`), null, "the old hits are not drawn, or opened, for the new query");
   page.run(`clearTimeout(search.timer)`);
 });
+
+test("a Tickets row's chips: urgent first, saying who set it and why, or the mark, or the ticket it inherits from", () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const chips = t => page.run(`ticketChips(${JSON.stringify({ labels: ["hot"], priority: "normal", priority_effective: "normal", priority_by: null, priority_why: null, priority_from: null, fixes_main: false, fixes_main_by: null, fixes_main_why: null, ...t })})`);
+  const own = chips({ priority: "urgent", priority_effective: "urgent", priority_by: "surveyor", priority_why: "checks fail", priority_from: null });
+  assert.match(own, /^<span class="tag urgent" role="img" title="Urgent, set by surveyor: checks fail" aria-label="Urgent, set by surveyor: checks fail">urgent<\/span> <span class="tag">hot<\/span>$/, "urgent comes first, before the labels");
+  const inherited = chips({ priority_effective: "urgent", priority_from: "t-7" });
+  assert.match(inherited, /aria-label="Urgent: it blocks t-7, which is urgent"/);
+  assert.match(inherited, /title="Urgent: it blocks t-7, which is urgent"/);
+  const marked = chips({ priority_effective: "urgent", fixes_main: true, fixes_main_by: "flywheel", fixes_main_why: "main fails" });
+  assert.match(marked, /aria-label="Urgent: marked as the fix for main by flywheel: main fails"/);
+  const both = chips({ priority: "urgent", priority_effective: "urgent", priority_by: "owner", priority_why: "now", fixes_main: true, fixes_main_by: "flywheel", fixes_main_why: "main fails" });
+  assert.match(both, /aria-label="Urgent, set by owner: now"/, "its own level comes before the mark");
+  assert.equal(chips({}), `<span class="tag">hot</span>`, "a normal ticket has no priority chip");
+  assert.equal(chips({ priority: "low", priority_effective: "low" }), `<span class="tag">hot</span>`, "no low chip");
+  assert.equal(chips({ fixes_main: true, fixes_main_by: "flywheel", fixes_main_why: "x" }), `<span class="tag">hot</span>`, "no fixes-main chip while the mark adds nothing");
+});
+
+test("the console has no priority control: no page sends a priority write", () => {
+  assert.doesNotMatch(src, /\/priority\b/, "no request names a priority route");
+  assert.doesNotMatch(src, /data-action="priority|data-priority/, "no priority button");
+});

@@ -8,7 +8,15 @@
       "position": "waiting on CI",
       "tone": "normal",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-44",
@@ -20,7 +28,15 @@
       "labels": [
         "improve"
       ],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-47",
@@ -30,7 +46,15 @@
       "position": "building",
       "tone": "normal",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "urgent",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": "t-52",
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-52",
@@ -40,7 +64,15 @@
       "position": "fixing 2 review findings",
       "tone": "normal",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "urgent",
+      "priority_effective": "urgent",
+      "priority_by": "surveyor",
+      "priority_why": "the backup test fails every ticket's check",
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-49",
@@ -50,7 +82,15 @@
       "position": "parked: waiting on your answer",
       "tone": "warn",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-38",
@@ -60,7 +100,15 @@
       "position": "parked: merge conflict in 2 files",
       "tone": "bad",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-55",
@@ -70,7 +118,15 @@
       "position": "ready, next on the box",
       "tone": "normal",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-56",
@@ -80,7 +136,15 @@
       "position": "ready",
       "tone": "normal",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-58",
@@ -90,7 +154,15 @@
       "position": "ready, needs a plan first",
       "tone": "normal",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-42",
@@ -100,7 +172,15 @@
       "position": "merged, PR #50",
       "tone": "good",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-40",
@@ -110,7 +190,15 @@
       "position": "merged, PR #5296",
       "tone": "good",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-39",
@@ -120,7 +208,15 @@
       "position": "merged, PR #48",
       "tone": "good",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-36",
@@ -130,7 +226,15 @@
       "position": "merged, PR #5291",
       "tone": "good",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-35",
@@ -140,7 +244,15 @@
       "position": "merged, PR #46",
       "tone": "good",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     },
     {
       "id": "t-33",
@@ -150,7 +262,15 @@
       "position": "merged, PR #5288",
       "tone": "good",
       "labels": [],
-      "milestone": null
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null
     }
   ]
 }

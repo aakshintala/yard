@@ -111,5 +111,13 @@
   "round_causes": [],
   "labels": [],
   "milestone": null,
+  "priority": "urgent",
+  "priority_effective": "urgent",
+  "priority_by": "surveyor",
+  "priority_why": "the backup test fails every ticket's check",
+  "priority_from": null,
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "waiting": null
 }
