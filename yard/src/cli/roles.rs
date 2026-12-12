@@ -1,0 +1,219 @@
+use super::*;
+
+/// The `by` of a command whose record carries one: `ack`, `unpark`,
+/// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket edit`,
+/// `ticket priority`, `miss` and `session record`.
+pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
+    match command {
+        Command::Miss { by, .. }
+        | Command::Milestone {
+            command: MilestoneCommand::Rank { by, .. },
+        }
+        | Command::Session {
+            command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
+        }
+        | Command::Ack { by, .. }
+        | Command::Pause { by, .. }
+        | Command::Unpark(UnparkArgs { by, .. })
+        | Command::Adopt { by, .. }
+        | Command::Import {
+            command: ImportCommand::Github { by, .. },
+        }
+        | Command::Export {
+            command: ExportCommand::Github { by, .. },
+        }
+        | Command::Answer(AnswerArgs { by, .. })
+        | Command::Settle { by, .. }
+        | Command::Decision {
+            command:
+                DecisionCommand::Record { by, .. }
+                | DecisionCommand::Use { by, .. }
+                | DecisionCommand::End { by, .. },
+        }
+        | Command::Job {
+            command: JobCommand::Stop { by, .. } | JobCommand::Retool { by, .. },
+        }
+        | Command::Tools {
+            command: ToolsCommand::Deploy { by, .. },
+        }
+        | Command::Host {
+            command: HostCommand::Forget { by, .. },
+        }
+        | Command::Alert {
+            command: AlertCommand::Hand { by, .. },
+        }
+        | Command::Lane {
+            command: LaneCommand::Stop { by, .. },
+        }
+        | Command::Ticket {
+            command:
+                TicketCommand::Close { by, .. }
+                | TicketCommand::Return { by, .. }
+                | TicketCommand::Tier { by, .. }
+                | TicketCommand::Edit(EditArgs { by, .. })
+                | TicketCommand::Capture { by, .. }
+                | TicketCommand::Priority { by, .. }
+                | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Hold(HoldArgs { by, .. })
+                | TicketCommand::Mark(MarkArgs { by, .. }),
+        }
+        | Command::Park {
+            command: ParkCommand::Move { by, .. },
+        }
+        | Command::Diagnose {
+            command: DiagnoseCommand::Again { by, .. },
+        }
+        | Command::Note { by, .. }
+        | Command::Work {
+            command: WorkCommand::Open { by, .. },
+        }
+        | Command::Topic {
+            command:
+                TopicCommand::Place { by, .. }
+                | TopicCommand::Rename { by, .. }
+                | TopicCommand::Attach { by, .. }
+                | TopicCommand::Reopen { by, .. }
+                | TopicCommand::Detach { by, .. },
+        }
+        | Command::Activation {
+            command: ActivationCommand::Start { by, .. },
+        }
+        | Command::Role {
+            command: RoleCommand::Mark { by, .. } | RoleCommand::Picture { by, .. },
+        }
+        | Command::Ledger {
+            command: LedgerCommand::Measure { by, .. } | LedgerCommand::Outcome { by, .. },
+        }
+        | Command::File {
+            command:
+                FileCommand::Get { by, .. }
+                | FileCommand::Rm { by, .. }
+                | FileCommand::Begin { by, .. }
+                | FileCommand::Chunk { by, .. }
+                | FileCommand::End { by, .. }
+                | FileCommand::Read { by, .. },
+        } => Some(by),
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => Some(&mut new.by),
+        _ => None,
+    }
+}
+
+/// A blank `--label` is refused before anything is written.
+pub(super) fn no_blank_label(labels: &[String]) -> Result<(), CliError> {
+    match labels.iter().any(|label| label.trim().is_empty()) {
+        true => Err(CliError::Usage("the label is blank".to_string())),
+        false => Ok(()),
+    }
+}
+
+/// `yard milestone list`: each repo under its name, its milestones in
+/// order with their open and done counts.
+pub(super) fn milestone_lines(rows: &[crate::store::MilestoneRow]) -> String {
+    let mut lines = Vec::new();
+    let mut repo = None;
+    for row in rows {
+        if repo != Some(&row.repo) {
+            lines.push(row.repo.clone());
+            repo = Some(&row.repo);
+        }
+        lines.push(format!(
+            "  {}. {}  {} open, {} done",
+            row.rank, row.name, row.open, row.done
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("no milestones".to_string());
+    }
+    lines.join("\n")
+}
+
+/// `yard role mark`: print the set with `list`, print `role`'s mark with
+/// neither `glyph` nor `colour`, else set it as `role` itself.
+pub(super) fn role_mark(
+    store: &Store,
+    config: &Config,
+    role: Option<&str>,
+    glyph: Option<&str>,
+    colour: Option<&str>,
+    list: bool,
+    by: Option<&str>,
+) -> Result<Output, CliError> {
+    let set = crate::store::mark_set();
+    if list {
+        let names = serde_json::json!({
+            "glyphs": set.glyphs.iter().map(|g| &g.name).collect::<Vec<_>>(),
+            "colours": set.colours.iter().map(|c| &c.name).collect::<Vec<_>>(),
+        });
+        return Output::new(names, set.listing());
+    }
+    let role = role.ok_or_else(|| CliError::Usage("give --role".to_string()))?;
+    let roles = config.role_names();
+    if glyph.is_none() && colour.is_none() {
+        let marks = store.marks(&roles)?;
+        let mark = marks
+            .get(role)
+            .ok_or_else(|| CliError::Usage(format!("{role} is not a configured role")))?;
+        let text = format!(
+            "{} {}{}",
+            mark.mark.colour,
+            mark.mark.glyph,
+            if mark.picked { "" } else { " (derived)" }
+        );
+        return Output::new(mark.clone(), text);
+    }
+    let change = store.set_mark(&roles, role, glyph, colour, by.unwrap_or(role))?;
+    let text = format!(
+        "{}: {} {} (was {} {})",
+        change.role, change.new.colour, change.new.glyph, change.old.colour, change.old.glyph
+    );
+    Output::new(change, text)
+}
+
+/// `yard role picture`: set `by`'s own picture from `file`, or clear it.
+/// `-` is the file as [`request`] sends it: its bytes in base64 on stdin.
+pub(super) fn role_picture(
+    store: &Store,
+    config: &Config,
+    file: Option<&Path>,
+    clear: bool,
+    by: Option<&str>,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let name = by.ok_or_else(|| CliError::Usage("give --by".to_string()))?;
+    if !config.role_names().contains(&name) {
+        return Err(CliError::Usage(format!(
+            "{name} is not a configured role: a role sets its own picture, the owner theirs on the console"
+        )));
+    }
+    if clear {
+        let had = store.clear_picture(name, name)?;
+        let text = match had {
+            true => format!("{name}: picture cleared"),
+            false => format!("{name} has no picture"),
+        };
+        return Output::new(serde_json::json!({ "name": name, "cleared": had }), text);
+    }
+    let path = file.ok_or_else(|| CliError::Usage("give a file or --clear".to_string()))?;
+    let bytes = match path.as_os_str() == "-" {
+        true => {
+            use base64::Engine as _;
+            let mut text = String::new();
+            stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+            base64::engine::general_purpose::STANDARD
+                .decode(text.trim())
+                .map_err(|_| CliError::Usage("stdin is not the picture in base64".to_string()))?
+        }
+        false => std::fs::read(path).map_err(CliError::Body)?,
+    };
+    let set = store.set_picture(name, &bytes, name)?;
+    let text = format!(
+        "{name}: picture set, {} {} by {} pixels, {} KB",
+        set.mime,
+        set.width,
+        set.height,
+        set.size.div_ceil(1024)
+    );
+    Output::new(set, text)
+}

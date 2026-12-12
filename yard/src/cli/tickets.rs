@@ -1,0 +1,1026 @@
+use super::*;
+
+pub(super) fn commitment_command(
+    command: &CommitmentCommand,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
+    let commitment = match command {
+        CommitmentCommand::Add {
+            role,
+            when,
+            then,
+            repeat,
+        } => {
+            let role_config = config.role(role);
+            let cap = role_config.commitments_cap;
+            match repeat {
+                true => store.add_repeating_commitment(
+                    role,
+                    when,
+                    then,
+                    cap,
+                    role_config.max_tokens_per_day,
+                )?,
+                false => store.add_commitment(role, when, then, cap)?,
+            }
+        }
+        CommitmentCommand::List { role, state } => {
+            let states: &[CommitmentState] = match state.as_deref() {
+                Some("open") => &[CommitmentState::Open],
+                Some("fired") => &[CommitmentState::Fired],
+                Some("all") => &[
+                    CommitmentState::Open,
+                    CommitmentState::Fired,
+                    CommitmentState::Done,
+                    CommitmentState::Dropped,
+                ],
+                None => &[CommitmentState::Open, CommitmentState::Fired],
+                Some(other) => {
+                    return Err(CliError::Usage(format!(
+                        "--state is open, fired or all, not {other}"
+                    )));
+                }
+            };
+            let list = store.commitments(role.as_deref(), states)?;
+            let text = list
+                .iter()
+                .map(commitment_line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Output::new(list, text);
+        }
+        CommitmentCommand::Done { id, text } => {
+            store.close_commitment(*id, CommitmentState::Done, text.as_deref())?
+        }
+        CommitmentCommand::Drop { id, why } => {
+            store.close_commitment(*id, CommitmentState::Dropped, Some(why))?
+        }
+    };
+    let text = commitment_line(&commitment);
+    Output::new(commitment, text)
+}
+
+/// One commitment: `C-<id>`, role, state, trigger and the text escaped,
+/// tab-separated. A repeating one's state reads `open, repeats, fired <n>`.
+pub(super) fn commitment_line(commitment: &Commitment) -> String {
+    let mut state = word(&commitment.state).unwrap_or_default();
+    if commitment.repeat {
+        state = format!("{state}, repeats, fired {}", commitment.fires);
+    }
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        commitment.name(),
+        commitment.role,
+        state,
+        commitment.trigger,
+        escape(&commitment.text)
+    )
+}
+
+/// A title `yard ticket create` or `yard ticket edit --title` takes: at most
+/// `[tickets] title_max` characters (descriptions.md, section 7). `yard
+/// import` does not ask: an issue's title is GitHub's.
+pub(super) fn title_fits(title: &str, config: &Config) -> Result<(), CliError> {
+    let max = config.tickets.title_max;
+    let length = title.chars().count();
+    match length > max {
+        true => Err(CliError::Usage(format!(
+            "the title is {length} characters, over the limit of {max} ([tickets] title_max)"
+        ))),
+        false => Ok(()),
+    }
+}
+
+pub(super) fn ticket_command(
+    command: &TicketCommand,
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+    guard: Guard<'_>,
+) -> Result<Output, CliError> {
+    let read_body = |file: Option<&std::path::Path>, stdin: &mut dyn Read| match file {
+        None => Ok(None),
+        Some(path) if path.as_os_str() == "-" => {
+            let mut body = String::new();
+            stdin.read_to_string(&mut body).map_err(CliError::Body)?;
+            Ok(Some(body))
+        }
+        Some(path) => std::fs::read_to_string(path)
+            .map(Some)
+            .map_err(CliError::Body),
+    };
+    match command {
+        TicketCommand::New(new) => {
+            // A ticket for a repo the config does not name could never run.
+            if !config.repos.contains_key(&new.repo) {
+                let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
+                return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
+            }
+            no_blank_label(&new.labels)?;
+            title_fits(&new.title, config)?;
+            let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
+            let fields = NewTicket {
+                github_issue: new.github_issue.map(IssueNumber),
+                repo: new.repo.clone(),
+                title: new.title.clone(),
+                body,
+                kind: new.kind,
+                internal: new.internal,
+                blocked_by: new.blocked_by.clone(),
+                tier: new.tier.unwrap_or_default(),
+            };
+            let moved = Moved {
+                diagnose_first: new.diagnose_first,
+                ..Moved::default()
+            };
+            let ticket = store.atomically(|| {
+                let ticket = store.new_ticket_moved_by(new.by.as_deref(), &fields, &moved)?;
+                let by = new.by.as_deref().unwrap_or(UNKNOWN_FILER);
+                if let Some(level) = new.priority {
+                    store.set_priority(ticket.id, level, by, new.why.as_deref())?;
+                }
+                if new.fixes_main {
+                    store.set_fixes_main(ticket.id, true, by, new.why.as_deref())?;
+                }
+                if let Some(slug) = &new.work {
+                    store.set_ticket_work(ticket.id, slug)?;
+                }
+                for label in &new.labels {
+                    store.label(ticket.id, label, false)?;
+                }
+                store.ticket(ticket.id)
+            })?;
+            let text = ticket_line(&ticket);
+            Output::new(ticket, text)
+        }
+        TicketCommand::Show { ticket } => show(store, *ticket),
+        TicketCommand::Template { repo } => {
+            if let Some(repo) = repo
+                .as_ref()
+                .filter(|repo| !config.repos.contains_key(*repo))
+            {
+                let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
+                return Err(CliError::NewTicketRepo(repo.clone(), names.join(", ")));
+            }
+            let text = config.templates.ticket(repo.as_deref()).to_string();
+            Output::new(
+                serde_json::json!({ "template": text }),
+                text.trim_end().to_string(),
+            )
+        }
+        TicketCommand::List { label, milestone } => {
+            tickets(store.list_tickets_where(label, milestone.as_deref())?)
+        }
+        TicketCommand::Label {
+            ticket,
+            label,
+            remove,
+        } => {
+            if label.trim().is_empty() {
+                return Err(CliError::Usage("the label is blank".to_string()));
+            }
+            store.label(*ticket, label, *remove)?;
+            show(store, *ticket)
+        }
+        TicketCommand::Milestone {
+            ticket, milestone, ..
+        } => {
+            store.set_milestone(*ticket, milestone.as_deref())?;
+            show(store, *ticket)
+        }
+        TicketCommand::Hold(HoldArgs {
+            ticket,
+            clear,
+            merge_only: true,
+            why,
+            by,
+            ..
+        }) => merge_hold(store, *ticket, *clear, why.as_deref(), named(by)?),
+        TicketCommand::Hold(HoldArgs { why: Some(_), .. }) => Err(CliError::Usage(
+            "--why goes with --merge-only: a start hold needs no reason".to_string(),
+        )),
+        TicketCommand::Hold(HoldArgs {
+            ticket,
+            until,
+            sighting,
+            issue,
+            clear,
+            ..
+        }) => {
+            hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
+            show(store, *ticket)
+        }
+        TicketCommand::Capture {
+            ticket,
+            title,
+            body_file,
+            by,
+        } => {
+            let by = named(by)?;
+            if title.trim().is_empty() {
+                return Err(CliError::Usage("the title is blank".to_string()));
+            }
+            let body = read_body(body_file.as_deref(), stdin)?.unwrap_or_default();
+            if body.trim().is_empty() {
+                return Err(CliError::Usage("the body is blank".to_string()));
+            }
+            let parent = store.ticket(*ticket)?;
+            let events = store
+                .events(*ticket)?
+                .iter()
+                .map(Event::from_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            let ruled_out = conductor::Facts::fold(&events).ruled_out;
+            let fields = NewTicket {
+                github_issue: None,
+                repo: parent.repo.clone(),
+                title: title.trim().to_string(),
+                body: capture_body(&body, &parent, &ruled_out),
+                kind: TicketKind::Task,
+                internal: true,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            };
+            let check = |rows: &[EventRow]| {
+                guard()?;
+                cause_not_found_parked(*ticket, rows)
+            };
+            let (capture, rows) = store.capture(*ticket, &fields, by, check)?;
+            let text = format!(
+                "{} filed to capture evidence for {ticket}; {ticket} holds until the next \
+                 sighting, then diagnoses again; {}",
+                capture.id,
+                rows.iter().map(event_line).collect::<Vec<_>>().join("; ")
+            );
+            Output::new(capture, text)
+        }
+        TicketCommand::Ready => ready(store.ready_ordered()?, &store.started()?),
+        TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
+        TicketCommand::Close { ticket, note, by } => {
+            let event = Event::CloseRequested {
+                reason: note.clone(),
+                by: named(by)?.to_string(),
+            };
+            let (name, payload) = event.to_row()?;
+            let row = store.request_close_checked(*ticket, &name, &payload, guard)?;
+            let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
+            Output::new(row, text)
+        }
+        TicketCommand::Tier { ticket, tier, by } => {
+            let by = named(by)?;
+            let row = store.set_tier(*ticket, *tier, by)?;
+            let text = format!("{ticket} tier set to {tier} by {by}");
+            Output::new(row, text)
+        }
+        TicketCommand::Edit(EditArgs {
+            ticket,
+            at,
+            title,
+            body_file,
+            running,
+            work,
+            labels,
+            by,
+        }) => {
+            no_blank_label(labels)?;
+            if let Some(title) = title {
+                title_fits(title, config)?;
+            }
+            let body = read_body(body_file.as_deref(), stdin)?;
+            if title.is_none() && body.is_none() {
+                // Only the piece of work or labels: no text changes, so no
+                // revision.
+                return store
+                    .atomically(|| {
+                        let placed = work
+                            .as_deref()
+                            .map(|slug| store.set_ticket_work(*ticket, slug))
+                            .transpose()?;
+                        for label in labels {
+                            store.label(*ticket, label, false)?;
+                        }
+                        Ok::<_, CliError>(placed)
+                    })
+                    .and_then(|placed| match placed {
+                        Some(placed) if labels.is_empty() => {
+                            let text = format!("{ticket} is in {} now", placed.slug);
+                            Output::new(placed, text)
+                        }
+                        _ => show(store, *ticket),
+                    });
+            }
+            // An unknown slug is refused before the text is changed.
+            if let Some(slug) = work {
+                store.work_for_ticket(slug)?;
+            }
+            let (edited, row) = store.edit_ticket(
+                *ticket,
+                &TicketEdit {
+                    at: *at,
+                    title: title.as_deref(),
+                    body: body.as_deref(),
+                    by: named(by)?,
+                    running: *running,
+                },
+            )?;
+            if let Some(slug) = work {
+                store.set_ticket_work(*ticket, slug)?;
+            }
+            for label in labels {
+                store.label(*ticket, label, false)?;
+            }
+            let text = format!(
+                "{ticket} edited by {}: now at revision {}",
+                named(by)?,
+                edited.revision
+            );
+            Output::new(row, text)
+        }
+        TicketCommand::Priority {
+            ticket,
+            level,
+            why,
+            by,
+        } => {
+            let by = named(by)?;
+            let row = store.set_priority(*ticket, *level, by, why.as_deref())?;
+            let text = format!("{ticket} priority set to {level} by {by}");
+            Output::new(row, text)
+        }
+        TicketCommand::FixesMain {
+            ticket,
+            clear,
+            why,
+            by,
+        } => {
+            let by = named(by)?;
+            let row = store.set_fixes_main(*ticket, !*clear, by, why.as_deref())?;
+            let text = match clear {
+                true => format!("{ticket} is no longer marked as fixing main, by {by}"),
+                false => format!("{ticket} marked as fixing main by {by}"),
+            };
+            Output::new(row, text)
+        }
+        // Whether the host lists the repo and takes outside text is known
+        // to yardd only.
+        TicketCommand::Mark(MarkArgs { .. }) => Err(CliError::NeedsService("ticket mark")),
+        TicketCommand::Block { ticket, by } => {
+            store.block(*ticket, *by)?;
+            show(store, *ticket)
+        }
+        TicketCommand::Unblock { ticket, by } => {
+            store.unblock(*ticket, *by)?;
+            show(store, *ticket)
+        }
+    }
+}
+
+pub(super) fn run_pass(
+    ticket: TicketId,
+    host: Option<&str>,
+    holder: Option<&str>,
+    env: &Env<'_>,
+) -> Result<Output, CliError> {
+    let row = env.store.ticket(ticket)?;
+    let repo = row.repo.clone();
+    if !env.config.repos.contains_key(&repo) {
+        return Err(CliError::UnknownRepo(repo));
+    }
+    let hosts = &env.config.hosts;
+    let host = match (host, hosts.keys().next()) {
+        (Some(host), _) => host,
+        (None, Some(only)) if hosts.len() == 1 => only.as_str(),
+        (None, _) => {
+            let names: Vec<&str> = hosts.keys().map(String::as_str).collect();
+            return Err(CliError::NoHost(names.join(", ")));
+        }
+    };
+    if !hosts.contains_key(host) {
+        return Err(CliError::UnknownHost(host.to_string()));
+    }
+    // A ticket roles work by hand runs no pass (parks.md, "Tickets no lane
+    // works").
+    if let Some(bar) = crate::store::run_bar(&row) {
+        return Err(CliError::Service(format!("{ticket} not run: {bar}")));
+    }
+    // The host marks (identities.md section 3). This path hears no worker,
+    // so a host that runs through one is taken to take only marked tickets,
+    // as the store takes it for a claim; yardd knows, and `yard run` there
+    // asks it.
+    let remote = env.config.remote(host);
+    if let Some(bar) = crate::store::mark_bar(&row, host, remote, false) {
+        let by_worker = match remote && row.host_mark.is_none() {
+            true => " (--direct cannot hear the worker's only_marked: ask yardd)",
+            false => "",
+        };
+        return Err(CliError::Service(format!(
+            "{ticket} not run: {bar}{by_worker}"
+        )));
+    }
+    // The steps whose result only `yardd` can take: the pass stops before
+    // starting one, so it says which at its start (D-474-1).
+    let unread: Vec<&str> = [
+        (JobKind::Diagnose, "diagnose"),
+        (JobKind::Review, "review"),
+        (JobKind::Behaviour, "behaviour review"),
+        (JobKind::Verify, "verify"),
+    ]
+    .into_iter()
+    .filter(|(kind, _)| !env.jobs.reads_result(*kind))
+    .map(|(_, name)| name)
+    .collect();
+    if !unread.is_empty() {
+        eprintln!(
+            "yard: this run starts no {} job: their results need yardd, so it stops at the first",
+            unread.join(", ")
+        );
+    }
+    let main_checks = env
+        .config
+        .repos
+        .get(&repo)
+        .map(|repo| repo.main_checks.clone())
+        .unwrap_or_default();
+    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
+        match env.config.repos.get(&repo) {
+            Some(repo) => (
+                repo.deep_paths.clone(),
+                repo.ci_start(),
+                repo.required_checks.clone(),
+                repo.environment_hints.clone(),
+                repo.docs.clone(),
+                repo.merge_measure(),
+            ),
+            None => (
+                Vec::new(),
+                crate::config::Repo::default_ci_start(),
+                Vec::new(),
+                Vec::new(),
+                crate::config::Docs::default(),
+                crate::config::MergeMeasure::default(),
+            ),
+        };
+    let store = env.store;
+    let issued = move |word: &str| {
+        !matches!(
+            store.token_by_hash(&crate::service::actor::hash(word)),
+            Ok(None)
+        )
+    };
+    let redactor = Redactor::from_config(env.config, Box::new(issued));
+    let github = Redacting {
+        github: env.github,
+        redactor: &redactor,
+    };
+    let conductor = Conductor {
+        store: env.store,
+        github: &github,
+        jobs: env.jobs,
+        git: env.git,
+        config: conductor::Config {
+            holder: holder.map_or_else(|| crate::service::holder(host), str::to_string),
+            host: host.to_string(),
+            lease: env.config.lease(),
+            passes: env.config.jobs.state.join("passes"),
+            deep_paths,
+            ci_start,
+            required_checks,
+            main_checks,
+            waits: env.config.waits,
+            quota: env.config.quota.clone(),
+            environment_hints,
+            docs,
+            merge,
+            receipt_days: env
+                .config
+                .repos
+                .get(&repo)
+                .map_or(0, |repo| repo.receipt_days),
+            merge_check: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.merge_check.clone()),
+            migrations: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.migrations.clone()),
+            merge_lock_lease: env.config.merge_lock_lease(),
+            check_timeout: env.config.repos.get(&repo).map_or_else(
+                || env.config.check_timeout(),
+                |repo| env.config.repo_check_timeout(repo),
+            ),
+            pr_template: env.config.templates.pr(&repo).clone(),
+            title_max: env.config.tickets.title_max,
+        },
+    };
+    outcome(&conductor.run(ticket)?)
+}
+
+pub(crate) fn outcome(report: &Report) -> Result<Output, CliError> {
+    let (mut value, text, code) = match &report.outcome {
+        Outcome::Done => (json!({"outcome": "done"}), "done".to_string(), EXIT_DONE),
+        Outcome::Wait { step, on } => {
+            let on = waiting_on(on);
+            let value = json!({"outcome": "wait", "step": step, "on": on});
+            (value, format!("wait at {step}: {on}"), EXIT_WAIT)
+        }
+        Outcome::Park(park) => {
+            let reason = word(&park.reason)?;
+            let mut text = format!("park at {}: {reason}\n{}", park.step, park.seen);
+            if !park.logs.is_empty() {
+                text += &format!("\nlogs: {}", park.logs.join(", "));
+            }
+            (json!({"outcome": "park", "report": park}), text, EXIT_PARK)
+        }
+    };
+    value["alerts"] = json!(report.alerts);
+    let alerts = report
+        .alerts
+        .iter()
+        .map(|round| format!("alert: round {round}\n"));
+    Ok(Output {
+        value,
+        text: alerts.collect::<String>() + &text,
+        code,
+        raw: false,
+        notes: Vec::new(),
+    })
+}
+
+pub(super) fn waiting_on(wait: &Wait) -> String {
+    match wait {
+        Wait::Pr(PrWait::StaleHead { seen, pushed }) => {
+            format!("GitHub shows head {seen}, not the pushed {pushed}")
+        }
+        Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
+        Wait::PrNotRead => "the PR was not read".to_string(),
+        Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
+        Wait::MergeHeld(held) => format!("a merge hold, {held}"),
+        Wait::ChecksPending => "checks are still running".to_string(),
+        Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
+        Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {
+            format!("{holder} holds {repo}'s merge lock: one merge at a time")
+        }
+        Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
+        Wait::HostDown(host) => format!("the worker for {host} is not connected"),
+        Wait::NoTools(host) => {
+            format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
+        }
+        Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
+        Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
+        Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
+        Wait::NoModel(why) => why.clone(),
+        Wait::Quota(kind, out) => format!(
+            "no entry of the {kind} list may run on quota: {}",
+            out.join(", ")
+        ),
+        Wait::StaleConflict => {
+            "GitHub still reports a conflict with main that is already merged".to_string()
+        }
+        Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
+    }
+}
+
+/// `yard ticket hold`: set the named holds, or with `clear` remove them, or
+/// every hold when none is named. A hold is set only on a ticket that is
+/// not running.
+pub(super) fn hold(
+    store: &Store,
+    ticket: TicketId,
+    until: Option<&str>,
+    sighting: bool,
+    issues: &[i64],
+    clear: bool,
+) -> Result<(), CliError> {
+    let usage = |text: &str| Err(CliError::Usage(text.to_string()));
+    let mut holds = Vec::new();
+    match until {
+        None => {}
+        Some("") if clear => holds.push(Hold::Date {
+            until: Timestamp(0),
+        }),
+        Some(day) => match crate::store::parse_day(day) {
+            Some(until) if !clear => holds.push(Hold::Date { until }),
+            Some(_) => return usage("--clear --until takes no day"),
+            None => return usage(&format!("\"{day}\" is not a day: write YYYY-MM-DD")),
+        },
+    }
+    if sighting {
+        holds.push(Hold::Sighting);
+    }
+    for issue in issues {
+        if *issue <= 0 {
+            return usage(&format!("#{issue} is not an issue number"));
+        }
+        holds.push(Hold::Issue {
+            issue: IssueNumber(*issue),
+        });
+    }
+    if clear {
+        if holds.is_empty() {
+            store.clear_hold(ticket, None)?;
+        }
+        for hold in &holds {
+            store.clear_hold(ticket, Some(hold))?;
+        }
+        return Ok(());
+    }
+    if holds.is_empty() {
+        return usage("name a hold: --until <YYYY-MM-DD>, --sighting or --issue <n>; or --clear");
+    }
+    for hold in &holds {
+        match store.hold(ticket, hold) {
+            // Checked by the store in the transaction that inserts the hold.
+            Err(StoreError::AlreadyClaimed { holder, .. }) => {
+                return usage(&format!(
+                    "{ticket} is running (claimed by {holder}): hold it once it stops"
+                ));
+            }
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
+/// `yard ticket hold --merge-only`: set the ticket's merge hold, or clear
+/// it with `clear` (move.md, section 3). Setting one on a `fixes_main`
+/// ticket warns that main stays red until it is cleared.
+pub(super) fn merge_hold(
+    store: &Store,
+    ticket: TicketId,
+    clear: bool,
+    why: Option<&str>,
+    by: &str,
+) -> Result<Output, CliError> {
+    store.set_merge_hold(ticket, !clear, by, why)?;
+    let mut output = show(store, ticket)?;
+    output.text = match clear {
+        true => format!("{ticket}'s merge hold cleared by {by}\n{}", output.text),
+        false => format!("{ticket}'s merge held by {by}\n{}", output.text),
+    };
+    if !clear && store.ticket(ticket)?.fixes_main {
+        output.notes.push(format!(
+            "{ticket} is marked as fixing main: while its merge is held, a red main stays red"
+        ));
+    }
+    Ok(output)
+}
+
+/// A hold as `yard ticket show` prints it.
+pub(super) fn hold_line(hold: &Hold) -> String {
+    match hold {
+        Hold::Date { until } => format!("until {} UTC", &format_at(*until)[..10]),
+        Hold::Sighting => "until the next sighting on its issue".to_string(),
+        Hold::Issue { issue } => format!("until issue #{issue} closes"),
+    }
+}
+
+pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
+    let ticket = store.ticket(id)?;
+    let blockers = store.open_blockers(id)?;
+    let mut text = ticket_line(&ticket);
+    let events = store.events(id)?;
+    let events = events
+        .iter()
+        .map(Event::from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    let effective = conductor::Facts::fold(&events).tier(ticket.tier);
+    // Where a close saved the unmerged work, until yardd deletes the ref.
+    let mut saved = None;
+    for event in &events {
+        match event {
+            Event::CloseSaved { reference, commit } => saved = Some((reference, commit)),
+            Event::CloseSavedDeleted { .. } => saved = None,
+            _ => {}
+        }
+    }
+    text += &format!("\ntier: {effective}");
+    if effective != ticket.tier {
+        text += &format!(" (set {}, raised by the conductor)", ticket.tier);
+    }
+    text += &format!("\nfiled by: {}", ticket.filed_by);
+    text += &format!("\nrevision: {}", ticket.revision);
+    let priority = store.effective_priority(id)?;
+    text += &format!("\npriority: {}", priority_text(&ticket, &priority));
+    if let Some(issue) = ticket.github_issue {
+        text += &format!("\nissue: #{issue}");
+    }
+    if ticket.internal {
+        text += "\ninternal";
+    }
+    if !blockers.is_empty() {
+        text += &format!("\nblocked by: {}", ids(&blockers));
+    }
+    if !ticket.labels.is_empty() {
+        text += &format!("\nlabels: {}", ticket.labels.join(", "));
+    }
+    if let Some(milestone) = &ticket.milestone {
+        text += &format!("\nmilestone: {milestone}");
+    }
+    if let Some(branch) = &ticket.branch {
+        text += &format!("\nbranch: {branch}");
+    }
+    if ticket.rounds_before > 0 {
+        text += &format!("\nrounds before yard: {}", ticket.rounds_before);
+    }
+    if ticket.diagnose_first {
+        text += "\ndiagnose first";
+    }
+    if ticket.outside {
+        text += "\noutside: its text came from a login not on the repo's team_logins";
+    }
+    if let Some(host) = &ticket.host_mark {
+        text += &format!("\nmarked: host:{host}");
+    }
+    if ticket.run_mark {
+        text += "\nrun: closed by hand, no lane";
+    }
+    for harness in &ticket.not_harness {
+        text += &format!("\nmarked: not-harness:{harness}");
+    }
+    let holds = store.holds(id)?;
+    for hold in &holds {
+        text += &format!("\nheld {}", hold_line(hold));
+    }
+    let merge_hold = store.merge_hold(id)?;
+    if let Some(hold) = &merge_hold {
+        text += &format!(
+            "\nmerge held by {} since {}: {}",
+            hold.by,
+            format_at(hold.since),
+            hold.why
+        );
+    }
+    // Why it waits now (worker.md section 6b).
+    let waiting = store.open_wait(id)?;
+    if let Some(waiting) = &waiting {
+        text += &format!("\n{}", waiting.line());
+    }
+    let spent = Spent::of(&store.jobs(id)?);
+    if spent.jobs > 0 {
+        text += &format!("\nspent: {}", spent.line());
+    }
+    if let Some((reference, commit)) = saved {
+        text += &format!("\nsaved work: {reference} at {commit}");
+    }
+    if !ticket.body.is_empty() {
+        text += &format!("\n\n{}", ticket.body);
+    }
+    if let Some(park) = store.open_park(id)? {
+        text += &format!("\n\n{}", post_text(&park));
+    }
+    let note = store.ticket_note(id)?;
+    if let Some(note) = &note {
+        text += &format!(
+            "\n\nNote, from the plan comment by {} ({}); not a decision:\n{}",
+            note.author, note.url, note.text
+        );
+    }
+    let mut value = serde_json::to_value(ticket)?;
+    value["note"] = serde_json::to_value(&note)?;
+    value["saved_work"] = match saved {
+        Some((reference, commit)) => json!({ "ref": reference, "commit": commit }),
+        None => Value::Null,
+    };
+    value["effective_tier"] = json!(effective);
+    value["blocked_by"] = json!(blockers);
+    value["holds"] = json!(holds);
+    value["merge_hold"] = json!(merge_hold);
+    value["spent"] = json!(spent);
+    value["priority_effective"] = json!(priority.level);
+    value["priority_from"] = json!(priority.from);
+    value["waiting"] = waiting.map_or(Value::Null, |waiting| waiting.json());
+    Output::new(value, text)
+}
+
+/// The days `yard flake list` counts recent sightings over.
+pub(super) const FLAKE_DAYS: i64 = 7;
+
+/// `yard flake list`: each test seen flaky, with its flake ticket (marked
+/// `closed` when it is), its sightings in the last [`FLAKE_DAYS`] days by
+/// host, and its total.
+pub(super) fn flake_list(store: &Store) -> Result<Output, CliError> {
+    let days = FLAKE_DAYS;
+    let since = Timestamp(store.now().0 - days * 24 * 60 * 60 * 1000);
+    let lines = store.flake_list(since)?;
+    let mut text = format!("flaky tests, last {days} days");
+    if lines.is_empty() {
+        text += "\nno flakes seen";
+    }
+    for line in &lines {
+        let ticket = match (line.ticket, line.closed) {
+            (None, _) => "-".to_string(),
+            (Some(ticket), false) => ticket.to_string(),
+            (Some(ticket), true) => format!("{ticket} closed"),
+        };
+        let hosts: Vec<String> = line
+            .hosts
+            .iter()
+            .map(|(host, seen)| format!("{host} {seen}"))
+            .collect();
+        let hosts = match hosts.is_empty() {
+            true => "none recent".to_string(),
+            false => hosts.join(", "),
+        };
+        text += &format!("\n{} {ticket}: {hosts}; {} in all", line.test, line.total);
+    }
+    let value: Vec<Value> = lines
+        .iter()
+        .map(|line| {
+            json!({
+                "test": line.test,
+                "ticket": line.ticket,
+                "closed": line.closed,
+                "hosts": line.hosts.iter().map(|(host, seen)| (host.clone(), json!(seen)))
+                    .collect::<serde_json::Map<String, Value>>(),
+                "recent": line.recent(),
+                "total": line.total,
+            })
+        })
+        .collect();
+    Output::new(json!({ "days": days, "flakes": value }), text)
+}
+
+/// `yard waits`: `held[]` over the last `days` days, as `GET /api/rounds`
+/// gives it, with `unseen_secs` and `held_from`, then `blocked[]`, blocked
+/// time by the ticket that blocks, with `blocked_from`. A window longer than
+/// a record says since when it counts.
+pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
+    if !(1..=90).contains(&days) {
+        return Err(CliError::Usage(format!(
+            "--days is {days}: it is from 1 to 90"
+        )));
+    }
+    let since = Timestamp(store.now().0 - i64::from(days) * 24 * 60 * 60 * 1000);
+    let report = store.held_report(since)?;
+    let hours = |secs: i64| format!("{:.1}h", secs as f64 / 3600.0);
+    let mut text = format!("where waiting went, last {days} days");
+    if report.held_from > since {
+        text += &format!(
+            " (since {})",
+            &crate::store::format_at(report.held_from)[..10]
+        );
+    }
+    if report.held.is_empty() {
+        text += "\nno waits recorded";
+    }
+    for line in &report.held {
+        let on = line
+            .host
+            .as_ref()
+            .map_or(String::new(), |host| format!(" on {host}"));
+        text += &format!(
+            "\n{}{on}: {} over {} tickets, median {}, p90 {}, at most {} at once, {} holding a lane",
+            line.reason,
+            hours(line.total_secs),
+            line.tickets,
+            hours(line.median_secs),
+            hours(line.p90_secs),
+            line.peak_tickets,
+            hours(line.lane_secs),
+        );
+    }
+    text += &format!("\nnot recorded: {}", hours(report.unseen_secs));
+    let blocked = store.blocked_report(since)?;
+    text += &format!("\n\nblocked on a ticket, last {days} days");
+    if blocked.blocked_from > since {
+        text += &format!(
+            " (since {})",
+            &crate::store::format_at(blocked.blocked_from)[..10]
+        );
+    }
+    match blocked.blocked.is_empty() {
+        true => text += "\nno ticket was blocked by another",
+        false => text += "\nticket\tstate\ttickets\ttotal\tOnly blocker (upper bound)\ttitle",
+    }
+    for line in &blocked.blocked {
+        text += &format!(
+            "\n{}\t{}\t{}\t{}\t{}\t{}",
+            line.ticket,
+            line.state,
+            line.tickets,
+            hours(line.total_secs),
+            hours(line.sole_secs),
+            line.title,
+        );
+    }
+    let value = json!({
+        "days": days,
+        "held": report.held,
+        "unseen_secs": report.unseen_secs,
+        "held_from": report.held_from.0,
+        "blocked": blocked.blocked,
+        "blocked_from": blocked.blocked_from.0,
+    });
+    Output::new(value, text)
+}
+
+/// `yard ticket ready`: each ticket's line and its priority, in start order,
+/// with `started` on a ticket whose build has finished.
+pub(super) fn ready(
+    ready: Vec<(Ticket, Effective)>,
+    started: &BTreeSet<TicketId>,
+) -> Result<Output, CliError> {
+    let text = ready
+        .iter()
+        .map(|(ticket, effective)| {
+            let mut line = format!(
+                "{}\t{}",
+                ticket_line(ticket),
+                priority_text(ticket, effective)
+            );
+            if started.contains(&ticket.id) {
+                line += "\tstarted";
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let value = ready
+        .iter()
+        .map(|(ticket, effective)| {
+            let mut value = serde_json::to_value(ticket)?;
+            value["priority_effective"] = json!(effective.level);
+            value["priority_from"] = json!(effective.from);
+            value["started"] = json!(started.contains(&ticket.id));
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    Output::new(value, text)
+}
+
+/// A ticket's priority in words: the level in effect, its own when that
+/// differs, the ticket it inherits from, and who set its own level and why.
+/// `urgent (own normal, inherits from t-5), set by surveyor: tests fail`.
+pub(super) fn priority_text(ticket: &Ticket, effective: &Effective) -> String {
+    let mut text = effective.level.to_string();
+    let mut notes = Vec::new();
+    if effective.level != ticket.priority {
+        notes.push(format!("own {}", ticket.priority));
+    }
+    if let Some(from) = effective.from {
+        notes.push(format!("inherits from {from}"));
+    }
+    if !notes.is_empty() {
+        text += &format!(" ({})", notes.join(", "));
+    }
+    if let Some(by) = &ticket.priority_by {
+        text += &format!(", set by {by}");
+        if let Some(why) = &ticket.priority_why {
+            text += &format!(": {why}");
+        }
+    }
+    text
+}
+
+/// `yard ticket list`: a line per ticket, with its labels when it has any,
+/// so a ticket a self-improvement run filed shows `improve`.
+pub(super) fn tickets(tickets: Vec<Ticket>) -> Result<Output, CliError> {
+    let text = tickets
+        .iter()
+        .map(|ticket| match ticket.labels.is_empty() {
+            true => ticket_line(ticket),
+            false => format!(
+                "{}\tlabels: {}",
+                ticket_line(ticket),
+                ticket.labels.join(",")
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(tickets, text)
+}
+
+pub(super) fn ticket_line(ticket: &Ticket) -> String {
+    let state = word(&ticket.state).unwrap_or_default();
+    let kind = word(&ticket.kind).unwrap_or_default();
+    let (id, repo, title) = (ticket.id, &ticket.repo, &ticket.title);
+    format!("{id}\t{state}\t{kind}\t{repo}\t{title}")
+}
+
+pub(super) fn event_line(event: &EventRow) -> String {
+    let EventRow {
+        seq,
+        name,
+        payload,
+        at,
+        ..
+    } = event;
+    format!("{seq}\t{}\t{name}\t{payload}", at.0)
+}
+
+pub(super) fn ids(tickets: &[TicketId]) -> String {
+    let names: Vec<String> = tickets.iter().map(TicketId::to_string).collect();
+    names.join(", ")
+}
+
+/// The word a snake_case enum serializes to.
+pub(crate) fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+    match serde_json::to_value(value)? {
+        Value::String(word) => Ok(word),
+        other => Ok(other.to_string()),
+    }
+}
