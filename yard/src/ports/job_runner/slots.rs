@@ -126,6 +126,138 @@ pub fn clear_cache(worktrees: &Path, repo: &Path) -> io::Result<bool> {
     }
 }
 
+/// `<worktrees>/.guards`: a file per running `yard slot-guard`, named by its
+/// slot's key and holding its pids, so the host's worker (or yardd, on its
+/// own host) can say which guards still run after yardd restarts.
+fn guards_dir(worktrees: &Path) -> PathBuf {
+    worktrees.join(".guards")
+}
+
+/// Record that the guard of `key` runs as `pids`: its own pid, then the
+/// command's process group too once it runs.
+pub fn mark_guard(worktrees: &Path, key: &str, pids: &[u32]) -> io::Result<()> {
+    let dir = guards_dir(worktrees);
+    fs::create_dir_all(&dir)?;
+    let text: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let temp = dir.join(format!(".{key}.{}", std::process::id()));
+    fs::write(&temp, text.join("\n"))?;
+    fs::rename(temp, dir.join(key))
+}
+
+/// Remove the guard file of `key`, as its guard frees the slot.
+pub fn unmark_guard(worktrees: &Path, key: &str) {
+    let _ = fs::remove_file(guards_dir(worktrees).join(key));
+}
+
+/// The keys of the guards on this host still running: those of the guard
+/// files under `worktrees` with one pid alive as a process or a process
+/// group, and those of `yard slot-guard` processes found in the host's process
+/// list (a guard the executable before the guard files started has no file).
+/// A file whose pids are all gone is left by a guard that was killed; it is
+/// removed. A file that cannot be read is kept and its guard counted as
+/// running: nothing says its pids are gone. An error is a guard directory
+/// that cannot be listed, or a process list that cannot be read (no `/proc`,
+/// as on a Mac, and no `ps`): neither is the same as holding no guard, and
+/// the caller reports the guards as unknown.
+pub fn running_guards(worktrees: &Path) -> io::Result<Vec<String>> {
+    let mut keys = guard_files_running(worktrees)?;
+    keys.extend(guards_by_command_line()?);
+    keys.sort();
+    keys.dedup();
+    Ok(keys)
+}
+
+fn guard_files_running(worktrees: &Path) -> io::Result<Vec<String>> {
+    let alive = |pid: libc::pid_t| {
+        // SAFETY: signal 0 only asks whether the process or group exists.
+        let sent = unsafe { libc::kill(pid, 0) };
+        sent == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    };
+    let entries = match fs::read_dir(guards_dir(worktrees)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut keys = Vec::new();
+    for entry in entries.flatten() {
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if key.starts_with('.') {
+            continue;
+        }
+        let text = match fs::read_to_string(entry.path()) {
+            Ok(text) => text,
+            // Freed between the listing and the read.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                keys.push(key);
+                continue;
+            }
+        };
+        let runs = text
+            .split_whitespace()
+            .filter_map(|pid| pid.parse::<libc::pid_t>().ok())
+            .any(|pid| pid > 0 && (alive(pid) || alive(-pid)));
+        match runs {
+            true => keys.push(key),
+            false => {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(keys)
+}
+
+/// The slot keys of the `yard slot-guard <key> ...` processes on this host:
+/// from `/proc` where there is one, else from `ps`. Each is a guard, whatever
+/// executable started it.
+fn guards_by_command_line() -> io::Result<Vec<String>> {
+    if let Some(keys) = guards_in_proc(Path::new("/proc")) {
+        return Ok(keys);
+    }
+    let listed = std::process::Command::new("ps")
+        .args(["-Ao", "args="])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()?;
+    if !listed.status.success() {
+        return Err(io::Error::other("ps could not list the processes"));
+    }
+    Ok(guards_in_ps(&String::from_utf8_lossy(&listed.stdout)))
+}
+
+/// The guard keys in `ps -o args=` output: a line whose second word is
+/// `slot-guard` and whose third is a key.
+fn guards_in_ps(listed: &str) -> Vec<String> {
+    listed
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace().skip(1);
+            let (verb, key) = (words.next()?, words.next()?);
+            (verb == "slot-guard" && !key.starts_with('-')).then(|| key.to_string())
+        })
+        .collect()
+}
+
+/// The slot keys of the `yard slot-guard <key> ...` processes under `proc`,
+/// a `/proc`; `None` when it cannot be listed.
+fn guards_in_proc(proc: &Path) -> Option<Vec<String>> {
+    let entries = fs::read_dir(proc).ok()?;
+    let keys = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().parse::<u32>().is_ok())
+        .filter_map(|entry| {
+            let line = fs::read(entry.path().join("cmdline")).ok()?;
+            let mut args = line.split(|byte| *byte == 0);
+            let (_exe, verb, key) = (args.next()?, args.next()?, args.next()?);
+            let key = std::str::from_utf8(key).ok()?;
+            (verb == b"slot-guard" && !key.starts_with('-') && !key.is_empty())
+                .then(|| key.to_string())
+        })
+        .collect();
+    Some(keys)
+}
+
 /// The bytes of the files under `path`, symlinks not followed; 0 when it
 /// cannot be read.
 pub fn dir_size(path: &Path) -> u64 {
@@ -189,6 +321,77 @@ mod tests {
         );
         assert_eq!(fill_check_env(&env, None), ["CARGO_INCREMENTAL=0", "HOME"]);
         assert_eq!(paths.checkout, Path::new("/w/.slots/o/r/2"));
+    }
+
+    #[test]
+    fn a_guard_file_is_running_while_one_of_its_pids_lives() {
+        let root = crate::testing::TempDir::new("slots", "guards");
+        mark_guard(&root, "job.slot.1-1", &[std::process::id()]).unwrap();
+        // A pid past any real one stands for a guard that was killed.
+        mark_guard(&root, "job.slot.1-2", &[999_999_999]).unwrap();
+        mark_guard(&root, "job.slot.1-3", &[999_999_999, std::process::id()]).unwrap();
+        assert_eq!(
+            guard_files_running(&root).unwrap(),
+            ["job.slot.1-1", "job.slot.1-3"]
+        );
+        // The dead one's file is gone; a freed guard's file is removed.
+        assert!(!root.join(".guards/job.slot.1-2").exists());
+        unmark_guard(&root, "job.slot.1-1");
+        assert_eq!(guard_files_running(&root).unwrap(), ["job.slot.1-3"]);
+    }
+
+    #[test]
+    fn a_guard_file_that_cannot_be_read_counts_as_running_and_is_kept() {
+        let root = crate::testing::TempDir::new("slots", "unreadable");
+        mark_guard(&root, "job.slot.1-1", &[999_999_999]).unwrap();
+        // A directory in a file's place: reading it fails, as a transient
+        // read error does.
+        fs::create_dir_all(root.join(".guards/job.slot.1-4")).unwrap();
+        assert_eq!(guard_files_running(&root).unwrap(), ["job.slot.1-4"]);
+        assert!(root.join(".guards/job.slot.1-4").exists());
+    }
+
+    #[test]
+    fn a_guard_directory_that_cannot_be_listed_is_an_error_and_no_directory_is_none() {
+        let root = crate::testing::TempDir::new("slots", "unlisted");
+        assert_eq!(guard_files_running(&root).unwrap(), Vec::<String>::new());
+        // `.guards` is a file: listing it fails for a reason other than
+        // there being no guards.
+        fs::write(root.join(".guards"), "").unwrap();
+        assert!(guard_files_running(&root).is_err());
+    }
+
+    #[test]
+    fn a_guard_the_old_executable_started_is_found_by_its_command_line() {
+        let proc = crate::testing::TempDir::new("slots", "proc");
+        let process = |pid: &str, args: &[&str]| {
+            fs::create_dir_all(proc.join(pid)).unwrap();
+            fs::write(proc.join(pid).join("cmdline"), args.join("\0")).unwrap();
+        };
+        process(
+            "11",
+            &["/usr/bin/yard", "slot-guard", "job.slot.1-1", "60", "x"],
+        );
+        // The freer is not a guard; nor is anything else.
+        process(
+            "12",
+            &["/usr/bin/yard", "slot-guard", "--free", "job.slot.1-2"],
+        );
+        process("13", &["/usr/bin/yard", "status"]);
+        fs::create_dir_all(proc.join("self")).unwrap();
+        assert_eq!(guards_in_proc(&proc).unwrap(), ["job.slot.1-1"]);
+        // No `/proc` (a Mac): the scan says it could not look.
+        assert_eq!(guards_in_proc(&proc.join("none")), None);
+    }
+
+    #[test]
+    fn a_guard_the_old_executable_started_is_found_in_the_ps_listing() {
+        let listed = "/sbin/launchd\n\
+            /usr/bin/yard slot-guard job.slot.1-1 60 x\n\
+              /usr/bin/yard slot-guard --free job.slot.1-2\n\
+            /usr/bin/yard status\n\
+            vim slot-guard\n";
+        assert_eq!(guards_in_ps(listed), ["job.slot.1-1"]);
     }
 
     #[test]
