@@ -142,6 +142,7 @@ mod tests {
             state: FindingState::Open,
             cause: Cause::Implementation,
             blocks_main: false,
+            unasked: false,
             follow_up: None,
         }
     }

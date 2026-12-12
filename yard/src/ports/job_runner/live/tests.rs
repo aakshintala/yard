@@ -290,6 +290,7 @@ impl Setup {
             state: FindingState::Open,
             cause: Cause::TestGap,
             blocks_main: false,
+            unasked: false,
             follow_up: None,
         };
         JobSpec {

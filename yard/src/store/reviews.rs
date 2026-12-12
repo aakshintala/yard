@@ -116,6 +116,9 @@ pub struct Finding {
     pub cause: Cause,
     /// The reviewer said the change does not fix its repo's red main.
     pub blocks_main: bool,
+    /// Its review's brief did not ask about red main, so `blocks_main` was
+    /// never assessed: it is not deferred for a red main.
+    pub unasked: bool,
     /// The follow-up ticket a deferred finding was filed as.
     pub follow_up: Option<TicketId>,
 }
@@ -143,7 +146,7 @@ impl Store {
         findings: &[(String, Cause)],
         event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
-        self.record_review_marked(held, kind, commit, job, findings, &[], event)
+        self.record_review_marked(held, kind, commit, job, findings, &[], false, event)
     }
 
     /// [`Store::record_review`], marking the findings at the places in
@@ -157,6 +160,7 @@ impl Store {
         job: JobId,
         findings: &[(String, Cause)],
         blocks_main: &[usize],
+        unasked: bool,
         event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
         let open = text(&FindingState::Open)?;
@@ -172,9 +176,9 @@ impl Store {
             for (n, (body, cause)) in findings.iter().enumerate() {
                 let blocks = i64::from(blocks_main.contains(&n));
                 let id = self.conn.query_row(
-                    "INSERT INTO findings (review_id, body, state, cause, blocks_main)
-                     VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
-                    params![review, body, open, text(cause)?, blocks],
+                    "INSERT INTO findings (review_id, body, state, cause, blocks_main, unasked)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+                    params![review, body, open, text(cause)?, blocks, i64::from(unasked)],
                     |row| row.get(0),
                 )?;
                 ids.push(FindingId(id));
@@ -188,7 +192,7 @@ impl Store {
     /// A ticket's open findings, oldest first.
     pub fn open_findings(&self, ticket: TicketId) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT findings.id, review_id, body, state, cause, blocks_main, follow_up
+            "SELECT findings.id, review_id, body, state, cause, blocks_main, follow_up, unasked
              FROM findings JOIN reviews ON reviews.id = findings.review_id
              WHERE reviews.ticket_id = ?1 AND state = ?2 ORDER BY findings.id",
         )?;
@@ -202,6 +206,7 @@ impl Store {
                     cause: cause(row, 4)?,
                     blocks_main: row.get::<_, i64>(5)? != 0,
                     follow_up: row.get::<_, Option<i64>>(6)?.map(TicketId),
+                    unasked: row.get::<_, i64>(7)? != 0,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -237,7 +242,7 @@ impl Store {
     /// Every finding of the ticket, open or closed, oldest first.
     pub fn findings(&self, ticket: TicketId) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT findings.id, review_id, body, state, cause, blocks_main, follow_up
+            "SELECT findings.id, review_id, body, state, cause, blocks_main, follow_up, unasked
              FROM findings JOIN reviews ON reviews.id = findings.review_id
              WHERE reviews.ticket_id = ?1 ORDER BY findings.id",
         )?;
@@ -251,6 +256,7 @@ impl Store {
                     cause: cause(row, 4)?,
                     blocks_main: row.get::<_, i64>(5)? != 0,
                     follow_up: row.get::<_, Option<i64>>(6)?.map(TicketId),
+                    unasked: row.get::<_, i64>(7)? != 0,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -617,6 +623,7 @@ mod tests {
                 state: FindingState::Open,
                 cause: Cause::TestGap,
                 blocks_main: false,
+                unasked: false,
                 follow_up: None,
             }
         );

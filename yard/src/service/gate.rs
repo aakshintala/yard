@@ -211,11 +211,16 @@ impl Need {
 /// red, as the job slots read it ([`job_ask_in`]). A failed read is no fix:
 /// the build then waits in the plain order.
 pub fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
-    store.effective_priorities().is_ok_and(|effective| {
-        effective
-            .get(&ticket)
-            .is_some_and(|e| e.fixes_main_at.is_some())
-    })
+    // The repo's own main must be red: the release-aware priority flag of
+    // `effective_priorities` also holds on a green main with a held release.
+    let Ok(ticket) = store.ticket(ticket) else {
+        return false;
+    };
+    ticket.fixes_main
+        && ticket.state == crate::store::TicketState::Open
+        && store
+            .red_mains()
+            .is_ok_and(|red| red.contains(&ticket.repo))
 }
 
 /// How long a `yard slot run`'s hold may go on after its command's timeout
@@ -399,6 +404,9 @@ struct Taken {
     /// The takes waiting for a slot that are a red main's fix, by key, each
     /// with its need: while one of them fits, no other take is given a slot.
     fixes: HashMap<String, Need>,
+    /// Every take waiting for a slot, by key, with its need: read again
+    /// when a slot is free, to see which are a red main's fix as of then.
+    waiting: HashMap<String, Need>,
     /// How many of `queued` are merge checks ([`Need::first`]): a free slot
     /// is kept for each of them before any other build takes one.
     first_queued: usize,
@@ -1046,8 +1054,7 @@ impl BuildSlots {
         noted: &dyn Fn(&HeldBack),
         gone: &mut dyn FnMut() -> bool,
     ) -> Result<u32, HeldBack> {
-        let fix = need.fix;
-        self.take_refreshing(key, bound, need, noted, gone, &mut || fix)
+        self.take_refreshing(key, bound, need, noted, gone, &mut |asked| asked.fix)
     }
 
     /// [`BuildSlots::take_unless`], asking `fix_now` about once a second
@@ -1062,16 +1069,18 @@ impl BuildSlots {
         need: &Need,
         noted: &dyn Fn(&HeldBack),
         gone: &mut dyn FnMut() -> bool,
-        fix_now: &mut dyn FnMut() -> bool,
+        fix_now: &mut dyn FnMut(&Need) -> bool,
     ) -> Result<u32, HeldBack> {
         let deadline = Instant::now() + bound;
         let mut need = need.clone();
         let mut asked = Instant::now();
+        let mut synced = false;
         let mut taken = self.lock();
         if let Some(number) = taken.numbers.get(key) {
             return Ok(*number);
         }
         taken.queued += 1;
+        taken.waiting.insert(key.to_string(), need.clone());
         if need.fix {
             taken.fixes.insert(key.to_string(), need.clone());
         }
@@ -1081,18 +1090,51 @@ impl BuildSlots {
         self.changed.notify_all();
         let mut cause = None;
         let granted = loop {
-            if asked.elapsed() >= Duration::from_secs(1) {
+            // Who is a fix is read again when a slot is free for this build
+            // (and about once a second), not only as of when each began to
+            // wait, so the order follows the state as the slot frees.
+            if asked.elapsed() >= Duration::from_secs(1)
+                || (!synced && taken.fits(self.cap(), &need).is_none())
+            {
+                let others: Vec<(String, Need)> = taken
+                    .waiting
+                    .iter()
+                    .map(|(other, waits)| (other.clone(), waits.clone()))
+                    .collect();
                 drop(taken);
-                let fix = fix_now();
+                let mut now = Vec::new();
+                for (other, waits) in others {
+                    let fix = if other == key {
+                        fix_now(&need)
+                    } else {
+                        fix_now(&waits)
+                    };
+                    now.push((other, fix));
+                }
                 taken = self.lock();
                 asked = Instant::now();
-                if fix != need.fix {
-                    need.fix = fix;
-                    if fix {
-                        taken.fixes.insert(key.to_string(), need.clone());
-                    } else {
-                        taken.fixes.remove(key);
+                synced = true;
+                let mut changed = false;
+                for (other, fix) in now {
+                    let Some(waits) = taken.waiting.get_mut(&other) else {
+                        continue;
+                    };
+                    if waits.fix == fix {
+                        continue;
                     }
+                    waits.fix = fix;
+                    let waits = waits.clone();
+                    if other == key {
+                        need.fix = fix;
+                    }
+                    if fix {
+                        taken.fixes.insert(other, waits);
+                    } else {
+                        taken.fixes.remove(&other);
+                    }
+                    changed = true;
+                }
+                if changed {
                     self.changed.notify_all();
                 }
             }
@@ -1128,6 +1170,7 @@ impl BuildSlots {
             }
             // A wait wakes at least this often, to see a caller gone and a
             // claim overdue.
+            synced = false;
             taken = self
                 .changed
                 .wait_timeout(taken, left.min(Duration::from_millis(250)))
@@ -1135,6 +1178,7 @@ impl BuildSlots {
                 .0;
         };
         taken.queued -= 1;
+        taken.waiting.remove(key);
         taken.fixes.remove(key);
         if need.first {
             taken.first_queued -= 1;
@@ -1851,7 +1895,7 @@ impl Gated<'_> {
                 first: spec.command.is_some(),
                 ..(self.need)(spec.ticket)
             };
-            let fix_now = &mut || (self.need)(spec.ticket).fix;
+            let fix_now = &mut |asked: &Need| asked.ticket.is_some_and(|t| (self.need)(t).fix);
             match self
                 .slots
                 .take_refreshing(key, self.queue, &need, &noted, &mut || false, fix_now)
@@ -2790,6 +2834,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let first = Need {
                         fix: was,
+                        ticket: Some(TicketId(1)),
                         ..need("r", 0, 0)
                     };
                     slots.take_refreshing(
@@ -2798,7 +2843,8 @@ mod tests {
                         &first,
                         &|_| {},
                         &mut || false,
-                        &mut || marked.load(Ordering::SeqCst),
+                        &mut |asked| asked.ticket != Some(TicketId(1)) && was
+                            || asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst),
                     )
                 })
             };
@@ -2807,15 +2853,30 @@ mod tests {
             // and a plain build when the waiter's mark is set.
             let other = {
                 let slots = slots.clone();
+                let marked = marked.clone();
                 let second = Need {
                     fix: was,
+                    ticket: Some(TicketId(2)),
                     ..need("r", 0, 0)
                 };
-                std::thread::spawn(move || slots.take("other", FOREVER, &second))
+                std::thread::spawn(move || {
+                    slots.take_refreshing(
+                        "other",
+                        FOREVER,
+                        &second,
+                        &|_| {},
+                        &mut || false,
+                        &mut |asked| {
+                            asked.ticket != Some(TicketId(1)) && was
+                                || asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst)
+                        },
+                    )
+                })
             };
             slots.until(|taken| taken.queued == 2);
+            // The slot frees at once after the mark changes: nothing waits
+            // for a once-a-second refresh in between.
             marked.store(now, Ordering::SeqCst);
-            slots.until(|taken| taken.fixes.contains_key("waiter") == now);
             slots.free_key("b1");
             slots.until(|taken| taken.keys.len() == 1);
             let held = slots.lock().keys.keys().next().cloned().unwrap();
@@ -3108,6 +3169,22 @@ mod tests {
         assert!(try_job(&gate, fix), "the fix runs over the role's cap");
         assert_eq!(slots.jobs_in_use(), 2);
         assert!(!try_job(&gate, second_fix), "one fix per repo");
+    }
+
+    #[test]
+    fn a_held_release_on_a_green_main_gives_no_fix_first_claim_on_slots() {
+        let (store, ids) = claimed(1);
+        let fix = ids[0];
+        store
+            .set_fixes_main(fix, true, "surveyor", Some("main is red"))
+            .unwrap();
+        let repo = store.ticket(fix).unwrap().repo;
+        store
+            .condition_open(&crate::store::release_condition(&repo), None)
+            .unwrap();
+        assert!(!fixes_red_main(&store, fix), "a release is held, main is green");
+        store.record_main(&repo, true).unwrap();
+        assert!(fixes_red_main(&store, fix));
     }
 
     #[test]
@@ -3743,7 +3820,6 @@ mod tests {
         }
         assert!(!seen.contains(&("plain", "took")), "{seen:?}");
         assert_eq!(fixing.join().unwrap(), Ok(1));
-        assert!(seen.contains(&("plain", "main_fix")), "{seen:?}");
         slots.free_key("fix");
         assert_eq!(plain.join().unwrap(), Ok(1));
 

@@ -8521,6 +8521,41 @@ mod tests {
         assert!(record.iter().any(|e| e.name == "merge.done"));
     }
 
+    /// A review whose brief did not ask about red main never assessed
+    /// `blocks_main`: if main turns red before its findings are settled,
+    /// they still get their fix round, not a deferral.
+    #[test]
+    fn main_turning_red_after_an_ordinary_review_does_not_defer_its_findings() {
+        let world = red_main_fix(
+            "red-main-unasked",
+            &[("src/a.rs:3: main's test is still wrong", Cause::Implementation)],
+            &[],
+        );
+        world.github.set_base(crate::ports::github::BaseCi::Green);
+        world
+            .jobs
+            .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+        let first = drive(&world);
+        assert_eq!(first.code, EXIT_PARK, "{}", first.text);
+        let reviews = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Review)
+            .count();
+        assert_eq!(reviews, 1);
+        let findings = world.store.findings(TicketId(1)).unwrap();
+        assert!(findings[0].unasked);
+
+        world.github.set_main_red("main-1", &["ci"]);
+        let unpark = ["unpark", "t-1", "--by", "surveyor"];
+        world.yard(&unpark).unwrap();
+        drive(&world);
+        let findings = world.store.findings(TicketId(1)).unwrap();
+        assert_ne!(findings[0].state, crate::store::FindingState::Deferred);
+        assert_eq!(findings[0].follow_up, None);
+    }
+
     /// A finding marked `blocks_main` still gets a fix round, and is the only
     /// one sent to it; the others are deferred. The verify after the fix
     /// splits its findings the same way: a new finding it adds is deferred.

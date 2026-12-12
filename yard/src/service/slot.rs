@@ -85,7 +85,11 @@ pub fn take(
     need.hold_secs = Some(timeout.as_secs()).filter(|secs| *secs > 0);
     need.claim_within = Some(CLAIM_WITHIN);
     let host_slots = shared.slots(&host);
-    let fix_now = &mut || super::gate::fixes_red_main(store, lane);
+    let fix_now = &mut |asked: &super::gate::Need| {
+        asked
+            .ticket
+            .is_some_and(|ticket| super::gate::fixes_red_main(store, ticket))
+    };
     match host_slots.take_refreshing(&key, bound, &need, &|_| {}, gone, fix_now) {
         Ok(slot) if gone() => {
             host_slots.free_key(&key);

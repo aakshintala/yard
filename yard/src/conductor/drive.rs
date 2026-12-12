@@ -2886,9 +2886,13 @@ impl Conductor<'_> {
         // A review of a red main's fix is told so, with main's failing
         // checks, and marks what says the change leaves main red (order.md,
         // Amendment 2026-12-12).
-        if let Some(red) = self.fixing_red_main(ticket)? {
-            brief.push_str(&format!("\n\n{}", red_main_review(&ticket.repo, &red)));
-        }
+        let asked = match self.fixing_red_main(ticket)? {
+            Some(red) => {
+                brief.push_str(&format!("\n\n{}", red_main_review(&ticket.repo, &red)));
+                true
+            }
+            None => false,
+        };
         // The code review, then the behaviour review: one per pass
         // of the loop, each recorded with its findings.
         // Then the review of a merge of main's resolution, when one
@@ -2902,7 +2906,7 @@ impl Conductor<'_> {
                     .iter()
                     .any(|node| node == SECOND_REVIEW) =>
             {
-                return self.second_review_step(at, brief);
+                return self.second_review_step(at, brief, asked);
             }
             None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
         };
@@ -2989,6 +2993,7 @@ impl Conductor<'_> {
             job,
             &findings,
             &blocks_main,
+            !asked,
             event,
         )?;
         self.defer_for_red_main(ticket)?;
@@ -3010,7 +3015,9 @@ impl Conductor<'_> {
     /// those go back to a fix (order.md, Amendment 2026-12-12). A `spec_gap`
     /// finding is deferred the same way; one marked `blocks_main` parks as
     /// any. Nothing is deferred while an open finding has the cause
-    /// `environment`: that verify ran on a broken host and runs again.
+    /// `environment`: that verify ran on a broken host and runs again. A
+    /// finding of a review whose brief did not ask about red main (`unasked`)
+    /// is not deferred: the reviewer never assessed `blocks_main`.
     /// How many findings it deferred.
     fn defer_for_red_main(&self, ticket: &Ticket) -> Result<usize, Halt> {
         let open = self.store.open_findings(ticket.id)?;
@@ -3026,7 +3033,7 @@ impl Conductor<'_> {
         let max = self.config().title_max;
         let deferred: Vec<(FindingId, NewTicket)> = open
             .iter()
-            .filter(|finding| !finding.blocks_main)
+            .filter(|finding| !finding.blocks_main && !finding.unasked)
             .map(|finding| (finding.id, follow_up_ticket(ticket, finding, max)))
             .collect();
         if !deferred.is_empty() {
@@ -3043,7 +3050,7 @@ impl Conductor<'_> {
     /// none of the ticket's build, fix and first review jobs used, of a head
     /// that touches the repo's `second_review` paths. With no family left
     /// it waits as a second review does, until `role` approves.
-    fn second_review_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
+    fn second_review_step(&self, at: StepRun<'_>, brief: String, asked: bool) -> Result<(), Halt> {
         let StepRun {
             step,
             ticket,
@@ -3170,6 +3177,7 @@ impl Conductor<'_> {
             job,
             &findings,
             &blocks_main,
+            !asked,
             event,
         )?;
         self.defer_for_red_main(ticket)?;
