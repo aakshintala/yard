@@ -499,19 +499,39 @@ struct Thread {
     read: Option<i64>,
     /// Its root was sent with no role named, so it went to the triage role.
     triage_note: bool,
+    /// Its root is a permission request that expired, and the owner has not
+    /// opened the thread since: it stays in Needs you until opened
+    /// (console-api.md, Amendment 2026-12-05 (8)).
+    expired_unseen: bool,
 }
 
 impl Thread {
     fn read(store: &Store, topic: Topic) -> Result<Thread, StoreError> {
         let root = topic.root.id;
+        let read = store.read_of(root)?;
+        let topic = without_events(topic);
+        let expired = !topic.open
+            && topic.root.kind == PostKind::Permission
+            && store
+                .permissions_of(&[root])?
+                .get(&root)
+                .is_some_and(|request| request.state == "expired");
+        let last = topic.replies.last().unwrap_or(&topic.root).id;
         Ok(Thread {
             work: store.work_of(root)?,
             key: store.key_of(root)?,
             muted: store.muted(root, OWNER)?,
-            read: store.read_of(root)?,
+            expired_unseen: expired && read.unwrap_or(0) < last,
+            read,
             triage_note: store.is_triage_note(root)?,
-            topic: without_events(topic),
+            topic,
         })
+    }
+
+    /// Listed as open: open, or an expired permission's thread the owner
+    /// has not opened since.
+    fn listed_open(&self) -> bool {
+        self.topic.open || self.expired_unseen
     }
 
     /// Where the thread is placed: `#<slug>` for a channel, the role's name
@@ -533,7 +553,7 @@ impl Thread {
     }
 
     fn owed(&self) -> bool {
-        self.topic.open && self.topic.owed_by(OWNER)
+        (self.topic.open && self.topic.owed_by(OWNER)) || self.expired_unseen
     }
 
     fn in_stream(&self) -> bool {
@@ -695,10 +715,13 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
     let mut value = summary(store, topic)?;
     let last = thread.last();
     let closing = closing(topic);
-    let owes: Vec<&str> = topic
-        .owes
-        .as_deref()
-        .map_or_else(Vec::new, |owes| owes.split(',').collect());
+    let owes: Vec<&str> = match thread.expired_unseen {
+        true => vec![OWNER],
+        false => topic
+            .owes
+            .as_deref()
+            .map_or_else(Vec::new, |owes| owes.split(',').collect()),
+    };
     let since = store.now().0 - SIGHTINGS_MS;
     // A sighting is the root or a reply from a configured role, in the last
     // 7 days. A reply carries no key; the owner's posts and yardd's events
@@ -760,7 +783,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
             None => query.all || thread.mine(),
         };
         let state = match query.state {
-            State::Open => topic.open,
+            State::Open => thread.listed_open(),
             State::Closed => !topic.open,
             State::Any => true,
         };
@@ -1118,7 +1141,7 @@ fn in_work(thread: &Thread, work: &Work) -> bool {
 /// `GET /api/nav`. `paused` is whether launching is paused.
 pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
     let all = threads(store)?;
-    let open: Vec<&Thread> = all.iter().filter(|thread| thread.topic.open).collect();
+    let open: Vec<&Thread> = all.iter().filter(|thread| thread.listed_open()).collect();
     // A record of the owner's words that waits to be confirmed needs the
     // owner too (identities.md section 4a).
     let pending_answers = store.pending_answers()?.len();

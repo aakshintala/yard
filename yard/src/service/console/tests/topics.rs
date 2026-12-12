@@ -455,6 +455,70 @@ fn a_long_permission_input_is_cut_in_the_thread_and_whole_at_its_own_read() {
     rebuilt("server/permission-input.json", &whole);
 }
 
+/// An expired request's thread is closed, yet stays in Needs you, owed by the owner and counted
+/// in `nav`, until the owner opens it; an answered one leaves at once (console-api.md, Amendment
+/// 2026-12-05 (8), "A permission answered or expired").
+#[test]
+fn an_expired_permission_stays_in_needs_you_until_the_owner_opens_it() {
+    use crate::store::{Asked, ExpiredWhy, PermissionAsk};
+    let world = world("permission-expired", Duration::from_secs(5));
+    let activation =
+        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
+    at(&world, 1_796_188_000_000);
+    let ask = |input: &str| PermissionAsk {
+        activation,
+        tool: "Bash".to_string(),
+        input: input.to_string(),
+        removed: 0,
+        reason: "The release needs the tag pushed.".to_string(),
+        session: None,
+        input_hash: input.to_string(),
+    };
+    let asked = |input: &str| match world.store.ask_permission(&ask(input), 600_000, 5).unwrap() {
+        Asked::Waiting(request) => request,
+        _ => panic!("over the limit"),
+    };
+    let expired = asked("git push origin v1.2");
+    let answered = asked("git push origin v1.3");
+    world
+        .store
+        .expire_permission(expired.id, ExpiredWhy::Timeout)
+        .unwrap();
+    world
+        .store
+        .answer_permission(answered.id, true, None, "owner")
+        .unwrap();
+    let root = expired.post.unwrap();
+    let needs = |world: &World| {
+        json_of(world, "/api/topics?state=open&needs=1")["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|topic| (topic["id"].as_i64().unwrap(), topic.clone()))
+            .collect::<Vec<_>>()
+    };
+    let listed = needs(&world);
+    assert_eq!(listed.len(), 1, "the answered request's thread left: {listed:?}");
+    let (id, row) = &listed[0];
+    assert_eq!(*id, root);
+    assert_eq!(row["state"], "closed");
+    assert_eq!(row["owes"], json!(["owner"]));
+    assert_eq!(json_of(&world, "/api/nav")["needs_you"], 1);
+    let read = json_of(&world, &format!("/api/topics/{root}"));
+    assert_eq!(read["posts"][0]["permission"]["state"], "expired");
+    // Opening the thread reads its last post, the close: it leaves Needs you.
+    world
+        .store
+        .mark_read(root, read["last_id"].as_i64().unwrap())
+        .unwrap();
+    assert!(needs(&world).is_empty());
+    assert_eq!(json_of(&world, "/api/nav")["needs_you"], 0);
+    assert_eq!(
+        json_of(&world, &format!("/api/topics/{root}"))["owes"],
+        json!([])
+    );
+}
+
 #[test]
 fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies() {
     let world = world("topics-owes", Duration::from_secs(5));
