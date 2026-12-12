@@ -1746,10 +1746,11 @@ impl PullRequests {
         Ok(())
     }
 
-    /// The checks a head is judged against: `draft_checks` while the PR is a
-    /// draft yard has not marked ready, else `required`.
-    pub fn expected<'a>(&'a self, required: &'a [String], marked_ready: bool) -> &'a [String] {
-        match self.draft && !marked_ready {
+    /// The checks a head is judged against: `draft_checks` while GitHub shows
+    /// the PR as a draft, else `required`. A PR that is ready is judged on
+    /// `required` however it became ready.
+    pub fn expected<'a>(&'a self, required: &'a [String], is_draft: bool) -> &'a [String] {
+        match self.draft && is_draft {
             true => &self.draft_checks,
             false => required,
         }

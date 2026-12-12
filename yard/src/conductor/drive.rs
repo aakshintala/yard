@@ -804,9 +804,9 @@ impl Conductor<'_> {
         // conditions; `None` when the read does not show them.
         let pending = match on_checks {
             true => self.pending_checks(ticket)?,
-            false => Some(Vec::new()),
+            false => Some((Vec::new(), false)),
         };
-        let Some(pending) = pending else {
+        let Some((pending, is_draft)) = pending else {
             return Ok(());
         };
         // `ci:<repo>`: the ticket's own clock on the head's checks, from the
@@ -855,13 +855,12 @@ impl Conductor<'_> {
         // sees a required check queued on that head (`ci.queued_seen`). A check
         // that starts running ends the stretch (`ci.queued_gone`); a new head
         // has no sighting. The ticket holds `ci-queued:<repo>` only once its
-        // own clock has run `ci_minutes`. A draft not yet marked ready
+        // own clock has run `ci_minutes`. A PR GitHub shows as a draft
         // counts its `draft_checks`.
-        let marked_ready = Facts::fold(&self.events(ticket.id)?).marked_ready;
         let config = self.config();
         let required = config
             .pull_requests
-            .expected(&config.required_checks, marked_ready);
+            .expected(&config.required_checks, is_draft);
         let queued_now = matches!(
             outcome,
             Outcome::Wait {
@@ -929,18 +928,23 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// The checks on the ticket's head not yet finished, read now; `None`
-    /// when the read does not show them.
-    fn pending_checks(&self, ticket: &Ticket) -> Result<Option<Vec<Check>>, ConductorError> {
+    /// The checks on the ticket's head not yet finished, read now, with
+    /// whether GitHub shows the PR as a draft; `None` when the read does not
+    /// show them.
+    fn pending_checks(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Option<(Vec<Check>, bool)>, ConductorError> {
         let facts = Facts::fold(&self.events(ticket.id)?);
         Ok(match self.read_pr(ticket, &facts)? {
-            Some(PrRead::Ready(snapshot)) => Some(
+            Some(PrRead::Ready(snapshot)) => Some((
                 snapshot
                     .checks
                     .into_iter()
                     .filter(|check| check.state == CheckState::Pending)
                     .collect(),
-            ),
+                snapshot.draft,
+            )),
             _ => None,
         })
     }
@@ -1831,7 +1835,7 @@ impl Conductor<'_> {
                     snapshot.expect(
                         config
                             .pull_requests
-                            .expected(&config.required_checks, facts.marked_ready),
+                            .expected(&config.required_checks, snapshot.draft),
                     );
                 }
                 Ok(Some(read))

@@ -171,6 +171,10 @@ pub struct PrSnapshot {
     /// `behind`). Under a ruleset that wants branches up to date, such a PR
     /// cannot merge until main is merged into it.
     pub behind: bool,
+    /// GitHub shows the PR as a draft. A draft repo's checks are chosen by
+    /// this, not by what yard's record says it did: a PR marked ready by
+    /// hand, or just before a crash, is judged against `required_checks`.
+    pub draft: bool,
 }
 
 impl PrSnapshot {
@@ -1048,6 +1052,7 @@ mod tests {
             conflicting: false,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     }
 

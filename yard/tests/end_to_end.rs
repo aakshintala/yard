@@ -811,6 +811,38 @@ fn a_draft_pr_is_reviewed_on_its_draft_checks_marked_ready_after_the_last_round_
 }
 
 #[test]
+fn a_pr_that_is_ready_on_github_is_judged_on_the_required_checks_whatever_yards_record_says() {
+    // Fiber's names: a draft reports `ci-draft`, a ready PR `ci`. A PR made
+    // ready by hand, or adopted ready, never shows `ci-draft`, so judging it
+    // on `draft_checks` would wait for ever.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut conductor = draft_conductor(&world);
+    conductor.config.pull_requests.draft_checks = vec!["ci-draft".to_string()];
+
+    let report = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::ChecksPending,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert!(world.github.is_draft(PrNumber(1)));
+
+    // Someone marks it ready; GitHub reruns CI, which reports `ci` and `late`.
+    world.github.mark_ready(REPO, PrNumber(1)).unwrap();
+    world.github.set_pr(PrNumber(1), late_passed()).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    assert!(world.record(ticket).contains(&"pr.ready".to_string()));
+    let pr = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    assert_eq!(pr.state, PrState::Merged);
+}
+
+#[test]
 fn a_repo_without_pull_requests_opens_its_pr_ready_and_marks_nothing() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

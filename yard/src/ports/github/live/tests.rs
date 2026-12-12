@@ -683,6 +683,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
             conflicting: false,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
@@ -1002,6 +1003,96 @@ fn a_secondary_rate_limit_with_no_wait_given_is_waited_out_for_a_minute() {
         matches!(error, PortError::RateLimited { wait, .. } if wait >= Duration::from_secs(60)),
         "{error}"
     );
+}
+
+const DRAFT_PULL: &str = r#"{"number": 7, "state": "open", "merged_at": null, "draft": true,
+    "node_id": "PR_7", "head": {"sha": "c1", "ref": "yard/t-1"}, "base": {"ref": "main"}}"#;
+
+fn graphql_limited() -> Reply {
+    reply(
+        "POST /graphql",
+        200,
+        r#"{"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]}"#,
+    )
+}
+
+#[test]
+fn a_graphql_rate_limit_answered_with_200_is_waited_out_and_retried() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, DRAFT_PULL),
+        graphql_limited().header("retry-after", "9"),
+        reply(
+            "POST /graphql",
+            200,
+            r#"{"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": false}}}}"#,
+        ),
+    ]);
+    let h = harness(&stub, "graphql-limit");
+
+    h.github.mark_ready(REPO, PrNumber(7)).unwrap();
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(9)]);
+}
+
+#[test]
+fn a_graphql_rate_limit_that_outlasts_the_retries_is_a_rate_limit_not_a_failure() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, DRAFT_PULL),
+        // No headers: GitHub's minimum, then the repeat goes to the conductor.
+        graphql_limited(),
+        graphql_limited(),
+    ]);
+    let h = harness(&stub, "graphql-limit-twice");
+
+    let error = h.github.mark_ready(REPO, PrNumber(7)).unwrap_err();
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(60)]);
+    assert!(
+        matches!(&error, PortError::RateLimited { message, .. }
+            if message.contains("200") && message.contains("API rate limit exceeded")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_graphql_refusal_that_is_no_rate_limit_is_a_failure() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, DRAFT_PULL),
+        reply(
+            "POST /graphql",
+            200,
+            r#"{"errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]}"#,
+        ),
+    ]);
+    let h = harness(&stub, "graphql-refused");
+
+    let error = h.github.mark_ready(REPO, PrNumber(7)).unwrap_err();
+    assert!(matches!(error, PortError::Failed { .. }), "{error}");
+    assert!(error.to_string().contains("not accessible"), "{error}");
+    assert!(h.slept.borrow().is_empty());
+}
+
+#[test]
+fn the_read_of_a_pr_shows_whether_it_is_a_draft() {
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(
+        DRAFT_PULL.to_string(),
+        check_runs(&[]),
+        statuses(&[]),
+    ));
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        check_runs(&[]),
+        statuses(&[]),
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "draft-read");
+    assert!(h.github.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
+    assert!(!h.github.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
 }
 
 #[test]

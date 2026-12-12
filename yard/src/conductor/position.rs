@@ -2007,6 +2007,7 @@ mod tests {
             conflicting: false,
             merge_commit: None,
             behind: false,
+            draft: false,
         })
     }
 
@@ -3495,6 +3496,7 @@ mod tests {
         let behind = match pr_read("c1", PrState::Open, &[CheckState::Passed]) {
             PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
                 behind: true,
+                draft: false,
                 ..snapshot
             }),
             other => other,
@@ -3512,6 +3514,7 @@ mod tests {
         let behind_with = |state| match pr_read("c1", PrState::Open, &[state]) {
             PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
                 behind: true,
+                draft: false,
                 ..snapshot
             }),
             other => other,
@@ -3534,6 +3537,7 @@ mod tests {
             conflicting: true,
             merge_commit: None,
             behind: false,
+            draft: false,
         })
     }
 

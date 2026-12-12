@@ -329,6 +329,7 @@ impl FakeGitHub {
             conflicting: false,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     }
 
@@ -646,7 +647,9 @@ impl GitHub for FakeGitHub {
     }
 
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
-        Ok(self.prs.borrow()[self.index(pr)?].clone())
+        let mut snapshot = self.prs.borrow()[self.index(pr)?].clone();
+        snapshot.draft = self.is_draft(pr);
+        Ok(snapshot)
     }
 
     fn set_pr_body(&self, _repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {

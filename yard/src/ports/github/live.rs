@@ -257,6 +257,28 @@ impl Answer {
             .unwrap_or_else(|_| self.body.clone())
     }
 
+    /// A GraphQL answer whose `errors` name a rate limit: type `RATE_LIMITED`,
+    /// or a message that says so (GitHub's secondary limits give only text).
+    fn graphql_rate_limited(&self) -> bool {
+        #[derive(Deserialize)]
+        struct Errors {
+            #[serde(default)]
+            errors: Vec<GraphqlError>,
+        }
+        #[derive(Deserialize)]
+        struct GraphqlError {
+            #[serde(default, rename = "type")]
+            kind: String,
+            #[serde(default)]
+            message: String,
+        }
+        serde_json::from_str::<Errors>(&self.body).is_ok_and(|answer| {
+            answer.errors.iter().any(|error| {
+                error.kind == "RATE_LIMITED" || error.message.to_lowercase().contains("rate limit")
+            })
+        })
+    }
+
     /// Fail unless the status is 2xx.
     fn expect_ok(self, what: &str) -> Result<Answer, PortError> {
         if self.ok() {
@@ -1131,9 +1153,17 @@ fn attempt(
     let status = response.status().as_u16();
     let remaining = header(&response, "x-ratelimit-remaining");
     let wait = rate_limit_wait(clock, &response);
+    let header_wait = header_wait(clock, &response);
     let result = match response.body_mut().read_to_string() {
         Ok(body) => {
             let answer = Answer { status, body };
+            // GitHub answers a GraphQL rate limit with 200 and an `errors`
+            // list: the headers give the wait, and a minute stands in when
+            // they give none.
+            let wait = wait.or_else(|| {
+                (status == 200 && url.ends_with("/graphql") && answer.graphql_rate_limited())
+                    .then(|| header_wait.unwrap_or(DEFAULT_WAIT))
+            });
             let wait = wait.or_else(|| {
                 let secondary = status == 403
                     && answer
@@ -1200,6 +1230,12 @@ fn rate_limit_wait(clock: &dyn Clock, response: &Response<ureq::Body>) -> Option
     if !matches!(response.status().as_u16(), 403 | 429) {
         return None;
     }
+    header_wait(clock, response)
+}
+
+/// The wait the rate-limit headers give, whatever the status: `retry-after`,
+/// or the time to `x-ratelimit-reset` when no requests are left.
+fn header_wait(clock: &dyn Clock, response: &Response<ureq::Body>) -> Option<Duration> {
     if let Some(seconds) = header::<u64>(response, "retry-after") {
         return Some(Duration::from_secs(seconds));
     }
@@ -1708,6 +1744,7 @@ impl GitHub for LiveGitHub {
                 .filter(|_| state == PrState::Merged)
                 .map(CommitSha),
             behind: pull.mergeable_state.as_deref() == Some("behind"),
+            draft: pull.draft,
         })
     }
 
