@@ -2621,7 +2621,7 @@ test("at 1280px the left column holds Inbox with its count, Channels, Direct, th
   const order = ['data-go="inbox"', "<h2>Channels</h2>", 'data-go="w/eval"', 'data-go="w/identities"', 'data-go="w/fiber-cutover"', 'data-go="w/flaky-tests"',
     'data-go="general"', "<h2>Direct</h2>", 'data-go="dm/surveyor"', 'data-go="dm/design"', "<h2>Yard</h2>", 'data-go="system"'].map(k => html.indexOf(k));
   assert.ok(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1])), `the rows in order: ${order} ${html}`);
-  assert.match(html, /data-go="inbox" >\s*<span>Inbox<\/span><span class="n ask">3<span class="sr"> need you<\/span><\/span>/);
+  assert.match(html, /data-go="inbox" >\s*<span>Inbox<span class="sr">, unread<\/span><\/span><span class="n ask">3<span class="sr"> need you<\/span><\/span>/);
   for (const r of ["surveyor", "flywheel", "switchyard", "coordinator", "design"]) assert.match(html, new RegExp(`data-go="dm/${r}"`), `a row for ${r}`);
   assert.equal((html.match(/<h2>/g) || []).length, 3, "three headings: Channels, Direct and Yard");
   await page.click({ dataset: { go: "inbox" } });
@@ -2646,6 +2646,16 @@ test("every row's count is the threads that need the owner and its name is bold 
   assert.match(navClass(page, "w/identities"), /\bunread\b/);
   assert.doesNotMatch(navClass(page, "w/eval"), /unread/);
   assert.match(navClass(page, "dm/surveyor"), /\bneeds\b.*\bunread\b/);
+  assert.doesNotMatch(navClass(page, "dm/switchyard"), /unread/);
+  // Bold follows unread alone (D-279-1): unread with nothing owed is marked, owed with nothing unread is not, and Inbox follows the rows' unread.
+  page.run(`Object.assign(data.nav.direct[2], { needs_you: 0, unread: 1 }); Object.assign(data.nav.direct[1], { needs_you: 3, unread: 0 }); renderNav()`);
+  assert.match(navClass(page, "dm/switchyard"), /\bunread\b/);
+  assert.doesNotMatch(navClass(page, "dm/switchyard"), /needs/);
+  assert.match(navClass(page, "dm/flywheel"), /\bneeds\b/);
+  assert.doesNotMatch(navClass(page, "dm/flywheel"), /unread/);
+  assert.match(navClass(page, "inbox"), /\bunread\b/, "Inbox is bold while any row holds an unread thread");
+  page.run(`for (const r of [...data.nav.works, data.nav.general, ...data.nav.direct]) r.unread = 0; renderNav()`);
+  assert.doesNotMatch(navClass(page, "inbox"), /unread/, "and not while none does, whatever its count");
   assert.match(rowOf("dm/surveyor"), /<span class="n ask">2<span class="sr"> need you/);
   assert.match(rowOf("dm/surveyor"), /<i class="dot live" data-role="surveyor"/, "the session dot on the mark");
   assert.match(rowOf("dm/surveyor"), /<span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span class="sr">, working<\/span><\/span>/);
@@ -2856,7 +2866,7 @@ test("New standing channel is its own control, with or without standing channels
   nav.works = nav.works.filter(w => w.kind === "work");
   const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/nav\.json$/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify(nav) } : fromFixtures(url) });
   await settle();
-  assert.match(page.el("#nav").innerHTML, /<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>/);
+  assert.match(page.el("#nav").innerHTML, /data-go="new-work" >New channel<\/button>\s*<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>\s*<h2>Direct<\/h2>/, "it follows New channel and ends the Channels section");
   await page.click({ dataset: { go: "new-stream" } });
   assert.equal(page.ctx.location.hash, "inbox/new/stream");
   page.go("needs/new/stream");   // the browser's hashchange

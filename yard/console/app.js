@@ -498,7 +498,7 @@ function renderNav() {
   const row = (go, name, r, opt = {}) => navButton(go, name, "", { needs: r.needs_you, unseen: rowUnread(r), ...opt });
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
     ${navButton("search", "Search", "", { cls: "search" })}
-    ${navButton("inbox", "Inbox", "", { cls: "inbox", needs: d.needs_you })}
+    ${navButton("inbox", "Inbox", "", { cls: "inbox", needs: d.needs_you, unseen: [...d.works, d.general, ...d.direct].some(rowUnread) })}
     <h2>Channels</h2>
     ${d.works.filter(w => !w.hidden).map(w => row(`w/${w.slug}`, w.name, w)).join("")}
     ${row("general", "General", d.general)}
