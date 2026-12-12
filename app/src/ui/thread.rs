@@ -1755,10 +1755,14 @@ mod tests {
         let mut rt = runtime(fake, rune::prefs::Prefs::at(file), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
+        // The reopened thread's read runs on a worker: held back, it cannot land (and settle the
+        // send) before the hold is looked at.
+        fake.hold_reads("/api/topics/10");
         rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held after the restart");
         assert!(send_disabled(&mut rt));
+        fake.release_reads();
         rt
     }
 
@@ -1788,6 +1792,44 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(draft_text(&mut rt), "Yes");
         assert!(!send_disabled(&mut rt), "Send is offered again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The race `send_and_relaunch` had: its "held after the restart" check runs after one frame,
+    /// but the reopened thread's read runs on a worker and may land first. With the read held
+    /// back the hold is seen, and it drops once the read lands and finds the post.
+    #[test]
+    fn a_read_that_lands_before_the_first_frame_of_a_reopened_thread_drops_the_hold() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("race.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let unsure = Unsure {
+            draft: "Yes".into(),
+            words: "Yes".into(),
+            files: Vec::new(),
+            attached: 0,
+            at: crate::ui_tests::NOW,
+            send: 1,
+            check: Check::Reading,
+            read: None,
+        };
+        prefs.set(&unsure_key(KEPT, 10), &unsure).unwrap();
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        fake.hold_reads("/api/topics/10");
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        // The worker is quick: its answer would be queued before the frame runs.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held after the restart");
+        fake.release_reads();
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert!(!send_disabled(&mut rt), "the read found the post: the hold is dropped");
         std::fs::remove_dir_all(&dir).ok();
     }
 
