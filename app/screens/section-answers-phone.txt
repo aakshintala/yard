@@ -1,0 +1,29 @@
+section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Answers recorded for you" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "“Yes, rotate the deploy key.”" 16 64 358 20 bg=#e0e0e0 ink=#202020
+- "Recorded by Coordinator 2 Dec 11:31" 16 88 358 12 bg=#e0e0e0 ink=#606060
+- "Not what I said" 28 106 92 20 bg=#e0e0e0 ink=#202020
+- "“Yes, ship it without the flag.”" 16 144 358 20 bg=#e0e0e0 ink=#202020
+- "Recorded by Surveyor 2 Dec 11:18" 16 168 358 12 bg=#e0e0e0 ink=#606060
+- "Not what I said" 28 186 92 20 bg=#e0e0e0 ink=#202020
+- "“Use the second disk for backups.”" 16 224 358 20 bg=#e0e0e0 ink=#202020
+- "Recorded by Flywheel 28 Nov 21:08" 16 248 358 12 bg=#e0e0e0 ink=#606060
+- "Taken back" 16 264 358 12 bg=#e0e0e0 ink=#606060
+- "“From now on, docs-only tickets merge on green without asking me.”" 16 292 358 40 bg=#e0e0e0 ink=#202020
+- "Recorded by Surveyor 10 Sep 00:28" 16 336 358 12 bg=#e0e0e0 ink=#606060
+- "Not what I said" 28 354 92 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
+bar-system "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 146 792 9 21 bg=#e0e0e0 ink=#202020
+- "System" 131 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 235 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 210 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 308 813 42 12 bg=#e0e0e0 ink=#202020

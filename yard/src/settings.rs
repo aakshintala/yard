@@ -371,6 +371,8 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
     let mut config = Config::parse_with(&file.file.0, &file.file.1, &sets)
         .map_err(|error| (None, error.to_string().trim().to_string()))?;
     config.source = file.source.clone();
+    // Read from the template files at load; a reparse cannot see them.
+    config.templates = file.templates.clone();
     Ok(config)
 }
 
@@ -981,6 +983,26 @@ mod tests {
     }
 
     #[test]
+    fn a_set_value_keeps_the_loaded_templates() {
+        let (store, _) = store();
+        let mut file = file("");
+        file.templates.pr = crate::templates::PrTemplate::parse("{link}\n\n{changed}\n").unwrap();
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "flywheel",
+            "slow",
+        )
+        .unwrap();
+        let config = in_force(&file, &store).unwrap();
+        assert_eq!(config.waits.ci_minutes, 30);
+        assert_eq!(config.templates, file.templates);
+        assert_ne!(config.templates, crate::templates::Templates::default());
+    }
+
+    #[test]
     fn a_set_value_is_in_force_and_a_clear_puts_the_files_back() {
         let (store, _) = store();
         let file = file("");
@@ -1318,9 +1340,8 @@ mod tests {
     /// in force.
     #[test]
     fn a_store_opened_routes_alerts_by_the_set_value() {
-        let dir = std::env::temp_dir().join(format!("yard-settings-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        crate::testing::remove_at_exit(&dir);
+        let dir = crate::testing::TempDir::new("settings", "alerts");
+        let dir = dir.to_path_buf();
         std::fs::create_dir_all(dir.join("backups")).unwrap();
         let text = crate::config::testing::text("yard.db");
         let file = Config::parse(&text, &dir).unwrap();

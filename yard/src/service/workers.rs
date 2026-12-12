@@ -441,11 +441,22 @@ impl Listener {
         if !self.shared.workers.insert(connection.clone()) {
             return refuse(format!("a worker for {host} is already connected"));
         }
+        self.shared.workers.note_version(&host, &version);
+        self.keep_worker(|store| store.worker_registered(&host, &version));
         drop(registering);
         // Lines read during the cleanup are taken now, each while the token
         // is live.
         for message in early {
-            if connection.gated(|| connection.receive(message)).is_none() {
+            if connection
+                .gated(|| {
+                    if let Message::Capacity { test_threads, .. } = &message {
+                        self.shared.workers.note_threads(&host, *test_threads);
+                        self.keep_worker(|store| store.worker_threads(&host, *test_threads));
+                    }
+                    connection.receive(message)
+                })
+                .is_none()
+            {
                 self.lost(&host, &connection);
                 return;
             }
@@ -484,15 +495,29 @@ impl Listener {
         self.lost(&host, &connection);
     }
 
-    /// Drop `connection` from the registry and, when it was the last worker
-    /// of `[service] host`, expire the requests its activations put to the
-    /// owner: they can no longer be answered (D-283-1, 1). Both happen under
-    /// the registration lock, so a replacement worker cannot register in
-    /// between and have its new request expired as the old one's; one that
-    /// registered before the lock was taken is left its requests.
+    /// Keep what a worker sent, or when it went, so a restart of yardd still
+    /// has it. A store that cannot be written is logged, not fatal.
+    fn keep_worker(&self, write: impl FnOnce(&Store) -> Result<(), crate::store::StoreError>) {
+        let result = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| write(&store));
+        if let Err(error) = result {
+            eprintln!("yardd: keeping a worker's state: {error}");
+        }
+    }
+
+    /// Drop `connection` from the registry, note when the worker went and,
+    /// when it was the last worker of `[service] host`, expire the requests
+    /// its activations put to the owner: they can no longer be answered
+    /// (D-283-1, 1). Both happen under the registration lock, so a
+    /// replacement worker cannot register in between and have its new request
+    /// expired as the old one's; one that registered before the lock was
+    /// taken is left its requests.
     fn lost(&self, host: &str, connection: &Arc<Connection>) {
         let _registering = self.shared.workers.registering();
-        self.shared.workers.remove(connection);
+        if self.shared.workers.remove(connection) {
+            let at = crate::ports::job_runner::remote::now_ms();
+            self.keep_worker(|store| store.worker_gone(host, at));
+        }
         if host != self.config.service.host || self.shared.workers.get(host).is_some() {
             return;
         }
@@ -540,6 +565,10 @@ impl Listener {
             }
             message => {
                 let capacity = matches!(message, Message::Capacity { .. });
+                if let Message::Capacity { test_threads, .. } = &message {
+                    self.shared.workers.note_threads(host, *test_threads);
+                    self.keep_worker(|store| store.worker_threads(host, *test_threads));
+                }
                 connection.receive(message);
                 if capacity && !review {
                     self.apply_ceiling(host);
@@ -606,12 +635,13 @@ impl Listener {
             if !matches!(job.state, JobDirState::Running | JobDirState::Pending) {
                 continue;
             }
-            // An activation belongs to no ticket: the engine ends it, at its
-            // limit or on a stop, so a register never stops it for ticket 0.
-            // Nor a helper job, which the engine stops with its activation.
+            // An activation or a summary belongs to no ticket: its engine
+            // ends it, at its limit or on a stop, so a register never stops
+            // it for ticket 0. Nor a helper job, which the engine stops with
+            // its activation.
             if matches!(
                 key_kind(&job.key),
-                Some(JobKind::Activation | JobKind::Helper)
+                Some(JobKind::Activation | JobKind::Summarise | JobKind::Helper)
             ) {
                 continue;
             }

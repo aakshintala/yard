@@ -36,7 +36,7 @@ use crate::types::{
 mod archive;
 pub mod check_perms;
 pub mod doctor;
-mod file;
+pub(crate) mod file;
 mod journal;
 mod ledger;
 mod lessons;
@@ -265,6 +265,12 @@ pub enum Command {
         #[command(subcommand)]
         command: DecisionCommand,
     },
+    /// The order of a repo's milestones: the dispatcher starts work in an
+    /// earlier milestone first (`docs/design/order.md` section 3).
+    Milestone {
+        #[command(subcommand)]
+        command: MilestoneCommand,
+    },
     /// Settle open findings, held for surveyor or not: close them and
     /// record the ruling as a decision the briefs carry. Settling the last
     /// open finding lifts a `round_limit` or `surveyor` park, and settling
@@ -299,6 +305,11 @@ pub enum Command {
         /// Why it closes.
         #[arg(long)]
         text: Option<String>,
+        /// The newest post in the thread you have read (`seen:` of `yard
+        /// read --topic`): the close is refused, exit 3, while a newer post
+        /// by someone else is there.
+        #[arg(long)]
+        seen: Option<i64>,
     },
     /// Open and list pieces of work and streams.
     Work {
@@ -321,8 +332,9 @@ pub enum Command {
         command: FileCommand,
     },
     /// Block until a post for a name, or for `all`, has an id above `--after`,
-    /// then print every such post in the `read` format. Prints nothing at the
-    /// timeout.
+    /// then print every such post in the `read` format, and a line `seen:
+    /// <topic> <id>` for each topic they are in, with the newest printed.
+    /// Prints nothing at the timeout.
     Wait {
         /// The name waiting.
         #[arg(long = "for")]
@@ -672,6 +684,35 @@ pub enum ImportCommand {
         /// caller's token. Default: the caller.
         #[arg(long)]
         by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MilestoneCommand {
+    /// Move a milestone to place `n` of its repo's order; those between
+    /// shift by one. A place past the end moves it to the end. The next
+    /// dispatcher tick reads the new order; no running ticket stops.
+    Rank {
+        name: String,
+        n: i64,
+        /// Why the order changes.
+        #[arg(long)]
+        why: Option<String>,
+        /// The repo, as `<owner>/<name>`: needed only when more than one
+        /// repo has a milestone of that name.
+        #[arg(long)]
+        repo: Option<String>,
+        /// The role ranking. Checked against the caller's token: it must be
+        /// the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Print each repo's milestones in order, with open and done counts.
+    List {
+        /// Only this repo, as `<owner>/<name>`.
+        #[arg(long)]
+        repo: Option<String>,
     },
 }
 
@@ -1126,6 +1167,13 @@ pub enum TicketCommand {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
     },
+    /// Print the parts a ticket's body opens with: the repo's `ticket.md`
+    /// with `--repo`, else the one in `[jobs] templates`.
+    Template {
+        /// `<owner>/<name>`, a configured repo.
+        #[arg(long)]
+        repo: Option<String>,
+    },
     /// Print every ticket, or those that carry every `--label` and the
     /// `--milestone`. Exact matches.
     List {
@@ -1388,6 +1436,12 @@ pub struct PostArgs {
     /// writer in the topic is unanswered.
     #[arg(long)]
     pub quiet: bool,
+    /// The newest post in the thread you have read (`seen:` of `yard
+    /// read --topic` or `yard wait`): a reply, answer or question in a
+    /// thread is refused, exit 3, while a newer post by someone else
+    /// is there.
+    #[arg(long)]
+    pub seen: Option<i64>,
     /// A file to put on the post: an image or PDF, or UTF-8 text such as
     /// HTML, SVG, Markdown, CSV or JSON. Repeat for each, at most 10.
     /// Each is uploaded first; the post is written only if every one
@@ -1572,7 +1626,8 @@ pub struct ReadArgs {
     #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
     pub id: Option<i64>,
     /// The topic this post is in: a line with its root, state and who
-    /// owes the next post, then the root and every reply in order. With
+    /// owes the next post, then the root and every reply in order, then
+    /// `seen: <id>`, the newest post's id, to pass as `--seen`. With
     /// `--decisions`: every owner answer on that topic, console or in
     /// session, whoever asked and whichever role recorded it, newest
     /// recorded first, one line each, at the time the owner gave it and
@@ -1637,7 +1692,7 @@ pub struct SearchArgs {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work"])))]
+#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels"])))]
 pub struct EditArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
@@ -1661,6 +1716,11 @@ pub struct EditArgs {
     #[arg(long)]
     #[serde(default)]
     pub work: Option<String>,
+    /// A label to add, free text such as `area:console`. Repeat for
+    /// each. Alone, it changes no text and needs no --at.
+    #[arg(long = "label")]
+    #[serde(default)]
+    pub labels: Vec<String>,
     /// The role editing it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
@@ -1786,6 +1846,11 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub work: Option<String>,
+    /// A label to give it, free text such as `area:console`. Repeat for
+    /// each.
+    #[arg(long = "label")]
+    #[serde(default)]
+    pub labels: Vec<String>,
     /// Who files it, recorded as the ticket's filer. Checked against the
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
@@ -3492,6 +3557,8 @@ pub fn live_ports(
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        ticket_template: None,
+        pr_template: None,
         job_build_dir: crate::config::JobBuildDir::Slot,
         cache_max_gb: None,
     });
@@ -3599,6 +3666,7 @@ pub(crate) fn models(
         (JobKind::Review, &models.review),
         (JobKind::Behaviour, &models.behaviour),
         (JobKind::Verify, &models.verify),
+        (JobKind::Summarise, models.summarise()),
     ];
     let mut map = HashMap::new();
     for tier in Tier::ALL {
@@ -3929,8 +3997,15 @@ pub fn execute_store_on(
         }
         Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
         Command::Read(ReadArgs { .. }) => read_command(command, store),
-        Command::Close { id, by, text } => {
-            let post = store.close_topic(*id, by, text.as_deref())?;
+        Command::Close { id, by, text, seen } => {
+            let post = match store.close_topic_seen(*id, by, text.as_deref(), *seen) {
+                Err(StoreError::Stale {
+                    seen,
+                    newest,
+                    newer,
+                }) => return stale_output(store, seen, newest, &newer),
+                closed => closed?,
+            };
             let text = post.id.to_string();
             Output::new(post, text)
         }
@@ -4204,6 +4279,36 @@ pub fn execute_store_on(
             let text = format!("{} used by {by}: {}", done.decision, done.state.word());
             Output::new(done, text)
         }
+        Command::Milestone {
+            command:
+                MilestoneCommand::Rank {
+                    name,
+                    n,
+                    why,
+                    repo,
+                    by,
+                },
+        } => {
+            let by = named(by)?;
+            let ranked = store.rank_milestone(
+                repo.as_deref(),
+                name,
+                *n,
+                by,
+                why.as_deref().unwrap_or(""),
+            )?;
+            let text = format!(
+                "{} in {} moved from {} to {}",
+                ranked.name, ranked.repo, ranked.from, ranked.to
+            );
+            Output::new(ranked, text)
+        }
+        Command::Milestone {
+            command: MilestoneCommand::List { repo },
+        } => {
+            let rows = store.milestone_list(repo.as_deref())?;
+            Output::new(&rows, milestone_lines(&rows))
+        }
         Command::Decision {
             command: DecisionCommand::End { id, why, by },
         } => {
@@ -4250,6 +4355,7 @@ fn post_command(
         key,
         headline,
         quiet,
+        seen,
         files,
         file_ids,
         quote,
@@ -4326,8 +4432,8 @@ fn post_command(
     }
     // The quote is checked in the post's transaction: a refused one
     // leaves no post behind.
-    let post = store.joined(|| {
-        let post = store.write_post(
+    let written = store.joined(|| {
+        let post = store.write_post_seen(
             &new,
             tags,
             cc,
@@ -4335,13 +4441,23 @@ fn post_command(
             (work.as_deref(), key.as_deref()),
             asked.as_ref(),
             *quiet,
+            *seen,
+            &[],
         )?;
         store.attach_files(post.id, &ids, from)?;
         if let Some(quoted) = quote {
             store.quote_post(&post, *quoted)?;
         }
-        Ok::<_, CliError>(post)
-    })?;
+        Ok::<_, StoreError>(post)
+    });
+    let post = match written {
+        Err(StoreError::Stale {
+            seen,
+            newest,
+            newer,
+        }) => return stale_output(store, seen, newest, &newer),
+        written => written?,
+    };
     let mut notes: Vec<String> = store
         .post_activations(&post)
         .into_iter()
@@ -4486,8 +4602,11 @@ fn read_command(command: &Command, store: &Store) -> Result<Output, CliError> {
                 .map(|post| post.id)
                 .collect();
             store.pick_up_as_caller(&ids)?;
-            let text = topic_lines(&topic);
-            file::with_files(store, Output::new(topic, text)?, &ids)
+            let newest = ids.iter().copied().max().unwrap_or(topic.root.id);
+            let text = format!("{}\nseen: {newest}", topic_lines(&topic));
+            let mut value = serde_json::to_value(&topic)?;
+            value["seen"] = json!(newest);
+            file::with_files(store, Output::new(value, text)?, &ids)
         }
         (None, None, Some(name)) if *decisions => store.atomically(|| {
             let answers = store.owner_answers(name)?;
@@ -5190,6 +5309,9 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
         Command::Miss { by, .. }
+        | Command::Milestone {
+            command: MilestoneCommand::Rank { by, .. },
+        }
         | Command::Session {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
@@ -5279,6 +5401,35 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         } => Some(&mut new.by),
         _ => None,
     }
+}
+
+/// A blank `--label` is refused before anything is written.
+fn no_blank_label(labels: &[String]) -> Result<(), CliError> {
+    match labels.iter().any(|label| label.trim().is_empty()) {
+        true => Err(CliError::Usage("the label is blank".to_string())),
+        false => Ok(()),
+    }
+}
+
+/// `yard milestone list`: each repo under its name, its milestones in
+/// order with their open and done counts.
+fn milestone_lines(rows: &[crate::store::MilestoneRow]) -> String {
+    let mut lines = Vec::new();
+    let mut repo = None;
+    for row in rows {
+        if repo != Some(&row.repo) {
+            lines.push(row.repo.clone());
+            repo = Some(&row.repo);
+        }
+        lines.push(format!(
+            "  {}. {}  {} open, {} done",
+            row.rank, row.name, row.open, row.done
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("no milestones".to_string());
+    }
+    lines.join("\n")
 }
 
 /// `yard role mark`: print the set with `list`, print `role`'s mark with
@@ -5725,7 +5876,12 @@ fn wait_retrying(
             Err(CliError::Unreachable(error)) => error,
             // Cut off at the deadline while `yardd` held the wait: the wait
             // ended with nothing for the waiter, as `yardd` would have ended it.
-            Err(CliError::TimedOut(_)) => return Output::new(Vec::<Post>::new(), String::new()),
+            Err(CliError::TimedOut(_)) => {
+                return Output::new(
+                    json!({ "posts": Vec::<Post>::new(), "seen": json!({}) }),
+                    String::new(),
+                );
+            }
             answer => return answer,
         };
         let now = pace.clock.monotonic();
@@ -5758,7 +5914,39 @@ pub fn wait_output(
         for_name,
         &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
     )?;
-    Output::new(posts.clone(), post_lines(&posts))
+    // The newest post printed from each topic: what a reply in it passes
+    // as `--seen` (contracts.md, Board).
+    let mut seen = std::collections::BTreeMap::new();
+    for post in &posts {
+        let newest = seen.entry(post.topic.unwrap_or(post.id)).or_insert(post.id);
+        *newest = (*newest).max(post.id);
+    }
+    let text = std::iter::once(post_lines(&posts))
+        .filter(|lines| !lines.is_empty())
+        .chain(seen.iter().map(|(topic, id)| format!("seen: {topic} {id}")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(json!({ "posts": posts, "seen": seen }), text)
+}
+
+/// `yard post` refused as stale: exit 3, the newer posts in the `read`
+/// format, then the line saying what to pass next.
+fn stale_output(store: &Store, seen: i64, newest: i64, newer: &[Post]) -> Result<Output, CliError> {
+    let ids: Vec<i64> = newer.iter().map(|post| post.id).collect();
+    let mut output = file::with_files(
+        store,
+        Output::new(
+            json!({ "error": "stale", "newer": newer, "seen": newest }),
+            post_lines(newer),
+        )?,
+        &ids,
+    )?;
+    output.text = format!(
+        "{}\nnewer posts since {seen}; read them and post again with --seen {newest}",
+        output.text
+    );
+    output.code = 3;
+    Ok(output)
 }
 
 /// The posts for `addressee` or `all` with an id above `after` that were
@@ -6177,6 +6365,7 @@ fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            no_blank_label(&new.labels)?;
             title_fits(&new.title, config)?;
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
             let fields = NewTicket {
@@ -6205,12 +6394,29 @@ fn ticket_command(
                 if let Some(slug) = &new.work {
                     store.set_ticket_work(ticket.id, slug)?;
                 }
+                for label in &new.labels {
+                    store.label(ticket.id, label, false)?;
+                }
                 store.ticket(ticket.id)
             })?;
             let text = ticket_line(&ticket);
             Output::new(ticket, text)
         }
         TicketCommand::Show { ticket } => show(store, *ticket),
+        TicketCommand::Template { repo } => {
+            if let Some(repo) = repo
+                .as_ref()
+                .filter(|repo| !config.repos.contains_key(*repo))
+            {
+                let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
+                return Err(CliError::NewTicketRepo(repo.clone(), names.join(", ")));
+            }
+            let text = config.templates.ticket(repo.as_deref()).to_string();
+            Output::new(
+                serde_json::json!({ "template": text }),
+                text.trim_end().to_string(),
+            )
+        }
         TicketCommand::List { label, milestone } => {
             tickets(store.list_tickets_where(label, milestone.as_deref())?)
         }
@@ -6297,10 +6503,7 @@ fn ticket_command(
             );
             Output::new(capture, text)
         }
-        TicketCommand::Ready => ready(
-            store.ready_ordered(&config.milestones())?,
-            &store.started()?,
-        ),
+        TicketCommand::Ready => ready(store.ready_ordered()?, &store.started()?),
         TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
@@ -6325,18 +6528,35 @@ fn ticket_command(
             body_file,
             running,
             work,
+            labels,
             by,
         }) => {
+            no_blank_label(labels)?;
             if let Some(title) = title {
                 title_fits(title, config)?;
             }
             let body = read_body(body_file.as_deref(), stdin)?;
             if title.is_none() && body.is_none() {
-                // Only the piece of work: no text changes, so no revision.
-                let slug = work.as_deref().unwrap_or_default();
-                let placed = store.set_ticket_work(*ticket, slug)?;
-                let text = format!("{ticket} is in {} now", placed.slug);
-                return Output::new(placed, text);
+                // Only the piece of work or labels: no text changes, so no
+                // revision.
+                return store
+                    .atomically(|| {
+                        let placed = work
+                            .as_deref()
+                            .map(|slug| store.set_ticket_work(*ticket, slug))
+                            .transpose()?;
+                        for label in labels {
+                            store.label(*ticket, label, false)?;
+                        }
+                        Ok::<_, CliError>(placed)
+                    })
+                    .and_then(|placed| match placed {
+                        Some(placed) if labels.is_empty() => {
+                            let text = format!("{ticket} is in {} now", placed.slug);
+                            Output::new(placed, text)
+                        }
+                        _ => show(store, *ticket),
+                    });
             }
             // An unknown slug is refused before the text is changed.
             if let Some(slug) = work {
@@ -6354,6 +6574,9 @@ fn ticket_command(
             )?;
             if let Some(slug) = work {
                 store.set_ticket_work(*ticket, slug)?;
+            }
+            for label in labels {
+                store.label(*ticket, label, false)?;
             }
             let text = format!(
                 "{ticket} edited by {}: now at revision {}",
@@ -6537,6 +6760,7 @@ fn run_pass(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
             ),
+            pr_template: env.config.templates.pr(&repo).clone(),
             title_max: env.config.tickets.title_max,
         },
     };
@@ -7221,6 +7445,37 @@ mod tests {
         let error = file::get(id, &out, None, &mut ask).unwrap_err().to_string();
         assert!(error.contains("1000 bytes of the 1200000"), "{error}");
         assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    }
+
+    /// descriptions.md section 7: `yard ticket template` prints the
+    /// directory's `ticket.md` with no `--repo`, and with one that names
+    /// none of its own.
+    #[test]
+    fn ticket_template_prints_the_ticket_md() {
+        let mut world = World::new("ticket-template");
+        let shipped = crate::templates::SHIPPED_TICKET.trim_end();
+        let shown = world.yard(&["ticket", "template"]).unwrap();
+        assert_eq!(shown.text, shipped);
+        let repo = ["ticket", "template", "--repo", "example/widgets"];
+        assert_eq!(world.yard(&repo).unwrap().text, shipped);
+        assert!(
+            world
+                .yard(&["ticket", "template", "--repo", "no/such"])
+                .is_err()
+        );
+
+        // A repo that names its own gets it; the directory's is unchanged.
+        std::fs::write(world.dir.join("own.md"), "## Why\n\nSay why.\n").unwrap();
+        let path = world.dir.join("yard.toml");
+        let text = testing::text("yard.db").replacen(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nticket_template = \"own.md\"\n",
+            1,
+        );
+        std::fs::write(&path, text).unwrap();
+        world.config = Config::load(&path).unwrap();
+        assert_eq!(world.yard(&repo).unwrap().text, "## Why\n\nSay why.");
+        assert_eq!(world.yard(&["ticket", "template"]).unwrap().text, shipped);
     }
 
     /// worker.md 6b: `yard ticket show` gives the ticket's open wait row,
@@ -10466,12 +10721,18 @@ mod tests {
             JobKind::Questions,
             JobKind::Fix,
             JobKind::Verify,
+            JobKind::Summarise,
         ] {
             for tier in Tier::ALL {
                 assert!(models.contains_key(&(kind, tier)), "{kind} {tier}");
             }
         }
-        assert_eq!(models.len(), 7 * 3);
+        assert_eq!(models.len(), 8 * 3);
+        // With no `summarise` step, a summary runs on the `fix` list.
+        assert_eq!(
+            models[&(JobKind::Summarise, Tier::Small)],
+            models[&(JobKind::Fix, Tier::Small)]
+        );
         assert_eq!(
             models[&(JobKind::Behaviour, Tier::Small)][0].family,
             "family-b"
@@ -10834,6 +11095,60 @@ mod tests {
             "{}",
             shown.text
         );
+    }
+
+    #[test]
+    fn labels_go_on_with_new_and_edit() {
+        let world = World::new("move");
+        let first = world.new_ticket("First", &["--label", "area:tui", "--label", "bug"]);
+        assert_eq!(first["labels"], json!(["area:tui", "bug"]));
+        // A label alone changes no text, so needs no --at.
+        world.value(&["ticket", "edit", "t-1", "--label", "p1"]);
+        let shown = world.value(&["ticket", "show", "t-1", "--json"]);
+        assert_eq!(shown["labels"], json!(["area:tui", "bug", "p1"]));
+        assert_eq!(shown["revision"], first["revision"]);
+        let blank = world.yard(&[
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "Blank",
+            "--label",
+            " ",
+        ]);
+        assert!(blank.is_err());
+        assert_eq!(
+            world.value(&["ticket", "list"]).as_array().unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn milestones_are_ranked_and_listed() {
+        let world = World::new("move");
+        for (title, milestone) in [("A", "v2"), ("B", "v1"), ("C", "v1")] {
+            let ticket = world.new_ticket(title, &[]);
+            let id = ticket["id"].as_str().unwrap().to_string();
+            world.value(&["ticket", "milestone", &id, milestone]);
+        }
+        let rank = |args: &[&str]| world.yard(&[&["milestone", "rank"], args].concat());
+        assert!(rank(&["v1", "1", "--by", "surveyor"]).is_err());
+        assert!(rank(&["v7", "1", "--why", "W", "--by", "surveyor"]).is_err());
+        let ranked = rank(&["v1", "1", "--why", "first", "--by", "surveyor"]).unwrap();
+        assert_eq!(
+            ranked.value,
+            json!({"repo": "example/widgets", "name": "v1", "from": 2, "to": 1,
+                   "by": "surveyor", "why": "first"})
+        );
+        let listed = world.yard(&["milestone", "list"]).unwrap();
+        assert_eq!(listed.value[0]["name"], "v1");
+        assert_eq!(
+            listed.text,
+            "example/widgets\n  1. v1  2 open, 0 done\n  2. v2  1 open, 0 done"
+        );
+        let other = world.yard(&["milestone", "list", "--repo", "example/gadgets"]);
+        assert_eq!(other.unwrap().text, "no milestones");
     }
 
     #[test]
@@ -13133,7 +13448,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             "0",
         ]);
         let waited = waited.unwrap();
-        let posts = waited.value.as_array().unwrap();
+        let posts = waited.value["posts"].as_array().unwrap();
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0]["kind"], "due");
         assert_eq!(posts[0]["sender"], "yardd");
@@ -13385,6 +13700,808 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
                 .text
                 .contains("L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tretired")
         );
+    }
+
+    /// Every post in the store, by id.
+    fn post_ids(world: &World) -> Vec<i64> {
+        let mut ids = world
+            .store
+            .read_posts(&PostFilter {
+                addressee: "all",
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap()
+            .iter()
+            .map(|post| post.id)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// `yard post --seen` (t-364): a reply written against a stale read of
+    /// its thread is refused with exit 3, the newer posts and nothing
+    /// stored; one written against the newest post is stored, and newer
+    /// events and the writer's own posts do not refuse it.
+    #[test]
+    fn a_reply_with_a_stale_seen_is_refused_with_the_newer_posts() {
+        let world = World::new("seen-stale");
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let root = post(&[
+            "--from", "owner", "--to", "all", "--kind", "note", "--text", "which?",
+        ])
+        .unwrap()
+        .text;
+        let surveyor = post(&[
+            "--from",
+            "surveyor",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--text",
+            "A",
+            "--headline",
+            "Pick A",
+        ])
+        .unwrap()
+        .text;
+        let reply = |seen: &str| {
+            post(&[
+                "--from",
+                "flywheel",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "B",
+                "--headline",
+                "Pick B",
+                "--seen",
+                seen,
+            ])
+        };
+        let count = |world: &World| {
+            world
+                .store
+                .topic(root.parse().unwrap())
+                .unwrap()
+                .replies
+                .len()
+        };
+        let before = count(&world);
+        let stale = reply(&root).unwrap();
+        assert_eq!(stale.code, 3);
+        let lines: Vec<&str> = stale.text.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", stale.text);
+        assert!(
+            lines[0].starts_with(&format!("{surveyor}\t")),
+            "{}",
+            stale.text
+        );
+        assert_eq!(
+            lines[1],
+            format!("newer posts since {root}; read them and post again with --seen {surveyor}")
+        );
+        assert_eq!(stale.value["error"], "stale");
+        assert_eq!(stale.value["seen"], json!(surveyor.parse::<i64>().unwrap()));
+        assert_eq!(stale.value["newer"][0]["body"], "A");
+        assert_eq!(count(&world), before, "a stale reply stores nothing");
+
+        let stored = reply(&surveyor).unwrap();
+        assert_eq!(stored.code, 0);
+        // The writer's own newer post does not refuse it.
+        let own = reply(&surveyor).unwrap();
+        assert_eq!(own.code, 0, "{}", own.text);
+        // Nor does a newer event.
+        let event = world
+            .store
+            .rename_topic(root.parse().unwrap(), OWNER, "Which one")
+            .unwrap();
+        assert_eq!(event.kind, PostKind::Event);
+        let past_event = reply(&own.text).unwrap();
+        assert_eq!(past_event.code, 0, "{}", past_event.text);
+        // Without --seen it is stored as today.
+        let unchecked = post(&[
+            "--from",
+            "surveyor",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--text",
+            "C",
+            "--headline",
+            "Pick C",
+        ])
+        .unwrap();
+        assert_eq!(unchecked.code, 0);
+    }
+
+    /// A `--seen` that names no post, a post of another topic, or that is
+    /// given on a root post is a usage error, never exit 3, and stores
+    /// nothing.
+    #[test]
+    fn a_bad_seen_is_refused_and_stores_nothing() {
+        let world = World::new("seen-bad");
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let note = ["--to", "all", "--kind", "note", "--text", "n"];
+        let root = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let other = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let before = post_ids(&world);
+        let reply = |seen: &str| {
+            post(&[
+                "--from",
+                "flywheel",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "B",
+                "--headline",
+                "Pick B",
+                "--seen",
+                seen,
+            ])
+        };
+        for seen in ["999", other.as_str()] {
+            let refused = reply(seen).unwrap_err();
+            assert!(
+                matches!(refused, CliError::Store(StoreError::BadSeen(_))),
+                "{seen}: {refused}"
+            );
+            assert!(
+                refused.to_string().contains(&format!("--seen {seen}")),
+                "{refused}"
+            );
+        }
+        let on_root =
+            post(&[&["--from", "flywheel", "--seen", &root][..], &note].concat()).unwrap_err();
+        assert!(
+            matches!(on_root, CliError::Store(StoreError::BadSeen(_))),
+            "{on_root}"
+        );
+        assert_eq!(post_ids(&world), before);
+    }
+
+    /// A bad `--seen` on a closed topic is the usage error, not `closed`
+    /// (D-364-1, 4); a good one still gets `closed`.
+    #[test]
+    fn a_bad_seen_on_a_closed_topic_is_a_usage_error_not_closed() {
+        let world = World::new("seen-bad-closed");
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let root = post(&[
+            "--from", "owner", "--to", "all", "--kind", "note", "--text", "n",
+        ])
+        .unwrap()
+        .text;
+        world
+            .store
+            .close_topic(root.parse().unwrap(), "owner", None)
+            .unwrap();
+        let reply = |seen: &str| {
+            post(&[
+                "--from",
+                "flywheel",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "B",
+                "--headline",
+                "Pick B",
+                "--seen",
+                seen,
+            ])
+        };
+        let bad = reply("999").unwrap_err();
+        assert!(
+            matches!(bad, CliError::Store(StoreError::BadSeen(_))),
+            "{bad}"
+        );
+        let closed = reply(&root).unwrap_err();
+        assert!(
+            matches!(closed, CliError::Store(StoreError::TopicClosed(_))),
+            "{closed}"
+        );
+    }
+
+    /// A stale verdict reply in a closed decision thread names the newest
+    /// real post, not the reopening event the refusal rolls back.
+    #[test]
+    fn a_stale_verdict_in_a_closed_thread_offers_no_rolled_back_event() {
+        let world = World::new("seen-verdict");
+        world.new_ticket("a", &[]);
+        let decision = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "flywheel",
+                "--kind",
+                "decision",
+                "--major",
+                "--ticket",
+                "t-1",
+                "--text",
+                "Raise the round cap.",
+            ])
+            .unwrap()
+            .text;
+        let id: i64 = decision.parse().unwrap();
+        let closed = world.store.close_topic(id, OWNER, None).unwrap();
+        let before = post_ids(&world);
+        let ratify = format!("RATIFIED P-{decision}\nFor this repo only.");
+        let stale = world
+            .yard(&[
+                "post",
+                "--from",
+                "flywheel",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &decision,
+                "--headline",
+                "Ratified",
+                "--text",
+                &ratify,
+                "--seen",
+                &decision,
+            ])
+            .unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert_eq!(stale.value["seen"], json!(closed.id));
+        assert!(
+            stale
+                .text
+                .ends_with(&format!("again with --seen {}", closed.id)),
+            "{}",
+            stale.text
+        );
+        assert_eq!(post_ids(&world), before, "nothing stored, no event kept");
+        assert!(!world.store.topic(id).unwrap().open);
+    }
+
+    /// A thread whose root the session was never shown and that has no
+    /// reply yet: the root is unread, so the activation's reply is refused
+    /// and shows it.
+    #[test]
+    fn an_activations_reply_to_an_unshown_root_is_refused() {
+        let mut world = World::new("seen-unshown-root");
+        world.activate_flywheel();
+        let id = world.activation();
+        let activation = world.store.activation(id).unwrap();
+        let shown = world.store.write_seq().unwrap();
+        world
+            .store
+            .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
+            .unwrap();
+        let root = world
+            .yard(&[
+                "post",
+                "--from",
+                "owner",
+                "--to",
+                "flywheel",
+                "--kind",
+                "note",
+                "--text",
+                "a new thread",
+            ])
+            .unwrap()
+            .text;
+        let reply = |more: &[&str]| {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    &[
+                        "post",
+                        "--from",
+                        "flywheel",
+                        "--kind",
+                        "reply",
+                        "--reply-to",
+                        &root,
+                        "--text",
+                        "done",
+                        "--headline",
+                        "Done",
+                    ][..],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        let before = post_ids(&world);
+        let stale = reply(&[]).unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert!(stale.text.contains("a new thread"), "{}", stale.text);
+        assert!(
+            stale.text.ends_with(&format!("again with --seen {root}")),
+            "{}",
+            stale.text
+        );
+        assert_eq!(post_ids(&world), before);
+        assert_eq!(reply(&["--seen", &root]).unwrap().code, 0);
+    }
+
+    /// An activation's reply with no `--seen` is checked against what its
+    /// session was shown, `shown_seq`; its root posts never are.
+    #[test]
+    fn an_activations_reply_is_checked_against_its_sessions_shown_seq() {
+        let mut world = World::new("seen-activation");
+        world.activate_flywheel();
+        let id = world.activation();
+        let activation = world.store.activation(id).unwrap();
+        let root = activation
+            .subject
+            .strip_prefix("post:")
+            .unwrap()
+            .to_string();
+        let shown = world.store.write_seq().unwrap();
+        world
+            .store
+            .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
+            .unwrap();
+        // The owner writes after the prompt was built.
+        let later = world
+            .yard(&[
+                "post",
+                "--from",
+                "owner",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "also this",
+            ])
+            .unwrap()
+            .text;
+        let reply = |more: &[&str]| {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    &[
+                        "post",
+                        "--from",
+                        "flywheel",
+                        "--kind",
+                        "reply",
+                        "--reply-to",
+                        &root,
+                        "--text",
+                        "done",
+                        "--headline",
+                        "Done",
+                    ][..],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        let stale = reply(&[]).unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert!(
+            stale.text.ends_with(&format!("again with --seen {later}")),
+            "{}",
+            stale.text
+        );
+        assert_eq!(reply(&["--seen", &later]).unwrap().code, 0);
+        // A root post is never refused, whatever was shown.
+        let report = world
+            .yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post", "--from", "flywheel", "--to", "owner", "--kind", "note", "--text",
+                    "all done",
+                ],
+            )
+            .unwrap();
+        assert_eq!(report.code, 0);
+    }
+
+    /// An activation whose session was prompted, a thread it was never
+    /// shown (written after the prompt, to `flywheel`), and the owner's
+    /// reply in it. Returns the activation, the root and the reply.
+    fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, String) {
+        world.activate_flywheel();
+        let id = world.activation();
+        let activation = world.store.activation(id).unwrap();
+        let shown = world.store.write_seq().unwrap();
+        world
+            .store
+            .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
+            .unwrap();
+        let root = world
+            .yard(&[
+                "post",
+                "--from",
+                "owner",
+                "--to",
+                "flywheel",
+                "--kind",
+                "note",
+                "--text",
+                "a new thread",
+            ])
+            .unwrap()
+            .text;
+        let mut args = vec![
+            "post",
+            "--from",
+            "owner",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--text",
+            "also",
+        ];
+        let file = file.map(|file| file.to_str().unwrap().to_string());
+        if let Some(file) = &file {
+            args.extend(["--file", file]);
+        }
+        let later = world.yard(&args).unwrap().text;
+        (id, root, later)
+    }
+
+    /// A topic written after the session's prompt has no post the session
+    /// was shown, and an activation's reply in it is still checked: the
+    /// root is the floor, so another role's reply there is unread.
+    #[test]
+    fn an_activations_reply_in_a_thread_it_was_never_shown_is_checked() {
+        let mut world = World::new("seen-unshown");
+        let (id, root, later) = unshown_thread(&mut world, None);
+        let before = post_ids(&world);
+        let reply = |more: &[&str]| {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    &[
+                        "post",
+                        "--from",
+                        "flywheel",
+                        "--kind",
+                        "reply",
+                        "--reply-to",
+                        &root,
+                        "--text",
+                        "done",
+                        "--headline",
+                        "Done",
+                    ][..],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        let stale = reply(&[]).unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert!(stale.text.contains("also"), "{}", stale.text);
+        assert_eq!(post_ids(&world), before);
+        assert_eq!(reply(&["--seen", &later]).unwrap().code, 0);
+    }
+
+    /// A post that was delivered to the activation's session counts as
+    /// read, whatever `shown_seq` says; one delivered to another job does
+    /// not (D-364-1, 2).
+    #[test]
+    fn a_post_delivered_to_the_session_counts_as_seen() {
+        let mut world = World::new("seen-delivered");
+        let (id, root, later) = unshown_thread(&mut world, None);
+        let ticket: crate::types::TicketId =
+            serde_json::from_value(world.new_ticket("anything", &[])["id"].clone()).unwrap();
+        let deliver = |job: String| {
+            world
+                .store
+                .append_event(
+                    ticket,
+                    "message.delivered",
+                    &json!({ "job": job, "post": later.parse::<i64>().unwrap(), "how": "mid_run" }),
+                )
+                .unwrap();
+        };
+        let reply = || {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post",
+                    "--from",
+                    "flywheel",
+                    "--kind",
+                    "reply",
+                    "--reply-to",
+                    &root,
+                    "--text",
+                    "done",
+                    "--headline",
+                    "Done",
+                ],
+            )
+        };
+        deliver("t-0-activation-1-999".into());
+        assert_eq!(reply().unwrap().code, 3);
+        deliver(world.store.activation(id).unwrap().job_key());
+        assert_eq!(reply().unwrap().code, 0);
+    }
+
+    /// A ticketless activation send answered `ended` was never delivered: the
+    /// post stays unread (D-364-1, 2).
+    #[test]
+    fn a_ticketless_send_answered_ended_is_not_seen() {
+        use harness::Sent;
+        let mut world = World::new("seen-sent");
+        let (id, root, later) = unshown_thread(&mut world, None);
+        assert!(world.store.activation(id).unwrap().ticket.is_none());
+        let job = world.store.activation(id).unwrap().job_key();
+        let item = format!("P-{later}");
+        let send = world
+            .store
+            .queue_send(&job, None, Some(id), &item, "post", "also")
+            .unwrap()
+            .unwrap();
+        let reply = || {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post",
+                    "--from",
+                    "flywheel",
+                    "--kind",
+                    "reply",
+                    "--reply-to",
+                    &root,
+                    "--text",
+                    "done",
+                    "--headline",
+                    "Done",
+                ],
+            )
+        };
+        // Queued, not yet answered: unread.
+        assert_eq!(reply().unwrap().code, 3);
+        world.store.answer_send(send, Sent::Ended).unwrap();
+        assert_eq!(reply().unwrap().code, 3);
+    }
+
+    #[test]
+    fn a_ticketless_sent_or_held_delivery_counts_as_seen() {
+        use harness::Sent;
+        for answer in [Sent::Sent, Sent::Held] {
+            let mut world = World::new("seen-sent-ok");
+            let (id, root, later) = unshown_thread(&mut world, None);
+            let job = world.store.activation(id).unwrap().job_key();
+            let send = world
+                .store
+                .queue_send(&job, None, Some(id), &format!("P-{later}"), "post", "also")
+                .unwrap()
+                .unwrap();
+            world.store.answer_send(send, answer).unwrap();
+            let reply = world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post",
+                    "--from",
+                    "flywheel",
+                    "--kind",
+                    "reply",
+                    "--reply-to",
+                    &root,
+                    "--text",
+                    "done",
+                    "--headline",
+                    "Done",
+                ],
+            );
+            assert_eq!(reply.unwrap().code, 0);
+        }
+    }
+
+    /// An activation's `yard close` is checked like its reply, and takes
+    /// `--seen` to clear it.
+    #[test]
+    fn an_activations_close_is_refused_while_a_newer_post_is_unread() {
+        let mut world = World::new("seen-close");
+        world.activate_flywheel();
+        let id = world.activation();
+        let activation = world.store.activation(id).unwrap();
+        let shown = world.store.write_seq().unwrap();
+        world
+            .store
+            .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
+            .unwrap();
+        // A thread the activation starts, and another role's reply in it.
+        let root = world
+            .yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post",
+                    "--from",
+                    "flywheel",
+                    "--to",
+                    "surveyor",
+                    "--kind",
+                    "note",
+                    "--text",
+                    "may I close this?",
+                    "--headline",
+                    "Close?",
+                ],
+            )
+            .unwrap()
+            .text;
+        let later = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "wait, one more thing",
+                "--quiet",
+            ])
+            .unwrap()
+            .text;
+        let close = |more: &[&str]| {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    &["close", &root, "--by", "flywheel", "--text", "done"][..],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        let stale = close(&[]).unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert!(
+            stale.text.ends_with(&format!("again with --seen {later}")),
+            "{}",
+            stale.text
+        );
+        assert!(world.store.topic(root.parse().unwrap()).unwrap().open);
+        assert_eq!(close(&["--seen", &later]).unwrap().code, 0);
+        assert!(!world.store.topic(root.parse().unwrap()).unwrap().open);
+    }
+
+    /// The stale refusal carries the newer posts' files, as `read --topic`
+    /// does: in `newer[].files` and as `file` lines under the post.
+    #[test]
+    fn a_stale_refusal_carries_the_files_of_the_newer_posts() {
+        let mut world = World::new("seen-files");
+        for host in world.config.hosts.values_mut() {
+            host.disks.push(crate::gauges::DiskFloor {
+                path: world.dir.to_path_buf(),
+                min_free_gb: 0,
+            });
+        }
+        let page = world.dir.join("page.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+        let (id, root, _) = unshown_thread(&mut world, Some(&page));
+        let stale = world
+            .yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post",
+                    "--from",
+                    "flywheel",
+                    "--kind",
+                    "reply",
+                    "--reply-to",
+                    &root,
+                    "--text",
+                    "done",
+                    "--headline",
+                    "Done",
+                ],
+            )
+            .unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        // The unshown root comes first; the file is on the reply after it.
+        assert_eq!(
+            stale.value["newer"][0]["id"],
+            json!(root.parse::<i64>().unwrap())
+        );
+        assert_eq!(
+            stale.value["newer"][1]["files"][0]["name"],
+            json!("page.html")
+        );
+        assert!(
+            stale
+                .text
+                .lines()
+                .any(|line| line.starts_with("file\t") && line.ends_with("\thtml\t9\tpage.html")),
+            "{}",
+            stale.text
+        );
+    }
+
+    /// `yard read --topic` ends with `seen: <id>`, and `yard wait` with one
+    /// `seen: <topic> <id>` line per topic it printed posts from; `--json`
+    /// carries the same as `seen`.
+    #[test]
+    fn read_topic_and_wait_end_with_the_seen_ids() {
+        let world = World::new("seen-lines");
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat()).unwrap().text;
+        let first = post(&[
+            "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "a",
+        ]);
+        let second = post(&[
+            "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "b",
+        ]);
+        let reply = post(&[
+            "--from",
+            "owner",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &first,
+            "--text",
+            "more",
+        ]);
+        let read = world.yard(&["read", "--topic", &first]).unwrap();
+        assert_eq!(read.text.lines().last().unwrap(), format!("seen: {reply}"));
+        assert_eq!(read.value["seen"], json!(reply.parse::<i64>().unwrap()));
+        let waited = world
+            .yard(&[
+                "wait",
+                "--for",
+                "flywheel",
+                "--after",
+                "0",
+                "--timeout",
+                "0",
+            ])
+            .unwrap();
+        let tail: Vec<&str> = waited.text.lines().rev().take(2).collect();
+        assert_eq!(
+            tail,
+            [
+                format!("seen: {second} {second}"),
+                format!("seen: {first} {reply}")
+            ]
+        );
+        assert_eq!(
+            waited.value["seen"][&first],
+            json!(reply.parse::<i64>().unwrap())
+        );
+        assert_eq!(waited.value["posts"].as_array().unwrap().len(), 3);
+        // At the timeout with nothing new it prints nothing.
+        let none = world
+            .yard(&[
+                "wait",
+                "--for",
+                "flywheel",
+                "--after",
+                &reply,
+                "--timeout",
+                "0",
+            ])
+            .unwrap();
+        assert_eq!(none.text, "");
     }
 
     #[test]
@@ -14032,7 +15149,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let output = got.result.unwrap();
         assert_eq!(output.code, 0);
         assert!(output.text.is_empty());
-        assert_eq!(output.value, serde_json::json!([]));
+        assert_eq!(output.value, serde_json::json!({"posts": [], "seen": {}}));
     }
 
     #[test]
@@ -14197,7 +15314,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             &mut || false,
         )
         .unwrap();
-        assert_eq!(woke.value[0]["id"], reply.id, "{}", woke.value);
+        assert_eq!(woke.value["posts"][0]["id"], reply.id, "{}", woke.value);
         let topic = store.topic(question.id).unwrap();
         assert!(topic.owed_by("coordinator"));
         // A reply in words does not answer the question.
