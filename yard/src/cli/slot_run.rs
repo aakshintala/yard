@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
+use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::slots::{SlotPaths, fill_check_env, mark_guard, unmark_guard};
 
 /// The exit code when the command was killed at the timeout, as
@@ -527,6 +528,9 @@ fn run_guarded(
         (steps.free)();
         return EXIT_CALLER_GONE;
     }
+    for name in SLOT_RUN_DROPPED_ENV {
+        command.env_remove(name);
+    }
     for entry in &env {
         if let Some((name, value)) = entry.split_once('=') {
             command.env(name, value);
@@ -730,6 +734,20 @@ mod tests {
         let (code, events) = steps_run(true, Ok(vec!["X=1".into()]), false, "test \"$X\" = 1");
         assert_eq!(code, 0);
         assert_eq!(events, ["claim", "env", "started", "free"]);
+    }
+
+    #[test]
+    fn the_command_sees_no_fiber_session_but_the_slot_env_and_other_variables() {
+        // SAFETY: no other test reads or writes these names.
+        unsafe {
+            std::env::set_var("FIBER_SESSION_ID", "lane-session");
+            std::env::set_var("FIBER_HUB_SESSION", "lane-hub");
+            std::env::set_var("YARD_TEST_SLOT_RUN_KEPT", "kept");
+        }
+        let script = "test -z \"${FIBER_SESSION_ID+set}\" && test -z \"${FIBER_HUB_SESSION+set}\" \
+             && test \"$YARD_TEST_SLOT_RUN_KEPT\" = kept && test \"$X\" = 1";
+        let (code, _) = steps_run(true, Ok(vec!["X=1".into()]), false, script);
+        assert_eq!(code, 0);
     }
 
     #[test]
