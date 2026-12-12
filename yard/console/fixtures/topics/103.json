@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796202000000,
+  "ci_failed": null,
   "closed_at": null,
   "closed_by": null,
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "owner",
@@ -55,14 +55,20 @@
   "replies": 0,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "at": null,
+    "error": null,
+    "pending": false,
+    "text": null,
+    "upto": null
+  },
   "ticket": null,
   "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "to": "switchyard",
+  "triage_note": false,
   "unread": false,
   "work": null
 }

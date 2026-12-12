@@ -1,8 +1,8 @@
-system "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+system "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "System" 79 14 295 21 bg=#e0e0e0 ink=#202020
-system-list "" 0 48 390 796 bg=#e0e0e0 ink=#202020
+system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "Answers recorded for you" 16 48 358 21 bg=#e0e0e0 ink=#202020
 - "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 81 358 48 bg=#e0e0e0 ink=#606060
 confirm-D-131-1 "" 16 141 358 210 bg=#e0e0e0 ink=#202020
@@ -45,3 +45,16 @@ confirm-state-D-118-2 "Holds" 28 538 334 20 bg=#e0e0e0 ink=#606060
 - "Recorded by" 28 989 96 20 empty
 - "Surveyor, said 10 Sep 00:26" 136 989 226 20 empty
 - "Holds" 28 1017 334 20 empty
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
+bar-system "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 146 792 9 21 bg=#e0e0e0 ink=#202020
+- "System" 131 813 39 12 bg=#e0e0e0 ink=#202020
+bar-new "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 235 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 210 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 308 813 42 12 bg=#e0e0e0 ink=#606060

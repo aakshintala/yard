@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796200000000,
+  "ci_failed": null,
   "closed_at": null,
   "closed_by": null,
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "owner",
@@ -55,14 +55,20 @@
   "replies": 0,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "at": null,
+    "error": null,
+    "pending": false,
+    "text": null,
+    "upto": null
+  },
   "ticket": "t-58",
   "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "to": "flywheel",
+  "triage_note": false,
   "unread": false,
   "work": null
 }

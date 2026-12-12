@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796190000000,
+  "ci_failed": null,
   "closed_at": null,
   "closed_by": null,
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "switchyard",
@@ -125,14 +125,20 @@
   "replies": 0,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "at": null,
+    "error": null,
+    "pending": false,
+    "text": null,
+    "upto": null
+  },
   "ticket": null,
   "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "to": "owner",
+  "triage_note": false,
   "unread": true,
   "work": null
 }

@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796195000000,
+  "ci_failed": null,
   "closed_at": null,
   "closed_by": null,
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "owner",
@@ -78,14 +78,20 @@
   "replies": 1,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "Can t-55 go before t-56? It is the smaller change.",
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "at": null,
+    "error": null,
+    "pending": false,
+    "text": null,
+    "upto": null
+  },
   "ticket": null,
   "title": "Can t-55 go before t-56? It is the smaller change.",
   "to": "flywheel",
+  "triage_note": false,
   "unread": true,
   "work": null
 }

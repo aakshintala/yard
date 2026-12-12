@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796188000000,
+  "ci_failed": null,
   "closed_at": null,
   "closed_by": null,
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "surveyor",
@@ -193,14 +193,20 @@
   "replies": 2,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "at": null,
+    "error": null,
+    "pending": false,
+    "text": null,
+    "upto": null
+  },
   "ticket": "t-49",
   "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
   "to": "owner",
+  "triage_note": false,
   "unread": true,
   "work": null
 }

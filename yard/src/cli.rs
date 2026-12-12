@@ -3720,6 +3720,7 @@ pub(crate) fn models(
         (JobKind::Review, &models.review),
         (JobKind::Behaviour, &models.behaviour),
         (JobKind::Verify, &models.verify),
+        (JobKind::Summarise, models.summarise()),
     ];
     let mut map = HashMap::new();
     for tier in Tier::ALL {
@@ -10796,12 +10797,18 @@ mod tests {
             JobKind::Questions,
             JobKind::Fix,
             JobKind::Verify,
+            JobKind::Summarise,
         ] {
             for tier in Tier::ALL {
                 assert!(models.contains_key(&(kind, tier)), "{kind} {tier}");
             }
         }
-        assert_eq!(models.len(), 7 * 3);
+        assert_eq!(models.len(), 8 * 3);
+        // With no `summarise` step, a summary runs on the `fix` list.
+        assert_eq!(
+            models[&(JobKind::Summarise, Tier::Small)],
+            models[&(JobKind::Fix, Tier::Small)]
+        );
         assert_eq!(
             models[&(JobKind::Behaviour, Tier::Small)][0].family,
             "family-b"

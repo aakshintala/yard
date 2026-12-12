@@ -240,6 +240,7 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         403 => "Forbidden",
         409 => "Conflict",
+        429 => "Too Many Requests",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         421 => "Misdirected Request",
@@ -630,6 +631,18 @@ impl Console {
                 }
             },
             "/api/status" => self.status(request),
+            "/api/settings" => self.read("/api/settings", |store| {
+                // `operating[]` waits for settings.md's ticket 1, the store
+                // behind `yard set`; `files` is live now (D-326-2, D-326-6).
+                Ok(Some(json!({
+                    "operating": [],
+                    "kept": [{
+                        "key": "console.files_max_total_bytes",
+                        "value": self.config.file_limits().max_total,
+                    }],
+                    "files": { "used_bytes": store.files_used_bytes()? },
+                })))
+            }),
             "/api/activity" => {
                 let query = target.split('#').next().unwrap_or("");
                 let query = query.split_once('?').map_or("", |(_, query)| query);
@@ -854,8 +867,9 @@ impl Console {
                 .and_then(|store| {
                     let roles = self.config.role_names();
                     let triage = self.config.triage();
+                    let limits = self.config.summary_limits();
                     by.run(&store, || {
-                        writes::run(&store, &roles, triage, target, body, by.signed())
+                        writes::run(&store, &roles, triage, target, body, by.signed(), limits)
                     })
                 }),
         };
@@ -1119,6 +1133,7 @@ impl Console {
             .iter()
             .map(|credential| {
                 json!({
+                    "id": credential.id,
                     "label": credential.label,
                     "kind": passkey::kind(&credential.passkey),
                     "created_at": credential.created_at.0,
@@ -1255,8 +1270,9 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 9] = [
+    const READS: [&str; 10] = [
         "/api/system",
+        "/api/settings",
         "/api/status",
         "/api/activity",
         "/api/tickets",

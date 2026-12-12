@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796198000000,
+  "ci_failed": null,
   "closed_at": 1796207000000,
   "closed_by": "owner",
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "owner",
@@ -101,14 +101,20 @@
   "replies": 2,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "Is t-58 small enough to skip a plan?",
   "sightings_7d": null,
   "state": "closed",
-  "summary": null,
+  "summary": {
+    "at": null,
+    "error": null,
+    "pending": false,
+    "text": null,
+    "upto": null
+  },
   "ticket": null,
   "title": "Is t-58 small enough to skip a plan?",
   "to": "surveyor",
+  "triage_note": false,
   "unread": false,
   "work": null
 }

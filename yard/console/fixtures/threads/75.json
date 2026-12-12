@@ -103,7 +103,13 @@
       "files": []
     }
   ],
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "continues": null,
   "ci_failed": null,
   "continued_in": [],

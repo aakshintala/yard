@@ -1,3 +1,16 @@
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "wide.png" 79 14 1105 21 bg=#e0e0e0 ink=#202020
+home-bar "" 0 734 1200 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 742 292 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 157 748 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 147 769 31 12 bg=#e0e0e0 ink=#202020
+bar-system "" 308 742 292 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 449 748 9 21 bg=#e0e0e0 ink=#202020
+- "System" 435 769 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 600 742 292 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 741 748 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 716 769 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 892 742 292 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 1033 748 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 1017 769 42 12 bg=#e0e0e0 ink=#606060
