@@ -5123,6 +5123,28 @@ fn a_check_that_lost_its_lane_token_runs_again_as_a_new_job() {
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
 }
 
+/// t-497, D-497-1: a receipt another ticket wrote for the tree while the
+/// check ran does not answer the rerun of a check that lost its lane token:
+/// the fresh job runs, so its base run can judge the failure.
+#[test]
+fn a_receipt_written_while_a_check_lost_its_token_does_not_answer_its_rerun() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, token_lost());
+    let written = std::cell::Cell::new(false);
+    let at_start = |kind| {
+        if kind == JobKind::Check && !written.replace(true) {
+            earlier_receipt(&world, "test-host");
+        }
+    };
+    assert_eq!(drive_receipts(&world, ticket, &at_start), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    let checked = checks_done(&world, ticket);
+    assert!(checked[0].get("receipt").is_none(), "{}", checked[0]);
+}
+
 /// t-497, D-497-1: a check that loses its lane token a second time in a row
 /// on one head parks `job_failed` saying so, once, with no repair.
 #[test]

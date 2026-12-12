@@ -2420,6 +2420,10 @@ impl Conductor<'_> {
             // A check after an unchanged repair or `--recheck` is
             // asked for fresh: no receipt answers it.
             None if facts.repair_unchanged.is_some() || facts.recheck => None,
+            // The check that lost its lane token is run again as a new job
+            // (D-497-1): a receipt another ticket wrote meanwhile would
+            // answer it with no job, no token and no base run.
+            None if facts.token_lost.contains(&commit) => None,
             None => self.receipt_key(ticket, worktree, &commit)?,
         };
         let receipt = match receipt {
