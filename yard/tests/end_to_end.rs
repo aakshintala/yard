@@ -133,6 +133,7 @@ impl World {
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
                 title_max: 80,
+                failed_test_pattern: None,
                 second_review: None,
             },
         }
@@ -4672,6 +4673,130 @@ fn a_local_failure_the_base_shares_while_base_ci_is_green_files_one_host_ticket_
             .record(TicketId(3))
             .contains(&"host.filed".to_string())
     );
+}
+
+/// The build brief yard gave `ticket`'s first build.
+fn build_brief(world: &World, ticket: TicketId) -> String {
+    let builds = jobs_of(world, JobKind::Build);
+    let first = builds.iter().find(|spec| spec.ticket == ticket);
+    first.expect("a build").brief.clone()
+}
+
+/// A lane's brief names main's known failing tests, each with its ticket
+/// (order.md section 4): a run failing only on a listed test goes on with no
+/// park and no new ticket; one failing on a test not listed is its own, and
+/// goes to the check's repair.
+#[test]
+fn a_brief_names_mains_known_failing_tests_and_a_run_failing_only_on_them_goes_on() {
+    let world = World::new();
+    let first = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(first), done());
+    assert!(!build_brief(&world, first).contains("Main's known failing tests"));
+    let host = TicketId(2);
+    assert_eq!(
+        world.store.ticket(host).unwrap().title,
+        "Host fails test: widgets::tmpdir"
+    );
+
+    // Fails only on the listed test: it goes on.
+    let listed = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(listed), done());
+    let brief = build_brief(&world, listed);
+    assert!(brief.contains("## Main's known failing tests"), "{brief}");
+    assert!(brief.contains("- `widgets::tmpdir`: t-2\n"), "{brief}");
+    // The brief tells the job to end done, not blocked, and to report them.
+    for phrase in [
+        "fails only on tests named here, by exact name",
+        "do not end blocked for them",
+        "end `done`, with a line in `check` naming them as main's known failures",
+        "A failure of any test not named here is yours.",
+    ] {
+        assert!(brief.contains(phrase), "{phrase}: {brief}");
+    }
+    let record = world.record(listed);
+    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    assert!(record.contains(&"check.done".to_string()), "{record:?}");
+    let tickets = world.store.list_tickets().unwrap();
+    assert_eq!(
+        tickets
+            .iter()
+            .filter(|t| t.title.starts_with("Host"))
+            .count(),
+        1
+    );
+
+    // Fails on a test not listed, which main passes: it is the lane's own.
+    let unlisted = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::mine"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    world.run(unlisted);
+    let brief = build_brief(&world, unlisted);
+    assert!(!brief.contains("widgets::mine"), "{brief}");
+    assert!(
+        brief.contains("A failure of any test not named here is yours."),
+        "{brief}"
+    );
+    let record = world.record(unlisted);
+    assert!(record.contains(&"check.failed".to_string()), "{record:?}");
+}
+
+/// While main is red, the tests its head's failed CI logs name are listed
+/// with the ticket marked as its fix, or none yet; a test main's latest run
+/// passes, or whose host ticket closed, is not listed.
+#[test]
+fn mains_known_failing_tests_come_from_its_red_ci_and_leave_when_it_passes_them() {
+    let log = "2026-12-01T10:00:01.1234567Z test widgets::red ... FAILED\n";
+    // Red, with a fix marked.
+    let world = World::new();
+    let fix = world.ticket(TicketKind::Bug, &[]);
+    world
+        .store
+        .set_fixes_main(fix, true, "surveyor", Some("main is red"))
+        .unwrap();
+    world.github.set_main_red("m-red", &["ci"]);
+    world.github.add_failed_log(&sha("m-red"), "ci", log);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let brief = build_brief(&world, ticket);
+    assert!(
+        brief.contains(&format!("- `widgets::red`: {fix}\n")),
+        "{brief}"
+    );
+
+    // Red, with no fix marked.
+    let world = World::new();
+    world.github.set_main_red("m-red", &["ci"]);
+    world.github.add_failed_log(&sha("m-red"), "ci", log);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let brief = build_brief(&world, ticket);
+    assert!(
+        brief.contains("- `widgets::red`: no fix ticket yet\n"),
+        "{brief}"
+    );
+
+    // Main's latest run passed it: green, the old log is not read.
+    let world = World::new();
+    world.github.add_failed_log(&sha("m-red"), "ci", log);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert_eq!(world.run(ticket), done());
+    assert!(!build_brief(&world, ticket).contains("widgets::red"));
+
+    // A host ticket closed: its test leaves the list.
+    let world = World::new();
+    let first = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(first), done());
+    world.store.close_ticket(TicketId(2)).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert_eq!(world.run(ticket), done());
+    let brief = build_brief(&world, ticket);
+    assert!(!brief.contains("Main's known failing tests"), "{brief}");
 }
 
 #[test]
@@ -9559,6 +9684,7 @@ fn try_run_with_deep_paths(
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
             title_max: 80,
+            failed_test_pattern: None,
             second_review: None,
         },
     };
