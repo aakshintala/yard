@@ -7,20 +7,20 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use ring::signature::{UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256};
-use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use rsa::RsaPrivateKey;
+use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
 use serde_json::Value;
 
 mod replay;
 
-use super::stub::{reply, Reply, Stub};
+use super::stub::{Reply, Stub, reply};
 use super::*;
 use crate::conductor::{Conductor, Config, Outcome};
-use crate::ports::clock::fake::FakeClock;
 use crate::ports::clock::Clock;
+use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
 use crate::ports::github::TestPatterns;
 use crate::ports::job_runner::fake::FakeJobRunner;
@@ -2167,9 +2167,11 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
     );
     let calls = store.github_calls(Timestamp(0)).unwrap();
     assert_eq!(calls.len(), 3);
-    assert!(calls
-        .iter()
-        .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1")));
+    assert!(
+        calls
+            .iter()
+            .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
+    );
 }
 
 #[test]
@@ -2236,9 +2238,10 @@ fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() 
 
     let sent = stub.sent();
     assert_eq!(sent.len(), 3, "{:?}", stub.lines());
-    assert!(sent
-        .iter()
-        .all(|sent| sent.authorization == "Bearer ghs_from_yardd"));
+    assert!(
+        sent.iter()
+            .all(|sent| sent.authorization == "Bearer ghs_from_yardd")
+    );
     // Cached like a token the key made.
     assert_eq!(*asked.borrow(), [REPO]);
 }
