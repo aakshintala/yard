@@ -1390,7 +1390,7 @@ function olderPage(d) {
       assert.ok(m && m[1], `${hash} at ${w}px: the spacing harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${hash} at ${w}px: `, show = " " + m[1];
       assert.ok(!v.error, at + v.error + show);
-      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Standing", "Direct"], at + "the left column's headings" + show);
+      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Direct", "Yard"], at + "the left column's headings" + show);
       else assert.equal(v.left.length, 0, at + "the left column is a row of chips, with no headings" + show);
       if (hash === "needs") assert.deepEqual(v.list.map(h => h.text), ["Yours, nothing needed", "Muted"], at + "the list's headings" + show);
       for (const h of v.left.concat(v.list)) {

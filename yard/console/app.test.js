@@ -1239,7 +1239,7 @@ test("keys: g then n, g or s switch view; the removed tabs' keys are gone", asyn
   assert.match(fs.readFileSync(path.join(__dirname, "app.css"), "utf8"), /\.post\.marked, \.question\.marked \{/, "a folded question card takes the mark too");
   page.go("needs/topic/10"); await settle();
   page.key("Escape");
-  assert.equal(page.ctx.location.hash, "needs");
+  assert.equal(page.ctx.location.hash, "inbox");
 });
 
 test("every control has a name a screen reader announces, and focus is visible", async () => {
@@ -1271,7 +1271,7 @@ test("at 1440 and 900 the page has three columns, and at 390 a row of chips and 
     assert.equal(page.document.body.classList.contains("open"), true);
     assert.equal(page.el("#app").dataset.view, "threads");
     assert.equal(page.el("#list").inert, !w, "the covered list is inert on a phone");
-    assert.match(page.el("#nav").innerHTML, /data-go="needs" aria-current="true"/);
+    assert.match(page.el("#nav").innerHTML, /data-go="inbox" aria-current="true"/);
     assert.match(page.el("#list").innerHTML, /data-id="10" aria-current="true"/);
     page.go("needs"); await settle();
     assert.equal(page.document.body.classList.contains("open"), false);
@@ -2234,7 +2234,7 @@ test("Escape with the sign-in dialog open leaves the open thread alone", async (
   assert.equal(page.ctx.location.hash, "#needs/topic/10", "the thread is still open");
   page.el("#signin").open = false;
   page.key("Escape");
-  assert.equal(page.ctx.location.hash, "needs");
+  assert.equal(page.ctx.location.hash, "inbox");
 });
 
 /* A live yardd that also takes the picture writes, recording each as [method, Content-Type, body]. */
@@ -2592,10 +2592,11 @@ test("the role sheet lists the role's live repo decisions and marks a lapsed one
 /* ---------- t-214: channels ---------- */
 const navClass = (page, go) => (page.el("#nav").innerHTML.match(new RegExp(`class="([^"]*)" data-go="${go}"`)) || [])[1];
 
-test("the left column says Channel and Standing; a row is marked while it holds an unread thread, and the mark changes no count", async () => {
+test("the left column says Channels; a row is marked while it holds an unread thread, and the mark changes no count", async () => {
   const page = await at("#needs");
   const html = page.el("#nav").innerHTML;
-  for (const word of [">Channels<", ">Standing<", "New channel"]) assert.ok(html.includes(word), word);
+  for (const word of [">Channels<", "New channel"]) assert.ok(html.includes(word), word);
+  assert.doesNotMatch(html, />Standing</);
   assert.doesNotMatch(html, /piece of work|Streams/i);
   assert.match(navClass(page, "w/eval"), /\bunread\b/);
   assert.match(html, /data-go="w\/eval"[^>]*>\s*<span>Eval<span class="sr">, unread<\/span>/);
@@ -2607,6 +2608,70 @@ test("the left column says Channel and Standing; a row is marked while it holds 
   const bare = page.el("#nav").innerHTML;
   page.run(`data.nav.works.forEach(w => { w.unread = 3; }); renderNav()`);
   assert.deepEqual(counts(page.el("#nav").innerHTML), counts(bare));
+});
+
+/* ---------- t-279: the left column as home, from 900px ---------- */
+const navText = page => page.el("#nav").innerHTML.replace(/<span class="sr">[^<]*<\/span>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+test("at 1280px the left column holds Inbox with its count, Channels, Direct, then Yard with System, in that order", async () => {
+  const page = await at("#w/eval");
+  const html = page.el("#nav").innerHTML;
+  const order = ['data-go="inbox"', "<h2>Channels</h2>", 'data-go="w/eval"', 'data-go="w/identities"', 'data-go="w/fiber-cutover"', 'data-go="w/flaky-tests"',
+    'data-go="general"', "<h2>Direct</h2>", 'data-go="dm/surveyor"', 'data-go="dm/design"', "<h2>Yard</h2>", 'data-go="system"'].map(k => html.indexOf(k));
+  assert.ok(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1])), `the rows in order: ${order} ${html}`);
+  assert.match(html, /data-go="inbox" >\s*<span>Inbox<\/span><span class="n ask">3<span class="sr"> need you<\/span><\/span>/);
+  for (const r of ["surveyor", "flywheel", "switchyard", "coordinator", "design"]) assert.match(html, new RegExp(`data-go="dm/${r}"`), `a row for ${r}`);
+  assert.equal((html.match(/<h2>/g) || []).length, 3, "three headings: Channels, Direct and Yard");
+  await page.click({ dataset: { go: "inbox" } });
+  assert.equal(page.ctx.location.hash, "inbox", "Inbox opens Inbox");
+  page.go("inbox"); await settle();
+  assert.match(page.el("#nav").innerHTML, /data-go="inbox" aria-current="true"/);
+  await page.click({ dataset: { go: "system" } });
+  assert.equal(page.ctx.location.hash, "system", "System opens System");
+  page.go("needs"); await settle();
+  assert.equal(page.run("state.view"), "inbox", "#needs opens Inbox too");
+});
+
+test("every row's count is the threads that need the owner and its name is bold while one is unread; a role's row draws a session dot and its activity with no words", async () => {
+  const page = await at("#inbox");
+  page.run(`Object.assign(data.nav.works[0], { needs_you: 0, unread: 0, open: 7 });
+    Object.assign(data.nav.direct[0], { needs_you: 2, unread: 1, reading: true, activity: "working" });
+    Object.assign(data.nav.direct[1], { needs_you: 0, unread: 0, reading: false, activity: "has_it" });
+    renderNav()`);
+  const html = page.el("#nav").innerHTML, rowOf = go => html.slice(html.indexOf(`data-go="${go}"`), html.indexOf("</button>", html.indexOf(`data-go="${go}"`)));
+  assert.doesNotMatch(rowOf("w/eval"), /class="n/, "a channel with no thread owed shows no count, whatever is open");
+  assert.match(rowOf("w/identities"), /<span class="n ask">1<span class="sr"> need you/);
+  assert.match(navClass(page, "w/identities"), /\bunread\b/);
+  assert.doesNotMatch(navClass(page, "w/eval"), /unread/);
+  assert.match(navClass(page, "dm/surveyor"), /\bneeds\b.*\bunread\b/);
+  assert.match(rowOf("dm/surveyor"), /<span class="n ask">2<span class="sr"> need you/);
+  assert.match(rowOf("dm/surveyor"), /<i class="dot live" data-role="surveyor"/, "the session dot on the mark");
+  assert.match(rowOf("dm/surveyor"), /<span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span class="sr">, working<\/span><\/span>/);
+  assert.match(rowOf("dm/flywheel"), /<i class="dot" data-role="flywheel"/);
+  assert.match(rowOf("dm/flywheel"), /<span class="activity"><span class="ind" aria-hidden="true"><\/span><span class="sr">, has it<\/span><\/span>/);
+  assert.doesNotMatch(rowOf("dm/switchyard"), /activity/, "no indicator for a role doing nothing");
+  assert.doesNotMatch(navText(page), /working|has it|reading/i, "the indicator carries no words on screen");
+});
+
+test("the left column holds no Needs you row, no Archived entry, no Between roles row and no home link", async () => {
+  for (const hash of ["#inbox", "#w/eval", "#dm/coordinator", "#system"]) for (const wide of [true, false]) {
+    const page = await at(hash, { wide });
+    const html = page.el("#nav").innerHTML, text = navText(page);
+    assert.doesNotMatch(text, /Needs you|Archived?|Between roles|Home|All threads|Standing/i, `${hash}: ${text}`);
+    assert.doesNotMatch(html, /data-go="(needs|archive|between|home|all)"|href="#(home|all|needs)"/, `${hash}: ${html}`);
+  }
+});
+
+test("the left column's colours follow the device, light and dark", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const dark = css.slice(css.indexOf("@media (prefers-color-scheme: dark)"));
+  const light = css.slice(0, css.indexOf("@media (prefers-color-scheme: dark)"));
+  for (const token of ["--ballast", "--owner", "--quiet", "--ink", "--sheet"]) {
+    assert.match(light, new RegExp(`${token}: #`), `${token} in light`);
+    assert.match(dark, new RegExp(`${token}: #`), `${token} in dark`);
+  }
+  const live = css.match(/\.work \.dot\.live \{[^}]*\}/)[0], act = css.match(/\.activity\.moving \.ind \{[^}]*\}/)[0];
+  for (const rule of [live, act]) assert.doesNotMatch(rule.replace(/var\([^)]*\)/g, ""), /#[0-9a-f]{3,6}/i, `${rule} takes its colours from the tokens`);
 });
 
 test("with two unread threads in a channel, opening the newer leaves it marked and opening the other clears it", async () => {
@@ -2789,9 +2854,9 @@ test("New standing channel is its own control, with or without standing channels
   nav.works = nav.works.filter(w => w.kind === "work");
   const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/nav\.json$/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify(nav) } : fromFixtures(url) });
   await settle();
-  assert.match(page.el("#nav").innerHTML, /<h2>Standing<\/h2>\s*<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>/);
+  assert.match(page.el("#nav").innerHTML, /<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>/);
   await page.click({ dataset: { go: "new-stream" } });
-  assert.equal(page.ctx.location.hash, "needs/new/stream");
+  assert.equal(page.ctx.location.hash, "inbox/new/stream");
   page.go("needs/new/stream");   // the browser's hashchange
   const form = page.el("#thread").innerHTML;
   assert.match(form, /<span id="nw-title">New standing channel<\/span>/);
@@ -2813,7 +2878,7 @@ test("g then t opens a box; an unknown number says so in one line and a known on
   page.el("#gt-num").value = "t-49";
   await page.click({ dataset: { goticket: "" } });
   assert.equal(page.el("#sheet").open, false);
-  assert.equal(page.ctx.location.hash, "needs/t/t-49");
+  assert.equal(page.ctx.location.hash, "inbox/t/t-49");
 });
 
 test("the role sheet lists commitments, a repeating one with its fires and tokens", async () => {

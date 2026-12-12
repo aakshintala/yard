@@ -2853,6 +2853,8 @@ One set of colour tokens serves all of them, in light and in dark, and each mark
 | The thread card | Its header holds, on one line level with the channel's: "Thread" and the place, the members, ⋯, Expand and Close. Expand hides the channel's card and centres the thread at the channel's reading width; the button then reads "Collapse thread" and puts the channel back. Both have accessible names, and the state lasts until the thread is closed |
 | Widths | A chat column and System are at most 860px wide, a report 760px, the Tickets list 1000px, and a ticket 680px with its rail beside it. This replaces the 1000px and 720px of ticket 68 |
 
+A role's row under Direct follows Amendment 22's channel rule, so one rule covers every row in the column: its count is `direct[].needs_you`, and it is bold while `direct[].unread` is above zero (D-279-1). This replaces the count in Amendment 5's Roles row.
+
 Rejected: rounded panels that float over the content at Mac width, as the phone's do. A window has room for a header row, and floating panels cover text the reader is scrolling to. Rejected: a card round the left column. It is the frame the cards sit in, and a second border beside the window's own adds a line with no meaning.
 
 ### The phone, under 900px
