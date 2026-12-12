@@ -189,6 +189,8 @@ Depends on 24. Done when:
 - [ ] Posts draw in the one layout, with Markdown, day lines, grouping and ticks; a wide table and a long code line scroll inside the post (rendered tests over the fixtures).
 - [ ] The view stays at the newest post while the owner is there, keeps its place while the owner reads back, and loads older posts on reaching the top (tests).
 - [ ] The reply box sends; it grows to eight lines; on iPhone it sits above the keyboard; a draft survives leaving the thread.
+- A reply that is sent belongs to the thread until it is known to have arrived (D-475-1). It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md, Amendment 2026-12-07 (17)).
+- Nothing runs while no screen of the thread is open (D-475-1). A send with no answer only leaves the saved reply in place; the next screen of that thread sees it, holds Send and reads back at once, whether or not an answer ever arrived. An answer that does arrive with no screen open settles the saved reply by thread.
 - [ ] The header is one row with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and a role's post is drawn in full in every thread (console-api.md, Amendment 2026-12-07 (16); rendered tests).
 - [ ] On the Mac the thread opens in the rail beside the channel and keeps its place while another channel is picked; under 1100 points wide it covers the main column (rendered tests at 1200 and 1000).
 - [ ] Owner step: typing, autocorrect and dictation in the reply box on the iPhone and the Mac.
@@ -288,9 +290,21 @@ Depends on 9, 10. Done when:
 ### 20. Search
 
 Depends on 6. Done when:
-- [ ] Search opens from the row at the top of Home on iPhone, and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
+- [ ] Search opens from the Search tab of the bottom bar on iPhone (console-api.md, Amendment 2026-12-09 (23)), and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
 - [ ] A thread's row and a ticket's row are drawn as ruled; opening a thread goes to the first match, marks the words and steps through matches; on the Mac it opens in the rail (tests).
 - [ ] The app asks 200 ms after the last key and drops an older answer (test).
+
+Decided for this ticket (D-317-1):
+- A chip's picker is a sheet on iPhone and a menu on the Mac. In lists General, every channel including hidden ones, and every role's page; From lists every role and the owner. Each list has Any first, and choosing Any clears the chip; a chip that is set also has a × beside it that clears it in one press. Every role the nav names is listed, with or without a Direct row. The lists come from the nav the app already reads; no new read.
+- A thread opened from search shows a bar pinned above the reply box on both platforms: "2 of 4", Previous, Next and Close. Close removes the bar and the marks, and so does leaving the thread. The count is announced to VoiceOver when it changes, and the three controls are reachable by keyboard on the Mac. Ticket 15's find in thread reuses this bar.
+- The next page loads when the list is scrolled to its end, with no marker text. Reaching the last row with VoiceOver or the keyboard loads it too. While it loads, the app's usual loading row shows ("Loading"); nothing shows when there are no more.
+- A hit on a thread's title alone stays in the results (D-317-3), since Amendment (11) searches titles. Opening it opens the thread at its default window, the newest posts, and marks the matched words in the title in the thread's header. The find bar reads "Matched the title" with Previous and Next disabled, where a thread with no match at all reads "No matches". "Matched the title" needs the title to hold every word of the search; a title that holds only some of them, with the rest in posts that no one post holds, reads "No matches". A thread whose title and posts both match opens at the first matching post, and the title is marked too. A matching post longer than the fold opens whole when it is opened or stepped to, so its words are drawn and marked.
+- The app asks 200 ms after the last key, a space included: a key that leaves the trimmed words as they were still starts the quiet time again while an ask waits for it.
+- With a thread open in the rail, Command-K shows the panel. From 1100 points the panel stays beside the rail and Escape, Up, Down and Return are its own while its field has the focus; Escape closes the panel and the thread stays. Under 1100 points the rail covers the main column, so Command-K closes the thread to show the panel.
+- A thread opened at a match outside the posts it draws moves its window to start at the match and hold 100 posts. "Newer posts" and "Newest" at its foot read on, so a match early in a long thread never builds every post since.
+- The search field takes at most 200 bytes of UTF-8, as console-api.md limits `q` (D-317-8): typing past the limit adds nothing, and a paste is cut at the last whole character within 200 bytes. No length message shows. If the console still refuses `q` for its length (400), the results area reads "Search is limited to 200 bytes", with no Try again.
+- On iPhone, Search opens over the place it was opened from, so Back and the edge swipe return to that channel or role's page; from 900 points it takes the main column. A thread's row and a ticket's row are separated by a one-point rule.
+- A page that fails to load after the first shows "Could not load more" and "Try again" in place of the loading row; it is not asked for again until Try again is pressed.
 
 ### 21. Files on a post
 
