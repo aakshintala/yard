@@ -363,7 +363,7 @@ fn the_jwt_is_signed_with_the_time_taken_after_the_key_is_read() {
 #[test]
 fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
     let status = "POST /repos/example/widgets/statuses/c1";
-    // The clock moves ten minutes between the refused JWT and its retry, as a
+    // The clock moves ten seconds between the refused JWT and its retry, as a
     // slow key read or a slow answer would move it.
     let (store, clock) = store();
     let moved = clock.clone();
@@ -373,7 +373,7 @@ fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
             401,
             r#"{"message": "A JSON web token could not be decoded"}"#,
         )
-        .before_send(move || moved.advance(Duration::from_secs(600))),
+        .before_send(move || moved.advance(Duration::from_secs(10))),
         installation(),
         token(1),
         reply(status, 201, "{}"),
@@ -388,15 +388,15 @@ fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
     let sent = stub.sent();
     assert_eq!(sent.len(), 4, "{:?}", stub.lines());
     // Times in seconds: the store's clock starts at 1 s, and the retry comes
-    // at 601 s. Each claim is 60 s before `iat` and 540 s after it.
+    // at 11 s. Each claim is 60 s before `iat` and 540 s after it.
     let refused = jwt_claims(&sent[0].authorization);
     assert_eq!(refused["iss"], REVIEWER_APP.to_string());
     assert_eq!(refused["iat"], 1 - 60);
     for retried in [1, 2] {
         let claims = jwt_claims(&sent[retried].authorization);
         assert_eq!(claims["iss"], REVIEWER_APP.to_string());
-        assert_eq!(claims["iat"], 601 - 60, "call {retried}");
-        assert_eq!(claims["exp"], 601 + 540, "call {retried}");
+        assert_eq!(claims["iat"], 11 - 60, "call {retried}");
+        assert_eq!(claims["exp"], 11 + 540, "call {retried}");
     }
     assert_eq!(sent[3].authorization, "Bearer tok-1");
 }
@@ -1148,19 +1148,59 @@ fn a_5xx_answer_is_a_wait_and_not_a_failure() {
     assert_eq!(stub.sent().len(), 5);
 }
 
+/// A stub whose URL every connection to is refused and no listener can take:
+/// binding port 0 hands out some other port, so nothing ever listens on 0.
+/// A freed ephemeral port is no good: a parallel test's stub can be handed
+/// it, and a request meant to be refused eats that stub's script (t-528).
+fn refused_stub() -> Stub {
+    let mut stub = Stub::start(Vec::new());
+    stub.url = "http://127.0.0.1:0".to_string();
+    stub
+}
+
 /// #172: a connection GitHub never answers is a wait too.
 #[test]
 fn a_refused_connection_is_a_wait_and_not_a_failure() {
-    let mut stub = Stub::start(Vec::new());
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    stub.url = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    let stub = refused_stub();
     let h = harness(&stub, "refused");
 
     match h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err() {
-        PortError::RateLimited { wait, .. } => assert_eq!(wait, OUTAGE_WAIT),
+        PortError::RateLimited { wait, message, .. } => {
+            assert_eq!(wait, OUTAGE_WAIT);
+            assert!(message.contains("GET "), "{message}");
+        }
         other => panic!("expected a wait, got {other}"),
     }
+}
+
+/// The flake behind `instances_sharing_a_cache_make_one_token` (t-528): the
+/// refused test used to free an ephemeral port and send a request to it.
+/// Parallel tests bind port 0 too, so another test's stub could be handed that
+/// port in between, and the request used up the first line of its script. A
+/// listener binding the address `refused_stub` points at must never get that
+/// port, and must see no connection from a request sent to it.
+#[test]
+fn a_refused_connection_test_must_not_reach_a_listener_that_took_its_port() {
+    let stub = refused_stub();
+    let refused_port: u16 = stub.url.rsplit(':').next().unwrap().parse().unwrap();
+    // Another test's stub binds the refused address, as the kernel may hand it out.
+    let taken = std::net::TcpListener::bind(("127.0.0.1", refused_port)).unwrap();
+    assert_ne!(
+        taken.local_addr().unwrap().port(),
+        refused_port,
+        "a listener can take the port the refused test sends to"
+    );
+    taken.set_nonblocking(true).unwrap();
+    let h = harness(&stub, "refused-taken");
+
+    let _ = h.github.fetch_pr(REPO, PrNumber(7));
+
+    // fetch_pr has returned: any connection it made is in the backlog already.
+    let accepted = taken.accept();
+    assert!(
+        matches!(&accepted, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the refused-connection test's request reached another listener: {accepted:?}"
+    );
 }
 
 #[test]
@@ -1426,6 +1466,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
             title_max: 80,
+            second_review: None,
         },
     };
 
@@ -1570,6 +1611,32 @@ fn a_merge_is_not_sent_again_when_the_wait_leaves_the_lease_short() {
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
     assert_eq!(merge_puts(&stub), 1, "{:?}", stub.lines());
+}
+
+/// A post or merge under the review gate is bounded as a whole: a retry whose
+/// start would come after the gated call used its time is not sent.
+#[test]
+fn a_status_post_is_not_sent_again_after_the_gated_call_used_its_time() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "gated-deadline");
+    let clock = h.clock.clone();
+    let github = h
+        .github
+        .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(25))));
+
+    let error = github
+        .post_status(REPO, &CommitSha("c1".to_string()), ReviewStatus::Approved)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::RateLimited { .. }), "{error:?}");
+    let posts = stub.lines().into_iter().filter(|l| l == status).count();
+    assert_eq!(posts, 1, "{:?}", stub.lines());
 }
 
 /// A lease with more than the timeout left lets the merge go.

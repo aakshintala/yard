@@ -566,6 +566,13 @@ pub struct ReviewOrder {
     /// environment, and never written to disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetch_token: Option<LaneToken>,
+    /// The nonce `yardd` made for this launch and keeps on the job's row:
+    /// the review worker answers `started`, `find` and `result` with it and
+    /// the head, and `yardd` writes the job's receipt only when both are the
+    /// row's (identities.md, the amendment of 2026-12-06). It grants
+    /// nothing by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
 }
 
 /// How long an order `yardd` sends stays valid.
@@ -3434,6 +3441,7 @@ impl JobRunner for LiveJobRunner {
             usage: Usage::default(),
             output: JobOutput::None,
             errors: None,
+            cut: false,
         };
         if kind == JobKind::Check {
             let (failed, flaky) = self.after_rerun(key)?;
@@ -3466,6 +3474,7 @@ impl JobRunner for LiveJobRunner {
                 tokens: None,
                 usage: Usage::default(),
                 errors: None,
+                cut: false,
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
@@ -3494,6 +3503,8 @@ impl JobRunner for LiveJobRunner {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");
+                result.cut =
+                    read(&dir.join("exit"))?.is_some_and(|exit| exit.trim() == supervise::LOST);
                 // A stopped, timed out or lease-lost job still has the turns
                 // it ran: its supervisor kept them in the record. One whose
                 // supervisor died before writing the record has them in its
@@ -3552,6 +3563,7 @@ impl JobRunner for LiveJobRunner {
                 .join("stderr")
                 .is_file()
                 .then(|| dir.join("stderr").display().to_string()),
+            cut: record.is_some_and(builtin::cut_in),
         })
     }
 }

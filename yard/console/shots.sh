@@ -82,4 +82,12 @@ for mode in light dark; do
   shot "weights-channel-$mode" "/console/index.html?fixtures=1#w/identities" 1280 900 "" "$mode"
   shot "weights-ticket-$mode" "/console/index.html?fixtures=1#needs/t/t-33" 1280 900 "" "$mode"
 done
+# The left column as home (ticket 30, t-279): Inbox, Channels, Direct and the Yard section at 1280px, light and dark.
+for mode in light dark; do
+  shot "column-$mode" "/console/index.html?fixtures=1#inbox" 1280 900 "" "$mode"
+done
+# The thread beside its channel (console-api.md ticket 61): a channel at 1440px with no thread, with a thread, and with the thread by itself.
+shot channel-alone "/console/index.html?fixtures=1#w/identities" 1440 900
+shot channel-thread "/console/index.html?fixtures=1#w/identities/topic/10" 1440 900
+shot thread-solo "/console/index.html?fixtures=1#w/identities/topic/10?solo=1" 1440 900
 echo "shots.sh: wrote $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots to $out"

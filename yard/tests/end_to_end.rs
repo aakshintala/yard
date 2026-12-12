@@ -133,6 +133,7 @@ impl World {
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
                 title_max: 80,
+                second_review: None,
             },
         }
     }
@@ -7203,7 +7204,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         findings: vec![(
-            "the widget crashes on an empty list".to_string(),
+            "the widget crashes on an empty list (src/widget.rs)".to_string(),
             Cause::Implementation,
         )],
     };
@@ -7349,6 +7350,131 @@ fn a_verify_s_titles_name_the_tickets_it_files() {
     );
 }
 
+/// D-506-1: a pre-existing finding or an `elsewhere` string is filed only
+/// when the code it cites is on main as it says. A finding quoting a line
+/// main no longer has, and a sighting in a file main lacks, close here with
+/// no ticket, and `verify.done` says each was not found on main.
+#[test]
+fn a_finding_whose_cited_code_main_lacks_files_no_ticket() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_absent_on_main(&["let fields = text.split(',');"]);
+    world.git.set_not_on_main(&["src/gone.rs", "worker.toml"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: `let fields = text.split(',');` drops the last field",
+            "src/widget.rs:9: `let n = list[0];` panics on an empty list",
+            "`test_threads` in worker.toml is rejected",
+            "the widget panics on an empty list",
+        ],
+        &[
+            "src/gone.rs:3: the gone module leaks a handle",
+            "src/list.rs:9: the list loses its last item",
+            "`src/gone.rs` calls `old_call()` without checking its error",
+            "something leaks a handle",
+        ],
+        &[],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let filed = world.store.list_tickets().unwrap();
+    let bodies: Vec<&str> = filed[1..].iter().map(|t| t.body.as_str()).collect();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert!(bodies[0].starts_with("src/widget.rs:9:"), "{bodies:?}");
+    assert!(bodies[1].starts_with("src/list.rs:9:"), "{bodies:?}");
+    assert!(world.store.open_findings(ticket).unwrap().is_empty());
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    assert!(warning.contains("finding 1 not found on main"), "{warning}");
+    assert!(
+        warning.contains("elsewhere:0 not found on main"),
+        "{warning}"
+    );
+    assert!(!warning.contains("finding 2"), "{warning}");
+    // A citation with no line number is checked too, and one citing no file
+    // is not shown to hold.
+    assert!(warning.contains("finding 3 not found on main"), "{warning}");
+    assert!(warning.contains("finding 4 not found on main"), "{warning}");
+    assert!(
+        warning.contains("elsewhere:2 not found on main"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("elsewhere:3 not found on main"),
+        "{warning}"
+    );
+}
+
+/// D-506-1 and review-rounds.md sections 1a-1b: a finding listed as
+/// pre-existing takes the cause `older` whether or not a ticket is filed. A
+/// text is checked on every quoted span (backticks, single or double
+/// quotes) and on every file it cites: a second span, a quoted line or a
+/// second file that main lacks keeps it from being filed.
+#[test]
+fn a_preexisting_finding_not_found_on_main_is_older_and_every_quote_and_file_is_checked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_absent_on_main(&["old_call()", "let n = list[0];"]);
+    world.git.set_not_on_main(&["src/gone.rs"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: `parse()` calls `old_call()` without checking it",
+            "src/widget.rs:4: 'let n = list[0];' panics on an empty list",
+            "src/gone.rs leaks a handle; see src/other.rs",
+            "src/widget.rs:4: `parse()` leaks a handle",
+        ],
+        &[],
+        &[],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let filed = world.store.list_tickets().unwrap();
+    assert_eq!(filed.len(), 2, "{filed:?}");
+    assert!(
+        filed[1].body.contains("`parse()` leaks"),
+        "{}",
+        filed[1].body
+    );
+    let causes: Vec<_> = world
+        .store
+        .findings(ticket)
+        .unwrap()
+        .into_iter()
+        .map(|finding| finding.cause)
+        .collect();
+    assert_eq!(causes, [Cause::Older; 4]);
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    for id in 1..=3 {
+        assert!(
+            warning.contains(&format!("finding {id} not found on main")),
+            "{warning}"
+        );
+    }
+    assert!(!warning.contains("finding 4"), "{warning}");
+    assert_eq!(verified.payload["causes"]["1"], "older", "{verified:?}");
+}
+
 /// A missing, an empty and an over-long title each fall back: to `Review
 /// finding in <path>` for text with a `path:line` prefix, to the text's
 /// words cut at a word otherwise, within `title_max` characters, and the
@@ -7358,7 +7484,7 @@ fn a_missing_empty_or_long_title_falls_back_within_the_limit() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let words = "the widget drops its fourth item whenever the list it was handed is \
-                 already full and nobody is told";
+                 already full and nobody is told (src/widget.rs)";
     let long = "é".repeat(81);
     verify_files(
         &world,
@@ -9433,6 +9559,7 @@ fn try_run_with_deep_paths(
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
             title_max: 80,
+            second_review: None,
         },
     };
     conductor.run(ticket)
@@ -14839,6 +14966,9 @@ struct RecordedBy<'a> {
     reviews: usize,
     started: Cell<usize>,
     trust_at_behaviour: Option<&'a Store>,
+    /// Records carry `by` only once trust is on, as a lane's had no actor
+    /// before it.
+    once_trusted: bool,
 }
 
 impl JobRunner for RecordedBy<'_> {
@@ -14853,12 +14983,12 @@ impl JobRunner for RecordedBy<'_> {
         {
             store.trust_reviews("admin").unwrap();
         }
-        // As the review router does: the launch is marked as sent as it goes
-        // out, and unmarked when it does not.
+        // As the review worker's runner and yardd's handler of its answer do:
+        // the launch's nonce goes on the row as it goes out, and the job's
+        // receipt is written from the worker's `started`, which carries it.
         let marks = self.recorded_by(spec.kind).is_some();
-        if marks {
-            self.store.mark_review_sent(key).unwrap();
-        }
+        let head = spec.head.clone().unwrap_or(CommitSha(String::new()));
+        let nonce = marks.then(|| self.store.order_review(key, &head).unwrap());
         let started = (|| {
             if spec.kind == JobKind::Review {
                 if self.started.get() == self.reviews {
@@ -14868,8 +14998,17 @@ impl JobRunner for RecordedBy<'_> {
             }
             self.inner.start(key, spec)
         })();
-        if marks && started.is_err() {
-            self.store.clear_review_sent(key).unwrap();
+        if let (Some(nonce), Ok(_)) = (nonce, &started) {
+            let answer = yard::store::ReviewAnswer {
+                key: key.to_string(),
+                nonce,
+                head: head.0,
+            };
+            let how = yard::store::ReceiptAnswer::Started;
+            self.store
+                .record_receipt(&answer, how, "worker:review@test", 0)
+                .unwrap()
+                .unwrap();
         }
         started
     }
@@ -14894,6 +15033,7 @@ impl JobRunner for RecordedBy<'_> {
         let reviews = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
         let trusted = self
             .trust_at_behaviour
+            .or(self.once_trusted.then_some(self.store))
             .is_none_or(|store| store.review_trusted().unwrap());
         self.by.filter(|_| reviews && trusted).map(str::to_string)
     }
@@ -14925,6 +15065,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
         reviews: usize::MAX,
         started: Cell::new(0),
         trust_at_behaviour: None,
+        once_trusted: false,
     };
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
@@ -14946,6 +15087,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
             reviews: 1,
             started: Cell::new(0),
             trust_at_behaviour: None,
+            once_trusted: false,
         };
         let _ = world.conductor_over("lane-a", &jobs).run(ticket);
         assert_eq!(world.github.statuses(), [], "{written:?}");
@@ -14971,6 +15113,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
             reviews: 1,
             started: Cell::new(0),
             trust_at_behaviour: None,
+            once_trusted: false,
         };
         let _ = world.conductor_over("lane-a", &jobs).run(ticket);
         assert_eq!(world.github.statuses(), [], "{refused}");
@@ -14994,6 +15137,7 @@ fn a_ticket_reviewed_before_trust_on_is_reviewed_again_on_the_same_head() {
         reviews: usize::MAX,
         started: Cell::new(0),
         trust_at_behaviour: Some(&world.store),
+        once_trusted: false,
     };
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
@@ -15056,6 +15200,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         reviews: usize::MAX,
         started: Cell::new(0),
         trust_at_behaviour: None,
+        once_trusted: false,
     };
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
@@ -15064,10 +15209,16 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
     let all = world.store.jobs(ticket).unwrap();
     let ended = all.iter().find(|job| job.id == stale.id).unwrap();
     assert_eq!(ended.state, Some(JobState::Failed));
-    assert!(!world.store.job_review_sent(stale.id).unwrap());
+    assert!(!world.store.job_to_review_worker(stale.id).unwrap());
+    // It never had a receipt, so it got no token and its end counts nothing.
+    assert_eq!(world.store.review_receipt(stale.id).unwrap(), None);
+    let grant = world
+        .store
+        .review_grant("example/widgets", Some(&stale.key));
+    assert!(grant.unwrap().is_err());
     let sent: Vec<_> = all
         .iter()
-        .filter(|job| world.store.job_review_sent(job.id).unwrap())
+        .filter(|job| world.store.job_to_review_worker(job.id).unwrap())
         .map(|job| job.kind)
         .collect();
     assert!(sent == [JobKind::Review, JobKind::Behaviour], "{sent:?}");
@@ -15078,6 +15229,290 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
             .iter()
             .all(|actor| *actor == by)
     );
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("c1"), ReviewStatus::Approved)]
+    );
+}
+
+/// A world whose store is a file, so a hold can open the same store on its
+/// own thread, as `yard review trust-on` reaches `yardd`'s.
+fn world_on_file() -> (World, std::path::PathBuf) {
+    let mut world = World::new();
+    let path = world.passes.join("yard.db");
+    std::fs::create_dir_all(&world.passes).unwrap();
+    world.store = Store::open(&path, world.clock.clone()).unwrap();
+    (world, path)
+}
+
+/// `yard review trust-on` from another opener of the store at `path`.
+fn trust_on_at(path: &std::path::Path, limit: Duration) -> Result<yard::store::Trust, String> {
+    let store = Store::open(path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
+    yard::conductor::review_gate::trust_on(&store, &[], &|_| Ok(false), limit, "admin")
+}
+
+/// The review worker's runner over `world`, as `trust-on` leaves it.
+fn review_worker_runs(world: &World) -> RecordedBy<'_> {
+    RecordedBy {
+        inner: &world.jobs,
+        store: &world.store,
+        by: Some("worker:review"),
+        reviews: usize::MAX,
+        started: Cell::new(0),
+        trust_at_behaviour: None,
+        once_trusted: true,
+    }
+}
+
+fn named(world: &World, ticket: TicketId, name: &str) -> Vec<serde_json::Value> {
+    let events = world.store.events(ticket).unwrap();
+    let named = events.into_iter().filter(|event| event.name == name);
+    named.map(|event| event.payload).collect()
+}
+
+/// The amendment of 2026-12-06: a pass that read its events before
+/// `trust-on` and reaches the post of `yard/review` after it does not post,
+/// and writes `review.pass_fenced`. The pass is held between its read and
+/// the post while `trust-on` runs.
+#[test]
+fn a_pass_that_read_before_trust_on_does_not_post_after_it() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let trusted = Arc::new(AtomicBool::new(false));
+    let seen = trusted.clone();
+    gate.hold_before_check(Some(Box::new(move |act| {
+        if act == Act::Post && !seen.swap(true, Ordering::SeqCst) {
+            trust_on_at(&path, Duration::from_secs(5)).unwrap();
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_before_check(None);
+    assert!(
+        trusted.load(Ordering::SeqCst),
+        "the pass never reached the post"
+    );
+    assert_eq!(world.github.statuses(), []);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    let fenced = named(&world, ticket, "review.pass_fenced");
+    assert_eq!(fenced.len(), 1, "{fenced:?}");
+    assert_eq!(fenced[0]["about"], "post yard/review");
+    assert_eq!(fenced[0]["read"], 0);
+    assert_eq!(fenced[0]["now"], 1);
+}
+
+/// The amendment of 2026-12-06: a pass that read its events before
+/// `trust-on` and reaches the merge after it does not merge, and writes
+/// `review.pass_fenced`. Its head's `yard/review` was posted under the lower
+/// counter, so the next pass does not merge it either: review and verify are
+/// asked for again, and the head is posted again under the new counter
+/// before it is merged.
+#[test]
+fn a_pass_that_read_before_trust_on_does_not_merge_after_it_and_the_head_is_reviewed_again() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let trusted = Arc::new(AtomicBool::new(false));
+    let seen = trusted.clone();
+    gate.hold_before_check(Some(Box::new(move |act| {
+        if act == Act::Merge && !seen.swap(true, Ordering::SeqCst) {
+            trust_on_at(&path, Duration::from_secs(5)).unwrap();
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    assert!(
+        trusted.load(Ordering::SeqCst),
+        "the pass never reached the merge"
+    );
+    // Posted under the counter it read; not merged after trust-on.
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("c1"), ReviewStatus::Approved)]
+    );
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    let fenced = named(&world, ticket, "review.pass_fenced");
+    assert_eq!(fenced.len(), 1, "{fenced:?}");
+    assert_eq!(fenced[0]["about"], "merge");
+    let reviews_before = world.job_kinds().len();
+
+    let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+    gate.hold_before_check(None);
+    assert_eq!(report, done());
+    let asked = named(&world, ticket, "review.asked_again");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["commit"], "c1");
+    assert_eq!(asked[0]["epoch"], 1);
+    // The records from before trust-on have no actor and do not count, so
+    // the head is reviewed by the review worker; its `yard/review` is still
+    // the one posted under the lower counter, so before the merge review
+    // and the behaviour review are asked for again, and the head is posted
+    // again under the new counter.
+    let again = &world.job_kinds()[reviews_before..];
+    let twice = [JobKind::Review, JobKind::Behaviour].repeat(2);
+    assert_eq!(again, twice);
+    let rows = world.store.events(ticket).unwrap();
+    let at = |name: &str| rows.iter().rposition(|row| row.name == name).unwrap();
+    assert!(at("review.asked_again") < at("review.done"));
+    assert!(at("review.done") < at("merge.done"));
+    assert_eq!(
+        world.github.statuses(),
+        [
+            (sha("c1"), ReviewStatus::Approved),
+            (sha("c1"), ReviewStatus::Approved)
+        ]
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// A head whose `yard/review` was posted with no counter recorded, and on
+/// which no merge was refused, is not merged on that status: review and
+/// verify are asked for again, and no merge is sent until the head is posted
+/// again under the counter. The counter's record is lost between the post
+/// and the merge.
+#[test]
+fn a_head_with_no_recorded_counter_is_reviewed_again_and_not_merged_on() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    world.store.trust_reviews("admin").unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let lost = Arc::new(AtomicBool::new(false));
+    let seen = lost.clone();
+    gate.hold_before_check(Some(Box::new(move |act| {
+        if act == Act::Merge && !seen.swap(true, Ordering::SeqCst) {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute("DELETE FROM review_posts", []).unwrap();
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_before_check(None);
+    assert!(lost.load(Ordering::SeqCst));
+    // No merge was refused on the head: only the missing counter says to ask.
+    assert!(!world.record(ticket).contains(&"merge.refused".to_string()));
+    let asked = named(&world, ticket, "review.asked_again");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["commit"], "c1");
+    let kinds = world.job_kinds();
+    let count = |want: JobKind| kinds.iter().filter(|kind| **kind == want).count();
+    assert_eq!(count(JobKind::Review), 2, "{kinds:?}");
+    assert_eq!(count(JobKind::Behaviour), 2, "{kinds:?}");
+    // No verify job is ordered: the ticket has no finding to verify, so the
+    // verify record is the one the asking again discards, with the review's.
+    // The merge came only after the head was reviewed again and posted under
+    // the counter: nothing merged on the unrecorded status.
+    let rows = world.store.events(ticket).unwrap();
+    let at = |name: &str| rows.iter().rposition(|row| row.name == name).unwrap();
+    assert!(at("review.asked_again") < at("review.done"));
+    assert!(at("review.done") < at("merge.done"));
+    let first_ask = rows
+        .iter()
+        .position(|row| row.name == "review.asked_again")
+        .unwrap();
+    assert!(
+        rows[first_ask..]
+            .iter()
+            .take_while(|row| row.name != "review.done")
+            .all(|row| row.name != "merge.done"),
+        "no merge sent before the head was reviewed again"
+    );
+    assert_eq!(world.github.statuses().len(), 2);
+}
+
+/// The amendment of 2026-12-06: a pass held after its second read of the
+/// counter, under the gate, has decided on the counter it read, and
+/// `trust-on` returns only once that pass's call has returned: no post goes
+/// out after `trust-on` on a decision made before it.
+#[test]
+fn trust_on_returns_only_after_a_post_under_way_has_returned() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let done_rx_held = Arc::new(Mutex::new(done_rx));
+    let done_rx = done_rx_held.clone();
+    let thread = Arc::new(Mutex::new(None));
+    let spawned = thread.clone();
+    let watched = gate.clone();
+    gate.hold_after_check(Some(Box::new(move |act| {
+        if act != Act::Post || spawned.lock().unwrap().is_some() {
+            return;
+        }
+        let path = path.clone();
+        let done_tx = done_tx.clone();
+        *spawned.lock().unwrap() = Some(std::thread::spawn(move || {
+            let trust = trust_on_at(&path, Duration::from_secs(30));
+            done_tx.send(trust.is_ok()).unwrap();
+        }));
+        // trust-on waits for this post, which is under way: hold the post
+        // until trust-on is waiting on the gate, and check it has not
+        // returned meanwhile.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while watched.waiting() == 0 {
+            assert!(std::time::Instant::now() < until, "trust-on never waited");
+            std::thread::yield_now();
+        }
+        assert_eq!(watched.under_way(), 1);
+        assert!(
+            done_rx_held.lock().unwrap().try_recv().is_err(),
+            "trust-on returned while a post was under way"
+        );
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_after_check(None);
+    // Posted on the decision made under the gate before trust-on.
+    assert_eq!(
+        world.github.statuses()[0],
+        (sha("c1"), ReviewStatus::Approved)
+    );
+    assert!(
+        done_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+    );
+    thread.lock().unwrap().take().unwrap().join().unwrap();
+    assert!(world.store.review_trusted().unwrap());
+}
+
+/// The amendment of 2026-12-06: `trust-on` waits for a call under way no
+/// longer than a call to GitHub may take, and then is refused, raising
+/// nothing; the pass's post, decided before it, goes out.
+#[test]
+fn trust_on_waits_for_a_post_under_way_no_longer_than_its_limit() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let refused = Arc::new(Mutex::new(None));
+    let seen = refused.clone();
+    gate.hold_after_check(Some(Box::new(move |act| {
+        if act == Act::Post && seen.lock().unwrap().is_none() {
+            let path = path.clone();
+            let trust = std::thread::spawn(move || trust_on_at(&path, Duration::from_millis(100)));
+            *seen.lock().unwrap() = Some(trust.join().unwrap());
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_after_check(None);
+    let refused = refused
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the post was never held");
+    let error = refused.unwrap_err();
+    assert!(error.contains("still under way"), "{error}");
+    assert!(!world.store.review_trusted().unwrap());
+    assert_eq!(world.store.review_epoch().unwrap(), 0);
     assert_eq!(
         world.github.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
@@ -15852,6 +16287,96 @@ fn with_the_base_still_the_merge_check_runs_once() {
     assert_eq!(merge_checks(&world).len(), 1);
 }
 
+/// DECISION-mergerecheck-1: a merge check that passed leaves a receipt keyed
+/// by the merge's tree, so the retry after main moved during the merge call
+/// checks the same tree by the receipt and runs no second merge check.
+#[test]
+fn a_merge_check_on_a_tree_it_passed_before_is_answered_by_its_receipt() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main1"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(merge_checks(&world).len(), 1, "the receipt answered it");
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// The script's result depends on the head and main it merged: the same tree
+/// from another main is checked again, as a pass the first main excused or
+/// one the head's own copy of main made needless would not hold for it.
+#[test]
+fn a_merge_check_on_the_same_tree_from_another_main_runs_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main2"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        merge_checks(&world).len(),
+        2,
+        "another main is another check"
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
 #[test]
 fn a_merge_check_that_passes_on_the_merge_with_main_lets_the_pushed_head_merge() {
     let world = World::new();
@@ -16248,4 +16773,369 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
     assert_eq!(parked(&world), ["surveyor", "surveyor"]);
     let kinds = world.job_kinds();
     assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 1);
+}
+
+/// A conductor whose repo names `crates/loop/src/reviewer` for a second
+/// review by `surveyor`, and `scripts/check` as a file a required check
+/// runs (move.md, "A second review for named paths").
+fn second_review_conductor(world: &World) -> Conductor<'_> {
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.second_review = Some(yard::config::SecondReviewGate {
+        paths: vec!["crates/loop/src/reviewer".to_string()],
+        check_paths: vec!["scripts/check".to_string()],
+        role: "surveyor".to_string(),
+    });
+    conductor
+}
+
+/// A world whose build runs on family `a` and whose reviews take `reviews`.
+fn second_review_world(reviews: &[(&str, &str)]) -> World {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-1", "a")]);
+    let reviews = reviews
+        .iter()
+        .map(|(model, family)| entry(model, family))
+        .collect();
+    world.jobs.use_list(JobKind::Review, Tier::Normal, reviews);
+    world
+}
+
+/// The models of the ticket's review jobs, oldest first.
+fn review_models(world: &World, ticket: TicketId) -> Vec<String> {
+    let jobs = world.store.jobs(ticket).unwrap();
+    jobs.into_iter()
+        .filter(|job| job.kind == JobKind::Review)
+        .filter_map(|job| job.model)
+        .collect()
+}
+
+/// The ticket's pushed head, as its newest `push.done` names it.
+fn pushed_head(world: &World, ticket: TicketId) -> String {
+    let events = world.store.events(ticket).unwrap();
+    let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+    pushed.payload["commit"].as_str().unwrap().to_string()
+}
+
+fn approve(world: &World, ticket: TicketId, role: &str, head: &str) {
+    append(
+        world,
+        ticket,
+        &Event::SecondReviewApproved {
+            role: role.to_string(),
+            head: CommitSha(head.to_string()),
+        },
+    );
+}
+
+/// A diff that touches a named path waits at merge for a review by a family
+/// neither the build (`a`) nor the first review (`b`) used, and merges once
+/// that review ends with no finding.
+#[test]
+fn a_named_path_merges_after_a_third_family_reviews_it() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs", "README.md"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_with(&world, &second_review_conductor(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(review_models(&world, ticket), ["b-1", "c-1"]);
+    let started = world.jobs.started();
+    let second = started
+        .iter()
+        .filter(|spec| spec.kind == JobKind::Review)
+        .nth(1)
+        .unwrap();
+    assert_eq!(second.authors, ["a", "b"]);
+    assert!(second.brief.contains("crates/loop/src/reviewer/mod.rs"));
+    let events = world.store.events(ticket).unwrap();
+    let due = events
+        .iter()
+        .find(|e| e.name == "second_review.due")
+        .unwrap();
+    assert_eq!(
+        due.payload,
+        serde_json::json!({
+            "head": pushed_head(&world, ticket),
+            "paths": ["crates/loop/src/reviewer/mod.rs"],
+            "role": "surveyor",
+        })
+    );
+    let nodes: Vec<_> = events
+        .iter()
+        .filter(|e| e.name == "review.done")
+        .map(|e| e.payload["node"].clone())
+        .collect();
+    assert!(
+        nodes.contains(&serde_json::json!("second_review")),
+        "{nodes:?}"
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// The second review's findings go through the usual fix round, and its
+/// own verify judges the fix.
+#[test]
+fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .jobs
+        .use_list(JobKind::Verify, Tier::Normal, vec![entry("c-2", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    // The first review approves; the second finds one thing.
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review { findings: vec![] },
+    );
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            findings: vec![(
+                "The reviewer drops a finding it cannot parse.".to_string(),
+                Cause::Implementation,
+            )],
+        },
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_with(&world, &second_review_conductor(&world), ticket),
+        Outcome::Done
+    );
+
+    let kinds = world.job_kinds();
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 1);
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Verify).count(), 1);
+    let events = world.store.events(ticket).unwrap();
+    let verify = events.iter().find(|e| e.name == "verify.done").unwrap();
+    assert_eq!(verify.payload["node"], "second_review");
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// With no third family on the review list, the merge waits with cause
+/// `second_review`, saying so, until `role` approves the head being merged.
+/// A test file under a named prefix is a match too.
+#[test]
+fn a_named_path_with_no_third_family_merges_on_the_role_s_approval() {
+    let world = second_review_world(&[("b-1", "b")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/tests/parse.rs"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("no third model family"), "{why}");
+    assert!(why.contains("surveyor's approval"), "{why}");
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+
+    // An approval of another head, or by another role, does not count.
+    let head = pushed_head(&world, ticket);
+    approve(&world, ticket, "surveyor", "0ld");
+    approve(&world, ticket, "flywheel", &head);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+
+    approve(&world, ticket, "surveyor", &head);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(review_models(&world, ticket), ["b-1"]);
+}
+
+/// A diff that touches no named path merges as it does today.
+#[test]
+fn a_diff_touching_no_named_path_merges_with_no_second_review() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewers.rs", "README.md"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_with(&world, &second_review_conductor(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(review_models(&world, ticket), ["b-1"]);
+    assert!(
+        !world
+            .record(ticket)
+            .contains(&"second_review.due".to_string())
+    );
+}
+
+/// A diff that changes what a required check does waits for `role`'s
+/// approval, whatever the paths: no review stands in for it.
+#[test]
+fn a_change_to_a_required_check_waits_for_the_role_s_approval() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world.git.set_changed_paths(&["scripts/check"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("required check"), "{why}");
+    assert_eq!(review_models(&world, ticket), ["b-1"]);
+
+    approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
+/// An approval by a role the repo no longer names does not stop the review:
+/// after `role` changes, a head approved by the old role is reviewed by a
+/// third family when one is configured.
+#[test]
+fn an_approval_by_a_role_the_repo_dropped_does_not_stop_the_second_review() {
+    let world = second_review_world(&[("b-1", "b")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let surveyor = second_review_conductor(&world);
+    assert!(matches!(
+        drive_with(&world, &surveyor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+
+    // The repo now names flywheel, and a third family is configured.
+    world.jobs.use_list(
+        JobKind::Review,
+        Tier::Normal,
+        vec![entry("b-1", "b"), entry("c-1", "c")],
+    );
+    let mut flywheel = second_review_conductor(&world);
+    flywheel.config.second_review.as_mut().unwrap().role = "flywheel".to_string();
+    assert_eq!(drive_with(&world, &flywheel, ticket), Outcome::Done);
+
+    assert_eq!(review_models(&world, ticket), ["b-1", "c-1"]);
+}
+
+/// A first review that failed on family `b` and was done by `c` still rules
+/// `b` out of the second review.
+#[test]
+fn a_failed_first_review_attempt_s_family_is_left_out_of_the_second_review() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Failed, JobOutput::None);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Park(_)
+    ));
+
+    // The retry can only run on `c`; the second review then has no family
+    // left, and waits.
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("c-1", "c")]);
+    unpark(&world, ticket);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    // `b` is available again, but its failed first review attempt rules it
+    // out.
+    world.jobs.use_list(
+        JobKind::Review,
+        Tier::Normal,
+        vec![entry("b-1", "b"), entry("c-1", "c")],
+    );
+    let outcome = drive_with(&world, &conductor, ticket);
+    let models = review_models(&world, ticket);
+    assert_eq!(models, ["b-1", "c-1"], "{models:?}");
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("no third model family"), "{why}");
+}
+
+/// A fix run on the second reviewer's own family takes that review's
+/// standing away: the merge waits for `role`.
+#[test]
+fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .jobs
+        .use_list(JobKind::Fix, Tier::Normal, vec![entry("c-2", "c")]);
+    world
+        .jobs
+        .use_list(JobKind::Verify, Tier::Normal, vec![entry("b-2", "b")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review { findings: vec![] },
+    );
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            findings: vec![(
+                "The reviewer drops a finding it cannot parse.".to_string(),
+                Cause::Implementation,
+            )],
+        },
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("also wrote a fix"), "{why}");
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+
+    approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
 }

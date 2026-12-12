@@ -17,6 +17,7 @@ use super::position::{
     REVIEWS, Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen,
     stuck_seen,
 };
+use super::review_gate::{self, Act, ReviewGate};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
@@ -39,6 +40,7 @@ use crate::store::{
     WIP_SAVED, command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, LockWatch, RunId, TicketId, Tier, Timestamp};
+use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -93,6 +95,9 @@ pub struct Config {
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
+    /// The repo's `second_review`, as the merge step reads it: `None` when
+    /// it sets none (move.md, "A second review for named paths").
+    pub second_review: Option<crate::config::SecondReviewGate>,
 }
 
 pub struct Conductor<'a> {
@@ -378,6 +383,9 @@ fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
 /// releases it at once whatever copies remain.
 struct PassLock(File);
 
+/// The pipeline node of the second review for named paths.
+const SECOND_REVIEW: &str = "second_review";
+
 /// One call of [`Conductor::step`]: its arguments and the families that
 /// wrote the change, which the arms split out of it, and the jobs they
 /// launch, read. The arms live in their own functions so `step`'s frame
@@ -474,7 +482,11 @@ impl Conductor<'_> {
         // Whether this pass has found the worktree where the record has it.
         let mut located = false;
         loop {
-            let facts = Facts::fold(&self.events(ticket.id)?);
+            // The counter is read before the events, so a `trust-on` between
+            // the two leaves this pass with the older value, and fenced.
+            let epoch = self.store.review_epoch()?;
+            let mut facts = Facts::fold(&self.events(ticket.id)?);
+            facts.review_epoch = epoch;
             // The worktree is read before the PR: a failed or limited read
             // of the old head must not hold back the new one. A requested
             // close reads no PR and holds its own claim below.
@@ -1245,12 +1257,97 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Start `act` under the review gate (identities.md, the amendment of
+    /// 2026-12-06): read the review trust counter again, and when it is not
+    /// the one this pass read with its events, record
+    /// [`crate::store::REVIEW_PASS_FENCED`] and give `None`, so the pass does
+    /// neither the post nor the merge and ends. The gate is held until the
+    /// returned guard drops, at the end of the act's call to GitHub.
+    fn gated<'g>(
+        &self,
+        gate: &'g ReviewGate,
+        act: Act,
+        ticket: TicketId,
+        facts: &Facts,
+    ) -> Result<Option<review_gate::Shared<'g>>, ConductorError> {
+        gate.before_check(act);
+        let held = gate.shared();
+        let now = self.store.review_epoch()?;
+        if now != facts.review_epoch {
+            drop(held);
+            let payload = json!({
+                "ticket": ticket.to_string(),
+                "about": act.word(),
+                "read": facts.review_epoch,
+                "now": now,
+            });
+            self.store
+                .append_event(ticket, crate::store::REVIEW_PASS_FENCED, &payload)?;
+            return Ok(None);
+        }
+        gate.after_check(act);
+        Ok(Some(held))
+    }
+
+    /// With review trust on, whether `head`'s newest `yard/review` was
+    /// posted under a lower counter than this pass read, or has none recorded
+    /// (`recorded`: it was posted by this pass, which records before it
+    /// posts; or the record held the head before `trust-on` and shows a
+    /// merge tried on it or no review of it since): then the reviews and verifies on it are asked for
+    /// again ([`crate::store::REVIEW_ASKED_AGAIN`]), once per counter, and
+    /// the head is not merged on that status.
+    fn asked_again(
+        &self,
+        ticket: TicketId,
+        head: &CommitSha,
+        facts: &Facts,
+        recorded: bool,
+    ) -> Result<bool, ConductorError> {
+        if facts.review_epoch == 0 {
+            return Ok(false);
+        }
+        let rows = self.store.events(ticket)?;
+        let already = rows.iter().any(|row| {
+            row.name == crate::store::REVIEW_ASKED_AGAIN
+                && row.payload["commit"] == head.0
+                && row.payload["epoch"] == facts.review_epoch
+        });
+        if already {
+            return Ok(false);
+        }
+        let stale = match self.store.review_post_epoch(ticket, head)? {
+            Some(posted) => posted < facts.review_epoch,
+            // No counter recorded: the status may be one posted before the
+            // upgrade, which wrote none. A head the record held before
+            // `trust-on` (an event on it, or a merge refused on it) may carry
+            // such a status; a head first seen after it cannot.
+            None => {
+                // `recorded`: the post was recorded before it went out, so
+                // none now means the record of its counter was lost.
+                recorded
+                    || self.store.head_older_than_trust(ticket, head)?
+                    || rows.iter().any(|row| {
+                        matches!(
+                            Event::from_row(row),
+                            Ok(Event::MergeRefused { commit, .. }) if commit == *head
+                        )
+                    })
+            }
+        };
+        if stale {
+            let payload = json!({"commit": head.0, "epoch": facts.review_epoch});
+            self.store
+                .append_event(ticket, crate::store::REVIEW_ASKED_AGAIN, &payload)?;
+        }
+        Ok(stale)
+    }
+
     /// The actor a `kind` job's record carries: the review worker's, for a
     /// job that was sent to it. A job that ran where it ran before trust,
     /// and so is not the review worker's, carries none and does not count.
     fn recorded_by(&self, job: JobId, kind: JobKind) -> Result<Option<String>, StoreError> {
         match self.jobs.recorded_by(kind) {
-            Some(by) if self.store.job_review_sent(job)? => Ok(Some(by)),
+            Some(by) if self.store.job_to_review_worker(job)? => Ok(Some(by)),
             _ => Ok(None),
         }
     }
@@ -1321,7 +1418,7 @@ impl Conductor<'_> {
     }
 
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
-        let rows = crate::store::counting(self.store.events(ticket)?, self.store.review_trusted()?);
+        let rows = self.store.counting(self.store.events(ticket)?)?;
         let read = |row| {
             Event::from_row(&row).map_err(|source| ConductorError::BadEvent {
                 seq: row.seq,
@@ -1591,6 +1688,29 @@ impl Conductor<'_> {
                 return Ok(false);
             }
         };
+        // A merge with main whose tree passed the merge check on this host
+        // before, as a retry after the base moved or the lock ran out, is
+        // answered by its receipt (pipeline.md section 5) and not run again.
+        // The script's result depends on the head and main it merged, not
+        // on the tree alone (it runs clippy only when main is not in the
+        // head, and passes a clippy failure main has too): a merge is keyed
+        // by both parents as well.
+        let merged_of = match &base {
+            Some(main) => vec![format!("head {}", pushed.0), format!("main {}", main.0)],
+            None => Vec::new(),
+        };
+        let receipt = match self.git.changed(worktree)? {
+            true => None,
+            false => self.receipt_key(ticket, worktree, &commit, Some((command, &merged_of)))?,
+        };
+        if let Some(key) = &receipt
+            && self.store.receipt(key, self.receipt_window())?.is_some()
+        {
+            if base.is_some() {
+                self.git.reset(worktree, pushed)?;
+            }
+            return Ok(true);
+        }
         let spec = JobSpec {
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -1619,6 +1739,12 @@ impl Conductor<'_> {
         let (job, state, result, _) =
             self.run_job(Step::Merge, run, &spec, Some(&commit), false)?;
         if state != JobState::Failed {
+            // A merge check that changed a file passed some other tree.
+            if let Some(key) = receipt
+                && !self.git.changed(worktree)?
+            {
+                self.store.write_receipt(&key, job)?;
+            }
             // Passed: the merge is GitHub's to make, of the pushed head.
             if base.is_some() {
                 self.git.reset(worktree, pushed)?;
@@ -2148,6 +2274,12 @@ impl Conductor<'_> {
                 // `fixes_main` pass through a red main included (move.md,
                 // section 3): the ticket keeps its place and waits.
                 self.check_merge_hold(ticket.id)?;
+                // A head that touches the second review's paths waits for
+                // that review or the role's approval; its first sight is
+                // recorded, and the walk then runs the review.
+                if self.check_second_review(ticket.id, facts)? {
+                    return Ok(());
+                }
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
@@ -2173,7 +2305,22 @@ impl Conductor<'_> {
                     }
                     checked_base = Some(before);
                 }
-                github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                let gate = ReviewGate::of(self.store);
+                {
+                    let Some(_act) = self.gated(&gate, Act::Post, ticket.id, facts)? else {
+                        return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                    };
+                    if self.asked_again(ticket.id, head, facts, false)? {
+                        return Ok(());
+                    }
+                    self.store.record_review_post(
+                        ticket.id,
+                        &ticket.repo,
+                        head,
+                        facts.review_epoch,
+                    )?;
+                    github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                }
                 // A 405 clears on its own often enough (a check still due, main
                 // merged at the same moment, a branch behind under a strict
                 // ruleset) that it is a wait, not a pass error (#172).
@@ -2191,6 +2338,15 @@ impl Conductor<'_> {
                         self.append(ticket.id, &event)?;
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
+                }
+                let Some(_act) = self.gated(&gate, Act::Merge, ticket.id, facts)? else {
+                    return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                };
+                // The status on the head must be the one posted under this
+                // counter; one posted under a lower one, or with none recorded,
+                // is not merged on.
+                if self.asked_again(ticket.id, head, facts, true)? {
+                    return Ok(());
                 }
                 // A lock whose lease ran out may be another's by now: this
                 // pass does not merge, and takes its turn again.
@@ -2441,7 +2597,7 @@ impl Conductor<'_> {
             // (D-497-1): a receipt another ticket wrote meanwhile would
             // answer it with no job, no token and no base run.
             None if facts.token_lost.contains(&commit) => None,
-            None => self.receipt_key(ticket, worktree, &commit)?,
+            None => self.receipt_key(ticket, worktree, &commit, None)?,
         };
         let receipt = match receipt {
             Some(_) if self.git.changed(worktree)? => None,
@@ -2734,6 +2890,14 @@ impl Conductor<'_> {
         let kind = match REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) {
             Some(kind) => kind,
             None if !facts.resolution.is_empty() => ReviewKind::Merge,
+            None if facts.second_review_runs()
+                && !facts
+                    .reviewed_nodes
+                    .iter()
+                    .any(|node| node == SECOND_REVIEW) =>
+            {
+                return self.second_review_step(at, brief);
+            }
             None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
         };
         let job_kind = match kind {
@@ -2804,6 +2968,131 @@ impl Conductor<'_> {
             .to_record()
         };
         let by = self.recorded_by(job, job_kind)?;
+        let event = |review, findings: &[FindingId]| {
+            event(review, findings).map(|record| recorded_by(record, by.as_deref()))
+        };
+        let held = self.held(ticket.id);
+        self.store
+            .record_review(held, kind, &commit, job, &findings, event)?;
+        Ok(())
+    }
+
+    /// The `second_review` node's review: a code review by a model family
+    /// none of the ticket's build, fix and first review jobs used, of a head
+    /// that touches the repo's `second_review` paths. With no family left
+    /// it waits as a second review does, until `role` approves.
+    fn second_review_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
+        let StepRun {
+            step,
+            ticket,
+            facts,
+            authors,
+            ..
+        } = at;
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let commit = need(&facts.head, "a commit")?.clone();
+        let paths = facts
+            .second_review
+            .as_ref()
+            .map(|due| due.paths.join(", "))
+            .unwrap_or_default();
+        let brief = format!(
+            "{brief}\n\n## Second review\n\nThe diff touches paths this repo names for a \
+             second review: {paths}. Read the whole change, those paths most closely.\n\n{}",
+            self.author_claims(ticket)?
+        );
+        // The first reviews' families, besides the authors': every review
+        // job started up to the last first review the record names, a
+        // failed attempt on a family included. Jobs after it are this
+        // round's second review's own attempts.
+        let events = self.events(ticket.id)?;
+        let reviews = |second: bool| {
+            events.iter().filter_map(move |event| match event {
+                Event::Reviewed {
+                    job, node, kind, ..
+                } if (node
+                    .as_deref()
+                    .unwrap_or(crate::conductor::event::default_review_node(*kind))
+                    == SECOND_REVIEW)
+                    == second =>
+                {
+                    Some(*job)
+                }
+                _ => None,
+            })
+        };
+        let last_first = reviews(false).max();
+        let earlier_seconds: Vec<JobId> = reviews(true).collect();
+        let mut families = authors.to_vec();
+        for job in self.store.jobs(ticket.id)? {
+            if let Some(family) = job.family
+                && matches!(job.kind, JobKind::Review | JobKind::Behaviour)
+                && Some(job.id) <= last_first
+                && !earlier_seconds.contains(&job.id)
+                && !families.contains(&family)
+            {
+                families.push(family);
+            }
+        }
+        let role = self
+            .config()
+            .second_review
+            .as_ref()
+            .map_or_else(String::new, |gate| gate.role.clone());
+        let none_left = |step| {
+            Halt::Wait(
+                step,
+                Wait::SecondReview(format!(
+                    "no third model family is configured in the review list (used: {}): \
+                     the merge waits for {role}'s approval of {commit} (`yard approve`)",
+                    families.join(", ")
+                )),
+            )
+        };
+        let third = StepRun {
+            authors: &families,
+            ..at
+        };
+        let (job, result) = match self.step_job(
+            third,
+            JobKind::Review,
+            worktree,
+            brief,
+            Vec::new(),
+            Some(&commit),
+        ) {
+            Ok(done) => done,
+            Err(Halt::Wait(step, Wait::NoModel(_))) => return Err(none_left(step)),
+            Err(Halt::Wait(step, Wait::Quota(_, out)))
+                if out.iter().all(|why| {
+                    families
+                        .iter()
+                        .any(|family| *why == crate::ports::job_runner::live::family_why(family))
+                }) =>
+            {
+                return Err(none_left(step));
+            }
+            Err(halt) => return Err(halt),
+        };
+        let JobOutput::Review { findings } = result.output else {
+            return Err(unusable(step, JobKind::Review, result));
+        };
+        let kind = ReviewKind::Code;
+        let causes = findings.iter().map(|(_, cause)| *cause).collect();
+        let event = |review, findings: &[FindingId]| {
+            let (commit, findings) = (commit.clone(), findings.to_vec());
+            Event::Reviewed {
+                job,
+                review,
+                commit,
+                findings,
+                kind,
+                causes,
+                node: Some(SECOND_REVIEW.to_string()),
+            }
+            .to_record()
+        };
+        let by = self.recorded_by(job, JobKind::Review)?;
         let event = |review, findings: &[FindingId]| {
             event(review, findings).map(|record| recorded_by(record, by.as_deref()))
         };
@@ -2994,7 +3283,7 @@ impl Conductor<'_> {
             new,
             surveyor,
             preexisting,
-            causes,
+            mut causes,
             elsewhere,
             reading,
             quotes,
@@ -3043,29 +3332,53 @@ impl Conductor<'_> {
             })
             .map(String::as_str)
             .collect();
-        let warning = (!stray.is_empty()).then(|| {
-            format!(
+        let mut warnings: Vec<String> = Vec::new();
+        if !stray.is_empty() {
+            warnings.push(format!(
                 "`titles` names no pre-existing finding or `elsewhere` string: {}; ignored",
                 stray.join(", ")
-            )
-        });
-        let preexisting: Vec<_> = findings
+            ));
+        }
+        // A pre-existing finding or an `elsewhere` string is filed as a
+        // ticket only when the code it cites is on main as it says: a
+        // branch behind main can make main's later changes read as the
+        // branch's (D-506-1). One that fails stays on this ticket, closed,
+        // and the verify's event says it was not found on main.
+        let mut filed_preexisting = Vec::new();
+        for finding in findings
             .iter()
             .filter(|finding| preexisting.contains(&finding.id))
-            .map(|finding| {
+        {
+            if self.holds_on_main(worktree, &finding.body)? {
                 let title = given_title(&titles, TitleKey::Finding(finding.id));
-                (finding.id, preexisting_ticket(ticket, finding, title, max))
-            })
-            .collect();
-        let elsewhere: Vec<_> = elsewhere
-            .into_iter()
-            .enumerate()
-            .map(|(n, text)| {
+                filed_preexisting
+                    .push((finding.id, preexisting_ticket(ticket, finding, title, max)));
+            } else {
+                // Listed as pre-existing, so `older` whether or not a ticket
+                // is filed (review-rounds.md, sections 1a-1b).
+                causes.retain(|(id, _)| *id != finding.id);
+                causes.push((finding.id, crate::store::Cause::Older));
+                warnings.push(format!(
+                    "finding {} not found on main as cited; no ticket filed",
+                    finding.id.0
+                ));
+            }
+        }
+        let preexisting = filed_preexisting;
+        let mut filed_elsewhere = Vec::new();
+        for (n, text) in elsewhere.into_iter().enumerate() {
+            if self.holds_on_main(worktree, &text)? {
                 let title = given_title(&titles, TitleKey::Elsewhere(n));
                 let new = sighting_ticket(ticket, &text, title, max);
-                (text, new)
-            })
-            .collect();
+                filed_elsewhere.push((text, new));
+            } else {
+                warnings.push(format!(
+                    "elsewhere:{n} not found on main as cited; no ticket filed: {text}"
+                ));
+            }
+        }
+        let elsewhere = filed_elsewhere;
+        let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         // Closing, filing, the new findings and `verify.done` go in
         // together, so the record never shows a verify without what it
         // closed, filed and added.
@@ -3109,12 +3422,143 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Whether the code `text` cites is on main as it says: every file it
+    /// cites is at `origin/<main>` as it is now, and the code it quotes is in
+    /// one of them. A text that cites no file cannot be shown to hold: it
+    /// does not.
+    fn holds_on_main(&self, worktree: &Worktree, text: &str) -> Result<bool, ConductorError> {
+        let (paths, quotes) = citation(text);
+        if paths.is_empty() {
+            return Ok(false);
+        }
+        for path in &paths {
+            if !self.git.main_holds(worktree, path, &[])? {
+                return Ok(false);
+            }
+        }
+        if quotes.is_empty() {
+            return Ok(true);
+        }
+        for path in &paths {
+            if self.git.main_holds(worktree, path, &quotes)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// A wait at merge if the ticket carries a merge hold.
     fn check_merge_hold(&self, ticket: TicketId) -> Result<(), Halt> {
         match self.store.merge_hold(ticket)? {
             Some(hold) => Err(Halt::Wait(Step::Merge, merge_held(&hold))),
             None => Ok(()),
         }
+    }
+
+    /// The merge's second review rule (move.md, "A second review for named
+    /// paths"). A pushed head whose diff touches the repo's `second_review`
+    /// paths merges once a third model family's review of it ended with no
+    /// open finding, or `role` approved it; one whose diff changes what a
+    /// required check does merges only on `role`'s approval. The first
+    /// sight of what a head touches is recorded as `second_review.due`, and
+    /// `true` says so: the walk runs again and finds the review due.
+    fn check_second_review(&self, ticket: TicketId, facts: &Facts) -> Result<bool, Halt> {
+        let config = self.config();
+        let Some(gate) = &config.second_review else {
+            return Ok(false);
+        };
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let head = need(&facts.pushed, "a pushed commit")?;
+        let changed = self.git.changed_paths(worktree)?;
+        let paths = crate::config::paths_under(&gate.paths, &changed);
+        let check = crate::config::paths_under(&gate.check_paths, &changed);
+        if paths.is_empty() && check.is_empty() {
+            return Ok(false);
+        }
+        if facts
+            .approvals
+            .iter()
+            .any(|(role, approved)| *role == gate.role && approved == head)
+        {
+            return Ok(false);
+        }
+        let due = crate::conductor::position::SecondReviewDue {
+            head: head.clone(),
+            paths,
+            check,
+            role: gate.role.clone(),
+        };
+        if facts.second_review.as_ref() != Some(&due) {
+            self.append(
+                ticket,
+                &Event::SecondReviewDue {
+                    head: due.head,
+                    paths: due.paths,
+                    check: due.check,
+                    role: due.role,
+                },
+            )?;
+            return Ok(true);
+        }
+        let approve = format!("{}'s approval of {head} (`yard approve`)", gate.role);
+        if !due.check.is_empty() {
+            return Err(Halt::Wait(
+                Step::Merge,
+                Wait::SecondReview(format!(
+                    "{approve}: the diff changes what a required check does: {}",
+                    due.check.join(", ")
+                )),
+            ));
+        }
+        if facts
+            .reviewed_nodes
+            .iter()
+            .any(|node| node == SECOND_REVIEW)
+        {
+            // A fix after the second review's findings may have run on the
+            // reviewer's own family: the review then no longer stands.
+            let events = self.events(ticket)?;
+            let reviewer = events.iter().rev().find_map(|event| match event {
+                Event::Reviewed {
+                    job, node, kind, ..
+                } if node
+                    .as_deref()
+                    .unwrap_or(crate::conductor::event::default_review_node(*kind))
+                    == SECOND_REVIEW =>
+                {
+                    Some(*job)
+                }
+                _ => None,
+            });
+            let family = match reviewer {
+                Some(job) => self
+                    .store
+                    .jobs(ticket)?
+                    .into_iter()
+                    .find(|j| j.id == job)
+                    .and_then(|j| j.family),
+                None => None,
+            };
+            if let Some(family) = family
+                && self.store.author_families(ticket)?.contains(&family)
+            {
+                return Err(Halt::Wait(
+                    Step::Merge,
+                    Wait::SecondReview(format!(
+                        "{approve}: the second review ran on {family}, which also wrote a fix \
+                         of this ticket"
+                    )),
+                ));
+            }
+            return Ok(false);
+        }
+        Err(Halt::Wait(
+            Step::Merge,
+            Wait::SecondReview(format!(
+                "a review by a third model family or {approve}: the diff touches {}",
+                due.paths.join(", ")
+            )),
+        ))
     }
 
     /// The effective review tier of a job the step launches. The first time the
@@ -3557,20 +4001,32 @@ impl Conductor<'_> {
 
     /// What a receipt for the check of `commit` on this host is keyed by:
     /// `None` when receipts are off for the repo or the runner cannot say
-    /// what its check runs.
+    /// what its check runs. With `merge_check`, the receipt of the repo's
+    /// merge check in place of its check: that command under the same
+    /// `check_env`, marked so it never answers the check itself, and the
+    /// commits the merge was made of (`merged_of`), which its result depends
+    /// on as well as the tree.
     fn receipt_key(
         &self,
         ticket: &Ticket,
         worktree: &Worktree,
         commit: &CommitSha,
+        merge_check: Option<(&str, &[String])>,
     ) -> Result<Option<ReceiptKey>, ConductorError> {
         let command = match self.config().receipt_days {
             0 => None,
             _ => self.jobs.check_command(),
         };
-        let Some(command) = command else {
+        let Some(mut command) = command else {
             return Ok(None);
         };
+        if let Some((merge_check, merged_of)) = merge_check
+            && let Some(first) = command.first_mut()
+        {
+            *first = merge_check.to_string();
+            command.insert(0, "merge_check".to_string());
+            command.extend(merged_of.iter().cloned());
+        }
         Ok(Some(ReceiptKey {
             repo: ticket.repo.clone(),
             tree: self.git.tree(worktree, commit)?,
@@ -4789,6 +5245,7 @@ impl Conductor<'_> {
     fn job_failed(&self, step: Step, spec: &JobSpec, result: JobResult) -> Result<Halt, Halt> {
         let kind = spec.kind;
         let facts = Facts::fold(&self.events(spec.ticket)?);
+        let cut = result.cut;
         let mut logs = vec![result.log];
         let retried = facts
             .retried
@@ -4829,6 +5286,21 @@ impl Conductor<'_> {
                      its last {NO_BLOCK_SEEN} bytes:\n\n{tail}"
                 )
             }
+            (_, None, Some(rule)) if rule == CUT => format!(
+                "the {kind} job was cut short with no end recorded (a restart, a kill or \
+                 a lost worker), retried once ({CUT}) with the same input, and the retry \
+                 {}",
+                if cut {
+                    "was cut short too"
+                } else {
+                    "failed too"
+                }
+            ),
+            (_, None, Some(rule)) if rule == NO_RESULT && cut => format!(
+                "the {kind} job ended its turn with no result recorded, retried once \
+                 ({NO_RESULT}) with the same input, and the retry was cut short with no \
+                 end recorded (a restart, a kill or a lost worker)"
+            ),
             (_, None, Some(rule)) if rule == NO_RESULT => format!(
                 "the {kind} job ended its turn twice with no result recorded: \
                  retried once ({NO_RESULT})"
@@ -4978,11 +5450,13 @@ impl Conductor<'_> {
             }
             None => None,
         };
+        let cut_retry = self.last_retried_for(spec, CUT, Some(job.id))?;
         let plan = self.lane_plan(
             spec,
             node,
             session.as_ref(),
             model.as_ref().map(|(model, ..)| model.model.as_str()),
+            cut_retry,
         );
         // A job that an earlier pass started on an entry in `barred`, and
         // left with its inputs written, is discarded as it is for another
@@ -5044,6 +5518,7 @@ impl Conductor<'_> {
         node: Option<&Node>,
         session: Option<&LaneSession>,
         model: Option<&str>,
+        cut_retry: bool,
     ) -> LanePlan {
         if node.is_none_or(|node| node.session == Session::Fresh) {
             return LanePlan::Fresh;
@@ -5051,6 +5526,11 @@ impl Conductor<'_> {
         let Some(session) = session else {
             return LanePlan::New(None);
         };
+        // The retry of a cut job is a fresh job with the full brief, not a
+        // resume that is sent only what is new.
+        if cut_retry {
+            return LanePlan::New(Some("cut"));
+        }
         let Some(from) = &session.job else {
             // A session given up because the harness refused it after the
             // job started has no job and no reset.
@@ -5382,16 +5862,15 @@ impl Conductor<'_> {
         filled.head = on.cloned();
         // The turn after one that recorded no result: a fresh job given
         // the brief, what the first left uncommitted, and the way to end.
-        if is_reviewer(kind)
-            && self.ends_through_tool(spec)
-            && self.last_retried_for(spec, NO_RESULT)?
-        {
+        let unfinished_before = self.last_retried_for(spec, NO_RESULT, None)?
+            || self.last_retried_for(spec, CUT, None)?;
+        if is_reviewer(kind) && self.ends_through_tool(spec) && unfinished_before {
             filled.brief.push_str(
                 "\n\n## The last turn recorded no result\n\nThe last job sent this review \
                  ended its turn without `yard job end`. Do the review, and end with `yard job \
                  end approved` or `yard job end findings` and its form.\n",
             );
-        } else if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
+        } else if author_node(spec).is_some() && unfinished_before {
             let worktree = Facts::fold(&self.events(spec.ticket)?).worktree;
             let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
             let left = match left {
@@ -5399,11 +5878,18 @@ impl Conductor<'_> {
                 Some(left) => format!("```\n{left}\n```"),
                 None => "Run `git status` and `git diff HEAD` to see it.".to_string(),
             };
+            // A runner whose jobs do not end through the tool is told no
+            // way to end: it ends as it always does.
+            let (why, ending) = match self.ends_through_tool(spec) {
+                true => (
+                    "ended its turn without `yard job end`",
+                    ", and end with `yard job end done`, `question` or `blocked` and its form",
+                ),
+                false => ("did not finish: it was cut short", ""),
+            };
             filled.brief.push_str(&format!(
                 "\n\n## The last turn recorded no result\n\nThe last job on this ticket \
-                 ended its turn without `yard job end`. What it left uncommitted:\n\n\
-                 {left}\n\nCarry on from there, and end with `yard job end done`, \
-                 `question` or `blocked` and its form.\n"
+                 {why}. What it left uncommitted:\n\n{left}\n\nCarry on from there{ending}.\n"
             ));
         }
         let spec = &filled;
@@ -5416,7 +5902,7 @@ impl Conductor<'_> {
                 // it runs and another is sent to the review worker.
                 if left_behind
                     && self.jobs.recorded_by(kind).is_some()
-                    && !self.store.job_review_sent(job.id)?
+                    && !self.store.job_to_review_worker(job.id)?
                 {
                     self.jobs.stop(&job.key)?;
                     let log =
@@ -5573,6 +6059,15 @@ impl Conductor<'_> {
             true => JobState::Failed,
             false => state,
         };
+        // A model job cut short, its process or host gone with no end
+        // recorded (a restart, a kill, a lost worker), that recorded no
+        // result either. A check, a timeout or a harness that failed is no
+        // cut: each keeps its own rule.
+        let cut = result.cut
+            && kind != JobKind::Check
+            && state == JobState::Failed
+            && handoff_park.is_none()
+            && self.store.handoff(job)?.is_none();
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
@@ -5645,7 +6140,7 @@ impl Conductor<'_> {
         }
         let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
-            true => self.retried(spec, job, state, &result, no_result)?,
+            true => self.retried(spec, job, state, &result, no_result, cut)?,
             false => None,
         };
         match &retried {
@@ -5919,9 +6414,10 @@ impl Conductor<'_> {
     /// The `job.retried` event for a job that ended in `state` with `result`:
     /// `None` unless it failed without reaching a model, or failed only in
     /// delivering its block ([`JobOutput::NoBlock`], rule `no_block`), or
-    /// ended its turn with no result recorded (`no_result`), and its kind has
-    /// had no retry under that rule on this head. Each rule counts
-    /// its own retry.
+    /// ended its turn with no result recorded (`no_result`), or was cut
+    /// short with no end recorded (`cut`), and its kind has had no retry
+    /// under that rule on this head. Each rule counts its own retry, but
+    /// `no_result` and `cut` share one: either spends it.
     fn retried(
         &self,
         spec: &JobSpec,
@@ -5929,6 +6425,7 @@ impl Conductor<'_> {
         state: JobState,
         result: &JobResult,
         no_result: bool,
+        cut: bool,
     ) -> Result<Option<Event>, Halt> {
         if state != JobState::Failed {
             return Ok(None);
@@ -5948,6 +6445,9 @@ impl Conductor<'_> {
             // more turn (`docs/design/pipeline.md`). A harness failure or a
             // timeout is no ended turn: it follows the rules below.
             _ if no_result => NO_RESULT,
+            // A job cut short gets one more turn with the same input
+            // (`docs/design/parks.md`, section 1).
+            _ if cut => CUT,
             _ => {
                 let text = std::fs::read_to_string(&result.log).unwrap_or_default();
                 if session_refused(&text) && self.resumed_lane_job(spec.ticket, job)? {
@@ -5961,10 +6461,11 @@ impl Conductor<'_> {
             }
         };
         let kind = spec.kind;
+        let spent_by = |r: &str| r == rule || (unfinished(rule) && unfinished(r));
         if facts
             .retried
             .iter()
-            .any(|(k, c, r)| *k == kind && *c == facts.head && r == rule)
+            .any(|(k, c, r)| *k == kind && *c == facts.head && spent_by(r))
         {
             return Ok(None);
         }
@@ -6104,14 +6605,20 @@ impl Conductor<'_> {
     }
 
     /// Whether the newest job of `spec`'s kind ended with a `job.retried`
-    /// under `rule`.
-    fn last_retried_for(&self, spec: &JobSpec, rule: &str) -> Result<bool, Halt> {
+    /// under `rule`; with `before`, the newest one older than that job, so a
+    /// job already reserved for the retry is not the one asked about.
+    fn last_retried_for(
+        &self,
+        spec: &JobSpec,
+        rule: &str,
+        before: Option<JobId>,
+    ) -> Result<bool, Halt> {
         let last = self
             .store
             .jobs(spec.ticket)?
             .into_iter()
             .rev()
-            .find(|job| job.kind == spec.kind);
+            .find(|job| job.kind == spec.kind && before.is_none_or(|before| job.id < before));
         let Some(last) = last else {
             return Ok(false);
         };
@@ -6245,6 +6752,16 @@ const QUEUED_GONE: &str = "ci.queued_gone";
 const NO_BLOCK: &str = "no_block";
 /// The retry rule for a build that ended its turn with no `yard job end`.
 const NO_RESULT: &str = "no_result";
+/// The retry rule for a model job cut short: its process or host went with
+/// no end recorded. It shares [`NO_RESULT`]'s one retry per kind and commit.
+const CUT: &str = "cut";
+
+/// Whether `rule` is one of the two that share one retry: a job that did not
+/// finish, by ending its turn early or by being cut short.
+fn unfinished(rule: &str) -> bool {
+    rule == NO_RESULT || rule == CUT
+}
+
 /// The rule of a retry of a lane's resumed job that the harness refused after
 /// it started: the session was deleted or expired, so the retry starts a new
 /// one (`docs/design/pipeline.md`, section 4).
@@ -6461,6 +6978,7 @@ fn why_said(why: &str) -> &'static str {
         "worktree" => "the worktree moved to another path",
         "harness" => "this job runs in another harness",
         "reset" => "a role reset it",
+        "cut" => "its last job was cut short",
         _ => "the harness could not resume it",
     }
 }
@@ -7202,6 +7720,100 @@ fn sighting_ticket(from: &Ticket, text: &str, title: Option<&str>, max: usize) -
     filed(from, filed_title(title, text, max), body)
 }
 
+/// The files `text` may cite and the code it quotes, for the on-main check
+/// (D-506-1). The file is the first `<path>:<line>` (as titles read it,
+/// [`path_line`]): the text's opening one, else the first word that is one,
+/// stripped of quotes and brackets. With none, every word that reads as a
+/// file name (a `/` in it, or a `.` and an extension) is a candidate, for
+/// `` `test_threads` in worker.toml is refused ``. The code is every span
+/// quoted in backticks, single quotes or double quotes that does not name a
+/// candidate file: each must be on main, so one that is gone from main is
+/// caught wherever it stands in the text. No candidate means the citation
+/// cannot be checked.
+fn citation(text: &str) -> (Vec<String>, Vec<String>) {
+    let strip = |word: &str| {
+        word.trim_matches(|c: char| "`'\"()[]{},;".contains(c))
+            .trim_end_matches(['.', ':'])
+            .to_string()
+    };
+    let cited = |word: &str| path_line(&strip(word)).map(|(path, _)| path.to_string());
+    let first = path_line(text.trim())
+        .map(|(path, _)| path.trim_matches('`').to_string())
+        .or_else(|| text.split_whitespace().find_map(cited));
+    let mut paths: Vec<String> = first.into_iter().collect();
+    if paths.is_empty() {
+        for word in text.split_whitespace().map(strip) {
+            if looks_like_file(&word) && !paths.contains(&word) {
+                paths.push(word);
+            }
+        }
+    }
+    let mut quotes: Vec<String> = Vec::new();
+    for span in quoted_spans(text) {
+        let span = span.trim();
+        let names_file = paths.iter().any(|path| path == span)
+            || cited(span).is_some_and(|path| paths.contains(&path));
+        if !span.is_empty() && !names_file && !quotes.iter().any(|known| known == span) {
+            quotes.push(span.to_string());
+        }
+    }
+    (paths, quotes)
+}
+
+/// The spans of `text` between a pair of backticks, single quotes or double
+/// quotes. A single or double quote opens a span only after a character that
+/// is not a letter or digit and before one that is not a space, and closes
+/// it at the next like quote that follows a non-space and precedes a
+/// character that is not a letter or digit, so an apostrophe in a word
+/// ("the user's list") quotes nothing.
+fn quoted_spans(text: &str) -> Vec<&str> {
+    let mut spans: Vec<&str> = text.split('`').skip(1).step_by(2).collect();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for quote in ['\'', '"'] {
+        let mut at = 0;
+        while at < chars.len() {
+            let (start, c) = chars[at];
+            let opens = c == quote
+                && (at == 0 || !chars[at - 1].1.is_alphanumeric())
+                && chars
+                    .get(at + 1)
+                    .is_some_and(|(_, next)| !next.is_whitespace());
+            if !opens {
+                at += 1;
+                continue;
+            }
+            let close = (at + 2..chars.len()).find(|&to| {
+                chars[to].1 == quote
+                    && !chars[to - 1].1.is_whitespace()
+                    && chars
+                        .get(to + 1)
+                        .is_none_or(|(_, next)| !next.is_alphanumeric())
+            });
+            match close {
+                Some(to) => {
+                    spans.push(&text[start + 1..chars[to].0]);
+                    at = to + 1;
+                }
+                None => at += 1,
+            }
+        }
+    }
+    spans
+}
+
+/// Whether `word` reads as a file name: a `/` in it, or a `.` between a
+/// name and an alphanumeric extension of two or more characters that starts
+/// with a letter (so `e.g` is not one).
+fn looks_like_file(word: &str) -> bool {
+    let extension = word.rsplit_once('.').is_some_and(|(name, extension)| {
+        !name.is_empty()
+            && extension.len() >= 2
+            && extension.starts_with(|c: char| c.is_ascii_alphabetic())
+            && extension.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    !word.contains(char::is_whitespace) && (word.contains('/') || extension)
+}
+
 /// What a `titles` key names, once its spelling is read: ` 14 ` is finding
 /// 14 and `elsewhere:00` is the first `elsewhere` string.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7659,6 +8271,70 @@ fn answered_park(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D-506-1: a finding cites the file of its first `<path>:<line>`, else
+    /// any file name in it, and quotes every backtick, single-quoted or
+    /// double-quoted span that names no file.
+    #[test]
+    fn a_citation_is_the_file_cited_and_the_first_code_quoted() {
+        let cite = |text: &str| {
+            let (paths, quotes) = citation(text);
+            (paths.join("|"), quotes.join("|"))
+        };
+        let pair = |paths: &str, quotes: &str| (paths.to_string(), quotes.to_string());
+        assert_eq!(
+            cite("src/widget.rs:12-40: `let n = list[0];` panics on an empty list"),
+            pair("src/widget.rs", "let n = list[0];")
+        );
+        assert_eq!(
+            cite("`yard/src/config.rs:88`: `test_threads` is refused, see `deny_unknown`"),
+            pair("yard/src/config.rs", "test_threads|deny_unknown")
+        );
+        assert_eq!(
+            cite("The check drops `RUST_TEST_THREADS` (src/check.rs:9)."),
+            pair("src/check.rs", "RUST_TEST_THREADS")
+        );
+        assert_eq!(
+            cite("src/list.rs:9: the list loses its last item"),
+            pair("src/list.rs", "")
+        );
+        // Every quoted span is code to find: a later one is checked too.
+        assert_eq!(
+            cite("src/widget.rs:4: `parse()` calls `old_call()` without checking it"),
+            pair("src/widget.rs", "parse()|old_call()")
+        );
+        // Single and double quotes quote code too; an apostrophe does not.
+        assert_eq!(
+            cite("src/widget.rs:4: 'let n = list[0];' panics on an empty list"),
+            pair("src/widget.rs", "let n = list[0];")
+        );
+        assert_eq!(
+            cite("src/widget.rs:4: \"let n = list[0];\" panics on the user's list"),
+            pair("src/widget.rs", "let n = list[0];")
+        );
+        assert_eq!(
+            cite("src/widget.rs:4: the users' list isn't checked"),
+            pair("src/widget.rs", "")
+        );
+        // No line number: the file names in the text, the span that is not one.
+        assert_eq!(
+            cite("`test_threads` in worker.toml is rejected"),
+            pair("worker.toml", "test_threads")
+        );
+        assert_eq!(
+            cite("`src/gone.rs` calls `old_call()` without checking its error."),
+            pair("src/gone.rs", "old_call()")
+        );
+        assert_eq!(
+            cite("src/gone.rs leaks a handle; see src/other.rs"),
+            pair("src/gone.rs|src/other.rs", "")
+        );
+        // Nothing that reads as a file: nothing to check.
+        assert_eq!(
+            cite("the widget drops its fourth item, e.g. when full"),
+            pair("", "")
+        );
+    }
 
     /// descriptions.md, section 7 and D-444-1: a title yardd files is the
     /// verify's when it fits, else `Review finding in <path>`, else the
@@ -8277,6 +8953,7 @@ mod tests {
             lane_token: no_lane_token(),
             policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
             review: None,
+            order_review: None,
             send_mid_run,
         };
         let job = JobHandle(format!("t-{}-build-1000-1", id.0));

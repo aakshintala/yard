@@ -37,7 +37,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 | `job` | Starts a model job on the author side, in the lane's worktree, with a brief. Section 4 says which session it runs in | `done`, `question`, `blocked` |
 | `review` | Starts a reviewer job: fresh, on a family other than the author's, with no write to the worktree. Its findings are recorded as today. After a fix it runs the scoped verify of that fix (below) | `approved`, `findings` |
 | `check` | Runs the repo's `check` on the worktree's head, with the receipt of section 5 | `pass`, `fail` |
-| `command` | Runs one configured command in the worktree, through the build slot, with the check's environment and timeout. It must leave the worktree as it found it: a run that changes or adds a file is `fail`, naming the files | `pass`, `fail` |
+| `command` | Runs one configured command in the worktree, through the build slot, with the check's environment and timeout. It must leave the worktree as it found it: a run that changes or adds a file is `fail`, naming the files. A file means what `git status` reports: a changed tracked file or an untracked file that is not ignored. Ignored files, where build outputs live, do not count, and a receipt's clean tree means the same | `pass`, `fail` |
 | `publish` | Pushes the head and opens the PR if there is none | `done` |
 | `wait_ci` | Waits for the required checks on the pushed head | `pass`, `fail` |
 | `park` | Parks the ticket with a configured reason. An unpark goes to the node's `then` | `released` |
@@ -221,6 +221,7 @@ A `continue` node starts a new session, which then becomes the lane's author ses
 - The lane's host or the worktree's path changed (`worktree.rerooted`). The session's file is on the host that ran it, and a harness finds a session by the directory it ran in.
 - The harness refuses the resume.
 - A role ran `yard session reset` on it (roles.md section 10).
+- The job is the retry of one that was cut short (`job.retried` rule `cut`, parks.md section 1): the retry is a fresh job with the full brief, so it starts new, `why` `cut`.
 
 The new session's prompt is the node's brief in full, with the newest handoff of each earlier author node. `job.model_picked` gains `session` (`resumed`, `new`, `fresh`) and, when a `continue` node started new, `why`.
 

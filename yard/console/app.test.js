@@ -9,7 +9,7 @@ const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
-function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null, globals = {}, createElement = () => ({}), store = new Map() }) {
+function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, standalone = false, now = null, globals = {}, createElement = () => ({}), store = new Map() }) {
   const els = {}, listeners = {}, winListeners = {}, timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
   let isWide = wide;
   const classes = () => { const set = new Set(); return { set, toggle(c, on) { (on === undefined ? !set.has(c) : on) ? set.add(c) : set.delete(c); }, contains: c => set.has(c) }; };
@@ -26,7 +26,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, no
   const ctx = vm.createContext({
     document, URLSearchParams, JSON, Promise, Date: now == null ? Date : class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }, setTimeout, clearTimeout, console, TextEncoder,
     location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
-    window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: q => ({ matches: /pointer/.test(q) ? touch : isWide }) },
+    window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: q => ({ matches: /display-mode/.test(q) ? standalone : /pointer/.test(q) ? touch : isWide }) },
     setInterval() {}, fetch, URL, btoa, AbortSignal: { timeout: ms => { const c = new AbortController(); timeouts.push({ ms, abort: () => c.abort(new Error("timed out")) }); return c.signal; } },
     /* A browser with a passkey: `get` stands in for the device's prompt. */
     PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
@@ -1227,7 +1227,7 @@ test("New piece of work opens on the session; a new stream asks to confirm and i
 
 test("keys: g then n, g or s switch view; the removed tabs' keys are gone", async () => {
   const page = await at("#needs/topic/10");
-  for (const [k, h] of [["g", "general"], ["s", "system"], ["n", "needs"]]) { page.key("g"); page.key(k); assert.equal(page.ctx.location.hash, h); page.go(h); }
+  for (const [k, h] of [["g", "general"], ["s", "system"], ["n", "inbox"]]) { page.key("g"); page.key(k); assert.equal(page.ctx.location.hash, h); page.go(h); }
   const act = (key, g) => page.run(`keyAction(${JSON.stringify({ key })}, ${JSON.stringify({ typing: false, composer: false, sheet: false, g, touch: false })})`);
   assert.equal(act("a", true), null, "g then a");
   assert.equal(act("t", true), "ticket", "g then t opens the ticket box");
@@ -1239,7 +1239,7 @@ test("keys: g then n, g or s switch view; the removed tabs' keys are gone", asyn
   assert.match(fs.readFileSync(path.join(__dirname, "app.css"), "utf8"), /\.post\.marked, \.question\.marked \{/, "a folded question card takes the mark too");
   page.go("needs/topic/10"); await settle();
   page.key("Escape");
-  assert.equal(page.ctx.location.hash, "needs");
+  assert.equal(page.ctx.location.hash, "inbox");
 });
 
 test("every control has a name a screen reader announces, and focus is visible", async () => {
@@ -1260,8 +1260,9 @@ test("every control has a name a screen reader announces, and focus is visible",
 
 test("at 1440 and 900 the page has three columns, and at 390 a row of chips and a thread that covers the list", async () => {
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
-  assert.match(css, /\.app \{ display: grid; grid-template-columns: 216px 348px minmax\(0, 1fr\);/);
-  assert.match(css, /@media \(max-width: 1100px\) \{ \.app \{ grid-template-columns: 190px 300px minmax\(0, 1fr\); \} \}/);
+  // The left column, its handle, the list, the thread's handle (0 while no channel stands beside a thread), the thread.
+  assert.match(css, /\.app \{ display: grid; grid-template-columns: var\(--nav-w, 216px\) 8px 348px 0 minmax\(0, 1fr\);/);
+  assert.match(css, /@media \(max-width: 1100px\) \{ \.app \{ grid-template-columns: var\(--nav-w, 216px\) 8px 300px 0 minmax\(0, 1fr\); \} \}/);
   const phone = css.slice(css.indexOf("@media (max-width: 899px)"));
   assert.match(phone, /\.work \{ flex-direction: row;/);
   assert.match(phone, /body\.open \.work, body\.open \.threads \{ display: none; \}/);
@@ -1271,7 +1272,7 @@ test("at 1440 and 900 the page has three columns, and at 390 a row of chips and 
     assert.equal(page.document.body.classList.contains("open"), true);
     assert.equal(page.el("#app").dataset.view, "threads");
     assert.equal(page.el("#list").inert, !w, "the covered list is inert on a phone");
-    assert.match(page.el("#nav").innerHTML, /data-go="needs" aria-current="true"/);
+    assert.match(page.el("#nav").innerHTML, /data-go="inbox" aria-current="true"/);
     assert.match(page.el("#list").innerHTML, /data-id="10" aria-current="true"/);
     page.go("needs"); await settle();
     assert.equal(page.document.body.classList.contains("open"), false);
@@ -1285,13 +1286,14 @@ test("at 1440 and 900 the page has three columns, and at 390 a row of chips and 
 test("the hash names the view and the open item, and a bad hash falls back to Needs you", () => {
   const page = boot({ fixtures: true, fetch: down });
   const parse = h => JSON.parse(page.run(`JSON.stringify(parseRoute(${JSON.stringify(h)}))`));
-  assert.deepEqual(parse("#needs/topic/12"), { view: "needs", open: { kind: "topic", id: "12" } });
+  assert.deepEqual(parse("#inbox/topic/12"), { view: "inbox", open: { kind: "topic", id: "12" } });
+  assert.deepEqual(parse("#needs/topic/12"), { view: "inbox", open: { kind: "topic", id: "12" } }, "an old #needs link opens Inbox");
   assert.deepEqual(parse("#w/fiber-cutover/topic/30"), { view: "w/fiber-cutover", open: { kind: "topic", id: "30" } });
   assert.deepEqual(parse("#dm/design/r/design"), { view: "dm/design", open: { kind: "r", id: "design" } });
   assert.deepEqual(parse("#general/new/thread"), { view: "general", open: { kind: "new", id: "thread" } });
   assert.deepEqual(parse("#general/new/x"), { view: "general", open: null });
-  assert.deepEqual(parse("#tickets"), { view: "needs", open: null });
-  assert.deepEqual(parse(""), { view: "needs", open: null });
+  assert.deepEqual(parse("#tickets"), { view: "inbox", open: null });
+  assert.deepEqual(parse(""), { view: "inbox", open: null });
   assert.equal(page.run(`routeOf("w/a b", { kind: "topic", id: "3" })`), "w/a%20b/topic/3");
 });
 
@@ -2234,7 +2236,7 @@ test("Escape with the sign-in dialog open leaves the open thread alone", async (
   assert.equal(page.ctx.location.hash, "#needs/topic/10", "the thread is still open");
   page.el("#signin").open = false;
   page.key("Escape");
-  assert.equal(page.ctx.location.hash, "needs");
+  assert.equal(page.ctx.location.hash, "inbox");
 });
 
 /* A live yardd that also takes the picture writes, recording each as [method, Content-Type, body]. */
@@ -2739,10 +2741,11 @@ test("the role sheet lists the role's live repo decisions and marks a lapsed one
 /* ---------- t-214: channels ---------- */
 const navClass = (page, go) => (page.el("#nav").innerHTML.match(new RegExp(`class="([^"]*)" data-go="${go}"`)) || [])[1];
 
-test("the left column says Channel and Standing; a row is marked while it holds an unread thread, and the mark changes no count", async () => {
+test("the left column says Channels; a row is marked while it holds an unread thread, and the mark changes no count", async () => {
   const page = await at("#needs");
   const html = page.el("#nav").innerHTML;
-  for (const word of [">Channels<", ">Standing<", "New channel"]) assert.ok(html.includes(word), word);
+  for (const word of [">Channels<", "New channel"]) assert.ok(html.includes(word), word);
+  assert.doesNotMatch(html, />Standing</);
   assert.doesNotMatch(html, /piece of work|Streams/i);
   assert.match(navClass(page, "w/eval"), /\bunread\b/);
   assert.match(html, /data-go="w\/eval"[^>]*>\s*<span>Eval<span class="sr">, unread<\/span>/);
@@ -2754,6 +2757,80 @@ test("the left column says Channel and Standing; a row is marked while it holds 
   const bare = page.el("#nav").innerHTML;
   page.run(`data.nav.works.forEach(w => { w.unread = 3; }); renderNav()`);
   assert.deepEqual(counts(page.el("#nav").innerHTML), counts(bare));
+});
+
+/* ---------- t-279: the left column as home, from 900px ---------- */
+const navText = page => page.el("#nav").innerHTML.replace(/<span class="sr">[^<]*<\/span>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+test("at 1280px the left column holds Inbox with its count, Channels, Direct, then Yard with System, in that order", async () => {
+  const page = await at("#w/eval");
+  const html = page.el("#nav").innerHTML;
+  const order = ['data-go="inbox"', "<h2>Channels</h2>", 'data-go="w/eval"', 'data-go="w/identities"', 'data-go="w/fiber-cutover"', 'data-go="w/flaky-tests"',
+    'data-go="general"', "<h2>Direct</h2>", 'data-go="dm/surveyor"', 'data-go="dm/design"', "<h2>Yard</h2>", 'data-go="system"'].map(k => html.indexOf(k));
+  assert.ok(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1])), `the rows in order: ${order} ${html}`);
+  assert.match(html, /data-go="inbox" >\s*<span>Inbox<span class="sr">, unread<\/span><\/span><span class="n ask">3<span class="sr"> need you<\/span><\/span>/);
+  for (const r of ["surveyor", "flywheel", "switchyard", "coordinator", "design"]) assert.match(html, new RegExp(`data-go="dm/${r}"`), `a row for ${r}`);
+  assert.equal((html.match(/<h2>/g) || []).length, 3, "three headings: Channels, Direct and Yard");
+  await page.click({ dataset: { go: "inbox" } });
+  assert.equal(page.ctx.location.hash, "inbox", "Inbox opens Inbox");
+  page.go("inbox"); await settle();
+  assert.match(page.el("#nav").innerHTML, /data-go="inbox" aria-current="true"/);
+  await page.click({ dataset: { go: "system" } });
+  assert.equal(page.ctx.location.hash, "system", "System opens System");
+  page.go("needs"); await settle();
+  assert.equal(page.run("state.view"), "inbox", "#needs opens Inbox too");
+});
+
+test("every row's count is the threads that need the owner and its name is bold while one is unread; a role's row draws a session dot and its activity with no words", async () => {
+  const page = await at("#inbox");
+  page.run(`Object.assign(data.nav.works[0], { needs_you: 0, unread: 0, open: 7 });
+    Object.assign(data.nav.direct[0], { needs_you: 2, unread: 1, reading: true, activity: "working" });
+    Object.assign(data.nav.direct[1], { needs_you: 0, unread: 0, reading: false, activity: "has_it" });
+    renderNav()`);
+  const html = page.el("#nav").innerHTML, rowOf = go => html.slice(html.indexOf(`data-go="${go}"`), html.indexOf("</button>", html.indexOf(`data-go="${go}"`)));
+  assert.doesNotMatch(rowOf("w/eval"), /class="n/, "a channel with no thread owed shows no count, whatever is open");
+  assert.match(rowOf("w/identities"), /<span class="n ask">1<span class="sr"> need you/);
+  assert.match(navClass(page, "w/identities"), /\bunread\b/);
+  assert.doesNotMatch(navClass(page, "w/eval"), /unread/);
+  assert.match(navClass(page, "dm/surveyor"), /\bneeds\b.*\bunread\b/);
+  assert.doesNotMatch(navClass(page, "dm/switchyard"), /unread/);
+  // Bold follows unread alone (D-279-1): unread with nothing owed is marked, owed with nothing unread is not, and Inbox follows the rows' unread.
+  page.run(`Object.assign(data.nav.direct[2], { needs_you: 0, unread: 1 }); Object.assign(data.nav.direct[1], { needs_you: 3, unread: 0 }); renderNav()`);
+  assert.match(navClass(page, "dm/switchyard"), /\bunread\b/);
+  assert.doesNotMatch(navClass(page, "dm/switchyard"), /needs/);
+  assert.match(navClass(page, "dm/flywheel"), /\bneeds\b/);
+  assert.doesNotMatch(navClass(page, "dm/flywheel"), /unread/);
+  assert.match(navClass(page, "inbox"), /\bunread\b/, "Inbox is bold while any row holds an unread thread");
+  page.run(`for (const r of [...data.nav.works, data.nav.general, ...data.nav.direct]) r.unread = 0; renderNav()`);
+  assert.doesNotMatch(navClass(page, "inbox"), /unread/, "and not while none does, whatever its count");
+  assert.match(rowOf("dm/surveyor"), /<span class="n ask">2<span class="sr"> need you/);
+  assert.match(rowOf("dm/surveyor"), /<i class="dot live" data-role="surveyor"/, "the session dot on the mark");
+  assert.match(rowOf("dm/surveyor"), /<span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span class="sr">, working<\/span><\/span>/);
+  assert.match(rowOf("dm/flywheel"), /<i class="dot" data-role="flywheel"/);
+  assert.match(rowOf("dm/flywheel"), /<span class="activity"><span class="ind" aria-hidden="true"><\/span><span class="sr">, has it<\/span><\/span>/);
+  assert.doesNotMatch(rowOf("dm/switchyard"), /activity/, "no indicator for a role doing nothing");
+  assert.doesNotMatch(navText(page), /working|has it|reading/i, "the indicator carries no words on screen");
+});
+
+test("the left column holds no Needs you row, no Archived entry, no Between roles row and no home link", async () => {
+  for (const hash of ["#inbox", "#w/eval", "#dm/coordinator", "#system"]) for (const wide of [true, false]) {
+    const page = await at(hash, { wide });
+    const html = page.el("#nav").innerHTML, text = navText(page);
+    assert.doesNotMatch(text, /Needs you|Archived?|Between roles|Home|All threads/i, `${hash}: ${text}`);
+    assert.doesNotMatch(html, /data-go="(needs|archive|between|home|all)"|href="#(home|all|needs)"/, `${hash}: ${html}`);
+  }
+});
+
+test("the left column's colours follow the device, light and dark", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const dark = css.slice(css.indexOf("@media (prefers-color-scheme: dark)"));
+  const light = css.slice(0, css.indexOf("@media (prefers-color-scheme: dark)"));
+  for (const token of ["--ballast", "--owner", "--quiet", "--ink", "--sheet"]) {
+    assert.match(light, new RegExp(`${token}: #`), `${token} in light`);
+    assert.match(dark, new RegExp(`${token}: #`), `${token} in dark`);
+  }
+  const live = css.match(/\.work \.dot\.live \{[^}]*\}/)[0], act = css.match(/\.activity\.moving \.ind \{[^}]*\}/)[0];
+  for (const rule of [live, act]) assert.doesNotMatch(rule.replace(/var\([^)]*\)/g, ""), /#[0-9a-f]{3,6}/i, `${rule} takes its colours from the tokens`);
 });
 
 test("with two unread threads in a channel, opening the newer leaves it marked and opening the other clears it", async () => {
@@ -2851,7 +2928,7 @@ test("a channel list's rows link t-<n> in a headline once the ticket is known", 
   const row = h => page.run(`threadRow({ id: 10, title: "T", muted: false, state: "closed", members: ["owner"], owes: [], kind: "note", last_from: "design", last_at: 1, last: "plain", headline: ${JSON.stringify(h)}, activity: null }, true)`);
   assert.match(row("Fixed t-49"), /Fixed t-49<\/span>/, "text until the ticket is known");
   await page.run(`askTicket("t-49")`);
-  assert.match(row("Fixed t-49"), /Fixed <a href="#needs\/t\/t-49" data-ticket="t-49">t-49<\/a><\/span>/);
+  assert.match(row("Fixed t-49"), /Fixed <a href="#inbox\/t\/t-49" data-ticket="t-49">t-49<\/a><\/span>/);
   assert.match(row("<b>x</b> t-49"), /&lt;b&gt;x&lt;\/b&gt; <a /, "nothing else is markup");
 });
 
@@ -2902,7 +2979,7 @@ test("a ticket yardd did not hold becomes a link once it does, without a reload"
   assert.doesNotMatch(page.run(`mdHtml("see t-77")`), /<a /);
   created = true;
   await page.run(`refresh()`);   // each refresh asks again about an id that was text
-  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#needs\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
+  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#inbox\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
 });
 
 
@@ -2927,7 +3004,7 @@ test("a ticket lookup that failed is asked again at the next refresh, and the re
   assert.doesNotMatch(page.run(`mdHtml("see t-77")`), /<a /);
   state = "up";
   await page.run(`refresh()`);   // the connection is back: the refresh asks again, though no response changed
-  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#needs\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
+  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#inbox\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
 });
 
 
@@ -2936,9 +3013,9 @@ test("New standing channel is its own control, with or without standing channels
   nav.works = nav.works.filter(w => w.kind === "work");
   const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/nav\.json$/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify(nav) } : fromFixtures(url) });
   await settle();
-  assert.match(page.el("#nav").innerHTML, /<h2>Standing<\/h2>\s*<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>/);
+  assert.match(page.el("#nav").innerHTML, /data-go="new-work" >New channel<\/button>\s*<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>\s*<h2>Direct<\/h2>/, "it follows New channel and ends the Channels section");
   await page.click({ dataset: { go: "new-stream" } });
-  assert.equal(page.ctx.location.hash, "needs/new/stream");
+  assert.equal(page.ctx.location.hash, "inbox/new/stream");
   page.go("needs/new/stream");   // the browser's hashchange
   const form = page.el("#thread").innerHTML;
   assert.match(form, /<span id="nw-title">New standing channel<\/span>/);
@@ -2960,7 +3037,7 @@ test("g then t opens a box; an unknown number says so in one line and a known on
   page.el("#gt-num").value = "t-49";
   await page.click({ dataset: { goticket: "" } });
   assert.equal(page.el("#sheet").open, false);
-  assert.equal(page.ctx.location.hash, "needs/t/t-49");
+  assert.equal(page.ctx.location.hash, "inbox/t/t-49");
 });
 
 test("the role sheet lists commitments, a repeating one with its fires and tokens", async () => {
@@ -4151,7 +4228,7 @@ test("the first block holds the ticket and continuation lines when the thread ha
   const html = page.run(`threadPosts(${t})`), intro = html.match(/^<div class="intro" id="thread-intro">([\s\S]*?)<\/div>/);
   assert.ok(intro, html.slice(0, 300));
   assert.deepEqual([...intro[1].matchAll(/<p class="where">([\s\S]*?)<\/p>/g)].map(m => m[1].replace(/<[^>]+>/g, "")), ["About t-118.", "Continues Passkeys, first pass.", "Continued in Passkeys, round two."]);
-  assert.match(intro[1], /<a href="#needs\/t\/t-118">t-118<\/a>/);
+  assert.match(intro[1], /<a href="#inbox\/t\/t-118">t-118<\/a>/);
   assert.doesNotMatch(intro[1], /Touch ID|You|Surveyor|next|Identities/, "no title, members, place or who is next");
   assert.doesNotMatch(page.run(`threadPosts(data["topics/10"])`), /id="thread-intro"/, "a thread with none has no first block");
 });
@@ -4192,7 +4269,7 @@ test("under 900px a post has no bar and a long press opens Reply, Copy text and 
   assert.equal(page.el("#sheet").open, false);
   press(onPost); clock.advance(600); page.fire("touchend", { target: onPost });
   await page.click({ dataset: { copylink: "12" } }); await settle();
-  assert.equal(copied[1], "https://yard.example/#needs/topic/10/post/12", "Copy link copies the post's address");
+  assert.equal(copied[1], "https://yard.example/#inbox/topic/10/post/12", "Copy link copies the post's address");
   assert.equal(page.el("#sheet").open, false);
   press(onPost); clock.advance(600); page.fire("touchend", { target: onPost });
   await page.click({ dataset: { replyto: "12" } });
@@ -5496,4 +5573,486 @@ test("search: a key invalidates the answer in flight, before the 200 ms wait end
   release.older(); await page.run(`p2`);
   assert.equal(page.run(`search.answer`), null, "the old hits are not drawn, or opened, for the new query");
   page.run(`clearTimeout(search.timer)`);
+});
+
+/* ---------- Console 61: the thread beside its channel, resizable (Amendment 2026-12-07 (20); Amendment 2026-12-09 (23)) ---------- */
+const layoutOf = page => page.el("#app").dataset.layout;
+/* The thread's bar. A redraw of an open thread replaces the bar alone (outerHTML), a first drawing the whole column: the
+   stub page's bar writes its outerHTML into the column, so the column always holds the bar last drawn. */
+function headOf(page) {
+  const col = page.el("#thread"), bar = page.el("header");
+  if (!Object.getOwnPropertyDescriptor(bar, "outerHTML")?.set) {
+    Object.defineProperty(bar, "outerHTML", { set: v => { col.innerHTML = col.innerHTML.replace(/<header class="one">[^]*?<\/header>/, () => v); }, get: () => "" });
+  }
+  return col.innerHTML.match(/<header class="one">[^]*?<\/header>/)[0];
+}
+
+test("a thread opens as a second card beside its channel, 560px at first; the channel alone has no second card", async () => {
+  const alone = await at("#w/identities");
+  assert.equal(layoutOf(alone), "", "no thread: the channel fills the window");
+  assert.equal(alone.el("#h-thread").hidden, true, "no thread, no thread handle");
+  const page = await at("#w/identities/topic/10");
+  assert.equal(layoutOf(page), "two", "the thread beside its channel");
+  assert.equal(page.el("#h-thread").hidden, false);
+  assert.equal(page.run("threadWidth()"), 560, "560px wide at first");
+  assert.match(page.el("#list").innerHTML, /data-open="topic" data-id="10" aria-current="true"/, "the opened entry is marked");
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.app\[data-layout="two"\] \{ grid-template-columns: var\(--nav-w, 216px\) 8px minmax\(320px, 1fr\) 8px var\(--thread-w, 560px\); \}/, "the channel takes the rest, at least 320px");
+  assert.match(css, /\.thread:has\(> #chat-posts\) \{ --col-pad: max\(28px, calc\(\(100% - 860px\) \/ 2\)\); \}/, "a channel's column is at most 860px, centred");
+});
+
+test("the thread's handle keeps the thread at least 460px and the channel at least 320px; keys move it and the width is kept", async () => {
+  const store = new Map();
+  const page = await at("#w/identities/topic/10", { store });
+  page.run("window.innerWidth = 1440");
+  const h = page.el("#h-thread"), n = page.el("#h-nav");
+  h.id = "h-thread"; n.id = "h-nav"; h.classList.toggle("handle", true); n.classList.toggle("handle", true);
+  page.document.activeElement = h;
+  const max = 1440 - 216 - 16 - 320;
+  assert.equal(page.key("ArrowLeft").prevented, true);
+  assert.equal(page.run("threadWidth()"), 576, "left widens the thread by 16px");
+  page.key("ArrowRight"); page.key("ArrowRight");
+  assert.equal(page.run("threadWidth()"), 544);
+  page.key("Home");
+  assert.equal(page.run("threadWidth()"), 460, "Home: its least width");
+  page.key("ArrowRight");
+  assert.equal(page.run("threadWidth()"), 460, "never under 460px");
+  page.key("End");
+  assert.equal(page.run("threadWidth()"), max, "End: as wide as leaves the channel 320px");
+  page.key("ArrowLeft");
+  assert.equal(page.run("threadWidth()"), max, "never so wide that the channel is under 320px");
+  page.run("setWidth('h-thread', 700)");
+  assert.equal(store.get("yard.width.thread"), "700", "kept on the device");
+  page.document.activeElement = n;
+  page.key("ArrowRight");
+  assert.equal(page.run("navWidth()"), 232);
+  page.key("End"); assert.equal(page.run("navWidth()"), 340);
+  page.key("Home"); assert.equal(page.run("navWidth()"), 180);
+  assert.equal(store.get("yard.width.nav"), "180");
+  assert.equal(page.key("Escape").prevented, false, "other keys are not the handle's");
+  const again = await at("#w/identities/topic/10", { store });
+  assert.deepEqual([again.run("threadWidth()"), again.run("navWidth()")], [700, 180], "both widths are used again after a reload");
+});
+
+test("when the left column, 320px of channel and 460px of thread do not fit, the thread covers the channel", async () => {
+  const page = await at("#w/identities/topic/10");
+  page.run("window.innerWidth = 1000; syncWidths()");
+  assert.equal(layoutOf(page), "cover", "at 1000px the thread covers the channel; the left column stays");
+  page.run("window.innerWidth = 1100; syncWidths()");
+  assert.equal(layoutOf(page), "two");
+});
+
+test("Expand shows the thread by itself and reads Collapse thread, which puts the channel back; ?solo=1 restores it", async () => {
+  const page = await at("#w/identities/topic/10");
+  let head = headOf(page);
+  assert.match(head, /data-more="10"[^>]*>[^]*?<\/button><button type="button" class="ico tx" data-solo aria-label="Expand thread" title="Expand thread">[^]*?<\/button><button type="button" class="ico tx" data-closethread aria-label="Close thread"/, "⋯, then Expand, then Close");
+  await page.click({ dataset: { solo: "" } });
+  assert.equal(page.ctx.location.hash, "w/identities/topic/10?solo=1", "the address keeps it");
+  assert.equal(layoutOf(page), "solo", "the channel's card is hidden");
+  assert.equal(page.el("#h-thread").hidden, true);
+  head = headOf(page);
+  assert.match(head, /data-solo aria-label="Collapse thread"/);
+  assert.doesNotMatch(head, /Expand thread/);
+  assert.match(fs.readFileSync(path.join(__dirname, "app.css"), "utf8"), /\.app\[data-layout="solo"\] \.thread:has\(> header\.one\) \{ --col-pad: max\(28px, calc\(\(100% - 860px\) \/ 2\)\); \}/, "centred at the channel's reading width");
+  await page.click({ dataset: { solo: "" } });
+  assert.equal(page.ctx.location.hash, "w/identities/topic/10");
+  assert.equal(layoutOf(page), "two", "Collapse thread puts the channel back");
+  assert.match(headOf(page), /aria-label="Expand thread"/);
+  const reloaded = await at("#w/identities/topic/10?solo=1");
+  assert.equal(layoutOf(reloaded), "solo", "a reload restores it");
+  assert.match(headOf(reloaded), /aria-label="Collapse thread"/);
+  const none = await at("#w/identities?solo=1");
+  assert.equal(layoutOf(none), "", "with no thread open there is nothing to show by itself");
+});
+
+test("the thread stays by itself until it is closed; closing it and opening another shows the channel again", async () => {
+  const page = await at("#w/identities/topic/10?solo=1");
+  page.go("w/identities/topic/75"); await settle();   // a link in the thread to another thread
+  assert.equal(page.ctx.location.hash, "w/identities/topic/75?solo=1", "still by itself, and the address says so");
+  assert.equal(layoutOf(page), "solo");
+  await page.click({ dataset: { go: "general" } });   // another place on the left
+  page.go(page.ctx.location.hash); await settle();
+  assert.equal(page.ctx.location.hash, "general/topic/75?solo=1");
+  assert.equal(layoutOf(page), "solo");
+  await page.click({ dataset: { closethread: "" } });
+  assert.equal(page.ctx.location.hash, "general");
+  page.go("general"); await settle();
+  assert.equal(layoutOf(page), "");
+  page.go("general/topic/70"); await settle();
+  assert.equal(layoutOf(page), "two", "another thread opens beside the channel");
+  assert.match(headOf(page), /aria-label="Expand thread"/);
+  page.go("general/topic/70?solo=1"); await settle();
+  page.key("Escape");
+  assert.equal(page.ctx.location.hash, "general", "Escape closes the thread");
+  page.go("general"); await settle();
+  page.go("general/topic/70"); await settle();
+  assert.equal(layoutOf(page), "two");
+});
+
+test("from 900px the open thread is kept when another place is picked on the left; System keeps it out of sight", async () => {
+  const page = await at("#w/identities/topic/10");
+  await page.click({ dataset: { go: "general" } });
+  assert.equal(page.ctx.location.hash, "general/topic/10", "the place and the open thread are both in the address");
+  page.go("general/topic/10"); await settle();
+  assert.match(page.el("#thread").innerHTML, /id="post-/, "the thread still shows");
+  assert.match(page.el("#nav").innerHTML, /data-go="general" aria-current="true"/);
+  await page.click({ dataset: { go: "needs" } });
+  assert.equal(page.ctx.location.hash, "inbox/topic/10");
+  page.go("inbox/topic/10"); await settle();
+  await page.click({ dataset: { go: "system" } });
+  assert.equal(page.ctx.location.hash, "system/topic/10", "System draws no thread, and the address keeps it");
+  page.go("system/topic/10"); await settle();
+  assert.equal(page.run("state.open"), null, "System draws no thread");
+  await page.click({ dataset: { go: "w/identities" } });
+  assert.equal(page.ctx.location.hash, "w/identities/topic/10", "the thread is back when another place is picked");
+  page.go("w/identities/topic/10"); await settle();
+  await page.click({ dataset: { go: "general" } });
+  assert.equal(page.ctx.location.hash, "general/topic/10");
+  // Under 900px nothing changes: picking a place leaves the thread.
+  const phone = await at("#w/identities/topic/10", { wide: false });
+  await phone.click({ dataset: { go: "general" } });
+  assert.equal(phone.ctx.location.hash, "general");
+});
+
+test("System keeps a thread that was by itself, and the address says so: a reload of System, then another place, restores it", async () => {
+  const page = await at("#w/identities/topic/10?solo=1");
+  await page.click({ dataset: { go: "system" } });
+  assert.equal(page.ctx.location.hash, "system/topic/10?solo=1", "System's address keeps the thread and its state");
+  page.go("system/topic/10?solo=1"); await settle();
+  assert.equal(page.run("state.view"), "system");
+  assert.equal(page.run("state.open"), null, "System draws no thread");
+  assert.match(page.el("#thread").innerHTML, /<h2>System<\/h2>/, "System shows");
+  // A reload of that address: System still shows, with the thread kept.
+  const reloaded = await at("#system/topic/10?solo=1");
+  assert.equal(reloaded.run("state.view"), "system");
+  assert.match(reloaded.el("#thread").innerHTML, /<h2>System<\/h2>/, "the address's thread is hidden, not drawn");
+  assert.equal(reloaded.el("#app").dataset.view, "pane");
+  await reloaded.click({ dataset: { go: "general" } });
+  assert.equal(reloaded.ctx.location.hash, "general/topic/10?solo=1", "the thread comes back by itself");
+  reloaded.go("general/topic/10?solo=1"); await settle();
+  assert.equal(layoutOf(reloaded), "solo");
+  // Not by itself: it comes back beside its channel.
+  const two = await at("#system/topic/10");
+  await two.click({ dataset: { go: "w/identities" } });
+  assert.equal(two.ctx.location.hash, "w/identities/topic/10");
+});
+
+test("a link from a thread by itself to another thread's post keeps the post in the address", async () => {
+  const page = await at("#w/identities/topic/10?solo=1");
+  page.go("w/identities/topic/75/post/3"); await settle();
+  assert.equal(page.ctx.location.hash, "w/identities/topic/75/post/3?solo=1", "still by itself, and the post is kept");
+});
+
+test("#inbox opens Inbox and #needs opens it too; the left column and the list's head say Inbox", async () => {
+  for (const h of ["#inbox", "#needs"]) {
+    const page = await at(h);
+    assert.equal(page.run("state.view"), "inbox");
+    assert.match(page.el("#nav").innerHTML, /data-go="inbox" aria-current="true"[^>]*>[^]*?Inbox/);
+    assert.match(page.el("#list").innerHTML, /<h2 id="list-title">Inbox<\/h2>/);
+    assert.doesNotMatch(page.el("#nav").innerHTML, />Needs you</);
+  }
+  const t = await at("#inbox/topic/10");
+  assert.equal(t.run("state.open.id"), "10");
+});
+
+test("the place and the open thread are restored from the address after a reload", async () => {
+  const page = await at("#dm/coordinator/topic/90");
+  assert.equal(page.run("state.view"), "dm/coordinator");
+  assert.equal(page.run("state.open.id"), "90");
+  assert.match(page.el("#nav").innerHTML, /data-go="dm\/coordinator" aria-current="true"/);
+  assert.match(page.el("#thread").innerHTML, /id="post-/);
+  assert.equal(layoutOf(page), "two");
+});
+
+test("Needs you lists every thread the owner owes, seven of them, with no limit", async () => {
+  const base = fixture("threads.json"), t = base.topics.find(x => x.id === 60);
+  const seven = Array.from({ length: 7 }, (_, i) => ({ ...t, id: 6000 + i, title: `Owed thread ${i}`, owes: ["owner"], muted: false, last_at: t.last_at + i }));
+  const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/threads\.json$/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ ...base, topics: seven }) } : fromFixtures(url) });
+  await settle();
+  const ids = [...page.el("#list").innerHTML.matchAll(/data-open="topic" data-id="(\d+)"/g)].map(m => Number(m[1]));
+  assert.deepEqual(ids.sort(), seven.map(x => x.id), "all seven are listed");
+});
+
+/* ---------- notifications in the installed console (ticket 37) ---------- */
+const pushRead = (devices = []) => ({ public_key: "AQID", key_fingerprint: "3f9a 0c41 d27e 88b5", key_made_at: "2026-12-11T14:20:05Z", contact: true,
+  settings: { permission: true, needs_you: true, alerts: true, replies: false }, devices });
+/* A browser that can be sent notifications: `perm` is what the prompt answers. Each call the page makes is in `log`. */
+function pushBrowser({ perm = "granted", ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1", badge = true } = {}) {
+  const log = [];
+  const sub = { toJSON: () => ({ endpoint: "https://web.push.apple.com/QGabc", keys: { p256dh: "pk", auth: "au" } }), unsubscribe: async () => { log.push(["unsubscribe"]); return true; } };
+  let held = null;
+  const reg = { pushManager: { getSubscription: async () => held, subscribe: async o => { log.push(["subscribe", Array.from(o.applicationServerKey), o.userVisibleOnly]); held = sub; return sub; } } };
+  const navigator = {
+    userAgent: ua, credentials: { get: async () => ({ toJSON: () => ({ id: "cred" }) }) },
+    serviceWorker: { ready: Promise.resolve(reg), register: async u => { log.push(["register", u]); return reg; }, addEventListener: (n, f) => { if (n === "message") navigator.onSw = f; }, startMessages() {} },
+    ...(badge ? { setAppBadge: async n => { log.push(["badge", n]); }, clearAppBadge: async () => { log.push(["badge", "clear"]); } } : {}),
+  };
+  const Notification = { permission: "default", requestPermission: async () => { log.push(["permission"]); Notification.permission = perm; return perm; } };
+  return { log, globals: { navigator, Notification, PushManager: function () {}, atob }, navigator };
+}
+/* yardd for the sheet: GET /api/push answers `state`; each write is in `sent` and changes `state` as yardd would. */
+function pushYardd(state) {
+  const sent = [];
+  const fetch = async (url, opt = {}) => {
+    const u = String(url).replace("https://yard.example/", "");
+    const ok = j => ({ ok: true, status: 200, text: async () => JSON.stringify(j), json: async () => j });
+    if (!opt.method || opt.method === "GET") return u === "api/push" ? ok(state) : u === "api/nav" ? ok(fixture("nav.json")) : down();
+    const body = opt.body ? JSON.parse(opt.body) : null;
+    sent.push([opt.method, u, body]);
+    if (u === "api/push/subscriptions") { state.devices.push({ id: 7, label: body.label, added_at: 1, last_sent_at: null, failing: false }); return ok({ ok: true, id: 7, text: "Notifications are on for this device" }); }
+    const m = u.match(/^api\/push\/subscriptions\/(\d+)$/);
+    if (m) { state.devices = state.devices.filter(d => String(d.id) !== m[1]); return ok({ ok: true, text: "The device is removed" }); }
+    if (u === "api/push/settings") { state.settings = body; return ok({ ok: true, settings: body }); }
+    if (u === "api/push/test") return ok({ ok: true, text: "A test is on its way to every device" });
+    return down();
+  };
+  return { sent, fetch };
+}
+
+test("notifications: the label is filled in from the browser, and an empty or long one is refused", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const label = ua => page.run(`deviceLabel(${JSON.stringify(ua)})`);
+  assert.equal(label("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"), "iPhone, Safari");
+  assert.equal(label("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"), "iPhone, Safari", "a Home Screen app drops Safari/");
+  assert.equal(label("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"), "Mac, Chrome");
+  assert.equal(label("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"), "Android, Chrome");
+  assert.equal(label("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"), "Windows, Firefox");
+  assert.equal(label(""), "This device");
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(labelCheck("  "))`)), { why: "Name this device" });
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(labelCheck(" Phone "))`)), { label: "Phone" });
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(labelCheck("é".repeat(40)))`)), { label: "é".repeat(40) }, "40 characters, not bytes");
+  assert.match(page.run(`labelCheck("x".repeat(41)).why`), /at most 40 characters/);
+});
+
+test("notifications: in the installed console the sheet turns them on from a press, with the label, and off again", async () => {
+  const b = pushBrowser();
+  const y = pushYardd(pushRead([{ id: 3, label: "Mac, Safari", added_at: 1, last_sent_at: null, failing: false }]));
+  const page = boot({ fixtures: false, fetch: y.fetch, standalone: true, globals: b.globals });
+  await settle();
+  assert.deepEqual(b.log.filter(l => l[0] === "register"), [["register", "sw.js"]]);
+  await page.click({ dataset: { push: "sheet" } });
+  const sheet = page.el("#sheet-body").innerHTML;
+  assert.ok(page.el("#sheet").open);
+  assert.match(sheet, /id="push-label" maxlength="40" value="iPhone, Safari"/);
+  assert.match(sheet, /data-push="on">Turn on</);
+  assert.doesNotMatch(sheet, /Add to Home Screen/);
+  assert.equal(b.log.filter(l => l[0] === "permission").length, 0, "nothing is asked before the press");
+  page.el("#push-label").value = "";
+  await page.click({ dataset: { push: "on" } });
+  assert.equal(page.el("#toast").textContent, "Name this device");
+  assert.equal(y.sent.length, 0);
+  assert.equal(b.log.filter(l => l[0] === "permission").length, 0);
+  page.el("#push-label").value = " My phone ";
+  await page.click({ dataset: { push: "on" } });
+  assert.deepEqual(b.log.filter(l => l[0] === "permission" || l[0] === "subscribe"), [["permission"], ["subscribe", [1, 2, 3], true]]);
+  assert.deepEqual(y.sent, [["POST", "api/push/subscriptions", { endpoint: "https://web.push.apple.com/QGabc", keys: { p256dh: "pk", auth: "au" }, label: "My phone" }]]);
+  assert.equal(page.store.get("yard.push.device"), "7");
+  assert.match(page.el("#sheet-body").innerHTML, /On for this device, as My phone/);
+  assert.match(page.el("#sheet-body").innerHTML, /My phone<\/b> \(this device\)/);
+  assert.match(page.el("#sheet-body").innerHTML, /data-push="off">Turn off</);
+  // A poll while the page is in view names this device, so yardd sends it nothing.
+  const headers = [];
+  page.ctx.fetch = async (url, opt = {}) => { if (String(url) === "api/nav") headers.push(opt.headers); return y.fetch(url, opt); };
+  await page.run("refresh()"); await settle();
+  assert.equal(headers[0]["X-Yard-Visible"], "7");
+  page.document.hidden = true;
+  await page.run("load('nav')");
+  assert.equal(headers[1]["X-Yard-Visible"], undefined, "not while the page is hidden");
+  page.document.hidden = false;
+  page.ctx.fetch = y.fetch;
+  await page.click({ dataset: { push: "off" } });
+  assert.deepEqual(y.sent.at(-1), ["DELETE", "api/push/subscriptions/7", null]);
+  assert.equal(page.store.get("yard.push.device"), undefined);
+  assert.ok(b.log.some(l => l[0] === "unsubscribe"));
+  assert.match(page.el("#sheet-body").innerHTML, /data-push="on">Turn on</);
+});
+
+test("notifications: a device that refuses permission is not subscribed", async () => {
+  const b = pushBrowser({ perm: "denied" });
+  const y = pushYardd(pushRead());
+  const page = boot({ fixtures: false, fetch: y.fetch, standalone: true, globals: b.globals });
+  await settle();
+  await page.click({ dataset: { push: "sheet" } });
+  page.el("#push-label").value = "iPhone, Safari";
+  await page.click({ dataset: { push: "on" } });
+  assert.equal(b.log.filter(l => l[0] === "subscribe").length, 0);
+  assert.equal(y.sent.length, 0);
+  assert.match(page.el("#toast").textContent, /did not allow notifications/);
+  assert.match(page.el("#sheet-body").innerHTML, /blocked for Yard in this device's settings/);
+});
+
+test("notifications: two quick switch changes are saved in order, so the older never lands last", async () => {
+  const b = pushBrowser();
+  const y = pushYardd(pushRead([{ id: 1, label: "iPhone, Safari", added_at: 1, last_sent_at: null, failing: false }]));
+  let first = true, release;
+  const gate = new Promise(r => { release = r; });
+  const landed = [];
+  const slow = async (url, opt = {}) => {
+    const isSave = opt.method === "POST" && String(url).endsWith("api/push/settings");
+    const mine = isSave && first;
+    if (mine) { first = false; await gate; }
+    const r = await y.fetch(url, opt);
+    if (isSave) landed.push(JSON.parse(opt.body));
+    return r;
+  };
+  const page = boot({ fixtures: false, fetch: slow, globals: b.globals });
+  await settle();
+  await page.click({ dataset: { push: "sheet" } });
+  const set = (k, on) => { const i = page.el(`[data-pushset="${k}"]`); i.checked = on; i.dataset.pushset = k; page.change(i); };
+  set("replies", true);
+  set("alerts", false);
+  await settle();
+  release();
+  await settle();
+  await settle();
+  assert.equal(landed.length, 2);
+  assert.deepEqual(landed.at(-1), { permission: true, needs_you: true, alerts: false, replies: true }, "the last write carries both changes");
+  assert.deepEqual(y.sent.at(-1)[2], landed.at(-1));
+});
+
+test("notifications: the sheet lists and removes devices, holds the four switches and sends a test", async () => {
+  const b = pushBrowser();
+  const y = pushYardd(pushRead([
+    { id: 1, label: "iPhone, Safari", added_at: 1, last_sent_at: Date.now() - 60000, failing: false },
+    { id: 2, label: "Mac <b>", added_at: 1, last_sent_at: null, failing: true },
+  ]));
+  const page = boot({ fixtures: false, fetch: y.fetch, globals: b.globals });
+  await settle();
+  await page.click({ dataset: { push: "sheet" } });
+  let sheet = page.el("#sheet-body").innerHTML;
+  assert.match(sheet, /<b>iPhone, Safari<\/b>/);
+  assert.match(sheet, /Last sent to/);
+  assert.match(sheet, /Mac &lt;b&gt;/);
+  assert.match(sheet, /Nothing sent yet\. <span class="bad">Sends are failing/);
+  assert.match(sheet, /data-push="remove" data-device="1"/);
+  assert.match(sheet, /data-pushset="permission" checked>A role asks to run a command/);
+  assert.match(sheet, /data-pushset="needs_you" checked>A thread needs you/);
+  assert.match(sheet, /data-pushset="alerts" checked>An alert/);
+  assert.match(sheet, /data-pushset="replies">Every reply in my threads/);
+  assert.match(sheet, /data-push="test">Send a test</);
+  page.el('[data-pushset="replies"]').checked = true;
+  page.el('[data-pushset="replies"]').dataset.pushset = "replies";
+  page.change(page.el('[data-pushset="replies"]'));
+  await settle();
+  assert.deepEqual(y.sent.at(-1), ["POST", "api/push/settings", { permission: true, needs_you: true, alerts: true, replies: true }]);
+  await page.click({ dataset: { push: "test" }, disabled: false });
+  assert.deepEqual(y.sent.at(-1), ["POST", "api/push/test", {}]);
+  assert.match(page.el("#toast").textContent, /A test is on its way/);
+  await page.click({ dataset: { push: "remove", device: "2" } });
+  assert.deepEqual(y.sent.at(-1), ["DELETE", "api/push/subscriptions/2", null]);
+  sheet = page.el("#sheet-body").innerHTML;
+  assert.doesNotMatch(sheet, /Mac &lt;b&gt;/);
+  assert.match(sheet, /iPhone, Safari/);
+  assert.equal(b.log.filter(l => l[0] === "unsubscribe").length, 0, "another device's removal leaves this browser's subscription");
+});
+
+test("notifications: in a browser tab the sheet explains the install, and says where the contact goes", async () => {
+  const b = pushBrowser();
+  const y = pushYardd(pushRead());
+  const page = boot({ fixtures: false, fetch: y.fetch, standalone: false, globals: b.globals });
+  await settle();
+  await page.click({ dataset: { push: "sheet" } });
+  const sheet = page.el("#sheet-body").innerHTML;
+  assert.match(sheet, /id="push-install"[^>]*>Notifications come only to Yard added to the Home Screen\. On an iPhone, open Yard in Safari, press Share, then Add to Home Screen/);
+  assert.doesNotMatch(sheet, /data-push="on"/);
+  assert.match(sheet, /id="push-contact"[^>]*>[^<]*Apple's, Google's or Mozilla's, a contact for the sender: <code>push_contact<\/code> in the config file\. That address goes to Apple, Google and Mozilla/);
+  assert.match(sheet, /data-push="test" disabled>Send a test/, "a test needs a device");
+  // Installed, with no contact set: it cannot be turned on, and the sheet says what to set.
+  const y2 = pushYardd({ ...pushRead(), contact: false });
+  const installed = boot({ fixtures: false, fetch: y2.fetch, standalone: true, globals: pushBrowser().globals });
+  await settle();
+  await installed.click({ dataset: { push: "sheet" } });
+  assert.match(installed.el("#sheet-body").innerHTML, /id="push-nocontact"[^>]*>Notifications cannot be turned on until <code>push_contact<\/code> is set/);
+  assert.doesNotMatch(installed.el("#sheet-body").innerHTML, /data-push="on"/);
+  assert.match(installed.el("#sheet-body").innerHTML, /That address goes to Apple, Google and Mozilla/);
+});
+
+test("notifications: System shows the key's fingerprint and when it was made, and opens the sheet", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const html = page.run(`pushCard(${JSON.stringify(fixture("push.json"))})`);
+  assert.match(html, /<h3>Notifications<\/h3><p>On for 2 devices\.<\/p>/);
+  assert.match(html, /<dt>Key<\/dt><dd><code id="push-fingerprint">3f9a 0c41 d27e 88b5<\/code><\/dd>/);
+  assert.match(html, /<dt>Made<\/dt><dd>[^<,]+, \d\d:\d\d<\/dd>/);
+  assert.match(html, /data-push="sheet">Notifications</);
+  assert.match(page.run(`pushCard(${JSON.stringify({ ...fixture("push.json"), devices: [] })})`), /Off on every device/);
+  page.run(`data.push = ${JSON.stringify(fixture("push.json"))}`);
+  assert.match(page.run(`systemHtml(${JSON.stringify(fixture("system.json"))})`), /id="push-fingerprint">3f9a 0c41 d27e 88b5/);
+  assert.ok(page.run(`systemSources().length === 0 && (state.view = "system", systemSources().includes("push"))`), "System polls the read");
+});
+
+test("notifications: the icon's badge follows the Needs you count and clears at zero", async () => {
+  const b = pushBrowser();
+  const nav = fixture("nav.json");
+  const fetch = async url => String(url) === "api/nav" ? { ok: true, status: 200, text: async () => JSON.stringify(nav) } : down();
+  const page = boot({ fixtures: false, fetch, globals: b.globals });
+  await settle();
+  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 3]]);
+  await page.run("refresh()"); await settle();
+  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 3]], "set again only when the count changes");
+  nav.needs_you = 1;
+  await page.run("refresh()"); await settle();
+  nav.needs_you = 0;
+  await page.run("refresh()"); await settle();
+  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 3], ["badge", 1], ["badge", "clear"]]);
+  // A browser without a badge is left alone.
+  const bare = pushBrowser({ badge: false });
+  boot({ fixtures: false, fetch, globals: bare.globals });
+  await settle();
+  assert.equal(bare.log.filter(l => l[0] === "badge").length, 0);
+});
+
+test("notifications: a press on a notification, sent to an open console, opens that thread", async () => {
+  const b = pushBrowser();
+  const page = boot({ fixtures: false, fetch: down, globals: b.globals });
+  await settle();
+  b.navigator.onSw({ data: { open: "#needs/topic/42" } });
+  assert.equal(page.ctx.location.hash, "#needs/topic/42");
+  b.navigator.onSw({ data: { open: "javascript:alert(1)" } });
+  assert.equal(page.ctx.location.hash, "#needs/topic/42", "only a page route is followed");
+});
+
+/* The service worker, run against a stub of its global scope. */
+function worker({ clients = [] } = {}) {
+  const on = {}, shown = [], opened = [];
+  const plain = v => JSON.parse(JSON.stringify(v));   // out of the worker's realm, for deepEqual
+  const self = {
+    addEventListener: (n, f) => { on[n] = f; },
+    skipWaiting() {}, registration: { scope: "https://yard.example/", showNotification: async (title, opts) => { shown.push(plain([title, opts])); } },
+    clients: { claim: async () => {}, matchAll: async () => clients, openWindow: async u => { opened.push(u); } },
+  };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "sw.js"), "utf8"), vm.createContext({ self, URL, JSON, Number }));
+  const fire = async (name, e) => { let wait = Promise.resolve(); on[name]({ ...e, waitUntil: p => { wait = p; } }); await wait; };
+  const push = data => fire("push", { data: data == null ? null : { json: () => JSON.parse(data) } });
+  return { on, shown, opened, push, fire };
+}
+
+test("the service worker shows a notification for every push, with the role and the title, tagged by thread", async () => {
+  const w = worker();
+  await w.push(JSON.stringify({ role: "flywheel", title: "Merge the eval runner?", thread: 42 }));
+  assert.deepEqual(w.shown[0], ["Flywheel", { body: "Merge the eval runner?", data: { url: "./#needs/topic/42" }, tag: "thread-42", renotify: true }]);
+  await w.push(JSON.stringify({ role: "yard", title: "Test notification", thread: null }));
+  assert.deepEqual(w.shown[1], ["Yard", { body: "Test notification", data: { url: "./#needs" } }], "no thread: no tag, opens Needs you");
+  // A push it cannot read still shows one.
+  for (const bad of ["not json", JSON.stringify({ title: "no role" }), JSON.stringify([1]), JSON.stringify({ role: "x", title: 5 }), null]) await w.push(bad);
+  assert.equal(w.shown.length, 7);
+  for (const s of w.shown.slice(2)) assert.deepEqual(s, ["Yard", { body: "Something new in Yard", data: { url: "./#needs" } }]);
+  await w.push(JSON.stringify({ role: "design", title: "t", thread: "42; evil" }));
+  assert.deepEqual(w.shown[7], ["Design", { body: "t", data: { url: "./#needs" } }], "a thread that is not a number is no tag and no link");
+});
+
+test("the service worker opens the thread on a press: in an open console, else in a new one", async () => {
+  const msgs = [];
+  const open = { url: "https://yard.example/#general", postMessage: m => msgs.push(JSON.parse(JSON.stringify(m))), focus: async () => { msgs.push("focus"); } };
+  const w = worker({ clients: [{ url: "https://other.example/", postMessage: () => assert.fail("another origin") }, open] });
+  let closed = 0;
+  await w.fire("notificationclick", { notification: { data: { url: "./#needs/topic/42" }, close: () => closed++ } });
+  assert.equal(closed, 1);
+  assert.deepEqual(msgs, [{ open: "#needs/topic/42" }, "focus"]);
+  assert.deepEqual(w.opened, []);
+  const other = worker({ clients: [{ url: "https://yard.example/enrol", postMessage: () => assert.fail("not a console") }, { url: "https://yard.example/files/3", postMessage: () => assert.fail("not a console") }] });
+  await other.fire("notificationclick", { notification: { data: { url: "./#needs/topic/9" }, close() {} } });
+  assert.deepEqual(other.opened, ["https://yard.example/#needs/topic/9"], "a same-origin page that is not the console does not take the press");
+  const none = worker();
+  await none.fire("notificationclick", { notification: { data: { url: "./#needs/topic/7" }, close() {} } });
+  assert.deepEqual(none.opened, ["https://yard.example/#needs/topic/7"]);
 });

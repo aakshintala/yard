@@ -399,6 +399,16 @@ pub trait Lanes: Send + Sync {
     /// CI on the head of the repo's base branch.
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
 
+    /// Whether the repo allows GitHub's auto-merge, as `yard review
+    /// trust-on` reads it (identities.md, the amendment of 2026-12-06). An
+    /// implementation that cannot read it answers an error, never "off".
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "github",
+            message: format!("cannot read whether {repo} allows auto-merge here"),
+        }))
+    }
+
     /// The failed checks on the head of the repo's base branch, named in
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
@@ -822,6 +832,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         migrations: settings.and_then(|repo| repo.migrations.clone()),
         pr_template: config.templates.pr(repo).clone(),
         title_max: config.tickets.title_max,
+        second_review: settings.and_then(|repo| repo.second_review_gate()),
     }
 }
 
@@ -851,6 +862,13 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
 /// For a worker host, `listed` is the job dirs its `register` named: a job
 /// is found when it is listed and not `pending`, without a call per job. One
 /// listed `lost` holds no slot and is not stopped: its wait ends it `lost`.
+///
+/// `guards` are the keys of the slot guards found running on the host: the
+/// worker's `register` names them for a worker host, and yardd reads them
+/// from its own worktrees for a host it runs. `None` when they cannot be
+/// told (a worker that does not report them, or a guard directory that cannot
+/// be read): every hold is then kept, as nothing says its guard is gone.
+#[allow(clippy::too_many_arguments)]
 pub fn reserve_unfinished(
     store: &Store,
     config: &Config,
@@ -858,6 +876,7 @@ pub fn reserve_unfinished(
     shared: &Shared,
     jobs: &dyn JobRunner,
     listed: Option<&[JobEntry]>,
+    guards: Option<&[String]>,
 ) -> Result<(), ServiceError> {
     let slots = &shared.slots(host);
     let find = |key: &str| match listed {
@@ -890,18 +909,28 @@ pub fn reserve_unfinished(
     // slot run`'s hold comes back as it was, for as long as its guard may
     // still be running the command: yardd's restart does not free its slot.
     // A check keeps the number it was given, so it keeps its checkout. A hold
-    // whose guard has not claimed it keeps its deadline; one past its end is
-    // dropped unless, on a host yardd runs, its guard is still running.
+    // whose guard has not claimed it keeps its deadline. One past its
+    // deadline or its end is dropped unless its guard is still running: one
+    // found by its key in `guards`, or, on a host yardd runs, by the pid it
+    // claimed with. An unclaimed hold whose guard is found running is kept as
+    // claimed, with no deadline to give it back at: the guard claims or frees
+    // it, whenever it gets to.
     let kept = store.slot_holds(host)?;
     let now_ms = crate::ports::job_runner::remote::now_ms();
     for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
-        let unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
+        let mut unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
+        let overdue = unclaimed_for.is_some_and(|left| left <= 0);
         let ended = hold.until_ms.is_some_and(|until| until < now_ms);
-        if unclaimed_for.is_some_and(|left| left <= 0)
-            || (ended && !(slot::guard_runs(config, host, hold)))
-        {
-            store.drop_slot_hold(&hold.key)?;
-            continue;
+        if overdue || ended || unclaimed_for.is_some() {
+            let runs = guards.is_none_or(|guards| guards.contains(&hold.key))
+                || slot::guard_runs(config, host, hold);
+            if !runs && (overdue || ended) {
+                store.drop_slot_hold(&hold.key)?;
+                continue;
+            }
+            if runs && unclaimed_for.take().is_some() {
+                store.claim_slot_hold(&hold.key, hold.guard_pid)?;
+            }
         }
         if ended {
             let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
@@ -915,6 +944,7 @@ pub fn reserve_unfinished(
             disk_gb: hold.disk_gb,
             hold_secs: None,
             claim_within: None,
+            first: false,
         };
         slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
         if let Some(left) = unclaimed_for {
@@ -934,7 +964,7 @@ pub fn reserve_unfinished(
         // A job sent to the review worker is its, not this host's: the pass
         // that waits on it finds it there. One started here before trust is
         // recovered here, and the pass discards it.
-        if job.review_sent {
+        if job.to_review_worker {
             continue;
         }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
@@ -1003,7 +1033,20 @@ where
             true => {
                 shared.lock().awaiting.insert(host.clone());
             }
-            false => reserve_unfinished(store, config, host, shared, &*local_jobs()?, None)?,
+            false => {
+                let guards = crate::ports::job_runner::slots::running_guards(&config.worktrees)
+                    .inspect_err(|error| eprintln!("yardd: listing the slot guards: {error}"))
+                    .ok();
+                reserve_unfinished(
+                    store,
+                    config,
+                    host,
+                    shared,
+                    &*local_jobs()?,
+                    None,
+                    guards.as_deref(),
+                )?
+            }
         }
     }
     Ok(())
@@ -1262,6 +1305,7 @@ impl Lanes for LiveLanes {
                     lane_token: self.lane_token(),
                     policy: jobs,
                     review: None,
+                    order_review: None,
                     send_mid_run: crate::config::Host::sends_mid_run(&now, host),
                 }),
                 false => Box::new(jobs),
@@ -1325,6 +1369,11 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
+    }
+
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.allows_auto_merge(repo)?)
     }
 
     fn workflow_runs(
@@ -1752,6 +1801,9 @@ impl LiveLanes {
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
             policy: live_ports(config, &self.yard, Some(repo), &self.tokens)?.jobs,
             review: Some(repo.to_string()),
+            order_review: Some(crate::ports::job_runner::remote::order_review_in(
+                &self.config.get(),
+            )),
             send_mid_run: true,
         })
     }
@@ -1783,6 +1835,7 @@ impl LiveLanes {
                 lane_token: self.lane_token(),
                 policy: live,
                 review: None,
+                order_review: None,
                 send_mid_run: crate::config::Host::sends_mid_run(&self.config.get(), host),
             }),
             false => Box::new(

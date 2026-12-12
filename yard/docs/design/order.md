@@ -359,3 +359,39 @@ Started first only within a milestone. Milestone order stays strict, but a start
 - [ ] A started ticket of a later milestone sorts before an unstarted ticket of an earlier one at the same priority (test).
 - [ ] An urgent unstarted ticket still sorts before a normal started one, and a fix for red main before both (tests).
 - [ ] Two started tickets keep milestone order, then id (test).
+
+## Amendment 2026-12-12: whether a red main holds merges is the repo's
+
+### Why
+
+Section 4 ties two things to one fact. When a check in `main_checks` fails on main, yard (a) holds every merge but a `fixes_main` ticket's, and (b) lets a head whose failures are main's wait `main_red`, with no fix round. A repo that fixes main forward wants (b) and not (a). Fiber's workflow says a red post-merge run never holds a merge. The only way to get that today is to set `main_checks` to a name no check reports, which turns off (b) too: every ticket that fails on main's own break gets a fix round and spends a builder on a failure it did not cause. Yard's own repo runs that way now for its light-gate trial.
+
+### The rule
+
+`[repos."<owner>/<name>"] red_main_holds_merges`, a bool, default `true`, which is today's behaviour.
+
+With `false`, main is still red by `main_checks` (repos.md section 4), and everything else a red main does is unchanged:
+- the `main:<repo>` alert;
+- the `main_red` wait, and the fix job's brief naming main's red commit;
+- a fix for red main going first in the ready order (section 3).
+
+Only the merge hold is off. A ticket whose head is green merges while main is red.
+
+`release_hold` is separate and unchanged: a repo can hold merges on a red release run and not on a red main.
+
+It is a file key, so it changes with `yard config reload` and no release (settings.md). `yard status` shows a red main as `red, merges not held` when the key is `false`.
+
+### Rejected
+
+A `main_checks` sentinel, which is today's workaround: it loses the `main_red` wait. A key per effect (`red_main_waits`, `red_main_orders`): no repo has asked to turn those off, and each can be added beside this one when one does.
+
+### Tickets
+
+### O10. A repo's red main need not hold merges
+
+Done when:
+- [ ] `red_main_holds_merges` loads, default `true`, and reloads.
+- [ ] With `false` and main red: a green head of an unmarked ticket merges; a head whose failed checks all fail on main waits `main_red` with no fix round; a fix for red main still sorts first; the alert still fires (tests on the fake GitHub and clock).
+- [ ] With `true`, every existing red-main test passes unchanged.
+- [ ] `yard status` shows `red, merges not held`. repos.md section 4 and contracts.md Service name the key.
+
