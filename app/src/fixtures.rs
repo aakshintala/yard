@@ -35,6 +35,7 @@ reads! {
     direct,
     nav,
     needs_you,
+    search,
     settings,
     system,
     thread,
@@ -55,6 +56,8 @@ enum Mode {
 pub struct Fake {
     mode: Mutex<Mode>,
     asked: Mutex<Vec<String>>,
+    /// Reads whose answer is built and handed back, by URL.
+    answered: Mutex<Vec<String>>,
     /// Bodies served in place of a fixture, by path.
     bodies: Mutex<HashMap<String, String>>,
     /// Pictures, by path with its query.
@@ -109,6 +112,7 @@ impl Fake {
         Fake {
             mode: Mutex::new(mode),
             asked: Mutex::new(Vec::new()),
+            answered: Mutex::new(Vec::new()),
             bodies: Mutex::default(),
             pictures: Mutex::default(),
             written: Mutex::default(),
@@ -320,6 +324,12 @@ impl Fake {
     pub fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
+
+    /// The reads whose answer has been built and returned to the asker (a held read is asked, not
+    /// yet answered).
+    pub fn answered(&self) -> Vec<String> {
+        self.answered.lock().unwrap().clone()
+    }
 }
 
 /// The path of `url`, with its query.
@@ -330,8 +340,9 @@ fn path(url: &str) -> String {
         .unwrap_or_default()
 }
 
-impl Fetch for Fake {
-    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+impl Fake {
+    /// The answer to a read, once any hold on it is let go.
+    fn answer(&self, url: &str) -> Result<Answer, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
         let path = path(url);
         let mut held = self.reads_held.0.lock().unwrap();
@@ -369,7 +380,14 @@ impl Fetch for Fake {
             },
         }
     }
+}
 
+impl Fetch for Fake {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        let answer = self.answer(url);
+        self.answered.lock().unwrap().push(url.to_owned());
+        answer
+    }
     fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
         if matches!(*self.mode.lock().unwrap(), Mode::Silent) {

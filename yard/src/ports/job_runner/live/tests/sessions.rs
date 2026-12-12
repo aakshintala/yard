@@ -447,7 +447,8 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
 
 /// A runner that restarted while a check ran has lost the check's lane token,
 /// which is never on disk. It starts no base run, which would run with none
-/// and could fail to authenticate; the wait fails and says why. A check
+/// and could fail to authenticate: the check fails marked `token_lost`, so
+/// the conductor runs it again with a fresh token (D-497-1). A check
 /// launched with no token has nothing to lose, and its base run starts.
 #[test]
 fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
@@ -481,8 +482,7 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
         let base = setup.root.join("state").join(base_key(key));
         match lost {
             true => {
-                let error = waited.unwrap_err().to_string();
-                assert!(error.contains("lost in a restart"), "{error}");
+                assert_eq!(waited.unwrap(), Some(JobState::Failed));
                 assert!(!base.join("lock").exists());
                 // The rerun is stopped before it starts, not an error that
                 // hides the check's own failure.
@@ -498,6 +498,42 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
                 assert!(base.join("lock").exists());
             }
         }
+        match restarted.result(&job).unwrap().output {
+            JobOutput::Check {
+                token_lost, failed, ..
+            } => {
+                assert_eq!(token_lost, lost);
+                assert_eq!(failed, vec!["widgets::a".to_string()]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// t-497: a wait on a failed check whose lane token a restart lost must not
+/// be an error. Today `start_base` returns `Err` on every wait, so each pass
+/// that waits on the check fails again (D-497-1: recover, never error).
+#[test]
+fn a_wait_on_a_check_whose_token_a_restart_lost_is_not_an_error() {
+    let setup = Setup::new("lane-token-restart-no-error");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script("check.sh", "echo 'test widgets::a ... FAILED'\nexit 101\n");
+    config.check_tests = Some(config.check.clone());
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: Some(LaneToken("yard_lane_gone".to_string())),
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = LiveJobRunner::new(config.clone())
+        .start(key, &spec)
+        .unwrap();
+    let restarted = LiveJobRunner::new(config);
+    for pass in 1..=2 {
+        let waited = restarted.wait_for(&job, wait::bound());
+        assert!(waited.is_ok(), "pass {pass} errored: {waited:?}");
     }
 }
 
@@ -1384,6 +1420,73 @@ fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_direc
     assert!(!lane.join("left.txt").exists());
 }
 
+/// Two checks that run at once, in slots 1 and 2, run in two different
+/// checkouts, and a check that later reuses slot 1 runs in slot 1's, not slot
+/// 2's. The directories are those the checks' commands saw, read from what
+/// they printed.
+#[test]
+fn two_checks_at_once_run_in_their_slots_own_checkouts() {
+    let setup = Setup::new("slot-concurrent");
+    let lane = setup.repo();
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let up = setup.root.join("up");
+    let go = setup.root.join("go");
+    fs::create_dir_all(&up).unwrap();
+    let mut config = setup.config();
+    // Each check says it runs, then waits to be let go: while one waits the
+    // other is already running.
+    config.check = setup.script(
+        "check.sh",
+        &format!(
+            "pwd\ntouch {up}/$$\nwhile [ ! -e {go} ]; do sleep 0.02; done\n",
+            up = up.display(),
+            go = go.display()
+        ),
+    );
+    let runner = LiveJobRunner::new(config);
+    let start = |key: &str, slot: u32| {
+        let spec = JobSpec {
+            head: Some(CommitSha(head.clone())),
+            worktree: lane.clone(),
+            slot: Some(slot),
+            ..setup.spec(JobKind::Check)
+        };
+        runner.start(key, &spec).unwrap()
+    };
+    let cwd = |job: &JobHandle| {
+        assert_eq!(
+            runner.wait_for(job, MINUTE).unwrap(),
+            Some(JobState::Succeeded)
+        );
+        let log = fs::read_to_string(runner.result(job).unwrap().log).unwrap();
+        PathBuf::from(log.lines().next().expect("the check printed its directory"))
+    };
+    let first = start("t-3-check-1-1", 1);
+    let second = start("t-3-check-2-1", 2);
+    wait_until("both checks run at once", || {
+        fs::read_dir(&up).unwrap().count() == 2
+    });
+    fs::write(&go, "").unwrap();
+    let (first, second) = (cwd(&first), cwd(&second));
+    let again = cwd(&start("t-3-check-3-1", 1));
+
+    let slot = |n: u32| {
+        fs::canonicalize(
+            setup
+                .root
+                .join(format!("worktrees/.slots/example/widgets/{n}")),
+        )
+    };
+    assert_ne!(first, second, "both checks ran in one checkout");
+    assert_eq!(first, slot(1).unwrap());
+    assert_eq!(second, slot(2).unwrap());
+    assert_eq!(
+        again, first,
+        "the reused slot ran in another slot's checkout"
+    );
+    assert_ne!(again, second);
+}
+
 /// A failed check's base run uses the same slot's checkout, at the base
 /// branch's tip, and the check's own changes there are gone.
 #[test]
@@ -1832,6 +1935,152 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
         );
         assert!(!end.contains("--form <file>"), "{name}");
     }
+}
+
+/// pipeline.md section 4: a node that resumes the lane's session is sent
+/// its ask, its own input (the findings) and how to end, with what is new on
+/// the ticket in place of the ticket and the repo docs, which the session
+/// read already. A repair resumed is sent the failure first, the same way.
+#[test]
+fn a_resumed_node_is_sent_its_ask_its_input_what_is_new_and_how_to_end() {
+    let setup = Setup::new("resumed");
+    let mut config = setup.config();
+    config.models.insert(
+        (JobKind::Fix, Tier::Normal),
+        vec![entry("example/builder", "b")],
+    );
+    let runner = LiveJobRunner::new(config);
+    let news = "## Amendments since your last prompt\n\n- D-3-2 by surveyor: NEWS-4c1";
+    let mut fix = setup.spec(JobKind::Fix);
+    fix.docs = "## Repo docs\n\nDOCS-4c2".to_string();
+    fix.lane.news = Some(news.to_string());
+    let prompt = runner.prepare(&fix).unwrap().prompt.unwrap();
+    assert!(prompt.starts_with("# Fix review findings on"), "{prompt}");
+    assert!(
+        prompt.contains("The widget drops its fourth item."),
+        "{prompt}"
+    );
+    assert!(prompt.contains("NEWS-4c1"), "{prompt}");
+    assert!(prompt.contains("from earlier in this session"), "{prompt}");
+    assert!(prompt.contains("## How to end"), "{prompt}");
+    assert!(prompt.contains("`claims`"), "{prompt}");
+    assert!(!prompt.contains("It should hold three items."), "{prompt}");
+    assert!(!prompt.contains("DOCS-4c2"), "{prompt}");
+
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "line 1\nTAIL-4c3").unwrap();
+    let mut repair = JobSpec {
+        repair: Some(CheckFailure {
+            tests: vec!["widgets::holds_three".to_string()],
+            log: log.display().to_string(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    repair.lane.news = Some(news.to_string());
+    let prompt = runner.prepare(&repair).unwrap().prompt.unwrap();
+    assert!(prompt.starts_with("## The local check failed"), "{prompt}");
+    assert!(prompt.contains("- `widgets::holds_three`\n"), "{prompt}");
+    assert!(prompt.contains("TAIL-4c3"), "{prompt}");
+    assert!(prompt.contains("NEWS-4c1"), "{prompt}");
+    assert!(prompt.contains("## How to end"), "{prompt}");
+    assert!(!prompt.contains("# Build"), "{prompt}");
+    assert!(!prompt.contains("It should hold three items."), "{prompt}");
+    assert!(!prompt.contains("{{"), "{prompt}");
+}
+
+/// pipeline.md section 4: a job of the lane's session runs with its window
+/// in the harness's environment, and when the harness compacts the session
+/// the supervisor gives it the brief again, word for word.
+#[test]
+fn a_lane_job_compacts_at_its_window_and_is_given_its_brief_after_a_compaction() {
+    let setup = Setup::new("restore");
+    let stream = recorded("clean-end.stdout");
+    let (result, before): (Vec<&str>, Vec<&str>) = stream
+        .lines()
+        .partition(|line| line.contains("\"type\":\"result\""));
+    let compacted = recorded("compaction.stdout")
+        .lines()
+        .find(|line| line.contains("\"compact_boundary\""))
+        .unwrap()
+        .to_string();
+    fs::write(
+        setup.bin("claude.before"),
+        before.join("\n") + "\n" + &compacted + "\n",
+    )
+    .unwrap();
+    fs::write(setup.bin("claude.after"), result.join("\n") + "\n").unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "printf '%s' \"${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}\" > \"$dir/claude.window\"\n\
+         printf '%s\\n' \"$@\" > \"$dir/claude.args\"\n\
+         cat \"$dir/claude.before\"\n\
+         IFS= read -r m\n\
+         printf '%s\\n' \"$m\" > \"$dir/claude.read\"\n\
+         printf '%s\\n' \"$m\" | sed 's/^{/{\"isReplay\":true,/'\n\
+         cat \"$dir/claude.after\"\n\
+         exit 0\n",
+    )
+    .unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let mut spec = setup.spec(JobKind::Build);
+    spec.lane.restore = Some("## Ticket t-3\n\nRESTORE-5d1".to_string());
+    spec.lane.compact_window_tokens = Some(120_000);
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+
+    assert_eq!(
+        fs::read_to_string(setup.bin("claude.window")).unwrap(),
+        "120000"
+    );
+    // The harness keeps the session's file for `[jobs] session_keep_days`.
+    let args = fs::read_to_string(setup.bin("claude.args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    let at = args.iter().position(|arg| *arg == "--settings").unwrap();
+    assert_eq!(args[at + 1], "{\"cleanupPeriodDays\":60}", "{args:?}");
+    let read: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(setup.bin("claude.read")).unwrap()).unwrap();
+    let text = read["message"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("compacted"), "{text}");
+    assert!(text.ends_with("## Ticket t-3\n\nRESTORE-5d1"), "{text}");
+    // Given mid-run: no extra turn.
+    assert_eq!(setup.runs(), 1);
+}
+
+/// pipeline.md section 4: a `continue` node's pick takes the session's
+/// model ahead of the list's order while it may run, at any effort, and
+/// gives the session up only when quota bars it.
+#[test]
+fn a_continue_node_prefers_the_sessions_model_while_it_has_quota() {
+    let setup = Setup::new("session-pick");
+    let list = vec![entry("example/a-1", "a"), entry("example/b-1", "b")];
+    let mut spec = setup.spec(JobKind::Fix);
+    spec.lane.session_model = Some("example/b-1:high".to_string());
+    let pick = pick_from(&list, &spec);
+    let chosen = pick.chosen.unwrap();
+    assert_eq!(chosen.model, "example/b-1");
+    assert_eq!(
+        pick.skipped,
+        [(
+            "example/a-1".to_string(),
+            "the lane's session runs on example/b-1".to_string()
+        )]
+    );
+
+    spec.quota
+        .out
+        .insert("p-b".to_string(), "p-b depleted until 12:00".to_string());
+    let pick = pick_from(&list, &spec);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+
+    // A session whose model the list does not hold: the list's order.
+    spec.quota.out.clear();
+    spec.lane.session_model = Some("example/c-1".to_string());
+    assert_eq!(pick_from(&list, &spec).chosen.unwrap().model, "example/a-1");
 }
 
 /// A timed-out check's group is gone when `kill_group` returns, not only its

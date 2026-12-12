@@ -549,6 +549,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ReviewCommand,
     },
+    /// yardd's config file (`docs/design/settings.md`). yardd only.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// The console's restart buttons, from the CLI: a role's session, or
     /// every connected worker. yardd only.
     Restart {
@@ -1511,6 +1516,7 @@ pub fn execute_store_on(
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
+        Command::Config { .. } => Err(CliError::NeedsService("config reload")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
         Command::Claim {

@@ -134,6 +134,7 @@ impl World {
 
     fn run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Outcome {
         let conductor = Conductor {
+            fresh: None,
             store: &self.store,
             github: &self.github,
             jobs,
@@ -218,6 +219,7 @@ fn a_stopped_check_parks_and_starts_no_repair() {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
     };
 
     let outcome = world.run_stopping(ticket, JobKind::Check, JobState::Failed, output);
@@ -398,6 +400,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         failed_test_pattern: None,
         running_test_pattern: None,
         job_timeout: Some(Duration::from_secs(2)),
+        session_keep_days: 60,
         harness,
         cache_max_gb: None,
     });

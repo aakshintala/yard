@@ -360,6 +360,44 @@ fn a_ticket_takes_a_tier_at_creation_and_a_role_changes_it_on_the_record() {
     assert!(parse_tier("huge").is_err());
 }
 
+/// Order O8 (`docs/design/order.md`, Amendment 2026-12-10): a bug with
+/// no milestone, in a repo that has milestones, reads "untriaged".
+#[test]
+fn ready_marks_a_bug_with_no_milestone_untriaged() {
+    let world = World::new("untriaged");
+    world.new_ticket("Drops an item", &["--kind", "bug"]);
+    world.new_ticket("Add a widget", &[]);
+    // Each ready ticket's id and whether it reads untriaged, by id.
+    let untriaged = || -> BTreeMap<String, bool> {
+        world
+            .value(&["ticket", "ready"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let id = row["id"].as_str().unwrap().to_string();
+                (id, row["untriaged"].as_bool().unwrap())
+            })
+            .collect()
+    };
+    let both = |one, two| BTreeMap::from([("t-1".to_string(), one), ("t-2".to_string(), two)]);
+    // A repo with no milestones triages into none.
+    assert_eq!(untriaged(), both(false, false));
+    world.store.set_milestone(TicketId(2), Some("v1")).unwrap();
+    assert_eq!(untriaged(), both(true, false));
+    let text = world.yard(&["ticket", "ready"]).unwrap().text;
+    let line = |id: &str| {
+        text.lines()
+            .find(|line| line.starts_with(&format!("{id}\t")))
+            .unwrap()
+            .to_string()
+    };
+    assert!(line("t-1").ends_with("\tuntriaged"), "{text}");
+    assert!(!line("t-2").contains("untriaged"), "{text}");
+    world.store.set_milestone(TicketId(1), Some("v1")).unwrap();
+    assert_eq!(untriaged(), both(false, false));
+}
+
 /// Order O1 (`docs/design/order.md`, section 2).
 #[test]
 fn a_role_sets_a_priority_on_the_record_and_show_and_ready_print_it() {
@@ -939,6 +977,7 @@ fn ticket_new_show_list_and_ready_print_tickets() {
     ready["priority_effective"] = json!("normal");
     ready["priority_from"] = json!(null);
     ready["started"] = json!(false);
+    ready["untriaged"] = json!(false);
     assert_eq!(world.value(&["ticket", "ready"]), json!([ready]));
 }
 

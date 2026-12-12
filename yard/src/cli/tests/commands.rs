@@ -37,6 +37,7 @@ fn a_repos_check_timeout_reaches_its_check() {
         head: None,
         slot: None,
         builds: None,
+        lane: Default::default(),
     };
     let order = |config: &Config| {
         let live = live_ports(

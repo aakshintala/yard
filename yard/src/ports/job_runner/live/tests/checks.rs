@@ -414,6 +414,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
 
@@ -461,6 +462,7 @@ fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
             flaky: vec!["widgets::a".to_string(), "widgets::b".to_string()],
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     let log = rerun_log(&setup, key);
@@ -751,6 +753,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -787,6 +790,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -829,6 +833,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: true,
+            token_lost: false,
         }
     );
     assert!(!base.join("checkout").exists());
@@ -869,6 +874,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
 }
@@ -903,6 +909,7 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: true,
+            token_lost: false,
         }
     );
 }
@@ -1016,6 +1023,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     // The base run gets the names after check_tests' own arguments, on the tip.
@@ -1054,6 +1062,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -1154,6 +1163,7 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
             flaky: Vec::new(),
             running: vec!["widgets::b".to_string()],
             base_timed_out: false,
+            token_lost: false,
         }
     );
 }
@@ -1181,6 +1191,7 @@ fn a_base_run_killed_at_its_timeout_fails_the_tests_still_running_there() {
             exit: "timeout".to_string(),
             running: Vec::new(),
             base_timed_out: true,
+            token_lost: false,
             flaky: Vec::new(),
         }
     );
@@ -1214,6 +1225,7 @@ fn a_base_run_killed_at_its_timeout_keeps_the_tests_it_names_the_branch_did_not(
             exit: "timeout".to_string(),
             running: vec!["widgets::b".to_string()],
             base_timed_out: true,
+            token_lost: false,
             flaky: Vec::new(),
         }
     );
@@ -1309,6 +1321,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
             flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
+            token_lost: false,
         }
     );
 }

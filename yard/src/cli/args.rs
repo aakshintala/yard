@@ -385,6 +385,17 @@ pub enum LaneCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ConfigCommand {
+    /// Read yard.toml again and put it in force with no restart. A file
+    /// that fails to load changes nothing and prints why; one that changes
+    /// `database`, `[service] socket` or `worker_listen`, or `[console]
+    /// listen` is refused, naming the key: those take a restart. Appends
+    /// `config.reloaded`, naming the keys that changed. Admin only.
+    Reload,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReviewCommand {
     /// From now on, count only the review worker's review and verify
     /// records, run those jobs on it, and post `yard/review` only from its

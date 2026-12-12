@@ -643,10 +643,88 @@ fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
             assert!(checked.is_ok(), "{name}: {example}: {checked:?}");
         }
     }
-    for name in ["check-repair.md", TASK_QUESTIONS_BRIEF] {
-        let brief = fs::read_to_string(briefs.join(name)).unwrap();
+    for (name, brief) in [
+        ("the repair section", REPAIR_SECTION.to_string()),
+        (
+            TASK_QUESTIONS_BRIEF,
+            fs::read_to_string(briefs.join(TASK_QUESTIONS_BRIEF)).unwrap(),
+        ),
+    ] {
         assert!(!brief.contains("STATUS:"), "{name}");
         assert!(!brief.contains("DESCRIPTION:"), "{name}");
+    }
+}
+
+/// The first sentence of `text` that names `yard job end` and the word
+/// "once". A soft-wrapped Markdown line is part of its sentence; a blank
+/// line, a list item, a heading or a code fence starts a new one.
+fn sentence_with_once_about_job_end(text: &str) -> Option<String> {
+    let mut blocks = vec![String::new()];
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let starts_block = trimmed.is_empty()
+            || trimmed.starts_with(['#', '-', '*', '>'])
+            || trimmed.starts_with("```")
+            || trimmed
+                .split_once(". ")
+                .is_some_and(|(n, _)| n.parse::<u32>().is_ok());
+        if starts_block {
+            blocks.push(String::new());
+        }
+        let block = blocks.last_mut().unwrap();
+        if !block.is_empty() {
+            block.push(' ');
+        }
+        block.push_str(trimmed);
+    }
+    blocks
+        .iter()
+        .flat_map(|block| block.split(". "))
+        .find(|sentence| {
+            sentence.contains("`yard job end")
+                && sentence
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word.eq_ignore_ascii_case("once"))
+        })
+        .map(str::to_string)
+}
+
+/// t-507: no brief says "once" about `yard job end`. yard already refuses a
+/// second end after `recorded`, and the word led a harness's command
+/// reviewer to refuse the agent's first, or a corrected, closing call.
+#[test]
+fn no_brief_says_once_about_yard_job_end() {
+    let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    for entry in fs::read_dir(&briefs).unwrap() {
+        let path = entry.unwrap().path();
+        let brief = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            sentence_with_once_about_job_end(&brief),
+            None,
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// The check catches "once" on the same line as `yard job end`, and on the
+/// next line of the same sentence, and leaves a separate sentence, list item
+/// or paragraph alone.
+#[test]
+fn the_once_check_follows_sentences_across_soft_line_breaks() {
+    let same_line =
+        "End by running `yard job end <outcome> --form <file>` once, where it holds JSON.";
+    let wrapped =
+        "End by running `yard job end <outcome> --form <file>`\nonce, where the file holds JSON.";
+    let wrapped_earlier = "End with\n`yard job end`. Then, once\nthe file is ready, stop.";
+    for text in [same_line, wrapped] {
+        assert!(sentence_with_once_about_job_end(text).is_some(), "{text}");
+    }
+    let other_sentence = "End with `yard job end`. Run the tests once.";
+    let other_paragraph = "End with `yard job end`.\n\nRun the tests once.";
+    let other_item = "- End with `yard job end`\n- Run the tests once";
+    for text in [wrapped_earlier, other_sentence, other_paragraph, other_item] {
+        assert_eq!(sentence_with_once_about_job_end(text), None, "{text}");
     }
 }
 
@@ -686,7 +764,7 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     );
 }
 
-/// Both review briefs compare against the repo's own base branch.
+/// Both review briefs read the diff against the repo's own base branch.
 #[test]
 fn a_review_for_a_repo_on_develop_names_origin_develop() {
     let setup = Setup::new("base-branch");
@@ -702,11 +780,76 @@ fn a_review_for_a_repo_on_develop_names_origin_develop() {
     for kind in [JobKind::Review, JobKind::Behaviour] {
         let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
         assert!(
-            prompt.contains("against `origin/develop`"),
+            prompt.contains("`git diff origin/develop...HEAD`"),
             "{kind}: {prompt}"
         );
         assert!(!prompt.contains("{{"), "{kind}: {prompt}");
     }
+}
+
+/// A review of a branch behind main (t-506): the diff its brief names is
+/// run on a branch whose main gained a config key after the branch's base.
+/// The key is not in that diff; the two-end diff against main's tip, which
+/// the brief used to name, shows it as removed.
+#[test]
+fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
+    let setup = Setup::new("review-merge-base");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Behaviour, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+
+    let repo = crate::testing::temp_path("review-behind-main");
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = crate::testing::command("git")
+            .current_dir(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let commit = |file: &str, text: &str, message: &str| {
+        std::fs::write(repo.join(file), text).unwrap();
+        git(&["add", file]);
+        git(&["commit", "--quiet", "-m", message]);
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    commit("worker.toml", "path = \"/bin\"\n", "base");
+    git(&["checkout", "--quiet", "-b", "branch"]);
+    commit("feature.txt", "the branch's change\n", "branch");
+    git(&["checkout", "--quiet", "main"]);
+    commit(
+        "worker.toml",
+        "path = \"/bin\"\ntest_threads = 2\n",
+        "main moves",
+    );
+    git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    git(&["checkout", "--quiet", "branch"]);
+
+    // The tip-of-main diff reads main's key as the branch's removal.
+    assert!(git(&["diff", "origin/main", "HEAD"]).contains("-test_threads = 2"));
+
+    for kind in [JobKind::Review, JobKind::Behaviour] {
+        let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
+        let named: Vec<&str> = prompt
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|span| span.starts_with("git diff "))
+            .collect();
+        assert_eq!(named.len(), 1, "{kind}: the diff the brief names: {prompt}");
+        let args: Vec<&str> = named[0].split_whitespace().skip(1).collect();
+        let diff = git(&args);
+        assert!(diff.contains("+the branch's change"), "{kind}: {diff}");
+        assert!(!diff.contains("test_threads"), "{kind}: {diff}");
+    }
+    let _ = std::fs::remove_dir_all(&repo);
 }
 
 /// A check's failed tests are read with the repo's `failed_test_pattern`.
@@ -813,7 +956,13 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
     assert!(brief.contains("Do not delegate further."));
     // The way to end, which every author brief shares, is not counted.
     let own = &brief[..brief.find("## How to end").unwrap()];
+    // Nor is t-507's open-file limit line, which every brief that runs
+    // tests shares until the harness raises its own limit.
     let words = own
+        .lines()
+        .filter(|line| !line.starts_with("<!-- t-507") && !line.starts_with("On macOS, raise"))
+        .collect::<Vec<_>>()
+        .join("\n")
         .replace("{{brief}}", "")
         .replace("{{docs}}", "")
         .split_whitespace()

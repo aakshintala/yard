@@ -255,7 +255,11 @@ pub(super) fn ticket_command(
             );
             Output::new(capture, text)
         }
-        TicketCommand::Ready => ready(store.ready_ordered()?, &store.started()?),
+        TicketCommand::Ready => ready(
+            store.ready_ordered()?,
+            &store.started()?,
+            &store.milestone_order()?,
+        ),
         TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
@@ -474,6 +478,7 @@ pub(super) fn run_pass(
         redactor: &redactor,
     };
     let conductor = Conductor {
+        fresh: None,
         store: env.store,
         github: &github,
         jobs: env.jobs,
@@ -923,7 +928,15 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
 pub(super) fn ready(
     ready: Vec<(Ticket, Effective)>,
     started: &BTreeSet<TicketId>,
+    milestones: &BTreeMap<String, Vec<String>>,
 ) -> Result<Output, CliError> {
+    // A bug with no milestone in a repo that has milestones is one nobody
+    // has triaged yet (order.md, Amendment 2026-12-10).
+    let untriaged = |ticket: &Ticket| {
+        ticket.kind == TicketKind::Bug
+            && ticket.milestone.as_deref().is_none_or(str::is_empty)
+            && milestones.contains_key(&ticket.repo)
+    };
     let text = ready
         .iter()
         .map(|(ticket, effective)| {
@@ -934,6 +947,9 @@ pub(super) fn ready(
             );
             if started.contains(&ticket.id) {
                 line += "\tstarted";
+            }
+            if untriaged(ticket) {
+                line += "\tuntriaged";
             }
             line
         })
@@ -946,6 +962,7 @@ pub(super) fn ready(
             value["priority_effective"] = json!(effective.level);
             value["priority_from"] = json!(effective.from);
             value["started"] = json!(started.contains(&ticket.id));
+            value["untriaged"] = json!(untriaged(ticket));
             Ok(value)
         })
         .collect::<Result<Vec<_>, serde_json::Error>>()?;
