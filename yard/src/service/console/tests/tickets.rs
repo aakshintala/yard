@@ -227,15 +227,42 @@ fn a_ticket_read_gives_its_own_inherited_and_marked_priority() {
     let want = [
         (
             urgent,
-            json!(["urgent", "urgent", "surveyor", "checks fail", null, false, null, null]),
+            json!([
+                "urgent",
+                "urgent",
+                "surveyor",
+                "checks fail",
+                null,
+                false,
+                null,
+                null
+            ]),
         ),
         (
             blocker,
-            json!(["normal", "urgent", null, null, urgent.to_string(), false, null, null]),
+            json!([
+                "normal",
+                "urgent",
+                null,
+                null,
+                urgent.to_string(),
+                false,
+                null,
+                null
+            ]),
         ),
         (
             fix,
-            json!(["normal", "urgent", null, null, null, true, "flywheel", "main fails"]),
+            json!([
+                "normal",
+                "urgent",
+                null,
+                null,
+                null,
+                true,
+                "flywheel",
+                "main fails"
+            ]),
         ),
         (
             plain,
@@ -262,7 +289,10 @@ fn the_console_has_no_priority_write_and_system_no_urgent_list() {
     let world = world("ticket-no-priority-write", Duration::from_secs(5));
     let id = ticket(&world, "example/yard", "A ticket", "", None);
     assert!(!routed(&format!("/api/tickets/{id}/priority")));
-    assert!(crate::service::console::writes::Target::of(&format!("/api/tickets/{id}/priority")).is_none());
+    assert!(
+        crate::service::console::writes::Target::of(&format!("/api/tickets/{id}/priority"))
+            .is_none()
+    );
     let answer = request(
         world.addr,
         None,
@@ -272,7 +302,10 @@ fn the_console_has_no_priority_write_and_system_no_urgent_list() {
         None,
     );
     assert_eq!(status(&answer), "404", "{answer}");
-    assert_eq!(world.store.ticket(id).unwrap().priority, crate::types::Priority::Normal);
+    assert_eq!(
+        world.store.ticket(id).unwrap().priority,
+        crate::types::Priority::Normal
+    );
     let system = json_of(&world, "/api/system");
     assert!(system.get("urgent").is_none());
     assert!(system.get("waited_long").is_none());
