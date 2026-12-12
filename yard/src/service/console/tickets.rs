@@ -864,6 +864,9 @@ fn step_text(event: &Event) -> Option<String> {
             0 => "Local check failed".to_string(),
             n => format!("Local check failed: {}", plural(n, "test")),
         },
+        Event::CheckLost {
+            token_lost: true, ..
+        } => "Local check lost its lane token in a restart: running it again".to_string(),
         Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
         Event::CheckUnchanged { .. } => "Check repair changed nothing: checking again".to_string(),
@@ -921,10 +924,18 @@ fn step_text(event: &Event) -> Option<String> {
         Event::PipelineSmell { finding, .. } => {
             format!("Fix answered finding {finding} without quoting the verify's reason")
         }
-        Event::Verified { open, .. } => match open.len() {
-            0 => "Verified".to_string(),
-            n => format!("Verified: {} open", plural(n, "finding")),
-        },
+        Event::Verified { open, warning, .. } => {
+            let said = match open.len() {
+                0 => "Verified".to_string(),
+                n => format!("Verified: {} open", plural(n, "finding")),
+            };
+            // What the verify's form gave that was ignored, or not filed as
+            // a ticket for not being on main: a reader can check it here.
+            match warning {
+                Some(warning) => format!("{said}. {}", warning.replace('\n', "; ")),
+                None => said,
+            }
+        }
         Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
         Event::Merged { .. } => "Merged".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
@@ -1028,6 +1039,33 @@ fn park(read: &Read) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// t-506: a finding not filed for not being on main shows in the verify's
+    /// step, so a reader of the ticket can see and check it.
+    #[test]
+    fn a_verify_step_shows_what_was_not_filed_for_not_being_on_main() {
+        let verified = |warning: Option<&str>| Event::Verified {
+            job: crate::types::JobId(5),
+            commit: crate::types::CommitSha("c1".to_string()),
+            open: Vec::new(),
+            surveyor: Vec::new(),
+            causes: Default::default(),
+            reading: None,
+            unquoted: Vec::new(),
+            node: None,
+            warning: warning.map(str::to_string),
+        };
+        assert_eq!(step_text(&verified(None)).unwrap(), "Verified");
+        assert_eq!(
+            step_text(&verified(Some(
+                "finding 3 not found on main as cited; no ticket filed\n\
+                 elsewhere:0 not found on main as cited; no ticket filed: src/gone.rs:3: leaks"
+            )))
+            .unwrap(),
+            "Verified. finding 3 not found on main as cited; no ticket filed; \
+             elsewhere:0 not found on main as cited; no ticket filed: src/gone.rs:3: leaks"
+        );
+    }
 
     #[test]
     fn a_title_s_group_is_its_words_before_the_number() {

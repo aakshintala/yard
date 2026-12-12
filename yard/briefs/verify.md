@@ -1,12 +1,15 @@
 # Verify fixes on {{ticket}}
 
-You are judging whether the findings below are closed by the last fix. This is a scoped verify, not a review: do not review the rest of the change. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job: run `yard job end` once, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
+You are judging whether the findings below are closed by the last fix. This is a scoped verify, not a review: do not review the rest of the change. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job with `yard job end`, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
 Each finding shows the fix's claim beside it (`fixed`, `not_a_defect` or `cannot`, with its line), and the latest evidence a fix gave for it, with a note when yard dropped some. Evidence is a claim like the report: check it before you accept it. The unclaimed ones, those the fix gave no `fixed` claim for, come first. The author's claims, the fix diff and the fix job's report are at the end of the ticket. The diff is empty when the fix changed no file; then judge each refutation on the evidence in the report. The report and the author's claims are the lane's, not evidence: check each thing it cites yourself in the working directory, by reading the file and line it names and running the test it names, before you accept a refutation. For each finding, answer `FIXED`, `OPEN` or `PREEXISTING` with the evidence, and name it in the form's `findings` as `closed` or `open`:
 - `FIXED` (`closed`) when the branch fixes it with a test that would fail without the fix, or when the lane refuted it with evidence that holds.
 - `PREEXISTING` when it is about behaviour this ticket did not introduce or change: name it `closed` and list it in `preexisting`. It closes here and is filed as its own ticket.
 - `UNDECIDED` findings, and findings that show the cause `spec_gap`, close when the fix proposes the answer as a doc line in this branch. If that line changes what a user sees, it stays `open` and goes to surveyor: list it in `surveyor` too. If it is internal, judge the doc line against the code.
 - Anything else is `OPEN` (`open`).
+
+<!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
+On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
 
 A finding you keep `OPEN` needs a quote in `quotes`: `file`, the path of the file in the working directory, `line`, one line copied whole from that file as it stands at the commit you verify, that still shows the defect, and `why`, why the test the fix named does not cover it. Read the line in the file now; do not repeat the finding's text or a line from an earlier round. An open finding with no quote, or whose line that file does not hold at that commit, counts as unverified: the fix is verified once more, and a second verify that again gives no quote counts toward `finding_stuck`. A finding held for surveyor, or whose cause is `environment`, needs no quote.
 
@@ -27,7 +30,7 @@ Each pre-existing finding and each `elsewhere` string becomes a ticket, and you 
 
 ## How to end
 
-End by running `yard job end <outcome> --form -` once, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
+End the job with `yard job end <outcome> --form -`, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
 
 The form's `findings` names every finding above, by its id, as `open` or `closed`; a finding left out, or one that was not sent, is refused. Beside it, each optional: `quotes`, the quote for each open finding; `new`, the new P1 findings; `surveyor`, of the open ids, those held for surveyor; `preexisting`, the closed ids that are pre-existing; `causes`, the causes you changed; `elsewhere`, the defects seen elsewhere; `titles`, the title of each ticket `preexisting` and `elsewhere` file. End with `approved` when nothing is open and nothing is new, and with `findings` otherwise. For example:
 
