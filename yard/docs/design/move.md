@@ -465,7 +465,7 @@ The batch passes when, within 7 days of its start, 4 of the 5 have merged under 
 | `main_checks` | `["CI"]` |
 | Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md, Amendment 2026-12-09). Today the old tools hold this by hand |
 | `lanes` | 2 for the batch. The old tools keep their lanes on the same host and the same subscriptions |
-| Docs | `always`: `AGENTS.md`, `docs/workflow.md`, `GLOSSARY.md`. `by_step` build: `docs/code-quality.md`, `docs/lints.md`, `docs/testing.md`. `by_label` `area:tui`: `docs/testing/screens.md`, `docs/testing/fakes.md`. `rule`: "When code and a doc disagree, the doc wins." |
+| Docs | `always`: `AGENTS.md`, `docs/workflow.md`, `GLOSSARY.md`. `by_step` build: `docs/code-quality.md`, `docs/code-quality/lints.md`, `docs/testing.md`. `by_label` `area:tui`: `docs/testing/screens.md`, `docs/testing/fakes.md`. `rule`: "When code and a doc disagree, the doc wins." |
 | Models | The builder and its reviewer come from different model families, as Fiber's workflow requires. A model the old tools keep out of review stays out |
 | Round limit | 4. Rounds 2 and 3 need the flywheel role's grant, which on yard is an unpark with a ruling |
 | Parks | Process parks (rounds, CI, the nightly, PR shape) go to flywheel. Spec gaps, builder questions and anything a user sees go to surveyor. Host and tool parks go to switchyard. The workaround that sends yard's own parks to design ends before Fiber is configured |
@@ -491,9 +491,11 @@ A repo's config names the paths, with the role whose approval stands in for the 
 
 ```toml
 [repos."<owner>/<name>".second_review]
-paths = ["crates/reviewer/", "crates/sandbox/", "crates/release/"]
+paths = ["crates/loop/src/reviewer", "crates/loop/src/sandbox", "crates/loop/src/permission", "crates/cli/src/release", "crates/cli/src/update"]
 role = "surveyor"
 ```
+
+The paths are prefixes. Fiber's list above is a first draft for its surveyor to settle in F2.
 
 When a pushed head's diff touches a named path, the merge waits for one more review, from a model family neither the builder nor the first reviewer used, or for an approval by `role` on the PR. The wait is a merge wait with cause `second_review`, not a park. Its findings go through the usual fix rounds. A diff that changes what a required check does needs `role`'s approval whatever the paths, as Fiber's workflow already says.
 
