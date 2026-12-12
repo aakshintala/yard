@@ -7353,11 +7353,14 @@ fn a_job_that_ends_while_its_worker_is_still_registering_is_still_finished_to_ya
     });
     // The worker becomes the live connection; its first `capacity` follows.
     hold.send(()).unwrap();
-    let finished_first = yardd.until("the job's end or the worker's capacity", |line| match line {
-        Message::Finished { key: got, .. } if got == key => Some(true),
-        Message::Capacity { .. } => Some(false),
-        _ => None,
-    });
+    let finished_first = yardd.until(
+        "the job's end or the worker's capacity",
+        |line| match line {
+            Message::Finished { key: got, .. } if got == key => Some(true),
+            Message::Capacity { .. } => Some(false),
+            _ => None,
+        },
+    );
     assert!(finished_first, "the worker dropped the job's `finished`");
     yardd.drop_connection();
 }
