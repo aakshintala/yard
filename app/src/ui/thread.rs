@@ -1796,8 +1796,8 @@ mod tests {
     }
 
     /// The reopened thread's read may land before the first frame is drawn. The read is not held
-    /// here: the test waits until the console has been asked (a condition, not a clock), then
-    /// draws the frame, whether or not the answer is queued yet. The hold goes either way.
+    /// here: the test waits until the console has answered it (a condition, not a clock), then
+    /// draws the frame. The hold goes either way.
     #[test]
     fn a_read_that_lands_before_the_first_frame_of_a_reopened_thread_drops_the_hold() {
         let dir = std::env::temp_dir().join(format!("yard-thread-race-{}", std::process::id()));
@@ -1821,11 +1821,11 @@ mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        let asked = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
-        let before = asked(&fake);
+        let answered = |fake: &Fake| fake.answered().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+        let before = answered(&fake);
         rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
-        // The worker has read the thread: its answer is queued or about to be, ahead of the frame.
-        while asked(&fake) == before {
+        // The worker has been answered: it queues the result at once, ahead of the frame.
+        while answered(&fake) == before {
             std::thread::yield_now();
         }
         rt.frame(1.0 / 60.0);
