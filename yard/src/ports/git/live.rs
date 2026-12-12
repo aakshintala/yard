@@ -4759,8 +4759,12 @@ mod tests {
         // in the worktree.
         let runs = clippy_runs(&sandbox);
         assert_eq!(runs.len(), 1, "{runs:?}");
-        assert!(
-            runs[0].ends_with("clippy --locked --all-targets -- -D warnings"),
+        assert_eq!(
+            runs[0],
+            format!(
+                "{} clippy --locked --all-targets -- -D warnings",
+                path.canonicalize().unwrap().display()
+            ),
             "{runs:?}"
         );
         // A second look finds nothing more to renumber.
