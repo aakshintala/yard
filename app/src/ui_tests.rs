@@ -35,7 +35,7 @@ fn utc(ms: i64) -> rune::LocalTime {
 }
 
 /// The device a size stands for, with `profile` and the tests' clock.
-fn device(size: (f32, f32), profile: Profile) -> Device {
+pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
     Device {
         phone: size == PHONE,
         profile,
@@ -288,6 +288,23 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "compose-panel",
         "compose-line",
         "new-replies",
+        "bar-search",
+        "side-search",
+        "search",
+        "search-capsule",
+        "search-field",
+        "chip-kind",
+        "chip-in",
+        "chip-from",
+        "search-list",
+        "search-loading",
+        "search-empty",
+        "search-more",
+        "result-30",
+        "result-50",
+        "result-t-56",
+        "find-bar",
+        "find-count",
         "needs-recorded",
         "system",
         "system-list",
