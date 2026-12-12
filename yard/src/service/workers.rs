@@ -1675,6 +1675,7 @@ mod tests {
                 log: "stdout".to_string(),
                 tokens: None,
                 usage: Default::default(),
+                cut: false,
                 output: JobOutput::Check {
                     failed: Vec::new(),
                     failed_on_base: Vec::new(),

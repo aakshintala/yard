@@ -1126,6 +1126,7 @@ impl Runner {
             tokens: result.tokens,
             usage: result.usage,
             output: result.output,
+            cut: result.cut,
             files,
         }))
     }

@@ -1634,7 +1634,7 @@ The three columns of Amendment (5) and of "Screen" are replaced. A channel is a 
 | Moving about | The rail keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | Narrower windows | From 900px to 1099px the rail covers the main column and the left column stays. Under 900px nothing changes: the thread covers the screen |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
-| System | Fills the window beside the left column as a grid of cards. An open rail is not drawn while System shows; its thread is kept and the rail is back when the owner picks another place |
+| System | Fills the window beside the left column as a grid of cards. An open rail is not drawn while System shows; its thread is kept, in the address too (`#system/topic/10`, with `?solo=1` when it was by itself, so a reload of System keeps it), and the rail is back, in that state, when the owner picks another place |
 
 Rejected: a middle column of threads with the thread beside it. It scans well, and it is the list again; the owner asked for the shape of a chat with a thread that comes and goes.
 
