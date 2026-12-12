@@ -826,6 +826,21 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
              sets unreviewed = true"
         ));
     }
+    // The first node is entered with nothing passed.
+    if let Some(first) = pipeline.nodes.first() {
+        match first.kind {
+            NodeType::Merge => faults.push(format!(
+                "{at}: starts at the merge node {}, with no review or passed CI before it",
+                first.name
+            )),
+            NodeType::Review(_) => faults.push(format!(
+                "{at}: starts at the review {}: a path reaches the review without passing \
+                 wait_ci `pass` after the last node that changes the tree",
+                first.name
+            )),
+            _ => {}
+        }
+    }
     for (from, node) in pipeline.nodes.iter().enumerate() {
         for (outcome, to) in &node.edges {
             let Some(target) = pipeline.node(to) else {
@@ -1171,6 +1186,39 @@ fail = "repair"
             &faults,
             "behaviour_review `findings` → merge: only a review's `approved`",
         );
+    }
+
+    /// A pipeline that starts at a review or a merge reaches it with no CI
+    /// passed: refused, though every incoming edge is clean.
+    #[test]
+    fn a_pipeline_starting_at_a_review_or_a_merge_is_refused() {
+        let review = r#"
+[pipeline.p]
+rounds_node = "fix"
+
+[pipeline.p.review]
+type = "review"
+kind = "code"
+approved = "merge"
+findings = "fix"
+
+[pipeline.p.fix]
+type = "job"
+brief = "fix"
+session = "continue"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "wait_ci"
+
+[pipeline.p.wait_ci]
+type = "wait_ci"
+pass = "review"
+
+[pipeline.p.merge]
+type = "merge"
+"#;
+        has(&refused(review), "starts at the review review");
+        let merge = "[pipeline.p]\nunreviewed = true\n\n[pipeline.p.merge]\ntype = \"merge\"\n";
+        has(&refused(merge), "starts at the merge node merge");
     }
 
     /// `build → wait_ci → review → fix → merge` is refused at its last edge.
