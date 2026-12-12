@@ -28,7 +28,7 @@ A change to what a screen shows is made in `console-api.md` and reaches both cli
 
 Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
 
-What Rune gives: windows, drawing, layout, text entry through the system keyboard, Markdown with code highlighting, a virtualised list, a split view and sidebar, a stack of screens with the back swipe from the screen's edge on iPhone (`NavigationStack`, from the pin of ticket 26 on), menus, dialogs, notifications with their permission, presses and the icon's badge (`rune-notify`; on iPhone from the pin of ticket 26 on), the push address on iPhone (`App::on_remote_notification_token`, from the same pin), Keychain storage, incoming links, and a way to render a screen with no window and to replay input in a real one.
+What Rune gives: windows, drawing, layout, text entry through the system keyboard, Markdown with code highlighting, a virtualised list, a split view and sidebar, a stack of screens with the back swipe from the screen's edge on iPhone (`NavigationStack`, from the pin of ticket 26 on), menus, dialogs, notifications with their permission, presses and the icon's badge (`rune-notify`; on iPhone from the pin of ticket 26 on), the push address on iPhone (`App::on_remote_notification_token`, from the same pin), Keychain storage, incoming links, and a way to render a screen with no window and to replay input in a real one. From the pin of ticket 28 on it also gives a bottom sheet and swipe actions on a row (`Sheet`, `SwipeRow`), kit components that follow the device's text size (`Kit::with_text_scale`, fed by the system's setting on iPhone and the Mac), a picker for the photo library (`Tx::pick_photos`), and a count on the Dock icon that stays after the last window closes (`rune::taskbar::set_app_badge`). Dates and times in the device's zone were already Rune's (`rune_core::time::LocalTime`).
 
 What it does not, and the app builds:
 
@@ -36,13 +36,13 @@ What it does not, and the app builds:
 |---|---|
 | The push address on the Mac | `platform`, ticket 9 |
 | Passkeys | `platform`, ticket 3 |
-| An HTTP client, and pictures loaded from the console | ticket 1, ticket 13 |
-| Sheets, swipe actions and pull to refresh on iPhone | tickets 4, 11 |
+| An HTTP client, and pictures loaded from the console (Rune's `ImageCache::url` fetches only on the web; the app fetches the bytes and calls `ImageCache::load`) | ticket 1, ticket 13 |
+| Pull to refresh on iPhone | ticket 4 |
 | A conversation view that stays at the newest post | ticket 6 |
-| Dates and times in the device's zone | ticket 1 |
-| Kit components that follow the device's text size | ticket 16 |
 
 A gap Rune should own is raised with Rune as an issue; Rune takes no pull requests. An issue is public and goes out under the owner's name, so its text is shown to the owner first. The app never waits on one. When Rune ships what an issue asked for, the app takes Rune's and removes its own: the stack of screens was the first, built in ticket 24 before Rune had one and replaced in ticket 4. Rejected: keeping the app's own stack beside Rune's, which leaves two back gestures to keep in step and a second stack no other Rune app tests.
+
+The pin moves forward every week, and at once when a Rune issue the app raised is closed as shipped. Design files each move as a small ticket, run with ticket 18's script, that changes nothing but the pin and what the move breaks. Rune merges a few hundred commits a day, so a pin left for a month means one move across thousands of commits, where a broken screen is hard to trace to its cause. Rejected: a move every day, which costs a Mac build a day mostly to learn nothing; and moving only when a feature is needed, which is how the pin fell 1,671 commits behind by 2026-12-12 while three of its gaps had shipped.
 
 On iPhone the app takes its push address through Rune's hook and changes nothing of Rune's. Rune has no such hook on the Mac, and the Mac delivers the address only to the application's delegate, which is Rune's: there the app adds the two methods to that class, the one place it changes Rune from outside. It breaks if Rune renames the class or implements either method. On the Mac the app checks for both at start and says so in its log and on its Notifications sheet, and the bump of a pin runs the check. The check is `yard-app --start-check`, which ticket 9 adds and which exits 0 when Rune's delegate can take both methods and 1 when it cannot; `app/bump-rune.py` runs it once any file under `app/src/` names the flag, and only after a host build of that bump passed. A bump is complete only when run on a Mac, since the two iPhone builds and this check need one; elsewhere the script exits 3. Rejected: keeping the app's own methods on iPhone beside Rune's hook, which Rune's delegate now implements itself.
 
@@ -234,7 +234,7 @@ Depends on console ticket 36. Done when:
 
 ### 11. Acting on a thread
 
-Depends on 6. Done when:
+Depends on 6 and 28. The swipes are Rune's `SwipeRow`, with its context menu for the long press and the right click, and the sheet is Rune's `Sheet`; the app builds neither. Done when:
 - [ ] Swipe left marks a thread Done and right mutes on iPhone, with the 8-second Undo; a long press, and a right click on the Mac, offer both.
 - [ ] On iPhone a post has no visible Reply control, and a long press opens Reply and Copy text. On the Mac, Reply shows on a post while the pointer is over it or it has focus, and a right click or the menu key opens Reply and Copy text. Reply quotes the post and the reply carries `reply_to` (tests on both).
 - [ ] Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu. Quote adds the text to the box as a Markdown quote after what is already there, and the reply answers the last post quoted (console-api.md, Amendment 2026-12-07 (17), "Quoting a part of a post"; tests on both).
@@ -258,13 +258,13 @@ Depends on 9. Done when:
 
 ### 15. The Mac's own
 
-Depends on 7. Done when:
+Depends on 7 and 28. The menu bar is Rune's `native_menu`, and the Dock count is `rune::taskbar::set_app_badge`, which stays after the last window closes. Done when:
 - [ ] A menu bar with the standard items and a shortcut for each of: new thread, next and previous thread, next thread that needs the owner, reply, done, find in thread. The window remembers its size and place.
 - [ ] The app keeps running with its window closed and shows the Needs you count on its Dock icon.
 
 ### 16. Reading aloud and text size
 
-Depends on 7. Done when:
+Depends on 7 and 28. Text size is Rune's: the app builds its kit with `Kit::with_text_scale` from the system's setting, and the rendered tests use the headless `--text-scale` flag. Done when:
 - [ ] Every control has a name and a role in the accessibility tree; a test walks the tree of each screen and fails on an unnamed control.
 - [ ] Text follows the device's text size at each step up to the largest, with no clipped control (rendered tests at three sizes).
 - [ ] Owner step: one pass with VoiceOver on each device.
@@ -290,9 +290,21 @@ Depends on 9, 10. Done when:
 ### 20. Search
 
 Depends on 6. Done when:
-- [ ] Search opens from the row at the top of Home on iPhone, and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
+- [ ] Search opens from the Search tab of the bottom bar on iPhone (console-api.md, Amendment 2026-12-09 (23)), and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
 - [ ] A thread's row and a ticket's row are drawn as ruled; opening a thread goes to the first match, marks the words and steps through matches; on the Mac it opens in the rail (tests).
 - [ ] The app asks 200 ms after the last key and drops an older answer (test).
+
+Decided for this ticket (D-317-1):
+- A chip's picker is a sheet on iPhone and a menu on the Mac. In lists General, every channel including hidden ones, and every role's page; From lists every role and the owner. Each list has Any first, and choosing Any clears the chip; a chip that is set also has a × beside it that clears it in one press. Every role the nav names is listed, with or without a Direct row. The lists come from the nav the app already reads; no new read.
+- A thread opened from search shows a bar pinned above the reply box on both platforms: "2 of 4", Previous, Next and Close. Close removes the bar and the marks, and so does leaving the thread. The count is announced to VoiceOver when it changes, and the three controls are reachable by keyboard on the Mac. Ticket 15's find in thread reuses this bar.
+- The next page loads when the list is scrolled to its end, with no marker text. Reaching the last row with VoiceOver or the keyboard loads it too. While it loads, the app's usual loading row shows ("Loading"); nothing shows when there are no more.
+- A hit on a thread's title alone stays in the results (D-317-3), since Amendment (11) searches titles. Opening it opens the thread at its default window, the newest posts, and marks the matched words in the title in the thread's header. The find bar reads "Matched the title" with Previous and Next disabled, where a thread with no match at all reads "No matches". "Matched the title" needs the title to hold every word of the search; a title that holds only some of them, with the rest in posts that no one post holds, reads "No matches". A thread whose title and posts both match opens at the first matching post, and the title is marked too. A matching post longer than the fold opens whole when it is opened or stepped to, so its words are drawn and marked.
+- The app asks 200 ms after the last key, a space included: a key that leaves the trimmed words as they were still starts the quiet time again while an ask waits for it.
+- With a thread open in the rail, Command-K shows the panel. From 1100 points the panel stays beside the rail and Escape, Up, Down and Return are its own while its field has the focus; Escape closes the panel and the thread stays. Under 1100 points the rail covers the main column, so Command-K closes the thread to show the panel.
+- A thread opened at a match outside the posts it draws moves its window to start at the match and hold 100 posts. "Newer posts" and "Newest" at its foot read on, so a match early in a long thread never builds every post since.
+- The search field takes at most 200 bytes of UTF-8, as console-api.md limits `q` (D-317-8): typing past the limit adds nothing, and a paste is cut at the last whole character within 200 bytes. No length message shows. If the console still refuses `q` for its length (400), the results area reads "Search is limited to 200 bytes", with no Try again.
+- On iPhone, Search opens over the place it was opened from, so Back and the edge swipe return to that channel or role's page; from 900 points it takes the main column. A thread's row and a ticket's row are separated by a one-point rule.
+- A page that fails to load after the first shows "Could not load more" and "Try again" in place of the loading row; it is not asked for again until Try again is pressed.
 
 ### 21. Files on a post
 
@@ -346,3 +358,10 @@ This bump is by hand, by the steps in Rune's README. Ticket 18's script takes ov
 Depends on 5 and 6, and on console ticket 52 for the read. Done when:
 - [ ] "Between roles" is a row at the foot of Channels and lists the threads `GET /api/topics?between=roles` gives, drawn as a channel's entries are; it shows no count and no unread mark (rendered test over the fixtures). Reaching the end of the list loads the next page with `next_before`, until it is null (test with 120 threads, each listed once).
 - [ ] A thread opens from it with every post in full, and the owner's reply moves it to the owner's own lists (test).
+
+### 28. The pin moves to Rune's current commit
+
+Depends on 18. Done when:
+- [ ] The pin and the patch entries move to the newest commit of Rune's `dev` when the ticket starts, at or after `7f79b8aab`, which holds `Sheet` and `SwipeRow` (Rune issue 4048, with the padding fix of 4468), `Kit::with_text_scale` (3626) and `Tx::pick_photos` (4178). The pull request changes nothing else but what the move breaks.
+- [ ] The breaks are fixed as Rune names them: `on_press_tx` is gone from buttons, links, list rows and elements, and `on_press` takes both closure shapes; any other break the build finds is fixed the same way, with no wrapper that keeps the old name.
+- [ ] Ticket 18's script runs: the app builds for each platform, its tests pass, and the pull request carries the script's list of changed screens, each with why, and what changed in Rune that the app uses.

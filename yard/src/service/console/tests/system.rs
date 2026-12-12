@@ -199,7 +199,7 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
 /// What the socket answers `argv` from yardd's own uid.
 fn yard(world: &World, argv: &[&str]) -> crate::service::server::Response {
     let server = crate::service::server::Server {
-        config: world.config.clone(),
+        config: world.config.clone().into(),
         clock: world.clock.clone(),
         lanes: world.lanes.clone(),
         shared: world.shared.clone(),
@@ -603,6 +603,36 @@ fn the_system_fixtures_hold_each_state() {
     assert!(warn(&quota) && !wrong(&quota));
 }
 
+/// A reload of `console.origin` takes effect with no restart: the host the
+/// new origin names is answered, and the old one is refused.
+#[test]
+fn a_reloaded_origin_changes_the_hosts_the_console_answers() {
+    let world = world_with(
+        "reloaded-origin",
+        Duration::from_secs(5),
+        Some("http://old.test"),
+    );
+    let at = |host: &str| {
+        send(
+            world.addr,
+            format!("GET /api/system HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        )
+    };
+    assert!(
+        !at("old.test").starts_with("HTTP/1.1 421"),
+        "old host refused"
+    );
+    assert!(at("new.test").starts_with("HTTP/1.1 421"));
+    let mut config = (*world.live.get()).clone();
+    config.console.as_mut().unwrap().origin = Some("http://new.test".to_string());
+    world.live.replace(config, toml::Table::new());
+    assert!(
+        !at("new.test").starts_with("HTTP/1.1 421"),
+        "new host refused"
+    );
+    assert!(at("old.test").starts_with("HTTP/1.1 421"));
+}
+
 /// Amendment 23's read (D-489-1): this run's start and the deploy of its
 /// version, the database's size, a silent role by `[console] silent_minutes`,
 /// `[console] start_command`, and on each host its connection, job slots,
@@ -623,7 +653,7 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     mac.worker_token = Some(std::path::PathBuf::from("mac.token"));
     config.hosts.insert("mac".to_string(), mac);
     let console = |config: &crate::config::Config| Console {
-        config: config.clone(),
+        config: config.clone().into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
@@ -816,7 +846,7 @@ fn api_system_keeps_the_last_worker_and_when_it_went_across_a_restart() {
     world.store.worker_threads("mac", Some(3)).unwrap();
     world.store.worker_gone("mac", 12_345).unwrap();
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: Arc::new(crate::service::Shared::new(1)),
         lanes: world.lanes.clone(),
@@ -851,7 +881,7 @@ fn api_system_closes_a_worker_left_connected_when_yardd_started_again() {
     let kept = world.store.host_worker("mac").unwrap().unwrap();
     assert!(kept.down_at.is_some_and(|at| at >= seen), "{kept:?}");
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: Arc::new(crate::service::Shared::new(1)),
         lanes: world.lanes.clone(),

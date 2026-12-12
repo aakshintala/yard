@@ -1438,7 +1438,7 @@ fn restart_workers_sends_restart_to_each_connected_worker_in_config_order() {
         );
     }
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
@@ -1940,6 +1940,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
 
