@@ -241,6 +241,14 @@ impl Dispatcher {
         self.read_main();
         self.read_releases();
         self.sync_issues();
+        if let Err(error) = self.store.ask_triage(|repo| {
+            self.config
+                .repos
+                .get(repo)
+                .map(|settings| settings.import.triage.clone())
+        }) {
+            eprintln!("yardd: asking triage about bugs with no milestone: {error}");
+        }
         self.read_hosts();
         // A harness wait on a host whose worker is not connected cannot be
         // told from a gap: that host's own wait alerts (D-164-2).
