@@ -314,7 +314,7 @@ fn a_closed_blocker_leaves_the_row() {
     let blocker = ticket(&store, "blocker", &[]).id;
     store.close_ticket(blocker).unwrap();
     store.wait_set(id, &Waiting::new(Reason::Ci)).unwrap();
-    store.block(id, blocker).unwrap();
+    assert!(store.block(id, blocker).is_err());
     assert!(store.open_wait(id).unwrap().is_some());
 }
 
