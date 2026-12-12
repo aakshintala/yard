@@ -1764,6 +1764,13 @@ pub fn status(
     // parked ticket, or one waiting to be admitted, keeps its claim and takes
     // none.
     let merge_held = store.merge_holds()?;
+    // Tickets whose merge waits for a second review or a role's approval
+    // (move.md, "A second review for named paths").
+    let second_review: Vec<_> = store
+        .open_waits()?
+        .into_iter()
+        .filter(|open| open.cause.as_deref() == Some("second_review"))
+        .collect();
     let mut merge_held_lanes = 0;
     for (ticket, _) in &merge_held {
         if held.contains(ticket) && dispatcher::takes_lane(&store, *ticket)? {
@@ -1968,6 +1975,11 @@ pub fn status(
             "since": hold.since,
         })).collect::<Vec<_>>(),
         "merge_held_lanes": merge_held_lanes,
+        "second_review": second_review.iter().map(|open| json!({
+            "ticket": open.ticket,
+            "detail": open.detail,
+            "since": open.since.0,
+        })).collect::<Vec<_>>(),
         "conditions": conditions.iter().map(|open| json!({
             "name": open.name,
             "role": open.role,
@@ -2015,6 +2027,13 @@ pub fn status(
     text += &format!("\nmerge held: {}", list(ids.collect()));
     if !merge_held.is_empty() {
         text += &format!(" ({merge_held_lanes} lanes held by merge holds)");
+    }
+    for open in &second_review {
+        text += &format!(
+            "\nmerge waits on a second review: {}: {}",
+            open.ticket,
+            open.detail.as_deref().unwrap_or("")
+        );
     }
     text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
     text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
@@ -2208,6 +2227,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }
+        | Command::Approve { .. }
         | Command::Adopt { .. }
         | Command::Park { .. }
         | Command::Diagnose { .. }
@@ -2339,6 +2359,7 @@ fn adds_for_a_role(command: &Command) -> bool {
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
+        | Command::Approve { by, .. }
         | Command::Unpark(crate::cli::UnparkArgs { by, .. })
         | Command::Adopt { by, .. }
         | Command::Import {

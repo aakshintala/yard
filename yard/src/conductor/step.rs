@@ -94,6 +94,11 @@ pub enum Wait {
     /// and the merge waits until the hold is cleared. Holds who set it and
     /// why (`docs/design/move.md`, section 3).
     MergeHeld(String),
+    /// The head's diff touches the repo's `second_review` paths, or changes
+    /// what a required check does, and the review or approval it needs is
+    /// not recorded: holds what it waits for. A merge wait, not a park
+    /// (`docs/design/move.md`, "A second review for named paths").
+    SecondReview(String),
     /// A ruling's merge of main found main already in the branch and the
     /// check passed on it, yet GitHub still reports the PR as conflicting:
     /// its read is stale, so the PR is read again, not parked on.

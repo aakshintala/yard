@@ -505,6 +505,29 @@ fn status_counts_every_park() {
     );
 }
 
+/// `yard status` names each ticket whose merge waits on a second review
+/// (move.md, "A second review for named paths") and what it waits for.
+#[test]
+fn status_names_a_merge_waiting_on_a_second_review() {
+    let mut world = World::new("second-review");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.tick();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Merge)
+        .cause("second_review")
+        .detail("surveyor's approval of c1 (`yard approve`)");
+    assert!(world.store.wait_set(a, &waiting).unwrap());
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["second_review"][0]["ticket"], json!(a));
+    assert!(
+        status.text.contains(&format!(
+            "\nmerge waits on a second review: {a}: surveyor's approval of c1 (`yard approve`)\n"
+        )),
+        "{}",
+        status.text
+    );
+}
+
 /// `yard status` lists every parked ticket with its reason, taker and age
 /// under `parks`; `yard park move` hands one to another role; `yard ticket
 /// new` records the filer, which takes a `questions` park.
