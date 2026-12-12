@@ -4558,7 +4558,7 @@ mod tests {
     /// The repo's own merge check (`scripts/merge-check.sh`) on `path`.
     fn merge_check(path: &Path) -> std::process::Output {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/merge-check.sh");
-        std::process::Command::new("sh")
+        crate::testing::command("sh")
             .arg(script)
             .arg(path)
             .current_dir(path)

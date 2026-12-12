@@ -257,7 +257,7 @@ mod tests {
     }
 
     /// A stand-in formatter: every run of spaces in `lib.rs` becomes one.
-    const FORMAT: &str = "sed -i 's/  */ /g' lib.rs";
+    const FORMAT: &str = "perl -pi -e 's/  +/ /g' lib.rs";
 
     #[test]
     fn an_uncommitted_change_is_formatted_in_the_worktree() {

@@ -6302,7 +6302,7 @@ fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
 /// A stand-in formatter for the format tests: every run of spaces in
 /// `lib.rs` becomes one. Its check mode, the check's guard, fails while any
 /// run is left.
-const STAND_IN_FORMAT: &str = "sed -i 's/  */ /g' lib.rs";
+const STAND_IN_FORMAT: &str = "perl -pi -e 's/  +/ /g' lib.rs";
 const STAND_IN_FORMAT_CHECK: &str = "! grep -q '  ' lib.rs";
 
 /// The lane for a format test, with a git identity of its own so a job's
