@@ -21,6 +21,12 @@ pub struct OpenPr {
     pub head: CommitSha,
     pub title: String,
     pub body: String,
+    /// Open it as a draft. A PR already open for the branch is left as it
+    /// is: yard never turns a ready PR back into a draft.
+    pub draft: bool,
+    /// Labels the PR carries once opened, put on a PR already open too. One
+    /// it carries already stays.
+    pub labels: Vec<String>,
 }
 
 /// CI on the head of a repo's base branch. `Pending` while a check is
@@ -165,6 +171,10 @@ pub struct PrSnapshot {
     /// `behind`). Under a ruleset that wants branches up to date, such a PR
     /// cannot merge until main is merged into it.
     pub behind: bool,
+    /// GitHub shows the PR as a draft. A draft repo's checks are chosen by
+    /// this, not by what yard's record says it did: a PR marked ready by
+    /// hand, or just before a crash, is judged against `required_checks`.
+    pub draft: bool,
 }
 
 impl PrSnapshot {
@@ -427,6 +437,13 @@ pub trait GitHub {
 
     /// Set the PR's title to `title`. Idempotent.
     fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError>;
+
+    /// Mark a draft PR ready for review, with yardd's own credentials
+    /// (move.md, Amendment 2026-12-12, F9). Idempotent: a PR that is ready
+    /// already succeeds. A transient failure (5xx, timeout, rate limit) is
+    /// [`PortError::RateLimited`], as for every other call; a refusal is
+    /// [`PortError::Failed`] naming GitHub's status and message.
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError>;
 
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
@@ -750,6 +767,10 @@ impl GitHub for ForTicket<'_> {
 
     fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
         self.scoped(|github| github.set_pr_title(repo, pr, title))
+    }
+
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.scoped(|github| github.mark_ready(repo, pr))
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
@@ -1076,6 +1097,7 @@ mod tests {
             conflicting: false,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     }
 

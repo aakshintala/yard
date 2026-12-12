@@ -825,6 +825,9 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         receipt_days: settings.map_or(0, |repo| repo.receipt_days),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
         merge_lock_lease: config.merge_lock_lease(),
+        pull_requests: settings
+            .map(|repo| repo.pull_requests.clone())
+            .unwrap_or_default(),
         check_timeout: settings.map_or_else(
             || config.check_timeout(),
             |repo| config.repo_check_timeout(repo),

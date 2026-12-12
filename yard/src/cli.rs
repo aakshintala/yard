@@ -3597,6 +3597,7 @@ pub fn live_ports(
         import: crate::config::Import::default(),
         export: crate::config::Export::default(),
         release_hold: None,
+        pull_requests: Default::default(),
         second_review: None,
         lanes: None,
         builds: None,
@@ -6867,6 +6868,12 @@ fn run_pass(
                 .get(&repo)
                 .and_then(|repo| repo.migrations.clone()),
             merge_lock_lease: env.config.merge_lock_lease(),
+            pull_requests: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.pull_requests.clone())
+                .unwrap_or_default(),
             check_timeout: env.config.repos.get(&repo).map_or_else(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
@@ -10764,6 +10771,8 @@ mod tests {
         let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
         world.yard(&unpark).unwrap();
         let existing = OpenPr {
+            draft: false,
+            labels: Vec::new(),
             repo: "example/widgets".to_string(),
             branch: "yard/t-1".to_string(),
             head: CommitSha("c0".to_string()),
