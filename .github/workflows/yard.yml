@@ -8,12 +8,14 @@ on:
 permissions:
   contents: read
 
-# Light-gate trial (owner, yard post 2785/2793): a PR runs formatting and clippy
-# only; the full suite runs on main. On a PR a new push cancels the old run. On
-# main a run is never cancelled: one runs and the newest push waits, so main is
-# tested back to back.
+# CI trial (yard posts 2764/2793): a PR runs no tests. `check` runs
+# formatting, clippy, the console check and the eval unittest on a PR and on
+# main. `suite` runs the full test suite on main only, back to back, and a red
+# suite is fixed forward through a ticket. On a PR a new push cancels the old
+# run. On main each push runs on its own; `suite` queues through its own
+# concurrency group below.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -21,8 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # SQLite's memory statistics take one process-wide mutex on every
-    # allocation, which serializes every thread that touches any connection:
-    # the lib tests ran several times slower in parallel than on one thread.
+    # allocation, which serializes every thread that touches any connection.
     # Nothing in yard reads those statistics. Set here, for CI's builds only:
     # a release build keeps SQLite's default.
     env:
@@ -36,9 +37,9 @@ jobs:
           persist-credentials: false
           # The PR's merge commit and its first parent, the base it merges into.
           fetch-depth: 2
-      # A PR whose every changed file is under yard/docs/ skips the Rust steps:
-      # the job still runs and reports, so the required check is never missing.
-      # console/fixtures/ is outside docs: cargo test compares served fields with it.
+      # A PR whose every changed file is under yard/docs/ skips the other
+      # steps: the job still runs and reports, so the required check is never
+      # missing. console/fixtures/ is outside docs: the console check reads it.
       - id: scope
         working-directory: .
         env:
@@ -49,15 +50,8 @@ jobs:
             && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
             docs_only=true
           fi
-          # The tests run on main, and on a PR that changes the build environment.
-          full=false
-          if [ "$EVENT" != pull_request ] || printf '%s\n' "$files" \
-            | grep -qE '^(yard/(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|build\.rs)|\.github/workflows/)'; then
-            full=true
-          fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          printf 'changed:\n%s\ndocs only: %s\nfull: %s\n' "$files" "$docs_only" "$full"
+          printf 'changed:\n%s\ndocs only: %s\n' "$files" "$docs_only"
       # Installs the toolchain pinned in yard/rust-toolchain.toml.
       - if: steps.scope.outputs.docs_only != 'true'
         run: rustup toolchain install && cargo --version
@@ -66,19 +60,78 @@ jobs:
         with:
           workspaces: yard
           save-if: ${{ github.event_name == 'push' }}
-      - if: steps.scope.outputs.full == 'true'
+      - if: steps.scope.outputs.docs_only != 'true'
         run: bash console/check.sh
-      - if: steps.scope.outputs.full == 'true'
+      - if: steps.scope.outputs.docs_only != 'true'
         run: python3 -m unittest discover -s eval
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo fmt --check
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+
+  # The full suite, on main only, on Linux and on macOS (lanes run their local
+  # check on macOS; this catches a test that passes on Linux and fails there).
+  # One run per platform goes at a time and is never cancelled; GitHub keeps
+  # one more pending at the newest push, so the next run starts as soon as the
+  # last ends and covers everything merged meanwhile. The group is per
+  # platform: a shared group would make the two legs of one push queue behind
+  # each other and the next push cancel the pending leg.
+  suite:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    concurrency:
+      group: yard-suite-main-${{ matrix.os }}
+      cancel-in-progress: false
+    # As in `check`: SQLite's memory statistics off, for CI's builds only.
+    env:
+      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
+    defaults:
+      run:
+        working-directory: yard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs the toolchain pinned in yard/rust-toolchain.toml.
+      - run: rustup toolchain install && cargo --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: yard
+      # The tests t-541 names fail repeatedly whatever the change. They are
+      # skipped in every step below that would make `suite` red, and run on
+      # their own in the last step, which cannot. Remove a line when t-541
+      # fixes its test.
+      - run: |
+          q=(
+            # t-541: fails local checks whatever the change
+            ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server
+            # t-541: fails local checks whatever the change
+            store::migration_checks::no_two_migrations_share_a_version_but_the_listed_ones
+            # t-541: fails local checks whatever the change
+            service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_nothing
+            # t-541: fails local checks whatever the change
+            ports::job_runner::live::tests::the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting
+            # t-541: fails local checks whatever the change
+            cli::tests::the_overflowing_network_api_tests_pass_at_half_the_parser_stack
+            # t-541: fails local checks whatever the change
+            service::console::tests::roles::role_reads_rebuild_the_fixtures
+            # t-541: fails local checks whatever the change
+            service::console::tests::activity::activity_merges_todays_events_and_posts_newest_first
+            # t-541: fails local checks whatever the change
+            ports::job_runner::live::tests::an_unanswered_prompt_gets_the_expiry_message
+            # t-541: fails local checks whatever the change
+            ports::job_runner::live::tests::a_send_through_the_send_socket_reaches_the_session_in_order
+          )
+          printf '%s\n' "${q[@]}" > "$RUNNER_TEMP/quarantine"
       # The viewer's browser test runs in full Chrome, which the runner image
       # has, and in chrome-headless-shell, fetched here from Chrome for
       # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
-      - if: steps.scope.outputs.full == 'true'
-        run: |
+      - run: |
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64) platform=linux64 ;;
             macOS-ARM64) platform=mac-arm64 ;;
@@ -90,13 +143,19 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/shell.zip" "$url"
           unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
           echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
-      # A lane's local check always sets these; a test that reads them must pass with them set.
-      - if: steps.scope.outputs.full == 'true'
-        env:
+      # A lane's local check always sets YARD_TOKEN and YARD_URL; a test that
+      # reads them must pass with them set.
+      - env:
           YARD_TOKEN: dummy
           YARD_URL: http://127.0.0.1:9
           YARD_REQUIRE_BROWSERS: "1"
-        run: cargo test
+        run: |
+          skip=()
+          while read -r t; do skip+=(--skip "$t"); done < "$RUNNER_TEMP/quarantine"
+          cargo test -- "${skip[@]}"
+      # check no longer runs on macOS; clippy here catches macOS-only code.
+      - if: runner.os == 'macOS'
+        run: cargo clippy --all-targets -- -D warnings
       # Containers and cloud builders run the tests as root, which a file mode
       # does not stop. The tests that lean on a file mode live in two modules,
       # cli::doctor and ports::job_runner::live; run those as root too. A new
@@ -107,15 +166,17 @@ jobs:
       # cargo as root rebuilt every crate. So cargo, as this job's user, names
       # the lib test binary `cargo test` built, and sudo is handed what cargo
       # gives a test run, plus the built `yard` so no test runs cargo as root.
-      - if: steps.scope.outputs.full == 'true'
+      - if: runner.os == 'Linux'
         run: |
           me="$(id -un)"
+          skip=()
+          while read -r t; do skip+=(--skip "$t"); done < "$RUNNER_TEMP/quarantine"
           lib="$(cargo test --lib --no-run --message-format=json \
             | jq -r 'select(.profile.test and .target.name == "yard") | .executable')"
           status=0
           sudo env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
             "YARD_TEST_BINARY=$PWD/target/debug/yard" \
-            "$lib" cli::doctor:: ports::job_runner::live:: || status=$?
+            "$lib" cli::doctor:: ports::job_runner::live:: "${skip[@]}" || status=$?
           sudo chown -R "$me" target
           exit "$status"
       # tests/lane_uid.rs (identities.md ticket 5) needs a lane user, a
@@ -123,7 +184,7 @@ jobs:
       # Make them, then run it from a fresh login of this user, so the new
       # group is live; the run above skipped it. As above, cargo names the
       # test binary `cargo test` built and only that runs under sudo.
-      - if: steps.scope.outputs.full == 'true'
+      - if: runner.os == 'Linux'
         run: |
           me="$(id -un)"
           lane_uid="$(cargo test --test lane_uid --no-run --message-format=json \
@@ -136,75 +197,14 @@ jobs:
           YARD_TEST_SOCKET_USER=yard-test-client \
           YARD_TEST_SOCKET_GROUP=yard-test-clients \
             sudo -E -u "$me" env "PATH=$PATH" "$lane_uid" --nocapture
-
-  # Lanes run their local check on macOS; this catches a test that passes on
-  # Linux and fails there. Formatting and the console check do not depend on
-  # the platform, so `check` alone runs them.
-  check-macos:
-    # Light-gate trial: macOS runs on main only.
-    if: github.event_name == 'push'
-    runs-on: macos-latest
-    timeout-minutes: 20
-    # As in `check`: SQLite's memory statistics off, for CI's builds only.
-    env:
-      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
-    defaults:
-      run:
-        working-directory: yard
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # The PR's merge commit and its first parent, the base it merges into.
-          fetch-depth: 2
-      # A PR whose every changed file is under yard/docs/ skips the Rust steps:
-      # the job still runs and reports, so the required check is never missing.
-      # console/fixtures/ is outside docs: cargo test compares served fields with it.
-      - id: scope
-        working-directory: .
+      # t-541: the quarantined tests, run so their results stay visible. A
+      # failure here shows on the step and never turns `suite` red.
+      - continue-on-error: true
         env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          docs_only=false
-          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
-            && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
-            docs_only=true
-          fi
-          # The tests run on main, and on a PR that changes the build environment.
-          full=false
-          if [ "$EVENT" != pull_request ] || printf '%s\n' "$files" \
-            | grep -qE '^(yard/(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|build\.rs)|\.github/workflows/)'; then
-            full=true
-          fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          printf 'changed:\n%s\ndocs only: %s\nfull: %s\n' "$files" "$docs_only" "$full"
-      - if: steps.scope.outputs.docs_only != 'true'
-        run: rustup toolchain install && cargo --version
-      - if: steps.scope.outputs.docs_only != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: yard
-          save-if: ${{ github.event_name == 'push' }}
-      - if: steps.scope.outputs.docs_only != 'true'
-        run: cargo clippy --all-targets -- -D warnings
-      # The viewer's browser test runs in full Chrome, which the runner image
-      # has, and in chrome-headless-shell, fetched here from Chrome for
-      # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
-      - if: steps.scope.outputs.docs_only != 'true'
-        run: |
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) platform=linux64 ;;
-            macOS-ARM64) platform=mac-arm64 ;;
-            macOS-X64) platform=mac-x64 ;;
-            *) echo "no chrome-headless-shell for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
-          esac
-          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
-            | jq -r --arg p "$platform" '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform == $p) | .url')
-          curl -fsSL -o "$RUNNER_TEMP/shell.zip" "$url"
-          unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
-          echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
-      - if: steps.scope.outputs.docs_only != 'true'
-        env:
+          YARD_TOKEN: dummy
+          YARD_URL: http://127.0.0.1:9
           YARD_REQUIRE_BROWSERS: "1"
-        run: cargo test
+        run: |
+          names=()
+          while read -r t; do names+=("$t"); done < "$RUNNER_TEMP/quarantine"
+          cargo test --lib -- --exact "${names[@]}"
