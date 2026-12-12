@@ -120,8 +120,18 @@ Every open ticket plus the tickets closed today. Fixture: `fixtures/tickets.json
 | `tickets[].position` | string | Where it is, in a few words | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
 | `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (questions, surveyor); `good`: done |
 | `tickets[].labels` | string array | The ticket's labels; `improve` marks one a self-improvement run filed (roles.md section 4) | tickets.labels |
+| `tickets[].priority` | `urgent`, `normal`, `low` | The ticket's own level (order.md section 2) | tickets.priority |
+| `tickets[].priority_effective` | `urgent`, `normal`, `low` | The level in effect: the highest of its own, its `fixes_main` mark's while its repo's main or release run is red, and that of every open ticket it blocks (order.md sections 3 and 4); its own for a closed ticket | `Store::effective_priorities` |
+| `tickets[].priority_by` | string or null | Who set its own level; `null` for a level nobody set | tickets.priority_by |
+| `tickets[].priority_why` | string or null | Why, in one line; `null` when none was given | tickets.priority_why |
+| `tickets[].priority_from` | string or null | The ticket, `t-<n>`, whose level is in effect when it is neither the ticket's own nor its mark's; `null` otherwise | `Store::effective_priorities` |
+| `tickets[].fixes_main` | boolean | Marked as the fix for its repo's red main (order.md section 4); the mark makes it urgent only while main or the release run is red | tickets.fixes_main_at not NULL |
+| `tickets[].fixes_main_by` | string or null | Who marked it; `null` when unmarked | tickets.fixes_main_by |
+| `tickets[].fixes_main_why` | string or null | Why, in one line; `null` when unmarked | tickets.fixes_main_why |
 
 An open ticket that is blocked and unclaimed is in none of the groups and is left out.
+
+Priority is shown in one place: the "urgent" chip on a Tickets row while `priority_effective` is `urgent` (Amendment 23, "Chips"). Its tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from` (D-138-1). No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, Amendment 2026-12-10).
 
 ### GET /api/tickets/{id}
 
@@ -129,7 +139,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `id`, `repo`, `title`, `group`, `position`, `tone`, `labels` | | As in the list | As in the list |
+| `id`, `repo`, `title`, `group`, `position`, `tone`, `labels`, `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from`, `fixes_main`, `fixes_main_by`, `fixes_main_why` | | As in the list | As in the list |
 | `host` | string or null | Host running it | runs.host of the newest run |
 | `pr` | integer or null | PR number | `open_pr.done`.pr |
 | `pr_url` | string or null | PR link | built from tickets.repo and `pr` |

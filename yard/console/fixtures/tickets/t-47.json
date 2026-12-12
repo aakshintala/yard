@@ -85,5 +85,13 @@
   "round_causes": [],
   "labels": [],
   "milestone": null,
+  "priority": "normal",
+  "priority_effective": "urgent",
+  "priority_by": null,
+  "priority_why": null,
+  "priority_from": "t-52",
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "waiting": null
 }
