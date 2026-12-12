@@ -740,21 +740,33 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
     ]);
     let h = harness(&stub, "merge");
     let head = CommitSha("c1".to_string());
+    let squash = Squash {
+        title: "Widgets fit (#7)".to_string(),
+        message: "Closes #3".to_string(),
+    };
 
-    let moved = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    let moved = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &squash)
+        .unwrap_err();
     assert!(matches!(moved, PortError::HeadMoved { .. }), "{moved}");
-    let blocked = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    let blocked = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &squash)
+        .unwrap_err();
     assert!(
         matches!(blocked, PortError::NotMergeable { .. }),
         "{blocked}"
     );
     assert_eq!(
-        h.github.merge(REPO, PrNumber(7), &head).unwrap(),
+        h.github.merge(REPO, PrNumber(7), &head, &squash).unwrap(),
         CommitSha("m1".to_string())
     );
     let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
     assert_eq!(sent["sha"], "c1");
     assert_eq!(sent["merge_method"], "squash");
+    assert_eq!(sent["commit_title"], "Widgets fit (#7)");
+    assert_eq!(sent["commit_message"], "Closes #3");
 }
 
 const MARKER: &str = "<!-- yard:resolution t-1 -->";
@@ -1134,7 +1146,9 @@ fn a_5xx_answer_is_a_wait_and_not_a_failure() {
     for error in [
         h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
         h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
-        h.github.merge(REPO, PrNumber(7), &head).unwrap_err(),
+        h.github
+            .merge(REPO, PrNumber(7), &head, &Squash::default())
+            .unwrap_err(),
     ] {
         match error {
             PortError::RateLimited { wait, message, .. } => {
@@ -1544,7 +1558,13 @@ fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
     let github = h.github.with_sleep(Box::new(move |_| flag.lose()));
 
     let error = github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1568,7 +1588,13 @@ fn a_merge_request_pending_when_the_lock_is_lost_is_waited_for() {
 
     let merged = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap();
 
     assert_eq!(merged, CommitSha("m1".to_string()));
@@ -1586,7 +1612,13 @@ fn a_merge_is_not_sent_when_the_lease_has_no_more_than_the_request_timeout_left(
 
     let error = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1613,7 +1645,13 @@ fn a_merge_is_not_sent_again_when_the_wait_leaves_the_lease_short() {
         .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(20))));
 
     let error = github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1655,7 +1693,13 @@ fn a_merge_is_sent_when_the_lease_has_more_than_the_request_timeout_left() {
 
     let merged = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap();
 
     assert_eq!(merged, CommitSha("m1".to_string()));

@@ -26,7 +26,7 @@ use ureq::http::{Request, Response};
 use super::{
     BaseCi, Check, CheckState, CommentWrite, FailedLog, FailedTestPattern, GitHub, Issue,
     IssueClose, IssueComment, IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot,
-    PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
+    PrState, Rerun, Reruns, ReviewStatus, RunAttempt, Squash,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -1670,7 +1670,13 @@ impl GitHub for LiveGitHub {
 
     /// Squash-merge only if the head is still `head`. GitHub answers 409 when
     /// the head moved and 405 when the PR cannot be merged.
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
         #[derive(Deserialize)]
         struct Merged {
             sha: String,
@@ -1682,7 +1688,12 @@ impl GitHub for LiveGitHub {
                 "PUT",
                 "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
                 &format!("/repos/{repo}/pulls/{pr}/merge"),
-                Some(&json!({ "merge_method": "squash", "sha": head.0 })),
+                Some(&json!({
+                    "merge_method": "squash",
+                    "sha": head.0,
+                    "commit_title": squash.title,
+                    "commit_message": squash.message,
+                })),
             )
         })?;
         let message = || format!("#{pr} at {head}: {}", answer.message());
@@ -1708,10 +1719,11 @@ impl GitHub for LiveGitHub {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
         *self.watch.borrow_mut() = Some(watch.clone());
-        let merged = self.merge(repo, pr, head);
+        let merged = self.merge(repo, pr, head, squash);
         *self.watch.borrow_mut() = None;
         merged
     }

@@ -389,9 +389,12 @@ const MERGE_HEAD: &str = "550c163ddf842297ef7c7acb8507c1bb90b2d9de";
 
 fn merge(test: &str, answer: &str) -> Result<CommitSha, PortError> {
     let r = replay(test, &[(MERGE, answer)]);
-    let merged =
-        r.h.github
-            .merge(REPO, PrNumber(72), &CommitSha(MERGE_HEAD.to_string()));
+    let merged = r.h.github.merge(
+        REPO,
+        PrNumber(72),
+        &CommitSha(MERGE_HEAD.to_string()),
+        &crate::ports::github::Squash::default(),
+    );
     r.done();
     merged
 }

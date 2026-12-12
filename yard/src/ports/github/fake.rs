@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use super::{
     BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
     IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt, RunJob, WorkflowRun,
+    ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -23,6 +23,7 @@ pub struct FakeGitHub {
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
     titles: RefCell<Vec<(PrNumber, String)>>,
+    squashes: RefCell<Vec<(PrNumber, Squash)>>,
     prs: RefCell<Vec<PrSnapshot>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
     comments: RefCell<Vec<(IssueNumber, String)>>,
@@ -96,6 +97,7 @@ impl FakeGitHub {
             opened: RefCell::new(Vec::new()),
             bodies: RefCell::new(Vec::new()),
             titles: RefCell::new(Vec::new()),
+            squashes: RefCell::new(Vec::new()),
             prs: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
             comments: RefCell::new(Vec::new()),
@@ -336,6 +338,12 @@ impl FakeGitHub {
     /// Every title set on a PR after it opened, oldest first.
     pub fn titles(&self) -> Vec<(PrNumber, String)> {
         self.titles.borrow().clone()
+    }
+
+    /// The squash title and message of every merge that went through,
+    /// oldest first.
+    pub fn squashes(&self) -> Vec<(PrNumber, Squash)> {
+        self.squashes.borrow().clone()
     }
 
     /// The PR's body as GitHub shows it now: the last one set, else the one
@@ -660,6 +668,7 @@ impl GitHub for FakeGitHub {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         lost: &std::sync::Arc<crate::types::LockWatch>,
     ) -> Result<CommitSha, PortError> {
         if let Some(act) = self.before_merge.take() {
@@ -679,10 +688,16 @@ impl GitHub for FakeGitHub {
         if lost.lost() {
             return Err(PortError::LockLost { port: "github" });
         }
-        self.merge(repo, pr, head)
+        self.merge(repo, pr, head, squash)
     }
 
-    fn merge(&self, _repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    fn merge(
+        &self,
+        _repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
         if let Some(act) = self.before_merge.take() {
             act();
         }
@@ -717,6 +732,7 @@ impl GitHub for FakeGitHub {
         let commit = CommitSha(format!("merge-{head}"));
         snapshot.state = PrState::Merged;
         snapshot.merge_commit = Some(commit.clone());
+        self.squashes.borrow_mut().push((pr, squash.clone()));
         if self.die_after_merge.replace(false) {
             return Err(failed(format!("the pass died after merging #{pr}")));
         }
@@ -1203,7 +1219,9 @@ mod tests {
     fn a_red_check_nobody_requires_does_not_stop_a_merge() {
         let github = FakeGitHub::new();
         let (pr, head) = approved(&github, CheckState::Failed);
-        github.merge("example/widgets", pr, &head).unwrap();
+        github
+            .merge("example/widgets", pr, &head, &Squash::default())
+            .unwrap();
     }
 
     #[test]
@@ -1211,7 +1229,9 @@ mod tests {
         let github = FakeGitHub::new();
         let (pr, head) = approved(&github, CheckState::Failed);
         github.require_check("lint");
-        let refused = github.merge("example/widgets", pr, &head).unwrap_err();
+        let refused = github
+            .merge("example/widgets", pr, &head, &Squash::default())
+            .unwrap_err();
         assert!(
             matches!(refused, PortError::NotMergeable { .. }),
             "{refused}"
@@ -1219,7 +1239,9 @@ mod tests {
         github
             .set_pr(pr, FakeGitHub::snapshot(&head, CheckState::Passed))
             .unwrap();
-        let refused = github.merge("example/widgets", pr, &head).unwrap_err();
+        let refused = github
+            .merge("example/widgets", pr, &head, &Squash::default())
+            .unwrap_err();
         assert!(
             matches!(refused, PortError::NotMergeable { .. }),
             "{refused}"

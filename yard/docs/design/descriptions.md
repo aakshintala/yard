@@ -108,6 +108,18 @@ When the body is written. The conductor writes the PR's body when it opens the P
 
 The GitHub issue of an imported ticket is not rewritten by yard. The triage role edits it when it triages, by that repo's own workflow.
 
+## 4a. The squash commit
+
+A PR merges as one squash commit, and yard sends that commit's title and message with the merge (t-644). GitHub's default message for a PR of several commits lists the branch's commit messages, so a lane commit saying "fixes #N" would close #N on merge.
+
+| Part | From |
+|---|---|
+| Title | `<PR title> (#N)`: the ticket's title as the PR shows it, and the PR's number |
+| Message | The link line, then the `CHANGED:` block under `What changed:`, then the `CHECK:` block under `How to check:`, each block as the PR body renders it. Nothing else: no problem text, Done when, decisions, notes or evidence (section 8) |
+| Source | The parts the conductor last rendered the PR body from. A body edited by hand on GitHub is not sent |
+
+Only the link line can close an issue, in the commit as in the body: closing keywords in the blocks are made plain text the same way, and no branch commit's message reaches main's log. Both texts go through the redaction of section 4.
+
 ## 5. Tickets already filed
 
 On yard's own repo, the filer rewrites the title and adds the two parts for every open ticket with no claim, in one pass (D4). On a product repo with many open issues there is no sweep: the triage role adds the parts as each issue comes up for triage or is made ready, where a brief is being written anyway. A ticket with a live claim is left as it is. Closed tickets are not touched.

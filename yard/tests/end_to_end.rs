@@ -23,7 +23,7 @@ use yard::ports::git::{
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
     BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun,
-    Reruns, ReviewStatus,
+    Reruns, ReviewStatus, Squash,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -1918,7 +1918,13 @@ impl GitHub for Limited<'_> {
         self.inner.set_pr_title(repo, pr, title)
     }
 
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
         (self.before_merge)();
         if self.refusals.get() > 0 {
             self.refusals.set(self.refusals.get() - 1);
@@ -1927,7 +1933,7 @@ impl GitHub for Limited<'_> {
                 message: "Base branch was modified".to_string(),
             });
         }
-        self.inner.merge(repo, pr, head)
+        self.inner.merge(repo, pr, head, squash)
     }
 
     fn post_resolution(

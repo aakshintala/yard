@@ -100,6 +100,24 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
     )
 }
 
+/// The squash commit's message (descriptions.md, section 4a): the link
+/// line, then the `CHANGED:` and `CHECK:` blocks as the PR body shows them,
+/// each under a plain label. Closing keywords in the blocks are made plain
+/// as in the body, so only the link line closes an issue, and no branch
+/// commit's message reaches main's log.
+pub fn squash_message(parts: &Parts<'_>) -> String {
+    let mut out: Vec<String> = parts.link.iter().cloned().collect();
+    for (label, lines) in [
+        ("What changed:", &parts.changed),
+        ("How to check:", &parts.check),
+    ] {
+        if let Some(lines) = lines.as_deref().filter(|lines| !lines.is_empty()) {
+            out.push(format!("{label}\n{}", unlink_closing(&list(lines))));
+        }
+    }
+    out.join("\n\n")
+}
+
 /// `text` as a Markdown quote, each line after `indent`.
 pub(super) fn quoted(text: &str, indent: &str) -> String {
     text.lines()

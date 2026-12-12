@@ -23,6 +23,15 @@ pub struct OpenPr {
     pub body: String,
 }
 
+/// The squash commit's title and message (descriptions.md, section 4a):
+/// `<PR title> (#N)`, and the link line with what changed and how to check
+/// it, so a branch commit's "fixes #N" never reaches main's log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Squash {
+    pub title: String,
+    pub message: String,
+}
+
 /// CI on the head of a repo's base branch. `Pending` while a check is
 /// queued or running, or none has been reported: the commit has no verdict
 /// yet.
@@ -428,8 +437,15 @@ pub trait GitHub {
     /// Set the PR's title to `title`. Idempotent.
     fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError>;
 
-    /// Merge the PR if its head is still `head`. Returns the merge commit.
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
+    /// Squash-merge the PR, as `squash` says, if its head is still `head`.
+    /// Returns the merge commit.
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError>;
 
     /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
     /// `watch` is that keeper's. A request is not sent, nor is a retry after
@@ -444,12 +460,13 @@ pub trait GitHub {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
         if watch.lost() {
             return Err(PortError::LockLost { port: "github" });
         }
-        self.merge(repo, pr, head)
+        self.merge(repo, pr, head, squash)
     }
 
     /// Comment `body` on the issue, after `marker` on the first line, unless
@@ -752,8 +769,14 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.set_pr_title(repo, pr, title))
     }
 
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
-        self.scoped(|github| github.merge(repo, pr, head))
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
+        self.scoped(|github| github.merge(repo, pr, head, squash))
     }
 
     fn merge_unless_lost(
@@ -761,9 +784,10 @@ impl GitHub for ForTicket<'_> {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
-        self.scoped(|github| github.merge_unless_lost(repo, pr, head, watch))
+        self.scoped(|github| github.merge_unless_lost(repo, pr, head, squash, watch))
     }
 
     fn post_resolution(

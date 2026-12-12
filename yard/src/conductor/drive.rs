@@ -25,7 +25,7 @@ use crate::ports::PortError;
 use crate::ports::git::{Git, Located, MergeMain, Resolution, Start, Worktree};
 use crate::ports::github::{
     BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState,
-    PrWait, Rerun, Reruns, ReviewStatus,
+    PrWait, Rerun, Reruns, ReviewStatus, Squash,
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
@@ -39,7 +39,9 @@ use crate::store::{
     PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
     WIP_SAVED, command_hash,
 };
-use crate::types::{CommitSha, FindingId, JobId, LockWatch, RunId, TicketId, Tier, Timestamp};
+use crate::types::{
+    CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
+};
 use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2376,6 +2378,9 @@ impl Conductor<'_> {
                         lease,
                     ));
                 }
+                // Read before the merge record is begun, so a failed read
+                // leaves no record open.
+                let squash = self.squash(ticket, pr)?;
                 // The merge check can run for minutes: a hold set while it
                 // ran is read again here. The read and a record that the call
                 // is under way are one transaction, and a hold set after it
@@ -2390,8 +2395,10 @@ impl Conductor<'_> {
                 // the lock is dropped while it is still this ticket's, and
                 // the pass takes its turn again (D-473-3).
                 let merged = match &lock {
-                    Some(lock) => github.merge_unless_lost(&ticket.repo, pr, head, &lock.watch()),
-                    None => github.merge(&ticket.repo, pr, head),
+                    Some(lock) => {
+                        github.merge_unless_lost(&ticket.repo, pr, head, &squash, &lock.watch())
+                    }
+                    None => github.merge(&ticket.repo, pr, head, &squash),
                 };
                 if let Err(error) = self.store.end_merge(ticket.id) {
                     // The record is cleared by the ticket's next claim.
@@ -3701,6 +3708,28 @@ impl Conductor<'_> {
     /// owner decisions, each with its id and who made it, each finding's
     /// latest evidence from a fix job, then `note`.
     fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, ConductorError> {
+        self.with_pr_parts(ticket, note, |_, parts| {
+            describe::render(&self.config.pr_template, parts)
+        })
+    }
+
+    /// The squash commit's title, `<PR title> (#N)`, and message, from the
+    /// parts the PR body was last rendered from (descriptions.md, section
+    /// 4a): a branch commit's message never reaches main's log.
+    fn squash(&self, ticket: &Ticket, pr: PrNumber) -> Result<Squash, ConductorError> {
+        self.with_pr_parts(ticket, None, |ticket, parts| Squash {
+            title: format!("{} (#{pr})", ticket.title),
+            message: describe::squash_message(parts),
+        })
+    }
+
+    /// `make` given the ticket as stored now and the parts of its PR body.
+    fn with_pr_parts<T>(
+        &self,
+        ticket: &Ticket,
+        note: Option<&str>,
+        make: impl FnOnce(&Ticket, &describe::Parts<'_>) -> T,
+    ) -> Result<T, ConductorError> {
         // The ticket read at the pass's start may be an edit behind.
         let ticket = &self.store.ticket(ticket.id)?;
         // The newest author handoff's four fields. A ticket whose jobs
@@ -3744,8 +3773,8 @@ impl Conductor<'_> {
             },
         };
         let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
-        Ok(describe::render(
-            &self.config.pr_template,
+        Ok(make(
+            ticket,
             &describe::Parts {
                 link,
                 ticket_body: &ticket.body,

@@ -259,6 +259,40 @@ fn only_the_conductors_link_line_closes_an_issue() {
 }
 
 #[test]
+fn the_squash_commit_closes_only_through_the_link_line() {
+    let world = World::new("squash");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(
+        ticket,
+        "- A full widget refuses a fourth item; fixes #12.",
+        "- `cargo test widget_full`: passes, and closes #13",
+    );
+
+    world.run(ticket);
+
+    let squashes = world.github.squashes();
+    assert_eq!(squashes.len(), 1, "{squashes:?}");
+    let (pr, squash) = &squashes[0];
+    assert_eq!(*pr, PR);
+    assert_eq!(squash.title, "A full widget refuses a fourth item (#1)");
+    assert_eq!(
+        squash.message,
+        "Closes #7\n\n\
+         What changed:\n\
+         - A full widget refuses a fourth item; fixes `#12`.\n\n\
+         How to check:\n\
+         - `cargo test widget_full`: passes, and closes `#13`"
+    );
+    // Neither the ticket's problem nor its Done when goes into main's log.
+    assert!(
+        !squash.message.contains("drops items"),
+        "{}",
+        squash.message
+    );
+    assert!(!squash.message.contains("Done when"), "{}", squash.message);
+}
+
+#[test]
 fn job_written_text_reaches_github_with_no_secret_path_or_host() {
     let world = World::new("redact");
     let token = "yard_worker_abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnop";
