@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Answer, Console, Request, passkey, writes};
-use crate::push::{LABEL_MAX_BYTES, PushKey, binding, check_endpoint, device_keys, key_path};
-use crate::store::{OWNER, PushSwitches, Store};
+use crate::push::{LABEL_MAX_CHARS, PushKey, binding, check_endpoint, device_keys, key_path};
+use crate::store::{OWNER, PushSwitches, Store, format_stamp};
 
 /// `GET`: the public key, the switches and the devices.
 pub const PUSH: &str = "/api/push";
@@ -136,8 +136,8 @@ impl Console {
                 .collect();
             Ok(Some(json!({
                 "public_key": key.public(),
-                "fingerprint": key.fingerprint(),
-                "made_at": key.made_at().0,
+                "key_fingerprint": key.fingerprint(),
+                "key_made_at": format_stamp(key.made_at()),
                 "contact": contact,
                 "settings": store.push_switches()?,
                 "devices": devices,
@@ -172,10 +172,13 @@ impl Console {
             return writes::Refusal::new(400, why).answer();
         }
         let label = subscription.label.trim();
-        if label.is_empty() || label.len() > LABEL_MAX_BYTES || label.contains(char::is_control) {
+        if label.is_empty()
+            || label.chars().count() > LABEL_MAX_CHARS
+            || label.contains(char::is_control)
+        {
             return writes::Refusal::new(
                 400,
-                format!("label is one line of 1 to {LABEL_MAX_BYTES} bytes"),
+                format!("label is one line of 1 to {LABEL_MAX_CHARS} characters"),
             )
             .answer();
         }

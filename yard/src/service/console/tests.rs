@@ -343,6 +343,12 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
+        ("/sw.js", "text/javascript; charset=utf-8", SW_JS),
+        (
+            "/manifest.webmanifest",
+            "application/manifest+json",
+            MANIFEST,
+        ),
         (
             "/vendor/markdown-it.min.js",
             "text/javascript; charset=utf-8",
@@ -367,6 +373,21 @@ fn the_page_and_its_files_are_served_with_their_types() {
     );
     assert_eq!(body(&head), "");
     assert_eq!(status(&get(world.addr, "/fixtures/system.json")), "404");
+    // The icon the manifest and the Home Screen name (ticket 37).
+    let mut stream = TcpStream::connect(world.addr).unwrap();
+    let request = format!("GET /icon.png HTTP/1.1\r\nHost: {}\r\n\r\n", world.addr);
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut icon = Vec::new();
+    stream.read_to_end(&mut icon).unwrap();
+    let at = icon.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&icon[..at]).to_string();
+    assert_eq!(status(&head), "200");
+    assert_eq!(header(&head, "content-type"), Some("image/png"));
+    assert_eq!(&icon[at + 4..], ICON);
+    assert!(MANIFEST.contains(r#""display": "standalone""#));
+    assert!(MANIFEST.contains(r#""src": "icon.png""#));
+    assert!(INDEX.contains(r#"<link rel="manifest" href="manifest.webmanifest">"#));
+    assert!(INDEX.contains(r#"<link rel="apple-touch-icon" href="icon.png">"#));
     // Both pages load the notice that sends a loopback reader to the origin.
     for page in [INDEX, ENROL] {
         assert!(page.contains(r#"<script src="origin.js"></script>"#));

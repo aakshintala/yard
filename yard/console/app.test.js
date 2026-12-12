@@ -9,7 +9,7 @@ const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
-function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null, globals = {}, createElement = () => ({}), store = new Map() }) {
+function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, standalone = false, now = null, globals = {}, createElement = () => ({}), store = new Map() }) {
   const els = {}, listeners = {}, winListeners = {}, timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
   let isWide = wide;
   const classes = () => { const set = new Set(); return { set, toggle(c, on) { (on === undefined ? !set.has(c) : on) ? set.add(c) : set.delete(c); }, contains: c => set.has(c) }; };
@@ -26,7 +26,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, no
   const ctx = vm.createContext({
     document, URLSearchParams, JSON, Promise, Date: now == null ? Date : class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }, setTimeout, clearTimeout, console, TextEncoder,
     location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
-    window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: q => ({ matches: /pointer/.test(q) ? touch : isWide }) },
+    window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: q => ({ matches: /display-mode/.test(q) ? standalone : /pointer/.test(q) ? touch : isWide }) },
     setInterval() {}, fetch, URL, btoa, AbortSignal: { timeout: ms => { const c = new AbortController(); timeouts.push({ ms, abort: () => c.abort(new Error("timed out")) }); return c.signal; } },
     /* A browser with a passkey: `get` stands in for the device's prompt. */
     PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
@@ -5349,4 +5349,256 @@ test("search: a key invalidates the answer in flight, before the 200 ms wait end
   release.older(); await page.run(`p2`);
   assert.equal(page.run(`search.answer`), null, "the old hits are not drawn, or opened, for the new query");
   page.run(`clearTimeout(search.timer)`);
+});
+
+/* ---------- notifications in the installed console (ticket 37) ---------- */
+const pushRead = (devices = []) => ({ public_key: "AQID", key_fingerprint: "3f9a 0c41 d27e 88b5", key_made_at: "2026-12-11T14:20:05Z", contact: true,
+  settings: { permission: true, needs_you: true, alerts: true, replies: false }, devices });
+/* A browser that can be sent notifications: `perm` is what the prompt answers. Each call the page makes is in `log`. */
+function pushBrowser({ perm = "granted", ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1", badge = true } = {}) {
+  const log = [];
+  const sub = { toJSON: () => ({ endpoint: "https://web.push.apple.com/QGabc", keys: { p256dh: "pk", auth: "au" } }), unsubscribe: async () => { log.push(["unsubscribe"]); return true; } };
+  let held = null;
+  const reg = { pushManager: { getSubscription: async () => held, subscribe: async o => { log.push(["subscribe", Array.from(o.applicationServerKey), o.userVisibleOnly]); held = sub; return sub; } } };
+  const navigator = {
+    userAgent: ua, credentials: { get: async () => ({ toJSON: () => ({ id: "cred" }) }) },
+    serviceWorker: { ready: Promise.resolve(reg), register: async u => { log.push(["register", u]); return reg; }, addEventListener: (n, f) => { if (n === "message") navigator.onSw = f; }, startMessages() {} },
+    ...(badge ? { setAppBadge: async n => { log.push(["badge", n]); }, clearAppBadge: async () => { log.push(["badge", "clear"]); } } : {}),
+  };
+  const Notification = { permission: "default", requestPermission: async () => { log.push(["permission"]); Notification.permission = perm; return perm; } };
+  return { log, globals: { navigator, Notification, PushManager: function () {}, atob }, navigator };
+}
+/* yardd for the sheet: GET /api/push answers `state`; each write is in `sent` and changes `state` as yardd would. */
+function pushYardd(state) {
+  const sent = [];
+  const fetch = async (url, opt = {}) => {
+    const u = String(url).replace("https://yard.example/", "");
+    const ok = j => ({ ok: true, status: 200, text: async () => JSON.stringify(j), json: async () => j });
+    if (!opt.method || opt.method === "GET") return u === "api/push" ? ok(state) : u === "api/nav" ? ok(fixture("nav.json")) : down();
+    const body = opt.body ? JSON.parse(opt.body) : null;
+    sent.push([opt.method, u, body]);
+    if (u === "api/push/subscriptions") { state.devices.push({ id: 7, label: body.label, added_at: 1, last_sent_at: null, failing: false }); return ok({ ok: true, id: 7, text: "Notifications are on for this device" }); }
+    const m = u.match(/^api\/push\/subscriptions\/(\d+)$/);
+    if (m) { state.devices = state.devices.filter(d => String(d.id) !== m[1]); return ok({ ok: true, text: "The device is removed" }); }
+    if (u === "api/push/settings") { state.settings = body; return ok({ ok: true, settings: body }); }
+    if (u === "api/push/test") return ok({ ok: true, text: "A test is on its way to every device" });
+    return down();
+  };
+  return { sent, fetch };
+}
+
+test("notifications: the label is filled in from the browser, and an empty or long one is refused", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const label = ua => page.run(`deviceLabel(${JSON.stringify(ua)})`);
+  assert.equal(label("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"), "iPhone, Safari");
+  assert.equal(label("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"), "iPhone, Safari", "a Home Screen app drops Safari/");
+  assert.equal(label("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"), "Mac, Chrome");
+  assert.equal(label("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"), "Android, Chrome");
+  assert.equal(label("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"), "Windows, Firefox");
+  assert.equal(label(""), "This device");
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(labelCheck("  "))`)), { why: "Name this device" });
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(labelCheck(" Phone "))`)), { label: "Phone" });
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(labelCheck("é".repeat(40)))`)), { label: "é".repeat(40) }, "40 characters, not bytes");
+  assert.match(page.run(`labelCheck("x".repeat(41)).why`), /at most 40 characters/);
+});
+
+test("notifications: in the installed console the sheet turns them on from a press, with the label, and off again", async () => {
+  const b = pushBrowser();
+  const y = pushYardd(pushRead([{ id: 3, label: "Mac, Safari", added_at: 1, last_sent_at: null, failing: false }]));
+  const page = boot({ fixtures: false, fetch: y.fetch, standalone: true, globals: b.globals });
+  await settle();
+  assert.deepEqual(b.log.filter(l => l[0] === "register"), [["register", "sw.js"]]);
+  await page.click({ dataset: { push: "sheet" } });
+  const sheet = page.el("#sheet-body").innerHTML;
+  assert.ok(page.el("#sheet").open);
+  assert.match(sheet, /id="push-label" maxlength="40" value="iPhone, Safari"/);
+  assert.match(sheet, /data-push="on">Turn on</);
+  assert.doesNotMatch(sheet, /Add to Home Screen/);
+  assert.equal(b.log.filter(l => l[0] === "permission").length, 0, "nothing is asked before the press");
+  page.el("#push-label").value = "";
+  await page.click({ dataset: { push: "on" } });
+  assert.equal(page.el("#toast").textContent, "Name this device");
+  assert.equal(y.sent.length, 0);
+  assert.equal(b.log.filter(l => l[0] === "permission").length, 0);
+  page.el("#push-label").value = " My phone ";
+  await page.click({ dataset: { push: "on" } });
+  assert.deepEqual(b.log.filter(l => l[0] === "permission" || l[0] === "subscribe"), [["permission"], ["subscribe", [1, 2, 3], true]]);
+  assert.deepEqual(y.sent, [["POST", "api/push/subscriptions", { endpoint: "https://web.push.apple.com/QGabc", keys: { p256dh: "pk", auth: "au" }, label: "My phone" }]]);
+  assert.equal(page.store.get("yard.push.device"), "7");
+  assert.match(page.el("#sheet-body").innerHTML, /On for this device, as My phone/);
+  assert.match(page.el("#sheet-body").innerHTML, /My phone<\/b> \(this device\)/);
+  assert.match(page.el("#sheet-body").innerHTML, /data-push="off">Turn off</);
+  // A poll while the page is in view names this device, so yardd sends it nothing.
+  const headers = [];
+  page.ctx.fetch = async (url, opt = {}) => { if (String(url) === "api/nav") headers.push(opt.headers); return y.fetch(url, opt); };
+  await page.run("refresh()"); await settle();
+  assert.equal(headers[0]["X-Yard-Visible"], "7");
+  page.document.hidden = true;
+  await page.run("load('nav')");
+  assert.equal(headers[1]["X-Yard-Visible"], undefined, "not while the page is hidden");
+  page.document.hidden = false;
+  page.ctx.fetch = y.fetch;
+  await page.click({ dataset: { push: "off" } });
+  assert.deepEqual(y.sent.at(-1), ["DELETE", "api/push/subscriptions/7", null]);
+  assert.equal(page.store.get("yard.push.device"), undefined);
+  assert.ok(b.log.some(l => l[0] === "unsubscribe"));
+  assert.match(page.el("#sheet-body").innerHTML, /data-push="on">Turn on</);
+});
+
+test("notifications: a device that refuses permission is not subscribed", async () => {
+  const b = pushBrowser({ perm: "denied" });
+  const y = pushYardd(pushRead());
+  const page = boot({ fixtures: false, fetch: y.fetch, standalone: true, globals: b.globals });
+  await settle();
+  await page.click({ dataset: { push: "sheet" } });
+  page.el("#push-label").value = "iPhone, Safari";
+  await page.click({ dataset: { push: "on" } });
+  assert.equal(b.log.filter(l => l[0] === "subscribe").length, 0);
+  assert.equal(y.sent.length, 0);
+  assert.match(page.el("#toast").textContent, /did not allow notifications/);
+  assert.match(page.el("#sheet-body").innerHTML, /blocked for Yard in this device's settings/);
+});
+
+test("notifications: the sheet lists and removes devices, holds the four switches and sends a test", async () => {
+  const b = pushBrowser();
+  const y = pushYardd(pushRead([
+    { id: 1, label: "iPhone, Safari", added_at: 1, last_sent_at: Date.now() - 60000, failing: false },
+    { id: 2, label: "Mac <b>", added_at: 1, last_sent_at: null, failing: true },
+  ]));
+  const page = boot({ fixtures: false, fetch: y.fetch, globals: b.globals });
+  await settle();
+  await page.click({ dataset: { push: "sheet" } });
+  let sheet = page.el("#sheet-body").innerHTML;
+  assert.match(sheet, /<b>iPhone, Safari<\/b>/);
+  assert.match(sheet, /Last sent to/);
+  assert.match(sheet, /Mac &lt;b&gt;/);
+  assert.match(sheet, /Nothing sent yet\. <span class="bad">Sends are failing/);
+  assert.match(sheet, /data-push="remove" data-device="1"/);
+  assert.match(sheet, /data-pushset="permission" checked>A role asks to run a command/);
+  assert.match(sheet, /data-pushset="needs_you" checked>A thread needs you/);
+  assert.match(sheet, /data-pushset="alerts" checked>An alert/);
+  assert.match(sheet, /data-pushset="replies">Every reply in my threads/);
+  assert.match(sheet, /data-push="test">Send a test</);
+  page.el('[data-pushset="replies"]').checked = true;
+  page.el('[data-pushset="replies"]').dataset.pushset = "replies";
+  page.change(page.el('[data-pushset="replies"]'));
+  await settle();
+  assert.deepEqual(y.sent.at(-1), ["POST", "api/push/settings", { permission: true, needs_you: true, alerts: true, replies: true }]);
+  await page.click({ dataset: { push: "test" }, disabled: false });
+  assert.deepEqual(y.sent.at(-1), ["POST", "api/push/test", {}]);
+  assert.match(page.el("#toast").textContent, /A test is on its way/);
+  await page.click({ dataset: { push: "remove", device: "2" } });
+  assert.deepEqual(y.sent.at(-1), ["DELETE", "api/push/subscriptions/2", null]);
+  sheet = page.el("#sheet-body").innerHTML;
+  assert.doesNotMatch(sheet, /Mac &lt;b&gt;/);
+  assert.match(sheet, /iPhone, Safari/);
+  assert.equal(b.log.filter(l => l[0] === "unsubscribe").length, 0, "another device's removal leaves this browser's subscription");
+});
+
+test("notifications: in a browser tab the sheet explains the install, and says where the contact goes", async () => {
+  const b = pushBrowser();
+  const y = pushYardd(pushRead());
+  const page = boot({ fixtures: false, fetch: y.fetch, standalone: false, globals: b.globals });
+  await settle();
+  await page.click({ dataset: { push: "sheet" } });
+  const sheet = page.el("#sheet-body").innerHTML;
+  assert.match(sheet, /id="push-install"[^>]*>Notifications come only to Yard added to the Home Screen\. On an iPhone, open Yard in Safari, press Share, then Add to Home Screen/);
+  assert.doesNotMatch(sheet, /data-push="on"/);
+  assert.match(sheet, /id="push-contact"[^>]*>[^<]*Apple's, Google's or Mozilla's, a contact for the sender: <code>push_contact<\/code> in the config file\. That address goes to Apple, Google and Mozilla/);
+  assert.match(sheet, /data-push="test" disabled>Send a test/, "a test needs a device");
+  // Installed, with no contact set: it cannot be turned on, and the sheet says what to set.
+  const y2 = pushYardd({ ...pushRead(), contact: false });
+  const installed = boot({ fixtures: false, fetch: y2.fetch, standalone: true, globals: pushBrowser().globals });
+  await settle();
+  await installed.click({ dataset: { push: "sheet" } });
+  assert.match(installed.el("#sheet-body").innerHTML, /id="push-nocontact"[^>]*>Notifications cannot be turned on until <code>push_contact<\/code> is set/);
+  assert.doesNotMatch(installed.el("#sheet-body").innerHTML, /data-push="on"/);
+  assert.match(installed.el("#sheet-body").innerHTML, /That address goes to Apple, Google and Mozilla/);
+});
+
+test("notifications: System shows the key's fingerprint and when it was made, and opens the sheet", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const html = page.run(`pushCard(${JSON.stringify(fixture("push.json"))})`);
+  assert.match(html, /<h3>Notifications<\/h3><p>On for 2 devices\.<\/p>/);
+  assert.match(html, /<dt>Key<\/dt><dd><code id="push-fingerprint">3f9a 0c41 d27e 88b5<\/code><\/dd>/);
+  assert.match(html, /<dt>Made<\/dt><dd>[^<,]+, \d\d:\d\d<\/dd>/);
+  assert.match(html, /data-push="sheet">Notifications</);
+  assert.match(page.run(`pushCard(${JSON.stringify({ ...fixture("push.json"), devices: [] })})`), /Off on every device/);
+  page.run(`data.push = ${JSON.stringify(fixture("push.json"))}`);
+  assert.match(page.run(`systemHtml(${JSON.stringify(fixture("system.json"))})`), /id="push-fingerprint">3f9a 0c41 d27e 88b5/);
+  assert.ok(page.run(`systemSources().length === 0 && (state.view = "system", systemSources().includes("push"))`), "System polls the read");
+});
+
+test("notifications: the icon's badge follows the Needs you count and clears at zero", async () => {
+  const b = pushBrowser();
+  const nav = fixture("nav.json");
+  const fetch = async url => String(url) === "api/nav" ? { ok: true, status: 200, text: async () => JSON.stringify(nav) } : down();
+  const page = boot({ fixtures: false, fetch, globals: b.globals });
+  await settle();
+  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 3]]);
+  await page.run("refresh()"); await settle();
+  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 3]], "set again only when the count changes");
+  nav.needs_you = 1;
+  await page.run("refresh()"); await settle();
+  nav.needs_you = 0;
+  await page.run("refresh()"); await settle();
+  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 3], ["badge", 1], ["badge", "clear"]]);
+  // A browser without a badge is left alone.
+  const bare = pushBrowser({ badge: false });
+  boot({ fixtures: false, fetch, globals: bare.globals });
+  await settle();
+  assert.equal(bare.log.filter(l => l[0] === "badge").length, 0);
+});
+
+test("notifications: a press on a notification, sent to an open console, opens that thread", async () => {
+  const b = pushBrowser();
+  const page = boot({ fixtures: false, fetch: down, globals: b.globals });
+  await settle();
+  b.navigator.onSw({ data: { open: "#needs/topic/42" } });
+  assert.equal(page.ctx.location.hash, "#needs/topic/42");
+  b.navigator.onSw({ data: { open: "javascript:alert(1)" } });
+  assert.equal(page.ctx.location.hash, "#needs/topic/42", "only a page route is followed");
+});
+
+/* The service worker, run against a stub of its global scope. */
+function worker({ clients = [] } = {}) {
+  const on = {}, shown = [], opened = [];
+  const plain = v => JSON.parse(JSON.stringify(v));   // out of the worker's realm, for deepEqual
+  const self = {
+    addEventListener: (n, f) => { on[n] = f; },
+    skipWaiting() {}, registration: { scope: "https://yard.example/", showNotification: async (title, opts) => { shown.push(plain([title, opts])); } },
+    clients: { claim: async () => {}, matchAll: async () => clients, openWindow: async u => { opened.push(u); } },
+  };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "sw.js"), "utf8"), vm.createContext({ self, URL, JSON, Number }));
+  const fire = async (name, e) => { let wait = Promise.resolve(); on[name]({ ...e, waitUntil: p => { wait = p; } }); await wait; };
+  const push = data => fire("push", { data: data == null ? null : { json: () => JSON.parse(data) } });
+  return { on, shown, opened, push, fire };
+}
+
+test("the service worker shows a notification for every push, with the role and the title, tagged by thread", async () => {
+  const w = worker();
+  await w.push(JSON.stringify({ role: "flywheel", title: "Merge the eval runner?", thread: 42 }));
+  assert.deepEqual(w.shown[0], ["Flywheel", { body: "Merge the eval runner?", data: { url: "./#needs/topic/42" }, tag: "thread-42", renotify: true }]);
+  await w.push(JSON.stringify({ role: "yard", title: "Test notification", thread: null }));
+  assert.deepEqual(w.shown[1], ["Yard", { body: "Test notification", data: { url: "./#needs" } }], "no thread: no tag, opens Needs you");
+  // A push it cannot read still shows one.
+  for (const bad of ["not json", JSON.stringify({ title: "no role" }), JSON.stringify([1]), JSON.stringify({ role: "x", title: 5 }), null]) await w.push(bad);
+  assert.equal(w.shown.length, 7);
+  for (const s of w.shown.slice(2)) assert.deepEqual(s, ["Yard", { body: "Something new in Yard", data: { url: "./#needs" } }]);
+  await w.push(JSON.stringify({ role: "design", title: "t", thread: "42; evil" }));
+  assert.deepEqual(w.shown[7], ["Design", { body: "t", data: { url: "./#needs" } }], "a thread that is not a number is no tag and no link");
+});
+
+test("the service worker opens the thread on a press: in an open console, else in a new one", async () => {
+  const msgs = [];
+  const open = { url: "https://yard.example/#general", postMessage: m => msgs.push(JSON.parse(JSON.stringify(m))), focus: async () => { msgs.push("focus"); } };
+  const w = worker({ clients: [{ url: "https://other.example/", postMessage: () => assert.fail("another origin") }, open] });
+  let closed = 0;
+  await w.fire("notificationclick", { notification: { data: { url: "./#needs/topic/42" }, close: () => closed++ } });
+  assert.equal(closed, 1);
+  assert.deepEqual(msgs, [{ open: "#needs/topic/42" }, "focus"]);
+  assert.deepEqual(w.opened, []);
+  const none = worker();
+  await none.fire("notificationclick", { notification: { data: { url: "./#needs/topic/7" }, close() {} } });
+  assert.deepEqual(none.opened, ["https://yard.example/#needs/topic/7"]);
 });
