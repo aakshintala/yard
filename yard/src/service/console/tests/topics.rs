@@ -498,7 +498,11 @@ fn an_expired_permission_stays_in_needs_you_until_the_owner_opens_it() {
             .collect::<Vec<_>>()
     };
     let listed = needs(&world);
-    assert_eq!(listed.len(), 1, "the answered request's thread left: {listed:?}");
+    assert_eq!(
+        listed.len(),
+        1,
+        "the answered request's thread left: {listed:?}"
+    );
     let (id, row) = &listed[0];
     assert_eq!(*id, root);
     assert_eq!(row["state"], "closed");
