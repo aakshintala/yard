@@ -607,6 +607,10 @@ pub const ORDER: &str = "order.json";
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
 
+/// An empty file in a check's job dir: the check ran with a lane token this
+/// runner lost in a restart, so it got no base run (D-497-1).
+const TOKEN_LOST: &str = "token-lost";
+
 /// A base run's start on its own thread: git may wait on the clone lock, so
 /// a start can outlast the call that began it, and the stop of its check may
 /// come from another runner of the process.
@@ -940,6 +944,13 @@ impl LiveJobRunner {
             git.token = Some(token.0);
         }
         git
+    }
+
+    /// Whether the job under `key` was launched with a lane token this
+    /// runner no longer holds: it restarted since, and tokens are never on
+    /// disk.
+    fn lost_token(&self, key: &str) -> bool {
+        self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none()
     }
 
     fn lane_token(&self, key: &str) -> Option<LaneToken> {
@@ -1512,7 +1523,7 @@ impl LiveJobRunner {
         // are never on disk): a rerun with none would fail to authenticate.
         // It is stopped before it starts and the failure stands, so the
         // check's own failed-check path goes on as it would with no rerun.
-        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
+        if self.lost_token(key) {
             return self.stop_run(rerun);
         }
         // The check's settings are the ones its order recorded, as for the
@@ -1655,8 +1666,9 @@ impl LiveJobRunner {
         // The check ran with a token this runner no longer holds (it
         // restarted while the check ran, and tokens are never on disk): a
         // rerun with none would fail to authenticate and blame the lane for
-        // a failure the base also has. Refuse it, so the start fails loudly.
-        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
+        // a failure the base also has. `wait_check` makes no start for such
+        // a check; refuse one here all the same.
+        if self.lost_token(key) {
             return Err(failed(format!(
                 "check {key} ran with a lane token this runner lost in a restart: its base run cannot run as the lane"
             )));
@@ -2210,6 +2222,17 @@ impl LiveJobRunner {
             return Ok(Some(JobState::Failed));
         }
         let base = base_key(key);
+        // A check whose token this runner lost in a restart gets no base
+        // run: one with no token would fail to authenticate. The check
+        // fails marked `token_lost`, and the conductor runs it again as a
+        // new job with a fresh token (D-497-1). A base run already started
+        // keeps going.
+        if !self.dir(&base).join("lock").exists() && self.lost_token(key) {
+            let marker = self.dir(key).join(TOKEN_LOST);
+            fs::write(&marker, "").map_err(io_failed(&marker))?;
+            self.stop_base(key)?;
+            return Ok(Some(JobState::Failed));
+        }
         let left = timeout.saturating_sub(begun.elapsed());
         if !self.start_base_within(key, &base, &failed, left)? {
             return Ok(None);
@@ -3340,6 +3363,7 @@ impl JobRunner for LiveJobRunner {
                     flaky,
                     running,
                     base_timed_out,
+                    token_lost: dir.join(TOKEN_LOST).exists(),
                 },
             });
         }

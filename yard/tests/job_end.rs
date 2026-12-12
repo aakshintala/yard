@@ -353,6 +353,7 @@ fn the_description_holds_the_check_repairs_four_fields() {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The repair's row, seeded with all four fields.
@@ -1430,6 +1431,7 @@ fn an_answered_question_check_repair_is_not_adopted_as_done() {
         exit: "exit 101".to_string(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
         flaky: Vec::new(),
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
@@ -1555,6 +1557,7 @@ fn a_check_repair_ends_with_the_repair_form() {
         exit: "exit 101".to_string(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
         flaky: Vec::new(),
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
