@@ -528,6 +528,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ReviewCommand,
     },
+    /// yardd's config file (`docs/design/settings.md`). yardd only.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// The console's restart buttons, from the CLI: a role's session, or
     /// every connected worker. yardd only.
     Restart {
@@ -996,6 +1001,17 @@ pub enum LaneCommand {
         #[arg(long)]
         why: String,
     },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigCommand {
+    /// Read yard.toml again and put it in force with no restart. A file
+    /// that fails to load changes nothing and prints why; one that changes
+    /// `database`, `[service] socket` or `worker_listen`, or `[console]
+    /// listen` is refused, naming the key: those take a restart. Appends
+    /// `config.reloaded`, naming the keys that changed. Admin only.
+    Reload,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -3589,6 +3605,7 @@ pub fn live_ports(
         cache_max_gb: repo.cache_max_gb,
         running_test_pattern: repo.running_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
+        session_keep_days: config.jobs.session_keep_days,
         lease: None,
         harness: live_jobs::Harnesses {
             table: config.harness.clone(),
@@ -3931,6 +3948,7 @@ pub fn execute_store_on(
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
+        Command::Config { .. } => Err(CliError::NeedsService("config reload")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
         Command::Claim {
@@ -6503,7 +6521,11 @@ fn ticket_command(
             );
             Output::new(capture, text)
         }
-        TicketCommand::Ready => ready(store.ready_ordered()?, &store.started()?),
+        TicketCommand::Ready => ready(
+            store.ready_ordered()?,
+            &store.started()?,
+            &store.milestone_order()?,
+        ),
         TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
@@ -6722,6 +6744,7 @@ fn run_pass(
         redactor: &redactor,
     };
     let conductor = Conductor {
+        fresh: None,
         store: env.store,
         github: &github,
         jobs: env.jobs,
@@ -7171,7 +7194,15 @@ fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
 fn ready(
     ready: Vec<(Ticket, Effective)>,
     started: &BTreeSet<TicketId>,
+    milestones: &BTreeMap<String, Vec<String>>,
 ) -> Result<Output, CliError> {
+    // A bug with no milestone in a repo that has milestones is one nobody
+    // has triaged yet (order.md, Amendment 2026-12-10).
+    let untriaged = |ticket: &Ticket| {
+        ticket.kind == TicketKind::Bug
+            && ticket.milestone.as_deref().is_none_or(str::is_empty)
+            && milestones.contains_key(&ticket.repo)
+    };
     let text = ready
         .iter()
         .map(|(ticket, effective)| {
@@ -7182,6 +7213,9 @@ fn ready(
             );
             if started.contains(&ticket.id) {
                 line += "\tstarted";
+            }
+            if untriaged(ticket) {
+                line += "\tuntriaged";
             }
             line
         })
@@ -7194,6 +7228,7 @@ fn ready(
             value["priority_effective"] = json!(effective.level);
             value["priority_from"] = json!(effective.from);
             value["started"] = json!(started.contains(&ticket.id));
+            value["untriaged"] = json!(untriaged(ticket));
             Ok(value)
         })
         .collect::<Result<Vec<_>, serde_json::Error>>()?;
@@ -10777,6 +10812,44 @@ mod tests {
         assert!(parse_tier("huge").is_err());
     }
 
+    /// Order O8 (`docs/design/order.md`, Amendment 2026-12-10): a bug with
+    /// no milestone, in a repo that has milestones, reads "untriaged".
+    #[test]
+    fn ready_marks_a_bug_with_no_milestone_untriaged() {
+        let world = World::new("untriaged");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.new_ticket("Add a widget", &[]);
+        // Each ready ticket's id and whether it reads untriaged, by id.
+        let untriaged = || -> BTreeMap<String, bool> {
+            world
+                .value(&["ticket", "ready"])
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    let id = row["id"].as_str().unwrap().to_string();
+                    (id, row["untriaged"].as_bool().unwrap())
+                })
+                .collect()
+        };
+        let both = |one, two| BTreeMap::from([("t-1".to_string(), one), ("t-2".to_string(), two)]);
+        // A repo with no milestones triages into none.
+        assert_eq!(untriaged(), both(false, false));
+        world.store.set_milestone(TicketId(2), Some("v1")).unwrap();
+        assert_eq!(untriaged(), both(true, false));
+        let text = world.yard(&["ticket", "ready"]).unwrap().text;
+        let line = |id: &str| {
+            text.lines()
+                .find(|line| line.starts_with(&format!("{id}\t")))
+                .unwrap()
+                .to_string()
+        };
+        assert!(line("t-1").ends_with("\tuntriaged"), "{text}");
+        assert!(!line("t-2").contains("untriaged"), "{text}");
+        world.store.set_milestone(TicketId(1), Some("v1")).unwrap();
+        assert_eq!(untriaged(), both(false, false));
+    }
+
     /// Order O1 (`docs/design/order.md`, section 2).
     #[test]
     fn a_role_sets_a_priority_on_the_record_and_show_and_ready_print_it() {
@@ -11356,6 +11429,7 @@ mod tests {
         ready["priority_effective"] = json!("normal");
         ready["priority_from"] = json!(null);
         ready["started"] = json!(false);
+        ready["untriaged"] = json!(false);
         assert_eq!(world.value(&["ticket", "ready"]), json!([ready]));
     }
 
@@ -12285,6 +12359,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             head: None,
             slot: None,
             builds: None,
+            lane: Default::default(),
         };
         let order = |config: &Config| {
             let live = live_ports(

@@ -71,6 +71,9 @@ pub struct Facts {
     /// The commits a check was lost on in a row: one entry per loss, cleared by
     /// an `unparked`, a new head and any check result that is not a loss.
     pub lost: Vec<CommitSha>,
+    /// The commits a check lost its lane token on in a row (`check.lost`
+    /// with `token_lost`), cleared as `lost` is.
+    pub token_lost: Vec<CommitSha>,
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
     /// Every commit the record shows pushed, oldest first.
@@ -659,9 +662,14 @@ impl Facts {
                         log: log.clone(),
                     });
                 }
-                Event::CheckLost { commit, .. } => {
+                Event::CheckLost {
+                    commit, token_lost, ..
+                } => {
                     facts.check_main_red = None;
-                    facts.lost.push(commit.clone());
+                    match token_lost {
+                        true => facts.token_lost.push(commit.clone()),
+                        false => facts.lost.push(commit.clone()),
+                    }
                 }
                 // The repair is not spent: the check runs again once main
                 // is green and merged in.
@@ -1068,6 +1076,7 @@ impl Facts {
                     ..
                 } => {
                     facts.lost.clear();
+                    facts.token_lost.clear();
                     // A role named the CI job that proves the fix, or
                     // waived the proof (review-rounds.md, section 2c).
                     if let Some(job) = ci_job {
@@ -1245,6 +1254,7 @@ impl Facts {
                 )
             {
                 facts.lost.clear();
+                facts.token_lost.clear();
             }
         }
         facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
@@ -1811,6 +1821,7 @@ mod tests {
         Event::CheckLost {
             job: JobId(2),
             commit: sha(commit),
+            token_lost: false,
         }
     }
 
