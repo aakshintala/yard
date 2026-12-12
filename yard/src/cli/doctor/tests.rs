@@ -855,3 +855,29 @@ fn a_plain_doctor_reads_the_installed_worker_config() {
         Some(named.as_path())
     );
 }
+
+#[test]
+fn doctor_reports_an_installation_that_cannot_mark_a_draft_ready() {
+    let grant = |access: &str| {
+        Ok(std::collections::BTreeMap::from([(
+            "pull_requests".to_string(),
+            access.to_string(),
+        )]))
+    };
+    let check = ready_access_check("o/r", grant("write"));
+    assert_eq!(check.problem, None);
+    let check = ready_access_check("o/r", grant("read"));
+    let problem = check.problem.expect("read cannot mark a PR ready");
+    assert!(problem.contains("pull_requests: read"), "{problem}");
+    let check = ready_access_check("o/r", Ok(Default::default()));
+    assert!(
+        check
+            .problem
+            .expect("no grant")
+            .contains("pull_requests: none")
+    );
+    // A key doctor cannot read is a note: yardd may still hold it.
+    let check = ready_access_check("o/r", Err("no key".to_string()));
+    assert_eq!(check.problem, None);
+    assert_eq!(check.note.as_deref(), Some("cannot check: no key"));
+}

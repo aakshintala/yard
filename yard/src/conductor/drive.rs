@@ -38,7 +38,9 @@ use crate::store::{
     PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
     WIP_SAVED, command_hash,
 };
-use crate::types::{CommitSha, FindingId, JobId, LockWatch, RunId, TicketId, Tier, Timestamp};
+use crate::types::{
+    CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -85,6 +87,10 @@ pub struct Config {
     /// How long the repo's merge lock lasts without renewal; renewed at a
     /// third of it. Taken only when `merge_check` is set (t-473).
     pub merge_lock_lease: Duration,
+    /// The repo's `[pull_requests]`: whether PRs open as drafts, with which
+    /// labels, and the checks a draft's head is judged against (move.md,
+    /// Amendment 2026-12-12, F9).
+    pub pull_requests: crate::config::PullRequests,
     /// The repo's `check_timeout_secs`, named in a park on a check killed
     /// at it.
     pub check_timeout: Duration,
@@ -324,7 +330,7 @@ pub fn checks_queued(rows: &[EventRow]) -> bool {
 }
 
 /// The records that begin a wait on a head's checks: a push, an adopted
-/// head, the PR opening, a rerun, a merge of main, a finished review, fix
+/// head, the PR opening or being marked ready, a rerun, a merge of main, a finished review, fix
 /// or verify, a settle, a repaired check or an unpark. The checks of the
 /// head start or start again at each; a note, a tier, a mark, a queue
 /// sighting or a spend stop starts nothing.
@@ -334,6 +340,7 @@ fn begins_checks_wait(name: &str) -> bool {
         "push.done"
             | "head.adopted"
             | "open_pr.done"
+            | "pr.ready"
             | "wait_ci.rerun"
             | "wait_ci.merged_main"
             | "wait_ci.merged_main_before_rerun"
@@ -848,8 +855,13 @@ impl Conductor<'_> {
         // sees a required check queued on that head (`ci.queued_seen`). A check
         // that starts running ends the stretch (`ci.queued_gone`); a new head
         // has no sighting. The ticket holds `ci-queued:<repo>` only once its
-        // own clock has run `ci_minutes`.
-        let required = &self.config().required_checks;
+        // own clock has run `ci_minutes`. A draft not yet marked ready
+        // counts its `draft_checks`.
+        let marked_ready = Facts::fold(&self.events(ticket.id)?).marked_ready;
+        let config = self.config();
+        let required = config
+            .pull_requests
+            .expected(&config.required_checks, marked_ready);
         let queued_now = matches!(
             outcome,
             Outcome::Wait {
@@ -1815,7 +1827,12 @@ impl Conductor<'_> {
                     && snapshot.state == PrState::Open
                     && !snapshot.conflicting
                 {
-                    snapshot.expect(&self.config().required_checks);
+                    let config = self.config();
+                    snapshot.expect(
+                        config
+                            .pull_requests
+                            .expected(&config.required_checks, facts.marked_ready),
+                    );
                 }
                 Ok(Some(read))
             }
@@ -2100,6 +2117,8 @@ impl Conductor<'_> {
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: current.title.clone(),
                     body: self.pr_body(&current, None)?,
+                    draft: self.config().pull_requests.draft,
+                    labels: self.config().pull_requests.labels.clone(),
                 })?;
                 // `open_pr` sets the body on a PR already open for the branch,
                 // opened before `pr.opened` was recorded or by hand. A role
@@ -2180,6 +2199,14 @@ impl Conductor<'_> {
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
+                // A draft PR reaches merge once its last review round ends
+                // with no open finding, its head green on `draft_checks`.
+                // Yard marks it ready with its own credentials; the next pass
+                // expects `required_checks`, so the merge waits on them
+                // (move.md, "Draft pull requests").
+                if self.config().pull_requests.draft && !facts.marked_ready {
+                    return self.mark_ready(ticket.id, &ticket.repo, pr, facts);
+                }
                 // One merge at a time per repo that sets `merge_check`: the
                 // check and the merge call run under the repo's merge lock,
                 // so no other yard merge lands between them (t-473). A
@@ -3185,6 +3212,41 @@ impl Conductor<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Mark the draft PR `pr` ready and record it. An error that may clear
+    /// (a 5xx, a timeout, a rate limit) is recorded and waited out once, as
+    /// any GitHub call's is; a refusal, or a second such error, parks
+    /// `ready_failed` with GitHub's status and message (D-631-1).
+    fn mark_ready(
+        &self,
+        ticket: TicketId,
+        repo: &str,
+        pr: PrNumber,
+        facts: &Facts,
+    ) -> Result<(), Halt> {
+        let error = match self.github.for_ticket(ticket).mark_ready(repo, pr) {
+            Ok(()) => {
+                self.append(ticket, &Event::PrMarkedReady { pr })?;
+                return Ok(());
+            }
+            Err(error) => error,
+        };
+        if matches!(error, PortError::RateLimited { .. }) && !facts.ready_retried {
+            let message = error.to_string();
+            self.append(ticket, &Event::PrReadyRetry { pr, message })?;
+            return Err(error.into());
+        }
+        // A lost claim is no answer from GitHub: the pass stops.
+        if matches!(error, PortError::ClaimLost { .. }) {
+            return Err(error.into());
+        }
+        Err(Halt::Park(ParkReport {
+            step: Step::Merge,
+            reason: ParkReason::ReadyFailed,
+            seen: format!("yard could not mark PR #{pr} ready: {error}"),
+            logs: Vec::new(),
+        }))
     }
 
     /// A wait at merge if the ticket carries a merge hold.

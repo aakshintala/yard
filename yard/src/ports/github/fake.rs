@@ -78,6 +78,19 @@ pub struct FakeGitHub {
     fail_workflow_reads: Cell<bool>,
     /// How many times either read was asked.
     workflow_reads: Cell<u32>,
+    /// The PRs [`GitHub::mark_ready`] marked ready, in order.
+    marked_ready: RefCell<Vec<PrNumber>>,
+    /// How the next [`GitHub::mark_ready`] calls fail, one per call.
+    ready_failures: RefCell<std::collections::VecDeque<ReadyFailure>>,
+}
+
+/// How [`FakeGitHub::fail_next_ready`] makes a `mark_ready` call fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadyFailure {
+    /// GitHub did not answer, as a 5xx or a timeout.
+    Transient,
+    /// GitHub refused, as a 403 does.
+    Refused,
 }
 
 fn failed(message: String) -> PortError {
@@ -133,7 +146,30 @@ impl FakeGitHub {
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
             workflow_reads: Cell::new(0),
+            marked_ready: RefCell::new(Vec::new()),
+            ready_failures: RefCell::new(Default::default()),
         }
+    }
+
+    /// Make the next `mark_ready` call fail as `failure`; queued calls fail
+    /// in order.
+    pub fn fail_next_ready(&self, failure: ReadyFailure) {
+        self.ready_failures.borrow_mut().push_back(failure);
+    }
+
+    /// Every PR marked ready so far, in order.
+    pub fn marked_ready(&self) -> Vec<PrNumber> {
+        self.marked_ready.borrow().clone()
+    }
+
+    /// Whether `pr` is a draft now: opened as one and not marked ready.
+    pub fn is_draft(&self, pr: PrNumber) -> bool {
+        let opened = self.opened.borrow();
+        let opened_draft = usize::try_from(pr.0 - 1)
+            .ok()
+            .and_then(|index| opened.get(index))
+            .is_some_and(|request| request.draft);
+        opened_draft && !self.marked_ready.borrow().contains(&pr)
     }
 
     /// Add run `run` of `workflow`, or replace the one with its id: a run
@@ -625,6 +661,30 @@ impl GitHub for FakeGitHub {
     fn set_pr_title(&self, _repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
         self.index(pr)?;
         self.titles.borrow_mut().push((pr, title.to_string()));
+        Ok(())
+    }
+
+    fn mark_ready(&self, _repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.index(pr)?;
+        match self.ready_failures.borrow_mut().pop_front() {
+            Some(ReadyFailure::Transient) => {
+                return Err(PortError::RateLimited {
+                    port: "github",
+                    wait: std::time::Duration::from_secs(60),
+                    message: format!("mark #{pr} ready: GitHub answered 502: Bad Gateway"),
+                    held_by: crate::ports::HeldBy::Port,
+                });
+            }
+            Some(ReadyFailure::Refused) => {
+                return Err(failed(format!(
+                    "mark #{pr} ready: GitHub answered 403: Resource not accessible by integration"
+                )));
+            }
+            None => {}
+        }
+        if self.is_draft(pr) {
+            self.marked_ready.borrow_mut().push(pr);
+        }
         Ok(())
     }
 
@@ -1160,6 +1220,8 @@ mod tests {
         let head = CommitSha("c1".to_string());
         let pr = github
             .open_pr(&OpenPr {
+                draft: false,
+                labels: Vec::new(),
                 repo: "example/widgets".to_string(),
                 branch: "yard/t-1".to_string(),
                 head: head.clone(),

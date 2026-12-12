@@ -1366,6 +1366,12 @@ struct Pull {
     /// word otherwise.
     #[serde(default)]
     mergeable_state: Option<String>,
+    /// Whether the PR is a draft.
+    #[serde(default)]
+    draft: bool,
+    /// The id GraphQL names the PR by.
+    #[serde(default)]
+    node_id: String,
 }
 
 #[derive(Deserialize)]
@@ -1495,12 +1501,58 @@ impl LiveGitHub {
         .expect_ok(&format!("set the title and body of #{pr}"))?;
         Ok(())
     }
+
+    /// Put `request.labels` on `pr`. GitHub adds to the labels already
+    /// there, so a second call changes nothing.
+    fn label_pr(&self, request: &OpenPr, pr: PrNumber) -> Result<(), PortError> {
+        if request.labels.is_empty() {
+            return Ok(());
+        }
+        let repo = &request.repo;
+        self.call(
+            App::Agents,
+            repo,
+            "POST",
+            "/repos/{owner}/{repo}/issues/{issue_number}/labels",
+            &format!("/repos/{repo}/issues/{pr}/labels"),
+            Some(&json!({ "labels": request.labels })),
+        )?
+        .expect_ok(&format!("label #{pr}"))?;
+        Ok(())
+    }
+
+    /// The permissions the agents App's installation on `repo` was granted,
+    /// as GitHub names them (`pull_requests` → `write`). Read with the App's
+    /// JWT, so it needs no installation token.
+    pub fn installation_permissions(
+        &self,
+        repo: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
+        #[derive(Deserialize)]
+        struct Installation {
+            #[serde(default)]
+            permissions: std::collections::BTreeMap<String, String>,
+        }
+        let what = format!("read the installation on {repo}");
+        let installation: Installation = self
+            .send_as_app(
+                App::Agents,
+                "GET",
+                "/repos/{owner}/{repo}/installation",
+                &format!("/repos/{repo}/installation"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(installation.permissions)
+    }
 }
 
 impl GitHub for LiveGitHub {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         if let Some(pr) = self.find_open_pr(request)? {
             self.update_pr(request, pr)?;
+            self.label_pr(request, pr)?;
             return Ok(pr);
         }
         let what = format!("open a PR from {}", request.branch);
@@ -1516,6 +1568,7 @@ impl GitHub for LiveGitHub {
                 "body": request.body,
                 "head": request.branch,
                 "base": self.config.base_branch,
+                "draft": request.draft,
             })),
         )?;
         // Another caller opened the PR between our look and our create.
@@ -1527,10 +1580,67 @@ impl GitHub for LiveGitHub {
             && let Some(pr) = self.find_open_pr(request)?
         {
             self.update_pr(request, pr)?;
+            self.label_pr(request, pr)?;
             return Ok(pr);
         }
         let created: Pull = answer.expect_ok(&what)?.json(&what)?;
-        Ok(PrNumber(created.number))
+        let pr = PrNumber(created.number);
+        self.label_pr(request, pr)?;
+        Ok(pr)
+    }
+
+    /// Two calls: the PR, for its node id and whether it is still a draft,
+    /// then GraphQL's `markPullRequestReadyForReview`; REST has no call for
+    /// it. A PR already ready gets only the first.
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        let what = format!("mark #{pr} ready");
+        let pull: Pull = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls/{pull_number}",
+                &format!("/repos/{repo}/pulls/{pr}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        if !pull.draft {
+            return Ok(());
+        }
+        let answer = self
+            .call(
+                App::Agents,
+                repo,
+                "POST",
+                "/graphql",
+                "/graphql",
+                Some(&json!({
+                    "query": "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
+                    "variables": { "id": pull.node_id },
+                })),
+            )?
+            .expect_ok(&what)?;
+        // GraphQL answers 200 with an `errors` list when it refuses.
+        #[derive(Deserialize)]
+        struct Errors {
+            #[serde(default)]
+            errors: Vec<GraphqlError>,
+        }
+        #[derive(Deserialize)]
+        struct GraphqlError {
+            message: String,
+        }
+        let errors: Errors = answer.json(&what)?;
+        if errors.errors.is_empty() {
+            return Ok(());
+        }
+        let messages: Vec<String> = errors.errors.into_iter().map(|e| e.message).collect();
+        Err(failed(format!(
+            "{what}: GitHub answered {}: {}",
+            answer.status,
+            messages.join("; ")
+        )))
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {

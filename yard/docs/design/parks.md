@@ -79,6 +79,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `denied` | switchyard | A guard refused a command the job needed. Rules below |
 | `pass_failed` | switchyard | The conductor itself failed three times: a defect in yard or its host |
 | `host_lost` (worker.md) | switchyard | A host failed, not the change: `yard host forget` gave up the host the ticket was placed on, and its worktree with it |
+| `ready_failed` (move.md, "Draft pull requests") | switchyard | GitHub would not mark a draft PR ready at the merge step: it refused (403, 404, 422), or an error that may clear failed again after one retry. `seen` holds GitHub's status and message. Usually the App's installation lacks `pull_requests: write`, which `yard doctor` reports; widening it is the owner's |
 | `workflow_edit` (identities.md) | The first role in config order that holds the `workflows` grant; `owner` when none does | Only a holder can push the change; with no holder, only the owner can |
 
 Three reasons get more than a taker:

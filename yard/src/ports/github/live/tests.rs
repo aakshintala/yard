@@ -250,6 +250,8 @@ fn read(pull_json: String, runs: String, statuses_json: String) -> Vec<Reply> {
 
 fn open_pr_request() -> OpenPr {
     OpenPr {
+        draft: false,
+        labels: Vec::new(),
         repo: REPO.to_string(),
         branch: "yard/t-1".to_string(),
         head: CommitSha("c1".to_string()),
@@ -1257,6 +1259,8 @@ fn a_branch_name_with_an_ampersand_is_searched_whole() {
     ]);
     let h = harness(&stub, "encoded");
     let request = OpenPr {
+        draft: false,
+        labels: Vec::new(),
         branch: "fix/a&b".to_string(),
         ..open_pr_request()
     };
@@ -1463,6 +1467,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             merge: Default::default(),
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
+            pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
             title_max: 80,
