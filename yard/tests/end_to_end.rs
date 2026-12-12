@@ -5136,7 +5136,7 @@ fn a_receipt_written_while_a_check_lost_its_token_does_not_answer_its_rerun() {
     let written = std::cell::Cell::new(false);
     let at_start = |kind| {
         if kind == JobKind::Check && !written.replace(true) {
-            earlier_receipt(&world, "test-host");
+            let _ = earlier_receipt(&world, "test-host");
         }
     };
     assert_eq!(drive_receipts(&world, ticket, &at_start), Outcome::Done);
