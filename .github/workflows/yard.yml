@@ -8,9 +8,9 @@ on:
 permissions:
   contents: read
 
-# CI trial (yard posts 2764/2793): a PR runs no tests. `check` runs
-# formatting, clippy, the console check and the eval unittest on a PR and on
-# main. `suite` runs the full test suite on main only, back to back, and a red
+# CI trial (yard posts 2764/2793): a PR runs no tests, except one that changes
+# the build environment (see `scope` in `check`). `check` runs formatting,
+# clippy, the console check and the eval unittest on a PR and on main. `suite` runs the full test suite on main only, back to back, and a red
 # suite is fixed forward through a ticket. On a PR a new push cancels the old
 # run. On main each push runs on its own; `suite` queues through its own
 # concurrency group below.
@@ -21,13 +21,8 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    # SQLite's memory statistics take one process-wide mutex on every
-    # allocation, which serializes every thread that touches any connection.
-    # Nothing in yard reads those statistics. Set here, for CI's builds only:
-    # a release build keeps SQLite's default.
-    env:
-      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
+    # 25 minutes for the checks; the full suite on a build-environment PR needs more.
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: yard
@@ -46,12 +41,20 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           docs_only=false
-          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
-            && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
-            docs_only=true
+          build_env=false
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ]; then
+            if ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
+              docs_only=true
+            fi
+            # A change to the build environment can break the tests alone, so
+            # such a PR runs the full suite here (D-557-2).
+            if printf '%s\n' "$files" | grep -qE '^(yard/Cargo\.lock|yard/Cargo\.toml|yard/rust-toolchain\.toml|yard/\.cargo/|\.cargo/|yard/build\.rs|\.github/workflows/|\.github/actions/)'; then
+              build_env=true
+            fi
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          printf 'changed:\n%s\ndocs only: %s\n' "$files" "$docs_only"
+          echo "build_env=$build_env" >> "$GITHUB_OUTPUT"
+          printf 'changed:\n%s\ndocs only: %s\nbuild env: %s\n' "$files" "$docs_only" "$build_env"
       # Installs the toolchain pinned in yard/rust-toolchain.toml.
       - if: steps.scope.outputs.docs_only != 'true'
         run: rustup toolchain install && cargo --version
@@ -68,6 +71,9 @@ jobs:
         run: cargo fmt --check
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+      # The full suite, only on a PR that changes the build environment.
+      - if: steps.scope.outputs.build_env == 'true'
+        uses: ./.github/actions/suite
 
   # The full suite, on main only, on Linux and on macOS (lanes run their local
   # check on macOS; this catches a test that passes on Linux and fails there).
@@ -87,9 +93,6 @@ jobs:
     concurrency:
       group: yard-suite-main-${{ matrix.os }}
       cancel-in-progress: false
-    # As in `check`: SQLite's memory statistics off, for CI's builds only.
-    env:
-      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
     defaults:
       run:
         working-directory: yard
@@ -102,109 +105,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: yard
-      # The tests t-541 names fail repeatedly whatever the change. They are
-      # skipped in every step below that would make `suite` red, and run on
-      # their own in the last step, which cannot. Remove a line when t-541
-      # fixes its test.
-      - run: |
-          q=(
-            # t-541: fails local checks whatever the change
-            ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server
-            # t-541: fails local checks whatever the change
-            store::migration_checks::no_two_migrations_share_a_version_but_the_listed_ones
-            # t-541: fails local checks whatever the change
-            service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_nothing
-            # t-541: fails local checks whatever the change
-            ports::job_runner::live::tests::the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting
-            # t-541: fails local checks whatever the change
-            cli::tests::the_overflowing_network_api_tests_pass_at_half_the_parser_stack
-            # t-541: fails local checks whatever the change
-            service::console::tests::roles::role_reads_rebuild_the_fixtures
-            # t-541: fails local checks whatever the change
-            service::console::tests::activity::activity_merges_todays_events_and_posts_newest_first
-            # t-541: fails local checks whatever the change
-            ports::job_runner::live::tests::an_unanswered_prompt_gets_the_expiry_message
-            # t-541: fails local checks whatever the change
-            ports::job_runner::live::tests::a_send_through_the_send_socket_reaches_the_session_in_order
-          )
-          printf '%s\n' "${q[@]}" > "$RUNNER_TEMP/quarantine"
-      # The viewer's browser test runs in full Chrome, which the runner image
-      # has, and in chrome-headless-shell, fetched here from Chrome for
-      # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
-      - run: |
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) platform=linux64 ;;
-            macOS-ARM64) platform=mac-arm64 ;;
-            macOS-X64) platform=mac-x64 ;;
-            *) echo "no chrome-headless-shell for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
-          esac
-          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
-            | jq -r --arg p "$platform" '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform == $p) | .url')
-          curl -fsSL -o "$RUNNER_TEMP/shell.zip" "$url"
-          unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
-          echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
-      # A lane's local check always sets YARD_TOKEN and YARD_URL; a test that
-      # reads them must pass with them set.
-      - env:
-          YARD_TOKEN: dummy
-          YARD_URL: http://127.0.0.1:9
-          YARD_REQUIRE_BROWSERS: "1"
-        run: |
-          skip=()
-          while read -r t; do skip+=(--skip "$t"); done < "$RUNNER_TEMP/quarantine"
-          cargo test -- "${skip[@]}"
+      - uses: ./.github/actions/suite
       # check no longer runs on macOS; clippy here catches macOS-only code.
       - if: runner.os == 'macOS'
+        working-directory: yard
         run: cargo clippy --all-targets -- -D warnings
-      # Containers and cloud builders run the tests as root, which a file mode
-      # does not stop. The tests that lean on a file mode live in two modules,
-      # cli::doctor and ports::job_runner::live; run those as root too. A new
-      # test that relies on a file mode stopping its user goes in one of them,
-      # or its module joins this filter. Then give the build back to this
-      # job's user so the cache step can save it.
-      # Only the test binary runs as root: sudo drops cargo's environment, and
-      # cargo as root rebuilt every crate. So cargo, as this job's user, names
-      # the lib test binary `cargo test` built, and sudo is handed what cargo
-      # gives a test run, plus the built `yard` so no test runs cargo as root.
-      - if: runner.os == 'Linux'
-        run: |
-          me="$(id -un)"
-          skip=()
-          while read -r t; do skip+=(--skip "$t"); done < "$RUNNER_TEMP/quarantine"
-          lib="$(cargo test --lib --no-run --message-format=json \
-            | jq -r 'select(.profile.test and .target.name == "yard") | .executable')"
-          status=0
-          sudo env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
-            "YARD_TEST_BINARY=$PWD/target/debug/yard" \
-            "$lib" cli::doctor:: ports::job_runner::live:: "${skip[@]}" || status=$?
-          sudo chown -R "$me" target
-          exit "$status"
-      # tests/lane_uid.rs (identities.md ticket 5) needs a lane user, a
-      # socket group this job's user is in, and a user only in that group.
-      # Make them, then run it from a fresh login of this user, so the new
-      # group is live; the run above skipped it. As above, cargo names the
-      # test binary `cargo test` built and only that runs under sudo.
-      - if: runner.os == 'Linux'
-        run: |
-          me="$(id -un)"
-          lane_uid="$(cargo test --test lane_uid --no-run --message-format=json \
-            | jq -r 'select(.profile.test and .target.name == "lane_uid") | .executable')"
-          sudo groupadd yard-test-clients
-          sudo useradd --no-create-home --shell /usr/sbin/nologin --gid yard-test-clients yard-test-client
-          sudo useradd --no-create-home --shell /usr/sbin/nologin --user-group yard-test-lane
-          sudo usermod -aG yard-test-clients "$me"
-          YARD_TEST_LANE_USER=yard-test-lane \
-          YARD_TEST_SOCKET_USER=yard-test-client \
-          YARD_TEST_SOCKET_GROUP=yard-test-clients \
-            sudo -E -u "$me" env "PATH=$PATH" "$lane_uid" --nocapture
-      # t-541: the quarantined tests, run so their results stay visible. A
-      # failure here shows on the step and never turns `suite` red.
-      - continue-on-error: true
-        env:
-          YARD_TOKEN: dummy
-          YARD_URL: http://127.0.0.1:9
-          YARD_REQUIRE_BROWSERS: "1"
-        run: |
-          names=()
-          while read -r t; do names+=("$t"); done < "$RUNNER_TEMP/quarantine"
-          cargo test --lib -- --exact "${names[@]}"
