@@ -67,7 +67,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `questions` | The role that filed the ticket; surveyor when no role did | The filer knows what was meant |
 | `question` (pipeline.md, P3) | By the question's `kind`: `design` surveyor, `process` flywheel, `tools` switchyard | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
 | `pipeline_changed` (pipeline.md, P7) | flywheel | The ticket's last node is gone from its pipeline: a role places it at a node with `yard ticket place`, under a decision |
-| `spec_gap` (review-rounds.md) | The role that filed the ticket; surveyor when no role did | The same |
+| `spec_gap` (review-rounds.md) | The role that filed the ticket; when no role did, the repo's `import.triage` role, and surveyor when that is unset | The same |
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |
 | `cause_not_found` (review-rounds.md) | surveyor | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
@@ -82,7 +82,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `round_limit` | flywheel | A brake |
 | `no_progress` | flywheel | A brake |
 | `branch_missing` (move.md section 4) | flywheel | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
-| `spend.stopped` | flywheel | A brake: the ticket's cost passed eight times the upper median cost of its repo's merged tickets. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
+| `spend.stopped` | flywheel | A brake: the ticket's cost passed eight times the upper median cost of its repo's merged tickets of the same effective tier, or of all its repo's merged tickets when fewer than 3 share its tier (`median_of` `tier` or `all`, `median_tier` naming the tier; D-547-1). It catches a ticket costing far more than its peers; a ticket that keeps looping parks through `round_limit` and `no_progress`. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
 | `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who. A role whose `parks` list holds `stopped` takes it, as for any reason; with none, flywheel. The stop's `report` goes to the same role, and none is sent when that role is the stopper |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |
 | `environment` (review-rounds.md) | switchyard | The host or a tool failed, not the change |

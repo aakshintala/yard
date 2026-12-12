@@ -963,6 +963,11 @@ fn step_text(event: &Event) -> Option<String> {
         Event::CloseSaved { reference, .. } => format!("Work saved to {reference}"),
         Event::CloseSavedDeleted { reference } => format!("Saved work {reference} deleted"),
         Event::TierRaised { to, .. } => format!("Review tier raised to {to}"),
+        Event::SecondReviewDue { check, .. } if !check.is_empty() => {
+            "Merge waits for an approval: the diff changes a required check".to_string()
+        }
+        Event::SecondReviewDue { .. } => "Merge waits for a second review".to_string(),
+        Event::SecondReviewApproved { role, .. } => format!("Approved by {role}"),
         Event::Parked(report) => format!("Parked: {}", park_reason(report.reason)),
         Event::RoundsAcknowledged { by } => format!("Rounds acknowledged by {by}"),
         Event::Unparked { by, .. } => match by.is_empty() {

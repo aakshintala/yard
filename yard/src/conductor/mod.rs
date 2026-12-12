@@ -15,6 +15,7 @@ mod path_filter;
 pub mod pipeline;
 pub mod pipeline_load;
 mod position;
+pub mod review_gate;
 mod rounds;
 mod step;
 mod workflow_edit;

@@ -118,6 +118,9 @@ pub enum When {
     Diagnoses,
     /// `when = "bug"`: a bug only.
     Bug,
+    /// A head the merge found touching the repo's `second_review` paths,
+    /// with no approval of it (move.md, "A second review for named paths").
+    SecondReview,
 }
 
 impl When {
@@ -126,6 +129,7 @@ impl When {
         match self {
             When::Diagnoses => "diagnose_first",
             When::Bug => "bug",
+            When::SecondReview => "second_review",
         }
     }
 
@@ -134,6 +138,8 @@ impl When {
         match self {
             When::Diagnoses => shape.diagnoses(),
             When::Bug => shape.kind == crate::store::TicketKind::Bug,
+            // The walk decides it from the facts, which a shape lacks.
+            When::SecondReview => true,
         }
     }
 }
@@ -253,9 +259,9 @@ impl Pipeline {
     /// Today's order:
     ///
     /// ```text
-    /// questions → diagnose (bugs) → build → check → publish → wait_ci → code_review → behaviour_review → merge
-    ///                                        ↑                                                  │ findings
-    ///                                        └──────────────────── fix ←────────────────────────┘
+    /// questions → diagnose (bugs) → build → check → publish → wait_ci → code_review → behaviour_review → second_review (named paths) → merge
+    ///                                        ↑                                                  │ findings         │ findings
+    ///                                        └──────────────────── fix ←────────────────────────┴──────────────────┘
     /// ```
     fn built_in() -> Pipeline {
         let mut diagnose = Node::new(
@@ -280,6 +286,14 @@ impl Pipeline {
             &[("done", "diagnose")],
         );
         questions.session = Some(Session::Fresh);
+        // A review by a third model family, for a head that touches the
+        // repo's `second_review` paths: the merge step finds the head does.
+        let mut second_review = Node::new(
+            "second_review",
+            NodeType::Review(ReviewKind::Code),
+            &[("approved", "merge"), ("findings", "fix")],
+        );
+        second_review.when = Some(When::SecondReview);
         Pipeline {
             name: "default".to_string(),
             nodes: vec![
@@ -305,8 +319,9 @@ impl Pipeline {
                 Node::new(
                     "behaviour_review",
                     NodeType::Review(ReviewKind::Behaviour),
-                    &[("approved", "merge"), ("findings", "fix")],
+                    &[("approved", "second_review"), ("findings", "fix")],
                 ),
+                second_review,
                 fix,
                 Node::new("merge", NodeType::Merge, &[]),
             ],
@@ -619,6 +634,21 @@ impl Pipeline {
             NodeType::Publish => State::Done("done"),
             NodeType::WaitCi if facts.ci_passed.as_ref() == head => State::Done("pass"),
             NodeType::WaitCi => State::Run(Step::WaitCi),
+            // Not run yet: it runs only for a head the merge found due one,
+            // and after the findings already open are fixed. Once run, its
+            // findings and their verifies follow the rule of every review.
+            NodeType::Review(_)
+                if node.when == Some(When::SecondReview)
+                    && !facts.reviewed_nodes.contains(&node.name) =>
+            {
+                if !facts.second_review_runs() {
+                    State::Done("approved")
+                } else if !facts.open_findings.is_empty() {
+                    State::Done("findings")
+                } else {
+                    State::Run(Step::Review)
+                }
+            }
             NodeType::Review(_)
                 if !facts.reviewed_nodes.contains(&node.name) || !facts.resolution.is_empty() =>
             {
@@ -693,6 +723,7 @@ impl Pipeline {
             .nodes
             .iter()
             .filter(|node| matches!(node.kind, NodeType::Review(_)))
+            .filter(|node| node.when != Some(When::SecondReview) || facts.second_review_runs())
             .map(|node| &node.name);
         if head.is_none() {
             Step::Build
@@ -824,6 +855,7 @@ impl Pipeline {
             match node.when {
                 Some(When::Diagnoses) => line.push_str("  [bugs and diagnose_first only]"),
                 Some(When::Bug) => line.push_str("  [bugs only]"),
+                Some(When::SecondReview) => line.push_str("  [second_review paths only]"),
                 None => {}
             }
             if node.command.as_ref().is_some_and(|command| command.receipt) {
@@ -881,6 +913,7 @@ mod tests {
                 "wait_ci",
                 "code_review",
                 "behaviour_review",
+                "second_review",
                 "fix",
                 "merge"
             ]
@@ -921,7 +954,8 @@ mod tests {
         for line in [
             "questions         job (questions)     done → diagnose",
             "check             check               pass → publish, fail → repair",
-            "behaviour_review  review (behaviour)  approved → merge, findings → fix",
+            "behaviour_review  review (behaviour)  approved → second_review, findings → fix",
+            "second_review     review (code)       approved → merge, findings → fix  [second_review paths only]",
             "fix               job (fix)           done → check  [limit: alert 4, park 6 round_limit]",
             "merge             merge               merged → after-merge",
         ] {

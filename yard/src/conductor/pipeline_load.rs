@@ -1068,11 +1068,22 @@ type = "merge"
         let loaded = load(DEFAULT).unwrap();
         let pipeline = loaded.get("p").unwrap();
         let default = Pipeline::default_pipeline();
-        let names = |p: &Pipeline| p.nodes.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(pipeline), names(default));
-        for (ours, built) in pipeline.nodes.iter().zip(&default.nodes) {
+        // The built-in's second review for named paths is the repo's own
+        // gate (move.md), not a node config writes: leave it out, and the
+        // edge into it.
+        let built: Vec<&Node> = default
+            .nodes
+            .iter()
+            .filter(|node| node.when != Some(When::SecondReview))
+            .collect();
+        let names: Vec<&str> = built.iter().map(|n| n.name.as_str()).collect();
+        let ours_names: Vec<&str> = pipeline.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(ours_names, names);
+        for (ours, built) in pipeline.nodes.iter().zip(built) {
             assert_eq!(ours.kind, built.kind, "{}", ours.name);
-            assert_eq!(ours.edges, built.edges, "{}", ours.name);
+            if ours.name != "behaviour_review" {
+                assert_eq!(ours.edges, built.edges, "{}", ours.name);
+            }
             assert_eq!(ours.limit, built.limit, "{}", ours.name);
             assert_eq!(ours.when, built.when, "{}", ours.name);
         }
