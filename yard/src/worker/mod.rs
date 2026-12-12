@@ -680,6 +680,10 @@ pub struct Worker {
     connections: AtomicU64,
     /// The live connection's writer, by its number.
     writer: Mutex<Option<(u64, TcpStream)>>,
+    /// Each `finished` for a job that ended while the connection was still
+    /// registering: its `register` may have listed the job running, so it
+    /// goes once the writer is in. Taken under `writer`'s lock, after it.
+    unsent: Mutex<Vec<Message>>,
     /// The connection being registered, by its number, until it is the live
     /// one: a rotate that starts meanwhile hangs up on it.
     registering: Mutex<Option<(u64, TcpStream)>>,
@@ -925,6 +929,7 @@ impl Worker {
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
             writer: Mutex::new(None),
+            unsent: Mutex::new(Vec::new()),
             registering: Mutex::new(None),
             current_link: Mutex::new(None),
             unsynced: AtomicBool::new(false),
@@ -1009,7 +1014,7 @@ impl Worker {
                 finished.count += 1;
                 let number = finished.count;
                 finished.keys.insert(key.clone(), number);
-                worker.send(&Message::Finished {
+                worker.send_finished(Message::Finished {
                     key: key.clone(),
                     ended,
                 });
@@ -1095,6 +1100,9 @@ impl Worker {
             .set_read_timeout(Some(self.silence))
             .map_err(protocol)?;
         let mut writer = stream.try_clone().map_err(protocol)?;
+        // What an earlier connection held back is this one's `register`'s
+        // to report, from the runner's jobs.
+        self.lock_unsent().clear();
         *self
             .registering
             .lock()
@@ -1189,7 +1197,13 @@ impl Worker {
             }
         }
         self.lock_beats().clear();
-        *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
+        let mut live = writer.try_clone().map_err(protocol)?;
+        let mut held = self.lock_writer();
+        for message in self.lock_unsent().drain(..) {
+            let _ = live.write_all(message.line().as_bytes());
+        }
+        *held = Some((number, live));
+        drop(held);
         self.live.store(number, Ordering::SeqCst);
         // A `SIGHUP` while no connection was live is still owed its reread:
         // the first `capacity` of this connection must carry the new ceiling.
@@ -1524,6 +1538,22 @@ impl Worker {
             .and_then(|()| fs::rename(&temp, &path));
         if let Err(error) = written {
             eprintln!("yard worker: writing {}: {error}", path.display());
+        }
+    }
+
+    fn lock_unsent(&self) -> MutexGuard<'_, Vec<Message>> {
+        self.unsent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Send a job's `finished` on the live connection, or hold it for the
+    /// connection being registered to send once it is live.
+    fn send_finished(&self, message: Message) {
+        let mut writer = self.lock_writer();
+        match writer.as_mut() {
+            Some((_, live)) => {
+                let _ = live.write_all(message.line().as_bytes());
+            }
+            None => self.lock_unsent().push(message),
         }
     }
 
