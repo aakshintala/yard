@@ -1852,14 +1852,10 @@ impl Gated<'_> {
                 ..(self.need)(spec.ticket)
             };
             let fix_now = &mut || (self.need)(spec.ticket).fix;
-            match self.slots.take_refreshing(
-                key,
-                self.queue,
-                &need,
-                &noted,
-                &mut || false,
-                fix_now,
-            ) {
+            match self
+                .slots
+                .take_refreshing(key, self.queue, &need, &noted, &mut || false, fix_now)
+            {
                 Ok(taken) => number = Some(taken),
                 Err(why) => {
                     if job {
