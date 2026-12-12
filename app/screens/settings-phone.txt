@@ -1,8 +1,67 @@
-settings "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+settings "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "Settings" 79 14 295 21 bg=#e0e0e0 ink=#202020
-- "What you see" 0 48 390 32 bg=#e0e0e0 ink=#808080
-settings-picture "" 0 80 390 40 bg=#e0e0e0 ink=#202020 label="Your picture"
-- "Your picture" 16 90 353 20 bg=#e0e0e0 ink=#202020
+settings-list "" 0 48 390 689 bg=#e0e0e0 ink=#202020
+- "This device and your others" 0 48 390 32 bg=#e0e0e0 ink=#808080
+- "laptop" 16 90 277 20 bg=#e0e0e0 ink=#202020
+- "Never used" 301 94 60 12 bg=#e0e0e0 ink=#606060
 - "›" 369 90 5 20 bg=#e0e0e0 ink=#808080
+- "phone" 16 130 222 20 bg=#e0e0e0 ink=#202020
+- "Last used 2 Dec 13:43" 246 134 115 12 bg=#e0e0e0 ink=#606060
+- "›" 369 130 5 20 bg=#e0e0e0 ink=#808080
+- "Add a device" 16 170 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 170 5 20 bg=#e0e0e0 ink=#808080
+- "What you see" 0 200 390 32 bg=#e0e0e0 ink=#808080
+- "Notifications" 16 242 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 242 5 20 bg=#e0e0e0 ink=#808080
+- "Hidden channels" 16 282 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 282 5 20 bg=#e0e0e0 ink=#808080
+settings-picture "" 0 312 390 40 bg=#e0e0e0 ink=#202020 label="Your picture"
+- "Your picture" 16 322 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 322 5 20 bg=#e0e0e0 ink=#808080
+- "How Yard runs" 0 352 390 32 bg=#e0e0e0 ink=#808080
+- "Models" 16 394 286 20 bg=#e0e0e0 ink=#202020
+- "2 settings" 310 398 51 12 bg=#e0e0e0 ink=#606060
+- "›" 369 394 5 20 bg=#e0e0e0 ink=#808080
+- "Limits and timeouts" 16 434 286 20 bg=#e0e0e0 ink=#202020
+- "4 settings" 310 438 51 12 bg=#e0e0e0 ink=#606060
+- "›" 369 434 5 20 bg=#e0e0e0 ink=#808080
+- "Files" 16 474 228 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 1 GB used" 252 478 109 12 bg=#e0e0e0 ink=#606060
+- "›" 369 474 5 20 bg=#e0e0e0 ink=#808080
+- "Roles" 16 514 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 514 5 20 bg=#e0e0e0 ink=#808080
+- "The record" 0 544 390 32 bg=#e0e0e0 ink=#808080
+- "Answers recorded for you" 16 586 330 20 bg=#e0e0e0 ink=#202020
+- "4" 354 590 7 12 bg=#e0e0e0 ink=#606060
+- "›" 369 586 5 20 bg=#e0e0e0 ink=#808080
+- "Backups" 16 626 250 20 bg=#e0e0e0 ink=#202020
+- "Last 2 Dec 14:00" 274 630 87 12 bg=#e0e0e0 ink=#606060
+- "›" 369 626 5 20 bg=#e0e0e0 ink=#808080
+- "Stopping things" 0 656 390 32 bg=#e0e0e0 ink=#808080
+- "Restart a role" 16 698 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 698 5 20 bg=#e0e0e0 ink=#808080
+- "Stop a lane" 16 738 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 738 5 20 bg=#e0e0e0 ink=#e0e0e0
+- "Restart the workers" 16 778 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 778 5 20 bg=#e0e0e0 ink=#e0e0e0
+settings-foot "" 0 738 390 40 bg=#e0e0e0 ink=#202020
+settings-version "" 16 746 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
+- "Yard 7.8.9" 28 748 61 20 bg=#e0e0e0 ink=#202020
+settings-yardd "yardd 0.1.0" 109 752 56 12 bg=#e0e0e0 ink=#606060
+settings-address "" 248 746 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
+- "Change address" 260 748 102 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
+bar-system "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 146 792 9 21 bg=#e0e0e0 ink=#202020
+- "System" 131 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 235 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 210 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 308 813 42 12 bg=#e0e0e0 ink=#202020

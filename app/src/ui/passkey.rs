@@ -1,0 +1,116 @@
+//! One passkey (console-api.md Amendment (13)): renamed, or removed unless it is the last one.
+//! It is addressed by its row id, never by its label (D-326-3).
+
+use rune::{El, TextEdit, col, row};
+use rune_kit::{Button, ButtonVariant, Kit, TextInput};
+
+use super::settings::{self, note};
+use super::{Device, Screen, State};
+use crate::client::picture::WriteError;
+use crate::client::settings as client;
+use crate::client::system;
+
+pub struct Passkey {
+    pub id: i64,
+    pub label: TextEdit,
+    /// The owner's only passkey, which cannot be removed.
+    pub only: bool,
+    pub busy: bool,
+    pub line: Option<String>,
+}
+
+impl Passkey {
+    pub fn new(p: &system::Passkey, only: bool) -> Passkey {
+        Passkey {
+            id: p.id,
+            label: TextEdit::new(p.label.clone()),
+            only,
+            busy: false,
+            line: None,
+        }
+    }
+}
+
+fn find(st: &mut State) -> Option<&mut Passkey> {
+    match st.top_mut() {
+        Screen::Passkey(p) => Some(p),
+        _ => None,
+    }
+}
+
+fn rename(st: &mut State) {
+    let Some(p) = find(st).filter(|p| !p.busy) else {
+        return;
+    };
+    let (id, label) = (p.id, p.label.text.trim().to_owned());
+    p.busy = true;
+    settings::send(st, move |f, o| client::rename(f, o, id, &label), landed);
+}
+
+fn remove(st: &mut State) {
+    let Some(p) = find(st).filter(|p| !p.busy && !p.only) else {
+        return;
+    };
+    let id = p.id;
+    p.busy = true;
+    settings::send(st, move |f, o| client::remove(f, o, id), landed);
+}
+
+fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
+    if let Screen::Passkey(p) = screen {
+        p.busy = false;
+        p.line = Some(settings::said(answer, "Done"));
+    }
+}
+
+pub fn view(p: &Passkey, k: &Kit, back: bool, _device: &Device) -> El {
+    let label = TextInput::new(&p.label)
+        .label("Name")
+        .width(None)
+        .read_only(p.busy)
+        .on_edit(|st: &mut State| match st.top_mut() {
+            Screen::Passkey(p) => &mut p.label,
+            _ => unreachable!("the field is drawn only on its screen"),
+        })
+        .build(k)
+        .key("passkey-label");
+    let mut body = col()
+        .w_full()
+        .px(16.0)
+        .pt(8.0)
+        .gap(8.0)
+        .child(label)
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Rename")
+                        .variant(ButtonVariant::Contrast)
+                        .disabled(p.busy)
+                        .on_press(rename)
+                        .build(k)
+                        .key("passkey-rename"),
+                )
+                .child(
+                    Button::new("Remove")
+                        .variant(ButtonVariant::Danger)
+                        .disabled(p.busy || p.only)
+                        .on_press(remove)
+                        .build(k)
+                        .key("passkey-remove"),
+                ),
+        );
+    if p.only {
+        body = body.child(note("Your only passkey cannot be removed", k));
+    }
+    let mut out = col()
+        .key("passkey")
+        .w_full()
+        .h_full()
+        .child(settings::head("Passkey", back, k))
+        .child(body);
+    if let Some(l) = &p.line {
+        out = out.child(note(l.clone(), k).key("passkey-line"));
+    }
+    out
+}

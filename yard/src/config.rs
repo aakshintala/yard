@@ -127,6 +127,10 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+    /// The ticket and PR templates (descriptions.md, section 7), read by
+    /// [`Config::load`]; the shipped ones when parsed from text.
+    #[serde(skip)]
+    pub templates: crate::templates::Templates,
     /// The file's text and the directory its relative paths are read
     /// against, as parsed: what a set value is applied to and checked with
     /// (`docs/design/settings.md`).
@@ -763,8 +767,8 @@ impl Grant {
 
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
 /// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
-/// commands (harness.md H9).
-pub const PREAMBLE_MAX_BYTES: usize = 6500;
+/// commands (harness.md H9), and to 6,600 for the `--seen` rule (t-364).
+pub const PREAMBLE_MAX_BYTES: usize = 6600;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
@@ -1080,6 +1084,13 @@ pub struct Console {
     /// streams and places threads beside the owner. Default `surveyor`.
     #[serde(default = "triage")]
     pub triage: String,
+    /// The tokens a Summarise press takes from the day's cap, and the most
+    /// its job may use before `yardd` stops it (console-api.md, Summarise).
+    #[serde(default = "summary_reserve_tokens")]
+    pub summary_reserve_tokens: u64,
+    /// The tokens summary jobs started in one UTC day may be charged.
+    #[serde(default = "max_summary_tokens_per_day")]
+    pub max_summary_tokens_per_day: u64,
     /// The role that reads the owner's reply to a post from `yardd` when
     /// the thread's ticket has no open park taken by a role (console-api.md
     /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
@@ -1141,6 +1152,14 @@ pub struct Console {
     /// step, and notifications cannot be turned on until it is set.
     #[serde(default, deserialize_with = "push_contact_of")]
     pub push_contact: Option<String>,
+}
+
+fn summary_reserve_tokens() -> u64 {
+    20_000
+}
+
+fn max_summary_tokens_per_day() -> u64 {
+    200_000
 }
 
 /// `[console] push_hosts` when none is given.
@@ -1653,6 +1672,12 @@ pub struct Repo {
     /// `[pipeline.default]` config gives.
     #[serde(default)]
     pub pipeline: Option<crate::conductor::pipeline_load::PipelineSetting>,
+    /// This repo's own `ticket.md` and `pr.md` (descriptions.md, section
+    /// 7), each resolved as `[jobs] briefs` is. Unset: `[jobs] templates`'.
+    #[serde(default)]
+    pub ticket_template: Option<PathBuf>,
+    #[serde(default)]
+    pub pr_template: Option<PathBuf>,
     /// Where a build a job runs through `yard slot run` keeps its output
     /// (repos.md section 3): `slot`, the slot's directory through
     /// `check_env`; `worktree`, the lane's worktree, taking only the slot.
@@ -2311,6 +2336,11 @@ pub struct Jobs {
     pub state: PathBuf,
     /// The brief templates, one `<kind>.md` per model job kind.
     pub briefs: PathBuf,
+    /// The directory of `ticket.md` and `pr.md` (descriptions.md, section
+    /// 7). Unset: `templates` beside the config, and the shipped file for
+    /// one not there.
+    #[serde(default)]
+    pub templates: Option<PathBuf>,
     /// The root of the per-lane temp dirs the check runs with.
     pub check_tmp: PathBuf,
     /// How long a check may run before it is killed and fails.
@@ -2391,6 +2421,10 @@ pub struct Models {
     pub questions: Step,
     pub fix: Step,
     pub verify: Step,
+    /// A thread's summary for the console. Absent, the `fix` list
+    /// (`docs/design/models.md`, section 1).
+    #[serde(default)]
+    pub summarise: Option<Step>,
     /// `[[models.pool]]`: model entries a set list may name, each taken
     /// whole by its name (`docs/design/settings.md`, "The pool"). Kept:
     /// only the file adds one.
@@ -2399,6 +2433,11 @@ pub struct Models {
 }
 
 impl Models {
+    /// The `summarise` step, or the `fix` step when none is set.
+    pub fn summarise(&self) -> &Step {
+        self.summarise.as_ref().unwrap_or(&self.fix)
+    }
+
     /// The `display` of the entry a `kind` job's recorded `model` came from:
     /// the entry on that step's list for the `tier` the job ran under whose
     /// recorded identity is `model` (`<model>:<effort>` for an entry with an
@@ -2445,7 +2484,7 @@ impl Models {
     }
 
     /// Every step, by its key.
-    fn steps(&self) -> [(&'static str, &Step); 7] {
+    fn steps(&self) -> [(&'static str, &Step); 8] {
         [
             ("diagnose", &self.diagnose),
             ("build", &self.build),
@@ -2454,6 +2493,7 @@ impl Models {
             ("questions", &self.questions),
             ("fix", &self.fix),
             ("verify", &self.verify),
+            ("summarise", self.summarise()),
         ]
     }
 
@@ -2678,6 +2718,8 @@ pub enum ConfigError {
         path: PathBuf,
         source: Box<toml::de::Error>,
     },
+    #[error("config {path}: {message}")]
+    Template { path: PathBuf, message: String },
 }
 
 /// Names that are not roles: the owner, yardd's own uid and every
@@ -3030,6 +3072,21 @@ impl Config {
             .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
     }
 
+    /// `[console] summary_reserve_tokens` and `max_summary_tokens_per_day`,
+    /// or their defaults with no console.
+    pub fn summary_limits(&self) -> crate::store::SummaryLimits {
+        match &self.console {
+            Some(console) => crate::store::SummaryLimits {
+                reserve: console.summary_reserve_tokens,
+                per_day: console.max_summary_tokens_per_day,
+            },
+            None => crate::store::SummaryLimits {
+                reserve: summary_reserve_tokens(),
+                per_day: max_summary_tokens_per_day(),
+            },
+        }
+    }
+
     /// `[console] quota_warn_pct`, or its default with no console.
     pub fn quota_warn_pct(&self) -> u32 {
         self.console
@@ -3096,6 +3153,21 @@ impl Config {
         let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
+        })?;
+        config.templates = crate::templates::Templates::load(
+            config.jobs.templates.as_deref(),
+            &base.join("templates"),
+            config.repos.iter().map(|(name, repo)| {
+                (
+                    name.as_str(),
+                    repo.ticket_template.as_deref(),
+                    repo.pr_template.as_deref(),
+                )
+            }),
+        )
+        .map_err(|message| ConfigError::Template {
+            path: path.to_path_buf(),
+            message,
         })?;
         config.source = Some(absolute);
         for warning in config.warnings() {
@@ -3308,6 +3380,17 @@ impl Config {
             return Err(serde::de::Error::custom(format!(
                 "[repos.{repo:?}]: a repo name is at most {MAX_REPO_BYTES} bytes"
             )));
+        }
+        if let Some(path) = &mut config.jobs.templates {
+            resolve(path);
+        }
+        for repo in config.repos.values_mut() {
+            for path in [&mut repo.ticket_template, &mut repo.pr_template]
+                .into_iter()
+                .flatten()
+            {
+                resolve(path);
+            }
         }
         for (name, role) in config.roles.iter_mut().flatten() {
             if let Some(path) = &mut role.charter {
@@ -4528,6 +4611,8 @@ type = "merge"
             build_free_gb: 0,
             receipt_days: 3,
             pipeline: None,
+            ticket_template: None,
+            pr_template: None,
             job_build_dir: JobBuildDir::Slot,
             cache_max_gb: None,
         };
@@ -4808,6 +4893,38 @@ type = "merge"
         assert!(error.contains("[harness.fiber]"), "{error}");
     }
 
+    /// The `summarise` list is checked like every other: a model no harness
+    /// serves, or two serve, fails the load.
+    #[test]
+    fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
+        let with = |model: &str| {
+            testing::text("yard.db")
+                + &format!(
+                    "\n[models.summarise]\nsmall = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
+                     normal = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
+                     deep = [{{ model = \"{model}\", family = \"family-a\" }}]\n"
+                )
+        };
+        let error = Config::parse(&with("nobody-serves-this"), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "[models] summarise: model \"nobody-serves-this\" is served by no harness"
+            ),
+            "{error}"
+        );
+        let both = with("model-a").replacen(
+            "models = [\"fiber/\"]",
+            "models = [\"fiber/\", \"model-\"]",
+            1,
+        );
+        let error = Config::parse(&both, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("model \"model-a\""), "{error}");
+        assert!(error.contains("[harness.fiber]"), "{error}");
+        Config::parse(&with("model-a"), Path::new("")).unwrap();
+    }
+
     /// A harness is one yard drives: any other name fails the load, and
     /// a `via` key is no longer read.
     #[test]
@@ -5016,10 +5133,10 @@ type = "merge"
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
         assert!(error.contains("journal_max_bytes 4000"), "{error}");
         assert!(
-            error.contains("sum to 98400, more than brief_max_bytes 98304"),
+            error.contains("sum to 98500, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98400\n");
+        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98500\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).
@@ -6044,6 +6161,64 @@ type = "merge"
             assert!(path.is_absolute(), "{}", path.display());
             assert_eq!(*path, dir.join(relative));
         }
+    }
+
+    /// descriptions.md section 7: `[jobs] templates` and a repo's own
+    /// `ticket_template` and `pr_template` load, the repo's winning per
+    /// file; a missing file, an unknown placeholder or a `pr.md` without
+    /// `{link}` fails the load, naming the file.
+    #[test]
+    fn the_templates_load_and_a_bad_one_fails_naming_its_file() {
+        let dir = crate::testing::TempDir::new("config", "templates");
+        let with = |jobs: &str, repo: &str| {
+            let text = testing::text("yard.db")
+                .replacen("[jobs]\n", &format!("[jobs]\n{jobs}"), 1)
+                .replacen(
+                    "[repos.\"example/widgets\"]\n",
+                    &format!("[repos.\"example/widgets\"]\n{repo}"),
+                    1,
+                );
+            let path = dir.join("yard.toml");
+            std::fs::write(&path, text).unwrap();
+            Config::load(&path)
+        };
+        // None named and no `templates/` beside the config: the shipped ones.
+        let config = with("", "").unwrap();
+        assert_eq!(config.templates, crate::templates::Templates::default());
+
+        std::fs::create_dir_all(dir.join("t")).unwrap();
+        std::fs::write(dir.join("t/ticket.md"), "## Why\n").unwrap();
+        std::fs::write(dir.join("t/pr.md"), "{link}\n\n{changed}\n").unwrap();
+        std::fs::write(dir.join("own.md"), "{link}\n\n{problem}\n").unwrap();
+        let config = with("templates = \"t\"\n", "pr_template = \"own.md\"\n").unwrap();
+        let templates = &config.templates;
+        assert_eq!(templates.ticket(Some("example/widgets")), "## Why\n");
+        assert_eq!(
+            *templates.pr("example/widgets"),
+            crate::templates::PrTemplate::parse("{link}\n\n{problem}\n").unwrap()
+        );
+        assert_eq!(*templates.pr("other/repo"), templates.pr);
+
+        let error = with("templates = \"none\"\n", "").unwrap_err().to_string();
+        assert!(error.contains("none/ticket.md"), "{error}");
+        let error = with("templates = \"t\"\n", "ticket_template = \"gone.md\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("gone.md"), "{error}");
+        std::fs::write(dir.join("own.md"), "{link}\n\n{summary}\n").unwrap();
+        let error = with("templates = \"t\"\n", "pr_template = \"own.md\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("own.md") && error.contains("unknown placeholder {summary}"),
+            "{error}"
+        );
+        std::fs::write(dir.join("t/pr.md"), "## Problem\n\n{problem}\n").unwrap();
+        let error = with("templates = \"t\"\n", "").unwrap_err().to_string();
+        assert!(
+            error.contains("t/pr.md") && error.contains("no {link}"),
+            "{error}"
+        );
     }
 
     #[test]

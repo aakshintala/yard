@@ -190,6 +190,11 @@ key_path = "keys/reviewer.pem"
 state = "jobs"
 # The brief templates, one <kind>.md per model job kind (yard/briefs).
 briefs = "briefs"
+# The directory of ticket.md and pr.md, the parts a ticket opens with and the
+# PR body's shape (yard/templates; docs/design/descriptions.md, section 7).
+# Unset: templates/ beside this file, and the shipped file for one not there.
+# A repo may name its own with ticket_template and pr_template in its table.
+# templates = "templates"
 # The root of the per-lane temp dirs the check runs with.
 check_tmp = "tmp"
 # How long a check may run before it is killed and fails, in seconds.
@@ -248,6 +253,9 @@ carries_env = false
 [models]
 diagnose = { model = "model-a", effort = "high", family = "family-a" }
 questions = { model = "model-a", family = "family-a" }
+# Optional: the model a console thread summary runs on, as a small job.
+# Absent, the fix step's small list.
+# summarise = [{ model = "model-a-small", family = "family-a" }]
 
 [models.build]
 small = [{ model = "model-a-small", family = "family-a" }]
@@ -392,6 +400,11 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# Tokens one thread summary may use: taken from the day's cap when the owner
+# presses Summarise, and the job's limit.
+# summary_reserve_tokens = 20000
+# Tokens thread summaries may use in a UTC day.
+# max_summary_tokens_per_day = 200000
 # Under this percent left, System names the subscription that runs out
 # first. 1 to 100.
 # quota_warn_pct = 20

@@ -77,6 +77,7 @@ pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
 pub use settings::{ADMIN, SettingEvent, SettingRow};
 mod slots;
 mod standup;
+mod summaries;
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
     ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
@@ -200,6 +201,7 @@ pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
 pub use slots::{Caps, SlotHold};
+pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
     Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
     RETURNED, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
@@ -302,6 +304,17 @@ pub enum StoreError {
     NotInTopic(i64),
     #[error("topic {0} is closed")]
     TopicClosed(i64),
+    /// A post into a topic written against a stale read: `newer` are the
+    /// topic's posts after `seen`, `newest` the topic's newest post.
+    #[error("newer posts since {seen}; read them and post again with --seen {newest}")]
+    Stale {
+        seen: i64,
+        newest: i64,
+        newer: Vec<Post>,
+    },
+    /// A `--seen` that names no post of the topic, or is on a root post.
+    #[error("{0}")]
+    BadSeen(String),
     #[error("topic {0} is open: only a closed topic is reopened")]
     TopicOpen(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]

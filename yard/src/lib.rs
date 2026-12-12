@@ -34,7 +34,9 @@ pub mod session_log;
 pub mod settings;
 pub mod standup;
 pub mod store;
+pub mod summaries;
 pub mod sync;
+pub mod templates;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod types;

@@ -131,6 +131,7 @@ impl World {
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pipelines: Default::default(),
+                pr_template: Default::default(),
                 title_max: 80,
             },
         }
@@ -9298,6 +9299,7 @@ fn try_run_with_deep_paths(
             merge_lock_lease: std::time::Duration::from_secs(60),
             check_timeout: std::time::Duration::from_secs(1800),
             pipelines: Default::default(),
+            pr_template: Default::default(),
             title_max: 80,
         },
     };

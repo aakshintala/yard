@@ -88,6 +88,8 @@ pub struct Config {
     /// The repo's pipelines, one per ticket kind (`[repos.<name>]
     /// pipeline`). Default: the built-in `default` for every kind.
     pub pipelines: super::pipeline_load::RepoPipelines,
+    /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
+    pub pr_template: crate::templates::PrTemplate,
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
@@ -3255,17 +3257,20 @@ impl Conductor<'_> {
             },
         };
         let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
-        Ok(describe::render(&describe::Parts {
-            link,
-            ticket_body: &ticket.body,
-            changed,
-            check,
-            left_out,
-            weakened,
-            decisions,
-            evidence,
-            note,
-        }))
+        Ok(describe::render(
+            &self.config.pr_template,
+            &describe::Parts {
+                link,
+                ticket_body: &ticket.body,
+                changed,
+                check,
+                left_out,
+                weakened,
+                decisions,
+                evidence,
+                note,
+            },
+        ))
     }
 
     /// Write an open PR's body again, with the note on repaired merges of
