@@ -2619,6 +2619,13 @@ impl Git for LiveGit {
         path: &str,
         quotes: &[String],
     ) -> Result<bool, PortError> {
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind
+            // other lanes. Main as it is now, not as the lane last fetched
+            // it: a review can run long after that. Nothing is merged.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         let Some(text) = self.file_at(worktree, &main, path)? else {
             return Ok(false);
@@ -5878,6 +5885,26 @@ mod tests {
         assert!(!holds("src/a.rs", &["parse(s)", "s.split(',')"]));
         assert!(!holds("src/b.rs", &[]));
         assert!(!holds("src", &[]));
+    }
+
+    /// D-506-1: main is read as it is when asked, not as the lane last
+    /// fetched it: code main removed since, or a file it added since, is
+    /// judged on what main has now.
+    #[test]
+    fn main_holds_reads_main_as_it_is_now() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("first", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        // Main moves after the lane was made: a line goes, a file arrives.
+        sandbox.push_to_main("second", "src/a.rs", "fn f() {\n    let n = read(s);\n}\n");
+        sandbox.push_to_main("third", "src/new.rs", "fn g() {}\n");
+        let holds = |path: &str, quotes: &[&str]| {
+            let quotes: Vec<String> = quotes.iter().map(|q| q.to_string()).collect();
+            sandbox.git.main_holds(&worktree, path, &quotes).unwrap()
+        };
+        assert!(!holds("src/a.rs", &["parse(s)"]));
+        assert!(holds("src/a.rs", &["read(s)"]));
+        assert!(holds("src/new.rs", &["fn g()"]));
     }
 
     #[test]

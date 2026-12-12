@@ -7073,7 +7073,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         findings: vec![(
-            "the widget crashes on an empty list".to_string(),
+            "the widget crashes on an empty list (src/widget.rs)".to_string(),
             Cause::Implementation,
         )],
     };
@@ -7230,16 +7230,20 @@ fn a_finding_whose_cited_code_main_lacks_files_no_ticket() {
     world
         .git
         .set_absent_on_main(&["let fields = text.split(',');"]);
-    world.git.set_not_on_main(&["src/gone.rs"]);
+    world.git.set_not_on_main(&["src/gone.rs", "worker.toml"]);
     verify_files(
         &world,
         &[
             "src/widget.rs:4: `let fields = text.split(',');` drops the last field",
             "src/widget.rs:9: `let n = list[0];` panics on an empty list",
+            "`test_threads` in worker.toml is rejected",
+            "the widget panics on an empty list",
         ],
         &[
             "src/gone.rs:3: the gone module leaks a handle",
             "src/list.rs:9: the list loses its last item",
+            "`src/gone.rs` calls `old_call()` without checking its error",
+            "something leaks a handle",
         ],
         &[],
     );
@@ -7266,6 +7270,18 @@ fn a_finding_whose_cited_code_main_lacks_files_no_ticket() {
         "{warning}"
     );
     assert!(!warning.contains("finding 2"), "{warning}");
+    // A citation with no line number is checked too, and one citing no file
+    // is not shown to hold.
+    assert!(warning.contains("finding 3 not found on main"), "{warning}");
+    assert!(warning.contains("finding 4 not found on main"), "{warning}");
+    assert!(
+        warning.contains("elsewhere:2 not found on main"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("elsewhere:3 not found on main"),
+        "{warning}"
+    );
 }
 
 /// A missing, an empty and an over-long title each fall back: to `Review
@@ -7277,7 +7293,7 @@ fn a_missing_empty_or_long_title_falls_back_within_the_limit() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let words = "the widget drops its fourth item whenever the list it was handed is \
-                 already full and nobody is told";
+                 already full and nobody is told (src/widget.rs)";
     let long = "é".repeat(81);
     verify_files(
         &world,
