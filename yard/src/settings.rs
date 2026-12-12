@@ -29,7 +29,7 @@ const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 13] = [
+const FIXED: [(&str, Bound); 14] = [
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeastOne),
@@ -43,6 +43,7 @@ const FIXED: [(&str, Bound); 13] = [
     ("alerts.token_cap", Bound::Role),
     ("alerts.owner_after_minutes", Bound::AtLeastOne),
     ("store.wait_days", Bound::Range(1, 90)),
+    ("store.github_call_days", Bound::AtLeastOne),
 ];
 
 /// The list of keys a refusal names.
@@ -51,7 +52,7 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
-     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days";
+     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days, store.github_call_days";
 
 /// What a set value may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -664,6 +665,7 @@ fn shown(config: &Config, key: &Key) -> String {
             .map(|(_, role)| format!("{role:?}"))
             .unwrap_or_default(),
         ["store", "wait_days"] => config.store.wait_days.to_string(),
+        ["store", "github_call_days"] => config.store.github_call_days.to_string(),
         _ => String::new(),
     }
 }
@@ -947,6 +949,7 @@ mod tests {
             ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
             ("store.wait_days", &["1", "90"], &["0", "91"]),
+            ("store.github_call_days", &["1", "365"], &["0", "-1"]),
             (
                 "alerts.host",
                 &["\"flywheel\"", "\"coordinator\""],
@@ -1086,6 +1089,46 @@ mod tests {
             "flywheel",
             &long,
         ));
+    }
+
+    /// `store.github_call_days` is an operating setting (settings.md): set,
+    /// shown with the file's value, and cleared back to it (D21).
+    #[test]
+    fn store_github_call_days_is_set_shown_and_cleared() {
+        let (store, _) = store();
+        let file = file("");
+        let row = |store: &Store| {
+            view(&file, store)
+                .unwrap()
+                .into_iter()
+                .find(|row| row["key"] == "store.github_call_days")
+                .expect("the key is shown")
+        };
+        assert_eq!(row(&store)["value"], "30");
+        set(
+            &file,
+            &store,
+            "store.github_call_days",
+            Some("7"),
+            "flywheel",
+            "disk",
+        )
+        .unwrap();
+        assert_eq!(in_force(&file, &store).unwrap().store.github_call_days, 7);
+        let shown = row(&store);
+        assert_eq!(shown["value"], "7");
+        assert_eq!(shown["file"], "30");
+        set(
+            &file,
+            &store,
+            "store.github_call_days",
+            None,
+            "flywheel",
+            "done",
+        )
+        .unwrap();
+        assert_eq!(in_force(&file, &store).unwrap().store.github_call_days, 30);
+        assert_eq!(row(&store)["value"], "30");
     }
 
     /// The pass that started a job keeps the config it started with; the

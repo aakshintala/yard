@@ -3441,6 +3441,12 @@ impl Config {
                 "[store] github_call_days is 0: it is at least 1",
             ));
         }
+        if config.service.backup_retry_secs == 0 {
+            return Err(serde::de::Error::custom(
+                "[service] backup_retry_secs is 0: it is at least 1, or a failed backup \
+                 is tried again every tick",
+            ));
+        }
         if config.owner.once_days == 0 {
             return Err(serde::de::Error::custom(
                 "[owner] once_days is 0: it is at least 1",
@@ -5308,6 +5314,23 @@ mod tests {
         let zero = full.replace("github_call_days = 30", "github_call_days = 0");
         let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
         assert!(error.contains("github_call_days"), "{error}");
+    }
+
+    #[test]
+    fn service_backup_retry_secs_is_at_least_1() {
+        let full = testing::text("yard.db");
+        assert!(full.contains("backup_retry_secs = 300"));
+        let zero = full.replace("backup_retry_secs = 300", "backup_retry_secs = 0");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("backup_retry_secs"), "{error}");
+        let one = full.replace("backup_retry_secs = 300", "backup_retry_secs = 1");
+        assert_eq!(
+            Config::parse(&one, Path::new(""))
+                .unwrap()
+                .service
+                .backup_retry_secs,
+            1
+        );
     }
 
     #[test]
