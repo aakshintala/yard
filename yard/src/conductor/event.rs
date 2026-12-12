@@ -470,6 +470,27 @@ pub enum Event {
     /// tier and this raise.
     #[serde(rename = "tier.raised")]
     TierRaised { to: Tier, paths: Vec<String> },
+    /// The conductor found the pushed head `head` touches the repo's
+    /// `second_review` prefixes (`paths`) or files that change what a
+    /// required check does (`check`): the merge waits for a review by a
+    /// third model family or for the role's approval, and with `check` for
+    /// the approval alone (move.md, "A second review for named paths").
+    #[serde(rename = "second_review.due")]
+    SecondReviewDue {
+        head: CommitSha,
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check: Vec<String>,
+        /// The repo's `second_review.role` when the head was found due. An
+        /// approval by another role does not stand in for the review.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        role: String,
+    },
+    /// `role` approved the head `head` for merge (`yard approve`). It counts
+    /// only while `head` is the head being merged and `role` is the repo's
+    /// `second_review.role`.
+    #[serde(rename = "second_review.approved")]
+    SecondReviewApproved { role: String, head: CommitSha },
     /// The `kind` job `job` failed without reaching a model, as `rule` shows,
     /// and the conductor starts it once more. `commit` is the head when it
     /// ran, absent before the build: one retry per kind and commit.

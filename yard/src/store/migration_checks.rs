@@ -12,12 +12,20 @@ use super::MIGRATIONS;
 
 /// Columns a migration drops on purpose: `(migration, table, column, why)`.
 /// A table a migration drops on purpose lists each of its columns.
-const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[(
-    "202612031900_job_tier",
-    "jobs",
-    "weight",
-    "the tier a job ran at replaced its weight, which no read used after it",
-)];
+const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
+    (
+        "202612031900_job_tier",
+        "jobs",
+        "weight",
+        "the tier a job ran at replaced its weight, which no read used after it",
+    ),
+    (
+        "202612112300_review_receipts",
+        "jobs",
+        "review_sent",
+        "a mark the sender wrote cannot prove the send; the review worker's receipt replaced it, and no grant reads it",
+    ),
+];
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
 const DELETED_ROWS: &[(&str, &str, &str)] = &[];
@@ -442,6 +450,12 @@ const SEEDS: &[(&str, &str)] = &[
         "permission_requests",
         "INSERT INTO permission_requests (activation, role, tool, input, asked_at, expires_at)
              VALUES ((SELECT MIN(id) FROM activations), 'x', 'x', 'x', 1, 1);",
+    ),
+    (
+        // `error` is set exactly when the job `failed`: a queued one has none.
+        "summary_jobs",
+        "INSERT INTO summary_jobs (topic, upto, state, reserve, at)
+             VALUES ((SELECT MIN(id) FROM posts), (SELECT MIN(id) FROM posts), 'queued', 1, 1);",
     ),
     (
         // `issue` is 0 unless the kind is `issue`.

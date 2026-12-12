@@ -199,3 +199,27 @@ Done when:
 - [ ] `briefs/verify.md` asks for `titles` for every `preexisting` finding and every `elsewhere` string; the `yard-verify` parser accepts the key; yardd files under it. Tests: a given title is used for each kind; a missing, an empty and an over-long title each fall back, to `Review finding in <path>` for text with a `path:line` prefix and to the cut words otherwise, within the limit counted in characters, and the job is not failed.
 - [ ] On an imported ticket with an over-long title, the question pass sends the filer the note naming the title. Test with a fake job.
 - [ ] The filing roles retitle every open ticket over the limit that has no live claim, in one pass with `yard ticket edit`, as section 5 does for the parts; a claimed ticket is retitled when its claim ends.
+
+## 8. Amendment 2: GitHub gets what changed and how it was proved
+
+Status: decided, 2026-12-12.
+
+Yard writes to GitHub in three places: the PR body, the comment that closes a PR without a merge, and the resolution note on the issue. The PR body's `{decisions}` part and the resolution note list every decision on the ticket, with who made it, and quote the owner's console posts word for word. A role's note goes into the PR body too. Yard's repos are public, and a reader needs none of that to judge the change.
+
+| Item | Rule |
+|---|---|
+| The PR body | The shipped `templates/pr.md` drops `{decisions}` and `{note}` and their headings. The two placeholders stay valid, so a repo may put them back in its own `pr_template`. The rest of section 4 stands |
+| The resolution note | `Resolved by #N, merged as <commit>.`, `Resolved by #N.` or `Resolved.` when merged, and `Closed without a merge.` when not. No decisions and no close reason |
+| Closing a PR without a merge | The comment is `Closed without a merge.` and nothing else |
+| Where the decisions go | Nowhere new. They stay in yard's store, the console and `yard ticket show`, as today |
+| Not changed | `yard export`'s comment. It hands a ticket back to tools that read their rulings from the issue, a role runs it by hand, and without the rulings the old tools can't go on |
+
+Until D7 builds, a deployment gets the PR body now by keeping its own `templates` directory beside its config: a copy of the shipped `ticket.md`, and `pr.md` with the two parts removed.
+
+### D7. Generic GitHub text
+
+Done when:
+
+- [ ] The shipped `templates/pr.md` holds no `{decisions}` and no `{note}`. A test builds a PR body for a ticket that has an owner decision, a role decision and a role's note, and finds none of their text in it.
+- [ ] The resolution note and the PR-close comment are the fixed texts above. Tests: a ticket with console posts, settled decisions and a close reason posts none of them to the issue or the PR.
+- [ ] `yard export`'s comment is unchanged, and its existing tests pass.
