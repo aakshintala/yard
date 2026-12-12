@@ -3609,7 +3609,13 @@ impl Conductor<'_> {
         // The check ran with a lane token its runner lost in yard's own
         // restart, so it had no base run: it runs again once as a new job
         // with a fresh token, and a second loss parks (D-497-1).
-        if matches!(&result.output, JobOutput::Check { token_lost: true, .. }) {
+        if matches!(
+            &result.output,
+            JobOutput::Check {
+                token_lost: true,
+                ..
+            }
+        ) {
             if !facts.token_lost.contains(&commit) {
                 let event = Event::CheckLost {
                     job,

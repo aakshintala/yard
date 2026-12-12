@@ -4754,9 +4754,7 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
         }
         match restarted.result(&job).unwrap().output {
             JobOutput::Check {
-                token_lost,
-                failed,
-                ..
+                token_lost, failed, ..
             } => {
                 assert_eq!(token_lost, lost);
                 assert_eq!(failed, vec!["widgets::a".to_string()]);
@@ -4774,10 +4772,7 @@ fn a_wait_on_a_check_whose_token_a_restart_lost_is_not_an_error() {
     let setup = Setup::new("lane-token-restart-no-error");
     let lane = setup.repo();
     let mut config = setup.config();
-    config.check = setup.script(
-        "check.sh",
-        "echo 'test widgets::a ... FAILED'\nexit 101\n",
-    );
+    config.check = setup.script("check.sh", "echo 'test widgets::a ... FAILED'\nexit 101\n");
     config.check_tests = Some(config.check.clone());
     let key = "t-3-check-1-1";
     let spec = JobSpec {
