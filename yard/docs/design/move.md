@@ -429,3 +429,106 @@ Done when:
 - [ ] `yard ticket capture` files the capture ticket and sets the parent's hold, as section 4a gives it; the capture's PR body says `Refs` and its merge closes no issue.
 - [ ] `quiet_close` closes a ticket whose sighting hold has lasted the days and base-branch runs configured; a sighting on its issue reopens issue and ticket with `ticket.reopened`; a ticket closed any other way is not reopened.
 - [ ] Tests: a not-found diagnosis, a capture merged, a sighting, a second diagnosis that confirms, a fix merged, with one issue throughout; a quiet close and its reopening.
+
+## Amendment 2026-12-12: Fiber's first batch
+
+Sections 1 to 9 are built: V1 to V8, repos.md S0 to S5, parks.md P1 and P5, the identities tickets, the red release run hold (order.md, Amendment 2026-12-09), and the old tools' trial fence in their start and merge commands. This amendment says what is left before the first Fiber ticket runs on yard, and sets the trial's first batch. Fiber's facts here come from its surveyor and flywheel roles.
+
+### When
+
+No yard lane on Fiber before Fiber's v1.0.0 release has shipped. Two pipelines merging in a release week is a risk with no gain: the first batch is post-release work. The batch starts on the first day after the release when the rows of "What is left" are done.
+
+### The first batch
+
+Four issues from Fiber's `v1.1` milestone, all `ready-for-agent`, chosen for a small blast radius:
+
+| Issue | What | Why it fits |
+|---|---|---|
+| #6070 | Docs: what counts toward a connection's 4,096 unanswered commands | Docs only |
+| #5898 | One journey test failure | One test, one area |
+| #6069 | A tool-setup eval kit in `research/harness-bench` | No product code |
+| #5913 | Fix the new toolchain's lints | Mechanical, but it touches many files: it runs alone, after the others merge |
+
+The old tools keep everything else: tickets marked `needs-plan` or `blocked`, the `area:reviewer` and providers tickets, and any ticket with a ruled route on an existing branch. #6044, a flaky test that fails only on macOS, waits for the second batch, once the Mac host is in: a Linux host can neither reproduce it nor prove a fix. Section 6's "What goes in" rule still holds: no ticket a lane of the old tools has started.
+
+The batch passes when, within 7 days of its start, 3 of the 4 have merged under Fiber's unchanged merge rule, with no owner action, no bypass of a rule or guard, no hand repair of a ticket's head, and spend inside the share set for yard below. Section 6's bars for the switch are unchanged. A batch that passes widens the trial to `needs-plan` tickets, which take Fiber's planning step first.
+
+### Fiber's settings
+
+| Setting | Value |
+|---|---|
+| `only_label` | `yard`, the label both sides already read. The old tools' ready list skips it too (one filter, the flywheel role's) |
+| `check` | `scripts/check`. Its last line is `scripts/check: PASS` or `scripts/check: FAIL (exit N)` |
+| `failed_test_pattern` | cargo-nextest's failure line, measured from a real failing run before the batch starts |
+| `required_checks` | `["CI"]` |
+| `main_checks` | `["no-check-holds-merges"]`, a name no check reports, as yard's own repo has it. Fiber's workflow says a red post-merge run never holds merges: `main` is fixed forward, and each failure is a red `main` bug that the next ticket choice takes first. Only the nightly holds (the next row). Yard's `main:<repo>` alert still fires on a red `main` |
+| Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md, Amendment 2026-12-09). Today the old tools hold this by hand. A ticket marked `fixes_main` merges through the hold, as order.md section 4 gives it, which carries Fiber's rule that the nightly's fix merges |
+| `lanes` | 2 for the batch. The old tools keep their lanes on the same host and the same subscriptions |
+| Docs | `always`: `AGENTS.md`, `docs/workflow.md`, `GLOSSARY.md`. `by_step` build: `docs/code-quality.md`, `docs/code-quality/lints.md`, `docs/testing.md`. `by_label` `area:tui`: `docs/testing/screens.md`, `docs/testing/fakes.md`. `rule`: "When code and a doc disagree, the doc wins." |
+| Models | The builder and its reviewer come from different model families, as Fiber's workflow requires. A model the old tools keep out of review stays out |
+| Pull requests | Opened as drafts, with the `mutants` label, and marked ready when the review rounds are done (below) |
+| Round limit | 4. Rounds 2 and 3 need the flywheel role's grant, which on yard is an unpark with a ruling |
+| Parks | Process parks (rounds, CI, the nightly, PR shape) go to flywheel. Spec gaps, builder questions and anything a user sees go to surveyor. Host and tool parks go to switchyard. The workaround that sends yard's own parks to design ends before Fiber is configured |
+
+### What is left
+
+| # | Item | Owner of the work |
+|---|---|---|
+| F1 | The new box installed, with yard's worker on it | Owner, then the yard coordinator |
+| F2 | Fiber's block in yard's config, as above; `yard doctor` clean for it | Yard coordinator |
+| F3 | The old tools' ready list skips `yard` issues | Flywheel |
+| F4 | `failed_test_pattern` for cargo-nextest, measured, and the local check's time on the box read from the old tools' gate journals | Yard coordinator |
+| F5 | A second review for named paths (below) | Yard ticket |
+| F6 | The charters for flywheel and surveyor on yard: what each decides and which parks it takes | Each role, ratified by the other |
+| F7 | The old tools' figure for hands per merged ticket, for the batch's kind of ticket. Counted on 2026-12-12 over 7 merged `ready-for-agent` tickets: a median of 1 flywheel ruling and a mean of 2.3, or 2 and 3.3 counting the mark-ready step. `needs-plan` tickets take 6 to 15 | Done |
+| F8 | t-350's findings that a second repo needs | Yard tickets |
+| F9 | Draft pull requests (below) | Yard ticket |
+
+### A second review for named paths
+
+Fiber's surveyor asks for a second review, from a third model family or a surveyor approval on the PR, on changes to its reviewer, its sandbox and permission code, and its release and update channel. A quiet change there is a safety regression. Yard has no rule for this.
+
+A repo's config names the paths, with the role whose approval stands in for the second review:
+
+```toml
+[repos."<owner>/<name>".second_review]
+paths = [
+  "crates/loop/src/reviewer", "crates/routing/src/reviewer", "crates/main/src/reviewer",
+  "crates/loop/src/sandbox", "crates/tools/src/shell/sandbox", "crates/loop/src/permission",
+  "crates/config/src/rules", "crates/contract/src/rules", "crates/log/src/escalations",
+  "crates/cli/src/login",
+  "crates/cli/src/release", "crates/cli/src/update",
+  "crates/extensions/src/release", "crates/extensions/src/update",
+  "scripts/release",
+]
+role = "surveyor"
+```
+
+The paths are prefixes, so a test file beside the code matches too: weakening a test there is the same regression. The list is Fiber's, as its surveyor settled it: the reviewer, the sandbox and permission rules, the record of what the reviewer allowed, provider login, and the release and update channels of Fiber and its extensions.
+
+When a pushed head's diff touches a named path, the merge waits for one more review, from a model family neither the builder nor the first reviewer used, or for an approval by `role` on the PR. The wait is a merge wait with cause `second_review`, not a park. Its findings go through the usual fix rounds. A diff that changes what a required check does needs `role`'s approval whatever the paths, as Fiber's workflow already says.
+
+Until F5 merges, the batch carries no ticket that touches a named path.
+
+### Draft pull requests
+
+Fiber's workflow keeps a pull request a draft until its review loop is done. A draft runs the same CI jobs, with mutation tests only once the `mutants` label is on, and reports its verdict as `CI (draft)`. Marking the PR ready runs CI again at the same head, reusing that head's mutation pass, and reports the required `CI`. Yard opens every PR ready today.
+
+A repo's config says so:
+
+```toml
+[repos."<owner>/<name>".pull_requests]
+draft = true
+labels = ["mutants"]
+draft_checks = ["CI (draft)"]
+```
+
+With `draft` set, yard opens the PR as a draft carrying `labels`. While it is a draft, CI on a pushed head is judged against `draft_checks` in place of `required_checks`, so the review rounds and their fix pushes go on as today. When the last review round ends with no open finding, yard marks the PR ready and the head waits for `required_checks` as usual. A head pushed after that, by a fix for a failed check, keeps the PR ready. Marking ready is yard's own GitHub call, made with yardd's credentials, so a lane needs no new permission. It needs the same pull request write access yard already uses to open PRs; if the App's installation on a repo lacks it, widening the installation is the owner's decision, not part of this ticket.
+
+Until F9 merges, Fiber's flywheel marks each batch PR ready by hand when its review is done, as it does for the old tools. That counts as a hand in the batch's measures.
+
+### Not in the batch
+
+- A ticket that needs a provider's credentials for a live-model test.
+- A second fix PR on a ticket whose first PR is still open. The old tools split such a fix into a new ticket. Yard does the same until it is shown to be common.
+- The old tools' retirement for Fiber. That waits for section 7's switch.

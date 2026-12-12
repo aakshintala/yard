@@ -418,8 +418,9 @@ pub(crate) fn build_args(yard: &Path) -> Vec<OsString> {
 ///
 /// That includes the variables cargo keeps in a build's fingerprint: a build
 /// that differs in one rebuilds what it covers, and so does the next cargo run
-/// with the outer value. `LIBSQLITE3_FLAGS` (CI sets it) rebuilds SQLite and
-/// all above it; `CARGO_INCREMENTAL` (CI's cache sets it) rebuilds this crate.
+/// with the outer value. `LIBSQLITE3_FLAGS` (`.cargo/config.toml` sets it)
+/// rebuilds SQLite and all above it; `CARGO_INCREMENTAL` (CI's cache sets it)
+/// rebuilds this crate.
 pub(crate) fn pinned() -> [(&'static str, Option<&'static str>); 9] {
     [
         ("PATH", option_env!("PATH")),

@@ -1,0 +1,11 @@
+{
+  "public_key": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+  "key_fingerprint": "3f9a 0c41 d27e 88b5",
+  "key_made_at": "2026-12-11T14:20:05Z",
+  "contact": true,
+  "settings": { "permission": true, "needs_you": true, "alerts": true, "replies": false },
+  "devices": [
+    { "id": 1, "label": "iPhone, Safari", "added_at": 1796198400000, "last_sent_at": 1796213400000, "failing": false },
+    { "id": 2, "label": "Mac, Safari", "added_at": 1796200000000, "last_sent_at": null, "failing": true }
+  ]
+}

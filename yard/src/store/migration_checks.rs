@@ -444,6 +444,12 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ((SELECT MIN(id) FROM activations), 'x', 'x', 'x', 1, 1);",
     ),
     (
+        // Only a failed job has an `error`, and a queued one is not failed.
+        "summary_jobs",
+        "INSERT INTO summary_jobs (topic, upto, state, reserve, at)
+             VALUES ((SELECT MIN(id) FROM posts), (SELECT MIN(id) FROM posts), 'queued', 1, 1);",
+    ),
+    (
         // `issue` is 0 unless the kind is `issue`.
         "holds",
         "INSERT INTO holds (ticket_id, kind, issue, until, set_at)

@@ -88,11 +88,14 @@ pub const MAX_ERRORS: u32 = 3;
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct Dispatcher {
+    /// The config file in force, which a reload replaces.
+    live: crate::config::Live,
+    /// The config file as this tick took it from `live`
+    /// (`docs/design/settings.md`, "`yard config reload`").
+    file: Arc<Config>,
     /// The config in force: `file` with the set values, read again at each
     /// tick (`docs/design/settings.md`).
     config: Config,
-    /// The config file as loaded.
-    file: Config,
     store: Store,
     clock: Arc<dyn Clock>,
     lanes: Arc<dyn Lanes>,
@@ -124,18 +127,21 @@ pub enum DispatchError {
 
 impl Dispatcher {
     pub fn new(
-        config: Config,
+        config: impl Into<crate::config::Live>,
         clock: Arc<dyn Clock>,
         lanes: Arc<dyn Lanes>,
         shared: Arc<Shared>,
     ) -> Result<Dispatcher, StoreError> {
-        let store = Store::open_configured(&config, clock.clone())?;
+        let live = config.into();
+        let file = live.get();
+        let store = Store::open_configured(&file, clock.clone())?;
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
         let dispatcher = Dispatcher {
-            config: crate::settings::in_force(&config, &store)?,
-            file: config,
+            live,
+            config: crate::settings::in_force(&file, &store)?,
+            file,
             store,
             clock,
             lanes,
@@ -159,27 +165,26 @@ impl Dispatcher {
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
     /// the next tick runs as usual.
     pub fn run(mut self) {
-        let every = Duration::from_secs(self.config.service.tick_secs);
         loop {
             match std::panic::catch_unwind(AssertUnwindSafe(|| self.tick())) {
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
                 Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
-            std::thread::sleep(every);
+            std::thread::sleep(Duration::from_secs(self.live.get().service.tick_secs));
         }
     }
 
-    /// Wait for every pass this dispatcher launched to end.
-    pub fn settle(&mut self) {
-        for pass in self.passes.drain(..) {
-            let _ = pass.join();
+    /// Take the config in force for this tick. After a reload, the store
+    /// is opened again under the new config, so what it was given from the
+    /// file (park routing, `[owner] once_days`, the tools' repo) is the
+    /// file's in force too.
+    fn take_config(&mut self) -> Result<(), StoreError> {
+        let file = self.live.get();
+        if !Arc::ptr_eq(&file, &self.file) {
+            self.store = Store::open_configured(&file, self.clock.clone())?;
+            self.file = file;
         }
-    }
-
-    /// One look for work. Returns the tickets it launched a pass for.
-    pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
-        self.passes.retain(|pass| !pass.is_finished());
         // A value `yard set` stored since the last tick is in force from
         // this one; a pass started before keeps its own.
         // A store that cannot be read leaves the values of the last tick in
@@ -195,6 +200,20 @@ impl Dispatcher {
                 eprintln!("yardd: reading the set values: {error}; the last tick's are in force")
             }
         }
+        Ok(())
+    }
+
+    /// Wait for every pass this dispatcher launched to end.
+    pub fn settle(&mut self) {
+        for pass in self.passes.drain(..) {
+            let _ = pass.join();
+        }
+    }
+
+    /// One look for work. Returns the tickets it launched a pass for.
+    pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
+        self.passes.retain(|pass| !pass.is_finished());
+        self.take_config()?;
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config
@@ -241,6 +260,7 @@ impl Dispatcher {
         self.read_main();
         self.read_releases();
         self.sync_issues();
+        self.ask_triage();
         self.read_hosts();
         // A harness wait on a host whose worker is not connected cannot be
         // told from a gap: that host's own wait alerts (D-164-2).
@@ -277,6 +297,14 @@ impl Dispatcher {
         self.read_guards();
         backup?;
         Ok(launched?)
+    }
+
+    /// Ask `[console] triage` about the bugs the conductor filed that have
+    /// no milestone after a day (`docs/design/order.md`, O8; D-531-1).
+    fn ask_triage(&self) {
+        if let Err(error) = self.store.ask_triage(self.config.triage()) {
+            eprintln!("yardd: asking triage about bugs with no milestone: {error}");
+        }
     }
 
     /// End and start activations (`docs/design/roles.md`, section 3) on
@@ -3480,6 +3508,41 @@ mod tests {
         assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
     }
 
+    /// Order O8 (D-531-1): the post goes to `[console] triage`, not to the
+    /// repo's `import.triage`, which defaults to `surveyor`.
+    #[test]
+    fn an_untriaged_bug_is_posted_to_the_console_triage_role() {
+        let dir = TempDir::new("disp", "triage-role");
+        let text = format!(
+            "{}\n[console]\nlisten = \"127.0.0.1:0\"\ntriage = \"flywheel\"\n",
+            crate::config::testing::text("yard.db")
+        );
+        let config = Config::parse(&text, dir.path()).unwrap();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let planned = ticket(&store, "planned", &[]).id;
+        store.set_milestone(planned, Some("v1")).unwrap();
+        let from = ticket(&store, "from", &[]).id;
+        let mut new = crate::store::testing::new_ticket("Drops an item", &[]);
+        new.kind = crate::store::TicketKind::Bug;
+        let bug = store.new_ticket(&new).unwrap().id;
+        store
+            .append_event(from, "flake.filed", &serde_json::json!({"ticket": bug}))
+            .unwrap();
+        fake.advance(Duration::from_secs(24 * 60 * 60));
+        let dispatcher =
+            Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+        dispatcher.ask_triage();
+        let asked = store
+            .events(bug)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.name == crate::store::TRIAGE_ASKED)
+            .unwrap();
+        assert_eq!(asked.payload["to"], "flywheel");
+    }
+
     /// With a cap of one, ticket A finishing and ticket B starting never
     /// shows two lanes in use: the claims and the running set are read
     /// together.
@@ -6423,7 +6486,7 @@ mod tests {
         store
             .claim(id, &holder(&host), Duration::from_secs(3600))
             .unwrap();
-        (config, shared, store, id, wait, host, dir)
+        (config.clone(), shared, store, id, wait, host, dir)
     }
 
     /// D-164-1: a ticket that waits on a harness holds no lane, so with a

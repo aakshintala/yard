@@ -64,8 +64,8 @@ pub const RETRY_AFTER: [Duration; 3] = [
 const RETRY_AFTER_DEFAULT: Duration = Duration::from_secs(60);
 /// How long the signature on a send is good for (RFC 8292 caps it at 24 hours).
 const SIGNATURE_LIFE: Duration = Duration::from_secs(12 * 60 * 60);
-/// The longest label a device may carry, in bytes.
-pub const LABEL_MAX_BYTES: usize = 60;
+/// The longest label a device may carry, in characters (D-288-1).
+pub const LABEL_MAX_CHARS: usize = 40;
 /// The longest endpoint taken, in bytes.
 const ENDPOINT_MAX_BYTES: usize = 2048;
 
@@ -170,11 +170,30 @@ impl PushKey {
         self.pair.public_key().public_key().to_bytes_uncompressed()
     }
 
-    /// The SHA-256 of the public half, its first 16 bytes in hex pairs, so
-    /// a new pair is seen.
+    /// The SHA-256 of the raw public half: its first 16 hex digits in four
+    /// groups of 4, separated by spaces (D-288-1). The one form System
+    /// shows and `yardd` logs, so a new pair is seen.
     pub fn fingerprint(&self) -> String {
-        let digest = ring::digest::digest(&ring::digest::SHA256, &self.public_bytes());
-        digest.as_ref()[..16]
+        let hex: String = self
+            .digest()
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        [&hex[0..4], &hex[4..8], &hex[8..12], &hex[12..16]].join(" ")
+    }
+
+    fn digest(&self) -> Vec<u8> {
+        ring::digest::digest(&ring::digest::SHA256, &self.public_bytes())
+            .as_ref()
+            .to_vec()
+    }
+
+    /// What a subscription is bound to: the first 16 bytes of the same
+    /// digest in hex pairs. It is kept as ticket 36 stored it, so a device
+    /// subscribed before the shown form changed stays subscribed.
+    fn binding_id(&self) -> String {
+        self.digest()[..16]
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<Vec<_>>()
@@ -209,7 +228,7 @@ pub fn binding(config: &Config, key: &PushKey) -> String {
                     .map_or_else(|| origin.clone(), |(origin, _)| origin),
                 None => format!("http://{}", console.listen),
             });
-    format!("{}@{origin}", key.fingerprint())
+    format!("{}@{origin}", key.binding_id())
 }
 
 /// Read the key file and end every subscription not made under it and this
@@ -617,7 +636,10 @@ struct Retry {
 
 /// The thread that sends notifications.
 pub struct Pusher {
+    /// The config as of the last tick: taken again from `live`, when there
+    /// is one, at the start of each tick.
     pub config: Config,
+    live: Option<crate::config::Live>,
     pub clock: Arc<dyn Clock>,
     pub hub: Arc<Hub>,
     pub transport: Arc<dyn Transport>,
@@ -648,6 +670,7 @@ impl Pusher {
     ) -> Result<Pusher, StoreError> {
         let pusher = Pusher {
             config,
+            live: None,
             clock,
             hub,
             transport,
@@ -670,6 +693,14 @@ impl Pusher {
         Ok(pusher)
     }
 
+    /// A sender that follows `live`: each tick uses the config in force
+    /// then, so a reload's contact, hosts and origin reach the next
+    /// notification.
+    pub fn following(mut self, live: crate::config::Live) -> Pusher {
+        self.live = Some(live);
+        self
+    }
+
     pub fn run(mut self) {
         loop {
             let done = Store::open_configured(&self.config, self.clock.clone())
@@ -686,6 +717,9 @@ impl Pusher {
     /// A post or record counts as handled only once its notification is
     /// made, so an error leaves it for the next tick.
     pub fn tick(&mut self, store: &Store) -> Result<(), StoreError> {
+        if let Some(live) = &self.live {
+            self.config = (*live.get()).clone();
+        }
         while self.hub.take_test() {
             if let Err(error) = self.notify(store, &Notice::test()) {
                 self.hub.ask_test();
@@ -807,7 +841,9 @@ impl Pusher {
         let (key, ended) = end_stale(&self.config, store, YARDD, "key or origin changed")?;
         if ended > 0 {
             eprintln!(
-                "yardd: notifications: {ended} subscription(s) ended: the key or origin changed"
+                "yardd: notifications: {ended} subscription(s) ended: the key or origin changed \
+                 (key {})",
+                key.fingerprint()
             );
         }
         Ok(key)

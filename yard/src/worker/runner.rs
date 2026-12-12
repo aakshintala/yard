@@ -377,6 +377,14 @@ impl Runner {
             super::protocol::CacheCall::SlotDirs => {
                 serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
             }
+            super::protocol::CacheCall::Guards => {
+                // Null when the host cannot say (no guard directory, no
+                // process list): yardd then keeps every hold.
+                let guards = slots::running_guards(&self.config.worktrees)
+                    .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
+                    .ok();
+                serde_json::to_value(guards)
+            }
         };
         value
             .map(Answer::Value)
@@ -1022,6 +1030,7 @@ impl Runner {
             tokens: result.tokens,
             usage: result.usage,
             output: result.output,
+            cut: result.cut,
             files,
         }))
     }
@@ -1261,6 +1270,13 @@ impl Runner {
                     line,
                 } => json(serde_json::to_value(
                     git.has_line(&worktree, &commit, &path, &line)?,
+                )),
+                GitCall::MainHolds {
+                    worktree,
+                    path,
+                    quotes,
+                } => json(serde_json::to_value(
+                    git.main_holds(&worktree, &path, &quotes)?,
                 )),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
