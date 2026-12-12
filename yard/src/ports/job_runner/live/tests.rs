@@ -1207,6 +1207,79 @@ fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
     }
 }
 
+/// The first sentence of `text` that names `yard job end` and the word
+/// "once". A soft-wrapped Markdown line is part of its sentence; a blank
+/// line, a list item, a heading or a code fence starts a new one.
+fn sentence_with_once_about_job_end(text: &str) -> Option<String> {
+    let mut blocks = vec![String::new()];
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let starts_block = trimmed.is_empty()
+            || trimmed.starts_with(['#', '-', '*', '>'])
+            || trimmed.starts_with("```")
+            || trimmed
+                .split_once(". ")
+                .is_some_and(|(n, _)| n.parse::<u32>().is_ok());
+        if starts_block {
+            blocks.push(String::new());
+        }
+        let block = blocks.last_mut().unwrap();
+        if !block.is_empty() {
+            block.push(' ');
+        }
+        block.push_str(trimmed);
+    }
+    blocks
+        .iter()
+        .flat_map(|block| block.split(". "))
+        .find(|sentence| {
+            sentence.contains("`yard job end")
+                && sentence
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word.eq_ignore_ascii_case("once"))
+        })
+        .map(str::to_string)
+}
+
+/// t-507: no brief says "once" about `yard job end`. yard already refuses a
+/// second end after `recorded`, and the word led a harness's command
+/// reviewer to refuse the agent's first, or a corrected, closing call.
+#[test]
+fn no_brief_says_once_about_yard_job_end() {
+    let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    for entry in fs::read_dir(&briefs).unwrap() {
+        let path = entry.unwrap().path();
+        let brief = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            sentence_with_once_about_job_end(&brief),
+            None,
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// The check catches "once" on the same line as `yard job end`, and on the
+/// next line of the same sentence, and leaves a separate sentence, list item
+/// or paragraph alone.
+#[test]
+fn the_once_check_follows_sentences_across_soft_line_breaks() {
+    let same_line =
+        "End by running `yard job end <outcome> --form <file>` once, where it holds JSON.";
+    let wrapped =
+        "End by running `yard job end <outcome> --form <file>`\nonce, where the file holds JSON.";
+    let wrapped_earlier = "End with\n`yard job end`. Then, once\nthe file is ready, stop.";
+    for text in [same_line, wrapped] {
+        assert!(sentence_with_once_about_job_end(text).is_some(), "{text}");
+    }
+    let other_sentence = "End with `yard job end`. Run the tests once.";
+    let other_paragraph = "End with `yard job end`.\n\nRun the tests once.";
+    let other_item = "- End with `yard job end`\n- Run the tests once";
+    for text in [wrapped_earlier, other_sentence, other_paragraph, other_item] {
+        assert_eq!(sentence_with_once_about_job_end(text), None, "{text}");
+    }
+}
+
 /// Every brief that carries the ticket names the repo docs: `{{docs}}` is
 /// filled with the section the conductor built, and left empty when there
 /// is none.
@@ -1284,7 +1357,7 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
     let _ = std::fs::remove_dir_all(&repo);
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = crate::testing::command("git")
             .current_dir(&repo)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
@@ -1456,7 +1529,13 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
     assert!(brief.contains("Do not delegate further."));
     // The way to end, which every author brief shares, is not counted.
     let own = &brief[..brief.find("## How to end").unwrap()];
+    // Nor is t-507's open-file limit line, which every brief that runs
+    // tests shares until the harness raises its own limit.
     let words = own
+        .lines()
+        .filter(|line| !line.starts_with("<!-- t-507") && !line.starts_with("On macOS, raise"))
+        .collect::<Vec<_>>()
+        .join("\n")
         .replace("{{brief}}", "")
         .replace("{{docs}}", "")
         .split_whitespace()
