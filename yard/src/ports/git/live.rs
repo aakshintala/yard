@@ -4631,15 +4631,60 @@ mod tests {
         (sandbox, worktree, head, merged)
     }
 
-    /// The repo's own merge check (`scripts/merge-check.sh`) on `path`.
-    fn merge_check(path: &Path) -> std::process::Output {
+    /// The repo's own merge check (`scripts/merge-check.sh`) on `path`, with
+    /// `CARGO` a stub that logs each run to `clippy.log` in the sandbox and
+    /// passes: the hermetic PATH has no cargo, and the clippy recheck runs
+    /// whenever main has moved past the head (t-626).
+    fn merge_check(sandbox: &Sandbox, path: &Path) -> std::process::Output {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/merge-check.sh");
+        let cargo = sandbox.root.join("cargo");
+        fs::write(&cargo, "#!/bin/sh\necho \"$PWD $*\" >> \"$CLIPPY_LOG\"\n").unwrap();
+        fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         crate::testing::command("sh")
+            .env("CARGO", &cargo)
+            .env("CLIPPY_LOG", sandbox.root.join("clippy.log"))
             .arg(script)
             .arg(path)
             .current_dir(path)
             .output()
             .unwrap()
+    }
+
+    /// The runs of the stub cargo `merge_check` logged, one line each.
+    fn clippy_runs(sandbox: &Sandbox) -> Vec<String> {
+        fs::read_to_string(sandbox.root.join("clippy.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// t-632: a head built on main as it is gets no clippy recheck.
+    #[test]
+    fn the_merge_check_skips_the_clippy_recheck_when_main_has_not_moved() {
+        let sandbox = Sandbox::new();
+        let checks = "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n";
+        sandbox.push_to_main("checks", "src/store/migration_checks.rs", checks);
+        let base = format!("{MIGRATIONS}/202612111000_base.sql");
+        sandbox.push_to_main("base", &base, "CREATE TABLE base (id INTEGER);\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "src/feature.rs", "\n");
+        sandbox.git.commit(&worktree, "t-7: feature").unwrap();
+
+        let check = merge_check(&sandbox, &worktree.path);
+
+        assert!(
+            check.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        );
+        let said = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            said.contains("main has not moved past the head; no clippy recheck"),
+            "{said}"
+        );
+        assert_eq!(clippy_runs(&sandbox), Vec::<String>::new());
     }
 
     /// t-542: two branches each add a migration at one version. Once the
@@ -4650,7 +4695,7 @@ mod tests {
         let (sandbox, worktree, mine, merged) = two_branches_at_one_version();
         let path = &worktree.path;
         let main = CommitSha(sandbox.remote_head("main"));
-        let clash = merge_check(path);
+        let clash = merge_check(&sandbox, path);
         assert!(
             !clash.status.success(),
             "the clash shows before the renumber"
@@ -4703,12 +4748,20 @@ mod tests {
             "{search}"
         );
         assert!(search.contains("202612111100_secondary"), "{search}");
-        let check = merge_check(path);
+        let check = merge_check(&sandbox, path);
         assert!(
             check.status.success(),
             "{}{}",
             String::from_utf8_lossy(&check.stdout),
             String::from_utf8_lossy(&check.stderr)
+        );
+        // Main moved past the branch's head, so the recheck ran clippy, once,
+        // in the worktree.
+        let runs = clippy_runs(&sandbox);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(
+            runs[0].ends_with("clippy --locked --all-targets -- -D warnings"),
+            "{runs:?}"
         );
         // A second look finds nothing more to renumber.
         let again = sandbox
