@@ -4633,6 +4633,7 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
     }
 }
 
@@ -4694,6 +4695,7 @@ fn rerun_check(failed: &[&str], flaky: &[&str]) -> (JobState, JobOutput) {
         flaky: names(flaky),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
     };
     (state, output)
 }
@@ -4800,6 +4802,7 @@ fn check_ended(exit: &str) -> JobOutput {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
     }
 }
 
@@ -4818,6 +4821,7 @@ fn timed_out(
         exit: "timeout".to_string(),
         running: names(running),
         base_timed_out,
+        token_lost: false,
         flaky: Vec::new(),
     }
 }
@@ -5089,6 +5093,58 @@ fn a_check_lost_a_third_time_on_one_head_parks_and_an_unpark_allows_two_more() {
         .script(JobKind::Check, JobState::Failed, check_ended("lost"));
     assert_eq!(world.run(ticket), done());
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 5);
+}
+
+/// A failed check whose runner lost its lane token in a restart had no
+/// base run.
+fn token_lost() -> JobOutput {
+    let mut output = check_ended("exit 101");
+    if let JobOutput::Check { token_lost, .. } = &mut output {
+        *token_lost = true;
+    }
+    output
+}
+
+/// t-497, D-497-1: a check that lost its lane token in a restart runs again
+/// as a new job with a fresh token, starting no repair; it is not a host
+/// loss.
+#[test]
+fn a_check_that_lost_its_lane_token_runs_again_as_a_new_job() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, token_lost());
+    assert_eq!(world.run(ticket), done());
+    let record = world.record(ticket);
+    assert_eq!(record[2..5], ["build.done", "check.lost", "check.done"]);
+    assert!(!record.contains(&"check.failed".to_string()));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+}
+
+/// t-497, D-497-1: a check that loses its lane token a second time in a row
+/// on one head parks `job_failed` saying so, once, with no repair.
+#[test]
+fn a_check_that_lost_its_lane_token_twice_parks_job_failed() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..2 {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, token_lost());
+    }
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("lane token"), "{}", report.seen);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    let record = world.record(ticket);
+    assert_eq!(record.iter().filter(|n| *n == "check.lost").count(), 1);
+    assert!(!record.contains(&"check.failed".to_string()));
 }
 
 #[test]

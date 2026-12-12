@@ -110,9 +110,19 @@ pub enum Event {
     /// exit, as when the service stops. The check runs again on `commit`, up
     /// to [`LOST_CHECKS`] times since the last `unparked`.
     ///
+    /// `token_lost`: the check failed, but ran with a lane token its runner
+    /// lost in a restart, so it had no base run. It runs again once as a new
+    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]
+    /// (D-497-1).
+    ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
-    CheckLost { job: JobId, commit: CommitSha },
+    CheckLost {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_lost: bool,
+    },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]

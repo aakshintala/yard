@@ -504,6 +504,11 @@ pub enum JobOutput {
     /// leaves the job succeeded with `exit` still the first run's failure:
     /// that is how a check that passed on its rerun is told from one that
     /// passed at once.
+    ///
+    /// `token_lost`: the check ran with a lane token its runner lost in a
+    /// restart (tokens are never on disk), so it got no base run and
+    /// `failed_on_base` is empty. The conductor runs the check again as a new
+    /// job with a fresh token (D-497-1).
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
@@ -515,6 +520,8 @@ pub enum JobOutput {
         running: Vec<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         base_timed_out: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_lost: bool,
     },
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
