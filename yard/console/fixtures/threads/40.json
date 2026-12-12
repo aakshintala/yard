@@ -158,7 +158,13 @@
   "root_text": "Schedule the maintenance window this week?",
   "sightings_7d": null,
   "state": "closed",
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "ticket": null,
   "title": "Schedule the maintenance window this week?",
   "to": "owner",
