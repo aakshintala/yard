@@ -79,9 +79,12 @@ cargo="${CARGO:-cargo}"
 main=refs/remotes/origin/main
 root=$(git -C "$crate" rev-parse --show-toplevel 2>/dev/null) || exit 0
 main_sha=$(git -C "$root" rev-parse -q --verify "$main^{commit}") || exit 0
-# The PR head: the first parent of the merge with main yard made, else HEAD.
+# The PR head: HEAD, unless HEAD is the merge with main yard just made, which
+# no remote ref holds (the pushed head is on the remote, and a PR head that
+# already merged main is not a merge made now); then its first parent.
 head=HEAD
-if [ "$(git -C "$root" rev-parse -q --verify 'HEAD^2' || true)" = "$main_sha" ]; then
+if [ "$(git -C "$root" rev-parse -q --verify 'HEAD^2' || true)" = "$main_sha" ] &&
+  [ -z "$(git -C "$root" for-each-ref --count=1 --contains HEAD refs/remotes/origin)" ]; then
   head='HEAD^1'
 fi
 if git -C "$root" merge-base --is-ancestor "$main_sha" "$head"; then
@@ -124,16 +127,31 @@ for dir in $dirs; do
     echo "merge-check.sh: $cargo did not run (exit $status)"
     exit 1
   fi
+  # Main alone is judged with its output kept out of this one's: the failure
+  # the lane must fix is the merged tree's, and stays the last thing printed.
   if [ -z "$scratch" ]; then
     scratch=$(mktemp -d)
     git -C "$root" worktree add --quiet --detach "$scratch/main" "$main_sha"
   fi
   echo "merge-check.sh: clippy failed on the merged tree; running it on main alone"
-  if CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/$dir/target}" lint "$scratch/main/$dir"; then
+  if [ ! -d "$scratch/main/$dir" ]; then
+    echo "merge-check.sh: main has no crate in $dir, so no failure there is main's"
+    failed=1
+    continue
+  fi
+  main_status=0
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/$dir/target}" lint "$scratch/main/$dir" \
+    >"$scratch/main.log" 2>&1 || main_status=$?
+  if [ "$main_status" -eq 0 ]; then
     echo "merge-check.sh: clippy fails on the merge with main and passes on main: the merge does not build"
     failed=1
-  else
+  elif [ "$main_status" -eq 101 ]; then
     echo "merge-check.sh: clippy fails on main too: the failure is main's, so this merge is not held for it"
+    tail -n 20 "$scratch/main.log"
+  else
+    echo "merge-check.sh: clippy on main alone did not run to a result (exit $main_status): the merge is held"
+    tail -n 20 "$scratch/main.log"
+    failed=1
   fi
 done
 exit "$failed"

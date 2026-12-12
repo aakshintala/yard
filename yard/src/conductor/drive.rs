@@ -1594,9 +1594,17 @@ impl Conductor<'_> {
         // A merge with main whose tree passed the merge check on this host
         // before, as a retry after the base moved or the lock ran out, is
         // answered by its receipt (pipeline.md section 5) and not run again.
+        // The script's result depends on the head and main it merged, not
+        // on the tree alone (it runs clippy only when main is not in the
+        // head, and passes a clippy failure main has too): a merge is keyed
+        // by both parents as well.
+        let merged_of = match &base {
+            Some(main) => vec![format!("head {}", pushed.0), format!("main {}", main.0)],
+            None => Vec::new(),
+        };
         let receipt = match self.git.changed(worktree)? {
             true => None,
-            false => self.receipt_key(ticket, worktree, &commit, Some(command))?,
+            false => self.receipt_key(ticket, worktree, &commit, Some((command, &merged_of)))?,
         };
         if let Some(key) = &receipt
             && self.store.receipt(key, self.receipt_window())?.is_some()
@@ -3629,13 +3637,15 @@ impl Conductor<'_> {
     /// `None` when receipts are off for the repo or the runner cannot say
     /// what its check runs. With `merge_check`, the receipt of the repo's
     /// merge check in place of its check: that command under the same
-    /// `check_env`, marked so it never answers the check itself.
+    /// `check_env`, marked so it never answers the check itself, and the
+    /// commits the merge was made of (`merged_of`), which its result depends
+    /// on as well as the tree.
     fn receipt_key(
         &self,
         ticket: &Ticket,
         worktree: &Worktree,
         commit: &CommitSha,
-        merge_check: Option<&str>,
+        merge_check: Option<(&str, &[String])>,
     ) -> Result<Option<ReceiptKey>, ConductorError> {
         let command = match self.config().receipt_days {
             0 => None,
@@ -3644,11 +3654,12 @@ impl Conductor<'_> {
         let Some(mut command) = command else {
             return Ok(None);
         };
-        if let Some(merge_check) = merge_check
+        if let Some((merge_check, merged_of)) = merge_check
             && let Some(first) = command.first_mut()
         {
             *first = merge_check.to_string();
             command.insert(0, "merge_check".to_string());
+            command.extend(merged_of.iter().cloned());
         }
         Ok(Some(ReceiptKey {
             repo: ticket.repo.clone(),

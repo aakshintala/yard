@@ -100,8 +100,16 @@ fn a_listed_shared_version_passes_and_a_third_file_at_it_fails() {
 /// A cargo whose clippy logs where it ran to `$CLIPPY_LOG` and fails when
 /// the tree holds `broken`, or both `half1` and `half2`: two changes that
 /// each build alone and not together.
+///
+/// In the checkout of main alone it prints a long build log first, and exits
+/// with `$MAIN_EXIT` when that is set.
 const FAKE_CARGO: &str = r#"#!/bin/sh
 echo "$PWD $*" >> "$CLIPPY_LOG"
+case "$PWD" in
+  */main/yard|*/main/app)
+    seq 1 300 | sed 's/^/   Compiling crate-/'
+    if [ -n "${MAIN_EXIT:-}" ]; then exit "$MAIN_EXIT"; fi ;;
+esac
 if [ -e broken ] || { [ -e half1 ] && [ -e half2 ]; }; then
   echo "error[E0599]: no field \`lane\` on type \`JobSpec\`"
   exit 101
@@ -174,11 +182,16 @@ impl Clone {
     }
 
     fn run(&self) -> (Output, Vec<String>) {
+        self.run_with(&[])
+    }
+
+    fn run_with(&self, env: &[(&str, &str)]) -> (Output, Vec<String>) {
         let log = self.tools.join("clippy.log");
         let output = hermetic::command("sh")
             .env("PATH", hermetic::path_with(&["git"]))
             .env("CARGO", self.tools.join("cargo"))
             .env("CLIPPY_LOG", &log)
+            .envs(env.iter().copied())
             .arg(Path::new(CRATE).join("scripts/merge-check.sh"))
             .arg(self.root.join("yard"))
             .output()
@@ -261,6 +274,75 @@ fn a_clippy_failure_main_has_too_is_main_s_and_passes() {
     assert!(output.status.success(), "{}", text(&output));
     assert!(
         text(&output).contains("the failure is main's"),
+        "{}",
+        text(&output)
+    );
+    assert_eq!(ran.len(), 2, "{ran:?}");
+}
+
+#[test]
+fn a_head_that_already_merged_main_runs_no_clippy() {
+    let clone = Clone::new("pushed-merge");
+    clone.diverge("yard/other", "yard/feature", true);
+    // The merge is the PR head itself, pushed: not one made at this step.
+    let head = clone.git(&["rev-parse", "HEAD"]);
+    clone.git(&["update-ref", "refs/remotes/origin/pr", &head]);
+
+    let (output, ran) = clone.run();
+
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(ran.is_empty(), "{ran:?}");
+}
+
+#[test]
+fn the_compiler_errors_of_the_merge_are_the_last_lines_after_a_long_main_build() {
+    let clone = Clone::new("long-main");
+    clone.diverge("yard/half2", "yard/half1", true);
+
+    let (output, _) = clone.run();
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let last: Vec<&str> = stdout.lines().rev().take(200).collect();
+    assert!(
+        last.iter().any(|line| line.contains("error[E0599]")),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("crate-300"), "{stdout}");
+}
+
+#[test]
+fn a_crate_main_does_not_have_that_fails_clippy_holds_the_merge() {
+    let clone = Clone::new("new-app");
+    clone.git(&["rm", "-q", "-r", "app"]);
+    clone.commit("main has no app");
+    clone.diverge("yard/other", "app/broken", false);
+    write(&clone.root, "app/Cargo.toml");
+    clone.commit("the app is new");
+    clone.git(&["merge", "-q", "--no-edit", "refs/remotes/origin/main"]);
+
+    let (output, ran) = clone.run();
+
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(
+        text(&output).contains("main has no crate in app"),
+        "{}",
+        text(&output)
+    );
+    // Both crates on the merge; main alone is not run for the new one.
+    assert_eq!(ran.len(), 2, "{ran:?}");
+}
+
+#[test]
+fn a_main_only_cargo_that_does_not_run_to_a_result_holds_the_merge() {
+    let clone = Clone::new("main-dies");
+    clone.diverge("yard/half2", "yard/half1", true);
+
+    let (output, ran) = clone.run_with(&[("MAIN_EXIT", "2")]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(
+        text(&output).contains("did not run to a result (exit 2)"),
         "{}",
         text(&output)
     );
