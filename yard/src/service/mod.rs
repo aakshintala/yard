@@ -933,6 +933,7 @@ pub fn reserve_unfinished(
             disk_gb: hold.disk_gb,
             hold_secs: None,
             claim_within: None,
+            first: false,
         };
         slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
         if let Some(left) = unclaimed_for {

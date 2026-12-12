@@ -363,6 +363,17 @@ impl FakeGit {
             .insert(CommitSha(commit.to_string()), tree.to_string());
     }
 
+    /// Give the merge commit `commit` the parents `parents`, head first.
+    pub fn set_parents(&self, commit: &str, parents: &[&str]) {
+        self.merges.borrow_mut().insert(
+            CommitSha(commit.to_string()),
+            parents
+                .iter()
+                .map(|sha| CommitSha(sha.to_string()))
+                .collect(),
+        );
+    }
+
     /// From now on `changed` says what the worktree holds, as live git
     /// does: clean now and after each commit, changed after
     /// [`FakeGit::touch`].
