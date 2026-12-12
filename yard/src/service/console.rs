@@ -239,6 +239,7 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         403 => "Forbidden",
         409 => "Conflict",
+        429 => "Too Many Requests",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         421 => "Misdirected Request",
@@ -578,9 +579,10 @@ impl Console {
         if push::routed(path) {
             return self.push(request, by.as_ref());
         }
-        // `GET /api/topics` reads; `POST` to the same path starts a thread.
+        // `GET /api/topics` reads; `POST` to the same path starts a thread. `GET
+        // /api/permissions/{id}` reads the request `POST` to it answers.
         if let Some(write) = writes::Target::of(path)
-            && !(read && write == writes::Target::Open)
+            && !(read && matches!(write, writes::Target::Open | writes::Target::Permission(_)))
         {
             // `by` is there only for a write past the tiers.
             return match (&by, method) {
@@ -631,6 +633,18 @@ impl Console {
                 }
             },
             "/api/status" => self.status(request),
+            "/api/settings" => self.read("/api/settings", |store| {
+                // `operating[]` waits for settings.md's ticket 1, the store
+                // behind `yard set`; `files` is live now (D-326-2, D-326-6).
+                Ok(Some(json!({
+                    "operating": [],
+                    "kept": [{
+                        "key": "console.files_max_total_bytes",
+                        "value": self.config.get().file_limits().max_total,
+                    }],
+                    "files": { "used_bytes": store.files_used_bytes()? },
+                })))
+            }),
             "/api/activity" => {
                 let query = target.split('#').next().unwrap_or("");
                 let query = query.split_once('?').map_or("", |(_, query)| query);
@@ -720,6 +734,13 @@ impl Console {
                     self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix(VIEWER) {
                     self.viewer(request, id)
+                } else if let Some(id) = path.strip_prefix("/api/permissions/") {
+                    match id.parse::<i64>() {
+                        Ok(id) => self.read("/api/permissions/{id}", |store| {
+                            topics::permission_input(store, id)
+                        }),
+                        Err(_) => Answer::error(404, true),
+                    }
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let config = self.config.get();
                     let roles = config.role_names();
@@ -855,9 +876,11 @@ impl Console {
                 .and_then(|store| {
                     let config = self.config.get();
                     let roles = config.role_names();
-                    let config = self.config.get();
                     let triage = config.triage();
-                    by.run(&store, || writes::run(&store, &roles, triage, target, body))
+                    let limits = config.summary_limits();
+                    by.run(&store, || {
+                        writes::run(&store, &roles, triage, target, body, limits)
+                    })
                 }),
         };
         match done {
@@ -996,16 +1019,72 @@ impl Console {
 
     /// The system table of the console API, from slots, claims and memory.
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
-        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+        let config = self.config.get();
+        let store = Store::open_configured(&config, self.clock.clone())?;
         let state = self.shared.lock().clone();
+        let run = store.yardd_run_now()?;
+        let up_since = run.as_ref().map(|run| run.started_at.0);
+        // Tickets waiting on each host, by what refused them: each ticket
+        // has at most one open row, so a row is a ticket.
+        let mut waits_on: std::collections::BTreeMap<(String, &str), usize> =
+            std::collections::BTreeMap::new();
+        for wait in store.open_waits()? {
+            let resource = match wait.reason.as_str() {
+                "lane_cap" => "lanes",
+                "build_slot" => "builds",
+                "job_cap" => "jobs",
+                _ => continue,
+            };
+            if let Some(host) = wait.host {
+                *waits_on.entry((host, resource)).or_default() += 1;
+            }
+        }
+        let held_on = |host: &str, resource: &str| {
+            waits_on
+                .get(&(host.to_string(), resource))
+                .copied()
+                .unwrap_or(0)
+        };
+        let workers = &self.shared.workers;
         let mut hosts = Vec::new();
         let mut running = Vec::new();
-        for name in self.config.get().hosts.keys() {
-            let caps = crate::dispatcher::caps(&store, &self.config.get(), &self.shared, name)?;
+        for name in config.hosts.keys() {
+            let caps = crate::dispatcher::caps(&store, &config, &self.shared, name)?;
+            let jobs =
+                crate::dispatcher::job_caps(&store, &config, &self.shared, name, caps.lanes)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
-            let lanes = host_lanes(&store, &self.config.get(), &self.shared, name)?;
+            let connected = crate::dispatcher::connected(&config, &self.shared, name);
+            // A host inside yardd is connected while yardd runs and runs
+            // yardd's own version; a worker's is what it last sent.
+            let (since, worker) = match config.remote(name) {
+                false => (
+                    up_since,
+                    json!({
+                        "version": crate::worker::protocol::VERSION,
+                        "threads": crate::config::Host::test_threads_of(&config, name),
+                    }),
+                ),
+                true => (
+                    match connected {
+                        true => workers.connected_since(name),
+                        // After a restart of yardd the store has the last.
+                        false => match workers.down_since(name) {
+                            Some(at) => Some(at),
+                            None => store.host_worker(name)?.and_then(|kept| kept.down_at),
+                        },
+                    },
+                    match workers.sent(name) {
+                        Some(sent) => json!({"version": sent.version, "threads": sent.threads}),
+                        None => store.host_worker(name)?.map_or(
+                            Value::Null,
+                            |kept| json!({"version": kept.version, "threads": kept.threads}),
+                        ),
+                    },
+                ),
+            };
+            let lanes = host_lanes(&store, &config, &self.shared, name)?;
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
                 running.push(tickets::running(&store, *ticket, name)?);
@@ -1019,12 +1098,28 @@ impl Console {
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
                 "past": guards["past"],
-                "worker_token": match self.config.get().remote(name) {
+                "connected": connected,
+                "since": since,
+                "jobs": jobs.cap,
+                "jobs_busy": slots.jobs_in_use(),
+                "waiting": {
+                    "lanes": held_on(name, "lanes"),
+                    "builds": held_on(name, "builds"),
+                    "jobs": held_on(name, "jobs"),
+                },
+                "worker": worker,
+                "worker_token": match config.remote(name) {
                     true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
                     false => Value::Null,
                 },
             }));
         }
+        let roles = config.role_names();
+        let silent: Vec<Value> = store
+            .silent(&roles, config.silent_minutes())?
+            .into_iter()
+            .map(|silent| json!({"role": silent.role, "since": silent.since.0}))
+            .collect();
         let mains: Vec<Value> = self
             .config
             .get()
@@ -1054,6 +1149,7 @@ impl Console {
             .iter()
             .map(|credential| {
                 json!({
+                    "id": credential.id,
                     "label": credential.label,
                     "kind": passkey::kind(&credential.passkey),
                     "created_at": credential.created_at.0,
@@ -1120,7 +1216,7 @@ impl Console {
         trouble.extend(store.untriaged()?.into_iter().map(|untriaged| {
             json!({
                 "kind": "untriaged",
-                "role": self.config.get().triage(),
+                "role": config.triage(),
                 "count": 1,
                 "since": untriaged.since.0,
                 "topic": untriaged.topic,
@@ -1157,7 +1253,7 @@ impl Console {
             "conditions": conditions,
             "quota": [],
             "backup": {
-                "last_at": newest_backup(&self.config.get().service.backup_dir).map(|at| at.0),
+                "last_at": newest_backup(&config.service.backup_dir).map(|at| at.0),
                 "target": "a directory on the yardd host",
                 "nightly_at": null,
                 "nightly_ok": null,
@@ -1167,9 +1263,12 @@ impl Console {
             "trouble": trouble,
             "running": running,
             "roles_running": topics::roles_running(&store)?,
-            "merged_today": tickets::merged_today(&store)?,
-            "quota_warn_pct": self.config.get().quota_warn_pct(),
             "version": crate::worker::protocol::VERSION,
+            "up_since": up_since,
+            "deployed": run.map_or(Value::Null, |run| json!({"at": run.deployed_at.0})),
+            "db_bytes": store.db_bytes()?,
+            "silent": silent,
+            "start_command": config.start_command(),
         }))
     }
 }
@@ -1187,8 +1286,9 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 9] = [
+    const READS: [&str; 10] = [
         "/api/system",
+        "/api/settings",
         "/api/status",
         "/api/activity",
         "/api/tickets",

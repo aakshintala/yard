@@ -88,11 +88,14 @@ pub const MAX_ERRORS: u32 = 3;
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct Dispatcher {
-    /// The config in force, which a reload replaces.
+    /// The config file in force, which a reload replaces.
     live: crate::config::Live,
-    /// The config in force when this tick began: each tick takes it afresh
+    /// The config file as this tick took it from `live`
     /// (`docs/design/settings.md`, "`yard config reload`").
-    config: Arc<Config>,
+    file: Arc<Config>,
+    /// The config in force: `file` with the set values, read again at each
+    /// tick (`docs/design/settings.md`).
+    config: Config,
     store: Store,
     clock: Arc<dyn Clock>,
     lanes: Arc<dyn Lanes>,
@@ -130,14 +133,15 @@ impl Dispatcher {
         shared: Arc<Shared>,
     ) -> Result<Dispatcher, StoreError> {
         let live = config.into();
-        let config = live.get();
-        let store = Store::open_configured(&config, clock.clone())?;
+        let file = live.get();
+        let store = Store::open_configured(&file, clock.clone())?;
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
         let dispatcher = Dispatcher {
             live,
-            config,
+            config: crate::settings::in_force(&file, &store)?,
+            file,
             store,
             clock,
             lanes,
@@ -176,10 +180,25 @@ impl Dispatcher {
     /// file (park routing, `[owner] once_days`, the tools' repo) is the
     /// file's in force too.
     fn take_config(&mut self) -> Result<(), StoreError> {
-        let config = self.live.get();
-        if !Arc::ptr_eq(&config, &self.config) {
-            self.store = Store::open_configured(&config, self.clock.clone())?;
-            self.config = config;
+        let file = self.live.get();
+        if !Arc::ptr_eq(&file, &self.file) {
+            self.store = Store::open_configured(&file, self.clock.clone())?;
+            self.file = file;
+        }
+        // A value `yard set` stored since the last tick is in force from
+        // this one; a pass started before keeps its own.
+        // A store that cannot be read leaves the values of the last tick in
+        // force, and the tick says so.
+        match crate::settings::in_force(&self.file, &self.store) {
+            Ok(config) => {
+                if let Err(error) = self.store.set_routing(config.park_routing()) {
+                    eprintln!("yardd: taking the set alert routing: {error}");
+                }
+                self.config = config;
+            }
+            Err(error) => {
+                eprintln!("yardd: reading the set values: {error}; the last tick's are in force")
+            }
         }
         Ok(())
     }
@@ -228,6 +247,7 @@ impl Dispatcher {
             &self.config.service.host,
         ));
         self.activate();
+        self.summarise();
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
         }
@@ -296,6 +316,35 @@ impl Dispatcher {
             });
         if let Err(error) = result {
             eprintln!("yardd: activations: {error}");
+        }
+    }
+
+    /// Start, stop and end the console's summary jobs (`docs/design/
+    /// console-api.md`, Summarise) on `[service] host`'s job runner, while
+    /// that host is connected and a job is queued or running.
+    fn summarise(&self) {
+        let host = &self.config.service.host;
+        match self.store.live_summary_jobs() {
+            Ok(live) if live.is_empty() => return,
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("yardd: summaries: {error}");
+                return;
+            }
+        }
+        if !connected(&self.config, &self.shared, host) {
+            return;
+        }
+        let result = self
+            .lanes
+            .activation_jobs()
+            .map_err(|error| error.to_string())
+            .and_then(|jobs| {
+                crate::summaries::tick(&self.store, &self.config, &*jobs)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = result {
+            eprintln!("yardd: summaries: {error}");
         }
     }
 
@@ -1077,7 +1126,7 @@ impl Dispatcher {
             }
         }
         // In start order (`docs/design/order.md`, section 3).
-        let ready = self.store.ready_ordered(&self.config.milestones())?;
+        let ready = self.store.ready_ordered()?;
         waiting.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
         let ordered = self.lane_order(waiting, &ready)?;
         let keys: BTreeMap<TicketId, LaneKey> =
@@ -1408,8 +1457,9 @@ impl Dispatcher {
     }
 
     /// `waiting`, the tickets that need a lane to start, in the order lanes
-    /// go to them (worker.md section 6a): by effective priority, a red
-    /// main's fix first within it; then a ticket already placed, and not
+    /// go to them (worker.md section 6a): urgent first, a red main's fix
+    /// first within it; then by effective milestone rank for the rest, then
+    /// `normal` before `low` (order.md section 3); then a ticket already placed, and not
     /// parked, ahead of one not yet placed, whether its claim is live or
     /// lapsed, the one that has waited longest first (since its last
     /// unpark, else its placement); then the unplaced in `waiting`'s own
@@ -1422,7 +1472,8 @@ impl Dispatcher {
         ready: &[(Ticket, crate::store::Effective)],
     ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
         let effective = self.store.effective_priorities()?;
-        let milestones = self.store.effective_milestones(&self.config.milestones())?;
+        let milestones = self.store.effective_milestones()?;
+        let started = self.store.started()?;
         let mut keyed = Vec::new();
         for (at, (id, host)) in waiting.into_iter().enumerate() {
             let events = self.store.events(id)?;
@@ -1436,10 +1487,12 @@ impl Dispatcher {
                 .find(|(ticket, _)| ticket.id == id)
                 .map(|(_, effective)| effective.urgent_at)
                 .unwrap_or_else(|| level.and_then(|level| level.urgent_at));
+            let normal = level.is_some_and(|level| level.level == crate::types::Priority::Normal);
             let key = LaneKey {
                 level: level.map(|level| level.level),
                 not_fix: level.is_none_or(|level| level.fixes_main_at.is_none()),
                 fixes_main_at: level.and_then(|level| level.fixes_main_at),
+                lead: normal && (resumed.is_some() || started.contains(&id)),
                 unplaced: resumed.is_none(),
                 resumed,
                 at,
@@ -6346,7 +6399,7 @@ mod tests {
         store
             .claim(id, &holder(&host), Duration::from_secs(3600))
             .unwrap();
-        ((*config).clone(), shared, store, id, wait, host, dir)
+        (config.clone(), shared, store, id, wait, host, dir)
     }
 
     /// D-164-1: a ticket that waits on a harness holds no lane, so with a

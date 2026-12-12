@@ -441,7 +441,13 @@ fn a_pusher_follows_the_config_a_reload_puts_in_force() {
     live.replace(changed, toml::Table::new());
     pusher.tick(&world.store).unwrap();
     assert_eq!(
-        pusher.config.console.as_ref().unwrap().push_contact.as_deref(),
+        pusher
+            .config
+            .console
+            .as_ref()
+            .unwrap()
+            .push_contact
+            .as_deref(),
         Some("mailto:other@example.com")
     );
 }

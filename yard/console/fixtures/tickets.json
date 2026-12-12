@@ -7,7 +7,8 @@
       "group": "flight",
       "position": "waiting on CI",
       "tone": "normal",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-44",
@@ -18,7 +19,8 @@
       "tone": "normal",
       "labels": [
         "improve"
-      ]
+      ],
+      "milestone": null
     },
     {
       "id": "t-47",
@@ -27,7 +29,8 @@
       "group": "flight",
       "position": "building",
       "tone": "normal",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-52",
@@ -36,7 +39,8 @@
       "group": "flight",
       "position": "fixing 2 review findings",
       "tone": "normal",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-49",
@@ -45,7 +49,8 @@
       "group": "parked",
       "position": "parked: waiting on your answer",
       "tone": "warn",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-38",
@@ -54,7 +59,8 @@
       "group": "parked",
       "position": "parked: merge conflict in 2 files",
       "tone": "bad",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-55",
@@ -63,7 +69,8 @@
       "group": "ready",
       "position": "ready, next on the box",
       "tone": "normal",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-56",
@@ -72,7 +79,8 @@
       "group": "ready",
       "position": "ready",
       "tone": "normal",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-58",
@@ -81,7 +89,8 @@
       "group": "ready",
       "position": "ready, needs a plan first",
       "tone": "normal",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-42",
@@ -90,7 +99,8 @@
       "group": "done",
       "position": "merged, PR #50",
       "tone": "good",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-40",
@@ -99,7 +109,8 @@
       "group": "done",
       "position": "merged, PR #5296",
       "tone": "good",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-39",
@@ -108,7 +119,8 @@
       "group": "done",
       "position": "merged, PR #48",
       "tone": "good",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-36",
@@ -117,7 +129,8 @@
       "group": "done",
       "position": "merged, PR #5291",
       "tone": "good",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-35",
@@ -126,7 +139,8 @@
       "group": "done",
       "position": "merged, PR #46",
       "tone": "good",
-      "labels": []
+      "labels": [],
+      "milestone": null
     },
     {
       "id": "t-33",
@@ -135,7 +149,8 @@
       "group": "done",
       "position": "merged, PR #5288",
       "tone": "good",
-      "labels": []
+      "labels": [],
+      "milestone": null
     }
   ]
 }

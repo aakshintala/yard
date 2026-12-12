@@ -250,7 +250,7 @@ mod tests {
     /// Home, then Settings, then Your picture.
     fn sheet(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = home(fake, PHONE);
-        click(&mut rt, "home-settings");
+        click(&mut rt, "bar-settings");
         click(&mut rt, "settings-picture");
         assert!(has(&rt, "picture"));
         rt
@@ -293,7 +293,7 @@ mod tests {
     fn settings_holds_your_picture_under_what_you_see() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, PHONE);
-        click(&mut rt, "home-settings");
+        click(&mut rt, "bar-settings");
         assert!(texts(&rt).contains(&"What you see".to_owned()));
         compare(&mut rt, "settings-phone");
         click(&mut rt, "settings-picture");

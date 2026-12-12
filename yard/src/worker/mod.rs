@@ -230,6 +230,17 @@ fn runner_socket() -> PathBuf {
     PathBuf::from(RUNNER_SOCKET)
 }
 
+/// How the worker logs a refusal. Before its token is proven yardd says
+/// only `refused` and logs why (contracts.md, the worker listener).
+fn refused_text(reason: &str) -> String {
+    match reason {
+        crate::service::workers::REFUSED => {
+            "yardd refused the register; the reason is in yardd's log".to_string()
+        }
+        reason => format!("yardd refused this worker: {reason}"),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerError {
     #[error("worker config {path}: {message}")]
@@ -244,7 +255,7 @@ pub enum WorkerError {
         addr: String,
         source: std::io::Error,
     },
-    #[error("yardd refused this worker: {0}")]
+    #[error("{}", refused_text(.0))]
     Refused(String),
     #[error("yardd: {0}")]
     Protocol(String),
@@ -354,6 +365,7 @@ impl WorkerConfig {
             models: Default::default(),
             check: "false".to_string(),
             check_tests: None,
+            format: None,
             base_branch: "main".to_string(),
             clones: self.clones.clone(),
             worktrees: self.worktrees.clone(),
@@ -744,6 +756,10 @@ struct Rotation {
     /// before the next: [`backoff`]'s.
     failed: Option<(Instant, Duration)>,
     busy: bool,
+    /// A rotate got its new token and is writing `.next` or has hung up, and
+    /// the register that follows has not been answered yet: an ack still read from the old connection
+    /// meanwhile, with the old token's expiry, begins no other rotate.
+    registering: bool,
 }
 
 /// Tests: asks yardd to rotate the token given, and returns the new one.
@@ -1107,7 +1123,7 @@ impl Worker {
                 .tools
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
-            jobs,
+            jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
             },
@@ -1322,6 +1338,7 @@ impl Worker {
             let mut rotation = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
             rotation.succeeded = Some(Instant::now());
             rotation.failed = None;
+            rotation.registering = false;
             drop(rotation);
             self.fault("rename")
                 .and_then(|()| fs::rename(&next, file))
@@ -1333,6 +1350,14 @@ impl Worker {
                 return Err(error);
             }
         } else {
+            // Registered with `token_file` after a rotate hung up: its
+            // `.next` was not taken, so the rotate failed.
+            let mut rotation = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
+            if std::mem::take(&mut rotation.registering) {
+                let pause = backoff(rotation.failed.map(|(_, pause)| pause));
+                rotation.failed = Some((Instant::now(), pause));
+            }
+            drop(rotation);
             if self.unsynced.load(Ordering::SeqCst) {
                 sync()?;
                 self.unsynced.store(false, Ordering::SeqCst);
@@ -1368,7 +1393,7 @@ impl Worker {
         let pausing = rotation
             .failed
             .is_some_and(|(at, pause)| at.elapsed() < pause);
-        if rotation.busy || rested || pausing {
+        if rotation.busy || rotation.registering || rested || pausing {
             return;
         }
         rotation.busy = true;
@@ -1398,6 +1423,12 @@ impl Worker {
         self.gate.begin();
         let file = &self.config.token_file;
         let rotated = self.ask_rotate().and_then(|token| {
+            // Before `.next` exists, so the register that takes it, however
+            // soon, finds this set and clears it.
+            self.rotation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .registering = true;
             self.fault("write")
                 .and_then(|()| rotate::write_next_with(file, &token, |step| self.fault(step)))
                 .map_err(|e| format!("writing {}: {e}", rotate::next_path(file).display()))
@@ -1409,6 +1440,10 @@ impl Worker {
                 true
             }
             Err(error) => {
+                self.rotation
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .registering = false;
                 eprintln!("yard worker: rotating the worker token: {error}");
                 self.gate.end();
                 false

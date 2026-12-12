@@ -217,7 +217,6 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "try-again",
         "change-address",
         "profile-warning",
-        "about-row",
         "about",
         "about-version",
         "about-commit",
@@ -229,15 +228,37 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "home-status",
         "home-list",
         "home-bar",
+        "bar-home",
+        "bar-system",
+        "bar-new",
         "needs-more",
         "needs",
         "main",
         "rail",
         "side-system",
-        "home-settings",
+        "bar-settings",
         "side-settings",
         "settings",
         "settings-picture",
+        "settings-list",
+        "settings-foot",
+        "settings-version",
+        "settings-yardd",
+        "settings-address",
+        "section",
+        "setting",
+        "setting-value",
+        "setting-bound",
+        "setting-refused",
+        "setting-why",
+        "setting-set",
+        "setting-clear",
+        "setting-line",
+        "passkey",
+        "act",
+        "act-why",
+        "act-confirm",
+        "act-line",
         "picture",
         "picture-now",
         "picture-choose",
@@ -267,6 +288,17 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "compose-panel",
         "compose-line",
         "new-replies",
+        "needs-recorded",
+        "system",
+        "system-list",
+        "confirm-D-131-1",
+        "confirm-D-131-1-yes",
+        "confirm-D-131-1-no",
+        "confirm-state-D-118-2",
+        "question-18",
+        "question-34",
+        "form-18",
+        "permission-19",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -706,13 +738,31 @@ fn commit_line() -> String {
     "Commit abc123def456".to_owned()
 }
 
-#[test]
-fn about_opens_from_the_foot_of_home_on_the_iphone() {
-    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
-    assert!(has(&rt, "about-row"));
-    assert!(!has(&rt, "about-version"));
-    rt.click("about-row");
+/// Settings, opened from the bottom bar, with its reads landed.
+pub(crate) fn settings_open(rt: &mut Runtime<State>) {
+    rt.click("bar-settings");
     rt.frame(1.0 / 60.0);
+    until(
+        rt,
+        |st| matches!(st.top(), ui::Screen::Settings(s) if s.read.is_some()),
+    );
+}
+
+/// Opens About from the app's version at the foot of Settings.
+fn about_from_settings(rt: &mut Runtime<State>) {
+    settings_open(rt);
+    rt.click("settings-version");
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn about_opens_from_the_version_at_the_foot_of_settings_and_not_from_home() {
+    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
+    assert!(
+        !texts(&rt).contains(&"About".to_owned()),
+        "no About row on Home"
+    );
+    about_from_settings(&mut rt);
     let shown = texts(&rt);
     assert!(shown.contains(&version_line()), "{shown:?}");
     assert!(shown.contains(&commit_line()), "{shown:?}");
@@ -724,42 +774,8 @@ fn about_opens_from_the_foot_of_home_on_the_iphone() {
 }
 
 #[test]
-fn the_about_row_scrolls_with_home_below_the_last_section() {
-    // Short enough that the Roles and Channels run past the bottom of the screen.
-    let short = (PHONE.0, 400.0);
-    let mut rt = runtime_with(
-        &Arc::new(Fake::console()),
-        kept(KEPT),
-        Device {
-            phone: true,
-            ..device(short, Profile::None)
-        },
-        short,
-    );
-    rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
-    let list = rect(&rt, "home-list");
-    let about = rect(&rt, "about-row");
-    let last = rt
-        .elements()
-        .into_iter()
-        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("channel-")))
-        .map(|e| e.rect[1] + e.rect[3])
-        .fold(0.0, f32::max);
-    assert!(
-        last > list[1] + list[3],
-        "the sections must overflow the list"
-    );
-    assert!(
-        about[1] >= last,
-        "About at {about:?} is above the last channel's foot {last}"
-    );
-}
-
-#[test]
 fn on_the_mac_about_opens_from_the_menu_not_from_home() {
     let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), MAC);
-    assert!(!has(&rt, "about-row"));
     // The menu item's action.
     rt.update(|st, _| ui::open_about(st));
     rt.frame(1.0 / 60.0);
@@ -771,8 +787,7 @@ fn on_the_mac_about_opens_from_the_menu_not_from_home() {
 fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
     let mut rt = home_with(Profile::None, PHONE);
     assert!(!has(&rt, "profile-warning"));
-    rt.click("about-row");
-    rt.frame(1.0 / 60.0);
+    about_from_settings(&mut rt);
     assert!(texts(&rt).contains(&version_line()));
     assert!(!has(&rt, "about-profile"));
 }
@@ -781,8 +796,7 @@ fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
 fn a_profile_that_cannot_be_read_says_so_and_home_does_not_warn() {
     let mut rt = home_with(Profile::Unreadable, PHONE);
     assert!(!has(&rt, "profile-warning"));
-    rt.click("about-row");
-    rt.frame(1.0 / 60.0);
+    about_from_settings(&mut rt);
     assert!(texts(&rt).contains(&"Profile: could not be read".to_owned()));
 }
 
@@ -840,7 +854,7 @@ fn open_stub(rt: &mut Runtime<State>, name: &'static str) {
     rt.frame(1.0 / 60.0);
 }
 
-fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
+pub(crate) fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
     read(rt, |st| match st.top() {
         Screen::Stub(s) => Some(s.name.clone()),
         _ => None,
@@ -905,6 +919,14 @@ struct Owing(usize);
 
 impl Fetch for Owing {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if url.ends_with("/api/nav") {
+            // `n` owed and nothing else: no recorded answer waits either.
+            let mut answer = Fake::console().get(url)?;
+            let mut nav: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+            nav["pending_answers"] = 0.into();
+            answer.body = nav.to_string();
+            return Ok(answer);
+        }
         if !url.ends_with("/api/needs-you") {
             return Fake::console().get(url);
         }
@@ -1016,7 +1038,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         ("channel-general", "General", false),
         ("channel-eval", "eval", false),
         ("role-surveyor", "Surveyor", false),
-        ("bar-system", "System", true),
+        ("bar-system", "System", false),
         ("bar-new", "New thread", true),
     ] {
         rt.click(key);
@@ -1026,6 +1048,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         } else {
             read(&mut rt, |st| match st.top() {
                 Screen::Channel(c) => c.place.title(),
+                Screen::System(_) => "System".into(),
                 _ => String::new(),
             })
         };
@@ -1198,8 +1221,8 @@ fn under_1100_the_rail_covers_the_main_column() {
     assert!(has(&rt, "home"), "the left column stays");
     compare(&mut rt, "home-1000-rail");
     // The drawing leaves out the words under the rail, so the settled ink is checked on text it
-    // keeps: a channel row of the left column, still unread, and the day line and writer of the
-    // thread's post in the rail.
+    // keeps: a channel row of the left column, still unread, and two lines of the thread's card
+    // in the rail. The thread opens at its newest end, so its day line is above the view.
     let left = (0.0, x);
     let rail = (x, x + w);
     assert_eq!(
@@ -1207,14 +1230,14 @@ fn under_1100_the_rail_covers_the_main_column() {
             &mut rt,
             &[
                 ("General", left),
-                ("Coordinator", rail),
-                ("Wed 2 Dec 2026", rail)
+                ("Coordinator recommends this.", rail),
+                ("Create them now", rail)
             ]
         ),
         [
             "bg=#e0e0e0 ink=#202020",
             "bg=#e0e0e0 ink=#202020",
-            "bg=#e0e0e0 ink=#606060",
+            "bg=#e0e0e0 ink=#202020",
         ]
     );
 }

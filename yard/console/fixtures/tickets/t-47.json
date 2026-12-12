@@ -1,6 +1,7 @@
 {
   "after": null,
   "decisions": [],
+  "threads": [],
   "done_when": [
     "The current match is scrolled into view on next and previous",
     "The match is never hidden under the search bar"
@@ -83,5 +84,6 @@
   "findings": [],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
   "waiting": null
 }

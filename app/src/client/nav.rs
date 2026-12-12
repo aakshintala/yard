@@ -12,6 +12,9 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Nav, ReadError> {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Nav {
     pub needs_you: u32,
+    /// Answers roles recorded in the owner's name that wait to be confirmed.
+    #[serde(default)]
+    pub pending_answers: u32,
     pub merged_today: u32,
     pub works: Vec<Work>,
     pub general: Counts,

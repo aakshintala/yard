@@ -157,6 +157,28 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The review counts findings across rounds, and stays once a new head
 /// clears the review the conductor judges by.
+/// A ticket's milestone and labels are in its list row and in its read.
+#[test]
+fn a_ticket_gives_its_milestone_and_labels_in_the_list_and_the_read() {
+    let world = world("ticket-milestone", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Carries things", "", None);
+    world.store.set_milestone(id, Some("v0.0.2")).unwrap();
+    world.store.label(id, "area:console", false).unwrap();
+    world.store.label(id, "hot", false).unwrap();
+    let list = json_of(&world, "/api/tickets");
+    let row = list["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id.to_string())
+        .unwrap();
+    assert_eq!(row["milestone"], "v0.0.2");
+    assert_eq!(row["labels"], json!(["area:console", "hot"]));
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["milestone"], "v0.0.2");
+    assert_eq!(one["labels"], json!(["area:console", "hot"]));
+}
+
 #[test]
 fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
     use crate::store::Cause;

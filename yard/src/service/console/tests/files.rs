@@ -182,6 +182,29 @@ fn an_upload_is_stored_by_hash_and_a_bad_one_is_refused() {
 }
 
 #[test]
+fn settings_reads_the_space_used_as_the_upload_check_counts_it() {
+    let (world, phone) = enrolled_with("files-used", false);
+    let s = &phone.session;
+    let read = |world: &World| {
+        let (head, body) = call(world, Some(s), "GET", "/api/settings", "", &[]);
+        assert_eq!(status(&head), "200", "{head}");
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    assert_eq!(read(&world)["files"]["used_bytes"], 0);
+    uploaded(&world, s, "page.html", HTML);
+    uploaded(&world, s, "shot.png", &png(320, 240));
+    // The same bytes again are held once.
+    uploaded(&world, s, "again.html", HTML);
+    let used = world.store.files_used_bytes().unwrap();
+    assert_eq!(used as usize, HTML.len() + png(320, 240).len());
+    let value = read(&world);
+    assert_eq!(value["files"]["used_bytes"], used);
+    let limit = &value["kept"][0];
+    assert_eq!(limit["key"], "console.files_max_total_bytes");
+    assert_eq!(limit["value"], world.config.file_limits().max_total);
+}
+
+#[test]
 fn a_post_takes_up_to_ten_files_and_a_bad_list_refuses_the_whole_post() {
     let (world, phone) = enrolled_with("files-post", false);
     let s = &phone.session;

@@ -212,6 +212,12 @@ pub fn run(
             spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
         }
     }
+    // Where the worktree was before the session: a head that moved is a
+    // commit the job made, which the format run amends.
+    let started = order
+        .format
+        .as_ref()
+        .and_then(|_| super::format::head(&order.worktree));
     let finished = harness::run(&spec, &handle, &mut |event| {
         match event {
             Event::Said(text) => *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone(),
@@ -271,6 +277,21 @@ pub fn run(
     };
     if let Some(note) = &note {
         errors.push_str(note);
+    }
+    // A session that ran to its end has its change formatted before yard
+    // commits it; a failed run leaves one line in the job's log.
+    if let (Some(command), Ended::Exited) = (&order.format, finished.last.ended)
+        && let Some(line) = super::format::run(
+            command,
+            &order.worktree,
+            started.as_deref(),
+            super::format::FORMAT_TIMEOUT,
+        )
+    {
+        errors.push_str(&format!("\n{line}\n"));
+        if let Err(error) = super::format::keep_note(dir, &line) {
+            unwritten.get_or_insert(error);
+        }
     }
     if let Some(error) = &kept {
         errors.push_str(&format!(

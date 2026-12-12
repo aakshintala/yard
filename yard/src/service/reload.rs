@@ -50,11 +50,10 @@ pub fn reload(
         ));
     }
     let keys = checked(&new, store)?;
-    // The stored `yard set` values are checked alone against the new file:
-    // each one that names a model the file no longer holds is not used, and
-    // `setting.ignored` says so once. Putting the rest in force is
-    // settings.md ticket 1's (`yard set`).
-    ignore_dropped_models(store, &new)?;
+    // The stored `yard set` values are checked against the new file as a
+    // start checks them: each one it no longer allows (a model it no longer
+    // holds) is not used, and `setting.ignored` says so once.
+    crate::settings::at_start(&new, store).map_err(|error| error.to_string())?;
     let changed = changed_keys(&live.file(), &file);
     store
         .record_config_reloaded(by, &changed)
@@ -64,41 +63,6 @@ pub fn reload(
     live.replace(new, file);
     shared.lock().keys = keys;
     Ok(changed)
-}
-
-/// Mark ignored each stored model list (`models.<step>` or
-/// `roles.<name>.model`, as TOML names) that names a model `config` does not
-/// hold.
-fn ignore_dropped_models(store: &Store, config: &Config) -> Result<(), String> {
-    let pool = config.model_pool();
-    let stored = store.stored_settings().map_err(|error| error.to_string())?;
-    for setting in stored {
-        let listed = setting.key.starts_with("models.")
-            || (setting.key.starts_with("roles.") && setting.key.ends_with(".model"));
-        if !listed {
-            continue;
-        }
-        let names = toml::from_str::<toml::Table>(&format!("v = {}", setting.value))
-            .ok()
-            .and_then(|table| table.get("v").cloned())
-            .map(|value| match value {
-                toml::Value::Array(items) => items,
-                one => vec![one],
-            })
-            .unwrap_or_default();
-        let missing: Vec<&str> = names
-            .iter()
-            .filter_map(toml::Value::as_str)
-            .filter(|name| !pool.contains(*name))
-            .collect();
-        if !missing.is_empty() {
-            let reason = format!("the file no longer holds the model {}", missing.join(", "));
-            store
-                .ignore_setting(&setting.key, &reason)
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
 }
 
 /// What a start checks of the file alone, after its load: its time zone,
@@ -626,7 +590,7 @@ pub(crate) mod tests {
         let pass = super::super::FreshJobs::new(&live, &build, live.get()).unwrap();
         let before = store.new_job(run, id, JobKind::Fix).unwrap();
         pass.start(&before.key, &spec(JobKind::Fix, id)).unwrap();
-        assert_eq!(*builds.borrow(), ["cargo test"]);
+        assert_eq!(builds.borrow().last().unwrap(), "cargo test");
 
         let shared = Shared::new(1);
         write(&dir, |text| {
@@ -635,7 +599,8 @@ pub(crate) mod tests {
         super::reload(&live, &store, &shared, "admin").unwrap();
         let after = store.new_job(run, id, JobKind::Fix).unwrap();
         pass.start(&after.key, &spec(JobKind::Fix, id)).unwrap();
-        assert_eq!(*builds.borrow(), ["cargo test", "make verify"]);
+        // Each start builds its runner again, so it is seen at once.
+        assert_eq!(builds.borrow().last().unwrap(), "make verify");
         assert_eq!(pass.check_command().unwrap()[0], "make verify");
         // The job started before the reload is still found where it runs.
         assert!(pass.find(&before.key).is_ok());
@@ -693,7 +658,7 @@ pub(crate) mod tests {
         router
             .start(&first.key, &spec(JobKind::Review, id))
             .unwrap();
-        assert_eq!(*builds.borrow(), ["cargo test"]);
+        assert_eq!(builds.borrow().last().unwrap(), "cargo test");
 
         write(&dir, |text| {
             text.replacen("check = \"cargo test\"", "check = \"make verify\"", 1)
@@ -706,7 +671,7 @@ pub(crate) mod tests {
         router
             .start(&second.key, &spec(JobKind::Review, id))
             .unwrap();
-        assert_eq!(*builds.borrow(), ["cargo test", "make verify"]);
+        assert_eq!(builds.borrow().last().unwrap(), "make verify");
         assert!(lanes.started().is_empty());
     }
 
@@ -763,31 +728,45 @@ pub(crate) mod tests {
     #[test]
     fn a_reload_that_drops_a_model_a_set_value_names_ignores_that_value_and_applies() {
         let dir = TempDir::new("reload", "ignored");
-        let path = write(&dir, |text| text);
+        let pool =
+            |text: String| text + "\n[[models.pool]]\nmodel = \"model-a\"\nfamily = \"family-a\"\n";
+        let path = write(&dir, pool);
         let live = live(&path);
         let server = server(&live);
         let store = Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock))
             .unwrap();
         store
-            .store_setting(
+            .set_setting(
                 "models.fix",
-                r#"["model-a-large", "model-a"]"#,
+                Some(r#"["model-a-large", "model-a"]"#),
                 "admin",
                 "t",
+                |_| Ok(()),
             )
             .unwrap();
         store
-            .store_setting("models.build", r#"["model-a"]"#, "admin", "t")
+            .set_setting("models.build", Some(r#"["model-a"]"#), "admin", "t", |_| {
+                Ok(())
+            })
             .unwrap();
         // The file still holds both names: nothing is ignored.
         match reload(&server) {
             Response::Ok(_) => {}
             Response::Error(error) => panic!("{error}"),
         }
-        assert!(store.settings_ignored().unwrap().is_empty());
+        let ignored_events = || {
+            store
+                .setting_events()
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.name == "setting.ignored")
+                .map(|event| event.payload)
+                .collect::<Vec<_>>()
+        };
+        assert!(ignored_events().is_empty());
         // The new file has no `model-a-large`.
         write(&dir, |text| {
-            text.replace("model-a-large", "model-a").replacen(
+            pool(text).replace("model-a-large", "model-a").replacen(
                 "alert_after_minutes = 30",
                 "alert_after_minutes = 7",
                 1,
@@ -803,7 +782,7 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(live.get().waits.alert_after_minutes, 7);
-        let ignored = store.settings_ignored().unwrap();
+        let ignored = ignored_events();
         assert_eq!(ignored.len(), 1, "{ignored:?}");
         assert_eq!(ignored[0]["key"], "models.fix");
         assert!(
@@ -813,7 +792,7 @@ pub(crate) mod tests {
                 .contains("model-a-large"),
             "{ignored:?}"
         );
-        let stored = store.stored_settings().unwrap();
+        let stored = store.settings().unwrap();
         assert!(
             stored
                 .iter()

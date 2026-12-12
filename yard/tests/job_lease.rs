@@ -139,6 +139,7 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                migrations: None,
                 quota: Default::default(),
                 holder: self.holder.to_string(),
                 host: "test-host".to_string(),
@@ -155,6 +156,7 @@ impl World {
                 receipt_days: 0,
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
+                pr_template: Default::default(),
                 title_max: 80,
             },
         };

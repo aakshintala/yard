@@ -134,7 +134,13 @@
   "root_text": "Should lanes on the Mac pause while it runs on battery?",
   "sightings_7d": null,
   "state": "closed",
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "ticket": null,
   "title": "Should lanes on the Mac pause while it runs on battery?",
   "to": "owner",

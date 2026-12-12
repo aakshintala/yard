@@ -5,7 +5,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] [--reply-to <id>] --headline <s> --text <s>`: write a post.
+- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] [--reply-to <id>] --headline <s> --text <s>`: write a post. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
 - `yard close <id> --by <role> [--text <s>]`: close a thread you have finished.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --text <s>`, `unpark <ticket> [--note <s>]`: act on a parked ticket.
 - `yard ticket new ...`: file a defect or follow-up.
@@ -70,7 +70,7 @@ A decision's first line is `Read at <sha>.`, the first 12 hex characters of the 
 
 ## Questions to the owner
 
-One question per post, plainly, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it at full strength, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
+One question per post, plainly, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it at full strength: what it gains and what it costs, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
 
 ```
 yard post --from switchyard --to owner --kind question --text-file question.json

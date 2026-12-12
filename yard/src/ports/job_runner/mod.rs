@@ -4,6 +4,7 @@
 pub mod builtin;
 pub mod compactions;
 pub mod fake;
+pub mod format;
 pub mod live;
 pub mod permission;
 pub mod reading;
@@ -48,8 +49,9 @@ pub enum JobKind {
     /// in `jobs` with no run.
     Helper,
     /// The console's summary of a topic (`console-api.md`, "Summarise"): one
-    /// short model session the owner waits for. It is outside the job cap
-    /// (D-340-1): it takes no job slot and no build slot.
+    /// short model session the owner waits for, its prompt the thread's
+    /// posts. A row in `summary_jobs`, not in `jobs`. It is outside the job
+    /// cap (D-340-1): it takes no job slot and no build slot.
     Summarise,
 }
 
@@ -650,6 +652,127 @@ impl CheckEnd {
                 Some(Ok(_)) => CheckEnd::Failed,
             },
         }
+    }
+}
+
+/// Runs a closure with a runner built from the values in force now.
+pub type FreshBuilder<'a> = dyn Fn(&mut dyn FnMut(&dyn JobRunner)) -> bool + 'a;
+
+/// A pass's jobs, with each launch built again from the values in force
+/// then: a model list or timeout `yard set` stored while the pass runs is
+/// the next job's, and a job already started keeps the one it started with
+/// (`docs/design/settings.md`). Every other call goes to `held`, the runner
+/// the pass began with, which finds, waits on and stops the jobs it started.
+pub struct FreshJobs<'a> {
+    pub held: &'a dyn JobRunner,
+    /// Runs the closure it is given with a runner built from the values in
+    /// force now; `false`, with the closure not run, when they cannot be
+    /// read or the runner cannot be built: the launch then goes to `held`.
+    pub fresh: &'a FreshBuilder<'a>,
+}
+
+impl FreshJobs<'_> {
+    fn launching<R>(&self, call: impl FnOnce(&dyn JobRunner) -> R) -> R {
+        let mut call = Some(call);
+        let mut out = None;
+        let ran = (self.fresh)(&mut |runner| {
+            if let Some(call) = call.take() {
+                out = Some(call(runner));
+            }
+        });
+        match (ran, out, call) {
+            (_, Some(out), _) => out,
+            (_, None, Some(call)) => call(self.held),
+            (_, None, None) => unreachable!("a launch ran twice"),
+        }
+    }
+}
+
+impl JobRunner for FreshJobs<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.launching(|runner| runner.pick(spec))
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.start(key, spec))
+    }
+
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.start_routed(key, spec, review))
+    }
+
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.resume(key, from, spec, prompt))
+    }
+
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.resume_routed(key, from, spec, prompt, review))
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.held.find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.held.stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.held.wait(job)
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.held.wait_for(job, timeout)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.held.result(job)
+    }
+
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.held.reported_tokens(job)
+    }
+
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        self.held.send(job, text)
+    }
+
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.held.tools(job)
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.held.check_command()
+    }
+
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.held.ends_through_tool(kind)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.held.can_resume(job)
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.held.recorded_by(kind)
     }
 }
 

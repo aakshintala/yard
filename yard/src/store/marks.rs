@@ -630,6 +630,7 @@ mod tests {
             held: None,
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,

@@ -204,6 +204,40 @@ impl Store {
             .ok_or(StoreError::NoPermission(id))
     }
 
+    /// The request each of `posts` carries, by post id: a thread's
+    /// `permission` posts, for the read that draws their cards.
+    pub fn permissions_of(
+        &self,
+        posts: &[i64],
+    ) -> Result<std::collections::HashMap<i64, PermissionRequest>, StoreError> {
+        let mut found = std::collections::HashMap::new();
+        let mut query = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM permission_requests WHERE post = ?1 ORDER BY id DESC LIMIT 1"
+        ))?;
+        for post in posts {
+            if let Some(request) = query.query_row([post], row_request).optional()? {
+                found.insert(*post, request);
+            }
+        }
+        Ok(found)
+    }
+
+    /// How many requests for the same tool and input were asked before
+    /// `request` in the 7 days up to it.
+    pub fn asked_before(&self, request: &PermissionRequest) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM permission_requests
+             WHERE tool = ?1 AND input = ?2 AND id < ?3 AND asked_at >= ?4",
+            params![
+                request.tool,
+                request.input,
+                request.id,
+                request.asked_at.0 - 7 * 24 * 60 * 60 * 1000
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The owner's answer to a waiting request, once: `allow`, or `deny`
     /// with an optional note. A request answered or expired already is
     /// refused with [`StoreError::PermissionAnswered`]. The request's topic

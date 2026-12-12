@@ -819,6 +819,8 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
             || config.check_timeout(),
             |repo| config.repo_check_timeout(repo),
         ),
+        migrations: settings.and_then(|repo| repo.migrations.clone()),
+        pr_template: config.templates.pr(repo).clone(),
         title_max: config.tickets.title_max,
     }
 }
@@ -1118,21 +1120,19 @@ impl<'a> FreshJobs<'a> {
         })
     }
 
-    /// The runner for what starts now: made again when a reload put in a
-    /// new config since the last start. One that cannot be made (the new
+    /// The runner for what starts now: made again at each start, from the
+    /// file a reload may have replaced and the values `yard set` stored. One that cannot be made (the new
     /// file no longer has the pass's repo or host) is an error: what starts
     /// is never started on the settings the file no longer holds.
     fn fresh(&self) -> Result<Rc<dyn JobRunner>, PortError> {
         let now = self.live.get();
+        let runner = (self.build)(&now).map_err(|error| {
+            failed(format!(
+                "the config now in force cannot run this pass's jobs: {error}"
+            ))
+        })?;
         let mut current = self.current.borrow_mut();
-        if !Arc::ptr_eq(&current.0, &now) {
-            let runner = (self.build)(&now).map_err(|error| {
-                failed(format!(
-                    "the config now in force cannot run this pass's jobs: {error}"
-                ))
-            })?;
-            *current = (now, Rc::from(runner));
-        }
+        *current = (now, Rc::from(runner));
         Ok(current.1.clone())
     }
 
@@ -1232,33 +1232,28 @@ impl Lanes for LiveLanes {
         // The conductor's claims are held to the host marks as the workers
         // say now which hosts take only marked tickets.
         // The whole pass runs on the config in force as it starts.
-        let config = self.config.get();
-        let store = self.pass_store(&config, shared)?;
+        // The values in force now: this pass's first jobs start on them. A
+        // `yard set` meanwhile is the next job's: each launch reads them
+        // again, and a job already running keeps what it started with
+        // (`docs/design/settings.md`).
+        let file = self.config.get();
+        let store = self.pass_store(&file, shared)?;
         let repo = store.ticket(ticket)?.repo;
-        let host = &shared.host_of(ticket, &config);
-        let live = self.pass_ports(&config, &repo, host)?;
+        let config = &crate::settings::in_force(&file, &store)?;
+        let host = &shared.host_of(ticket, config);
+        let live = self.pass_ports(config, &repo, host)?;
+        let github = live.github;
+        let git = self.pass_git(&store, config, host, ticket, live.git)?;
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
         let remote = config.remote(host) && !forgotten;
-        let github = live.github;
-        let remote_git;
-        let git: &dyn Git = match remote {
-            true => {
-                remote_git = RemoteGit {
-                    workers: self.workers.clone(),
-                    host: host.clone(),
-                    main: live.git.main.clone(),
-                    lane_token: self.lane_token(),
-                };
-                &remote_git
-            }
-            false => &live.git,
-        };
-        // Each job and check starts on the config in force then, not the
-        // one the pass began with; a running job keeps its own.
-        let build = |config: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
-            let live = self.pass_ports(config, &repo, host)?;
+        // Each job and check starts on the config file in force then, with
+        // the set values over it, not the one the pass began with; a running
+        // job keeps its own.
+        let build = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
+            let now = crate::settings::in_force(file, &store)?;
+            let live = self.pass_ports(&now, &repo, host)?;
             let jobs = live.jobs;
             Ok(match remote {
                 true => Box::new(RemoteJobRunner {
@@ -1267,19 +1262,20 @@ impl Lanes for LiveLanes {
                     lane_token: self.lane_token(),
                     policy: jobs,
                     review: None,
-                    send_mid_run: crate::config::Host::sends_mid_run(config, host),
+                    send_mid_run: crate::config::Host::sends_mid_run(&now, host),
                 }),
                 false => Box::new(jobs),
             })
         };
-        let fresh = FreshJobs::new(&self.config, &build, config.clone())?;
+        let fresh = FreshJobs::new(&self.config, &build, file.clone())?;
         let jobs: &dyn JobRunner = &fresh;
         // Routed by the store at each launch, so a `trust-on` during the
         // pass takes effect without ending it.
-        let build_review = |config: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
-            Ok(Box::new(self.review_jobs(config, &repo)?))
+        let build_review = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
+            let now = crate::settings::in_force(file, &store)?;
+            Ok(Box::new(self.review_jobs(&now, &repo)?))
         };
-        let review = FreshJobs::new(&self.config, &build_review, config.clone())?;
+        let review = FreshJobs::new(&self.config, &build_review, file.clone())?;
         let routed = ReviewRouter {
             lanes: jobs,
             review,
@@ -1290,9 +1286,9 @@ impl Lanes for LiveLanes {
             store: &store,
             github: &github,
             jobs,
-            git,
+            git: &*git,
         };
-        run_pass_on(ports, &config, Some(&self.config), shared, host, ticket)
+        run_pass_on(ports, config, Some(&self.config), shared, host, ticket)
     }
 
     fn stop_jobs(
@@ -1629,6 +1625,31 @@ fn live_ports(
 }
 
 impl LiveLanes {
+    /// The ticket's git: its host's worker's when the ticket runs there,
+    /// else `live`'s, in this process. A ticket `yard host forget` took from
+    /// its host runs here, on the box's own clone, where its worktree is not.
+    fn pass_git(
+        &self,
+        store: &Store,
+        config: &Config,
+        host: &str,
+        ticket: TicketId,
+        live: LiveGit,
+    ) -> Result<Box<dyn Git>, ConductorError> {
+        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        Ok(match config.remote(host) && !forgotten {
+            true => Box::new(RemoteGit {
+                workers: self.workers.clone(),
+                host: host.to_string(),
+                main: live.main.clone(),
+                lane_token: self.lane_token(),
+            }),
+            false => Box::new(live),
+        })
+    }
+}
+
+impl LiveLanes {
     /// The pick on `host`'s own job runner, or through the router the passes
     /// launch by when `by_trust`: a review the review worker serves is then
     /// judged on its list. Fit is the host's alone (models.md M6).
@@ -1644,6 +1665,9 @@ impl LiveLanes {
         let config = self.config.get();
         let store = Store::open_configured(&config, Arc::new(SystemClock)).ok()?;
         let ticket = store.ticket(ticket).ok()?;
+        // The lists in force, stored values over the file: a `yard set`
+        // that frees a host-fit or quota wait is seen by this pick.
+        let config = crate::settings::in_force(&config, &store).ok()?;
         let live = live_ports(&config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
         let jobs = self.jobs(host, live.jobs).ok()?;
         let routed = match by_trust {
@@ -2026,6 +2050,7 @@ pub fn started(
 /// Run `yardd` until it is killed: bind the socket, start the dispatcher
 /// and serve the CLI. Work in flight survives a kill, since each pass
 /// derives its position afresh.
+#[allow(clippy::large_stack_frames)] // the stored-settings read grew the frame past the lint; it runs once on a big thread stack
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let (config, file) = Config::load_with_file(&args.config)?;
@@ -2055,6 +2080,9 @@ pub fn main() -> Result<(), ServiceError> {
     {
         return Err(ServiceError::ReviewTrust(why));
     }
+    // A stored value the file no longer allows is ignored, and yardd starts
+    // (`docs/design/settings.md`); the file alone was checked by its load.
+    crate::settings::at_start(&config, &store)?;
     let shared = started(&config, &store, keys)?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.

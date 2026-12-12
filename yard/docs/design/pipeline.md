@@ -45,7 +45,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 
 The claim before the first node and the after-merge work after a `merge` node are not nodes. Every pipeline has them, and they are not configured.
 
-A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run` and an optional `timeout_secs`. A command that must change files, a formatter that writes, is an author job's work and not a `command` node; the node runs the formatter's check mode.
+A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run` and an optional `timeout_secs`. A command that must change files, a formatter that writes, is an author job's work and not a `command` node: a build or fix job runs the repo's `format` command as it ends, before its change is committed (contracts.md, Adapters; D-540-1), and the node runs the formatter's check mode.
 
 ### What stays the engine's
 
@@ -279,7 +279,7 @@ A `check` or `command` that exits 75 did not run: the build slot's wait ran out 
 
 `[repos.<name>] check` should be the tests that catch a broken change quickly: the crates the repo's lanes usually touch, without the slow suites. CI is the full gate, and `wait_ci` is where the ticket waits for it. A local check that repeats CI doubles the time to a PR and proves nothing CI does not. The measures of section 6 say when a repo's local check is too narrow.
 
-A job runs only the tests for the code it changed, through `yard slot run`, as evidence it works: a module filter, one test file, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Those are examples, not the rule. The local check and CI run after the job ends, so the job does not run the whole suite; the build and fix briefs say so. Those runs write no receipt: they are the job's own evidence, and the check yard runs is the record.
+A job runs only the tests for the code it changed, through `yard slot run`, as evidence it works: a module filter, one test file, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Those are examples, not the rule. The whole suite runs on main after merge, not before, so the tests the job runs are the only tests the change gets before it merges; the job does not run the whole suite. The build and fix briefs say so, and the job names each test it ran, with its command and result, in its handoff's `check`, which becomes the PR body's How to check. New behaviour gets a new or changed test, named there; a test for the change that also fails on main is named as such and not fixed. The reviewer reads the named tests against the diff, and a claim with no test or a weak one is a finding. Those runs write no receipt: they are the job's own evidence, and the check yard runs is the record.
 
 ## 6. Measures
 

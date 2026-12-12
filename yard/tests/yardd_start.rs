@@ -145,3 +145,121 @@ fn yardd_refuses_to_start_on_a_time_zone_the_system_lacks() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The example config on one host, with `extra`, for a daemon in a fresh
+/// `dir`.
+fn settings_config(dir: &std::path::Path, extra: &str) -> String {
+    let _ = std::fs::remove_dir_all(dir);
+    for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+        .replace(
+            "briefs = \"briefs\"",
+            &format!("briefs = {:?}", briefs.display().to_string()),
+        )
+        + extra
+}
+
+/// Whether `yard status` gets an answer from the daemon of `dir`.
+fn status_answers(dir: &std::path::Path) -> bool {
+    hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .arg("status")
+        .env_remove("YARD_URL")
+        .env_remove("YARD_TOKEN")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// settings.md: a value set while the file had a pool row, which the file
+/// has since dropped, is ignored at start with `setting.ignored`, and
+/// `yardd` starts on the file's value.
+#[test]
+fn yardd_starts_ignoring_a_set_value_the_file_no_longer_allows() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-settings-{}", std::process::id()));
+    let pool = "\n[[models.pool]]\nmodel = \"claude-x\"\nfamily = \"family-c\"\n";
+    let before = settings_config(&dir, pool);
+    let config = yard::config::Config::parse(&before, &dir).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    yard::settings::set(
+        &config,
+        &store,
+        "models.review",
+        Some("[\"claude-x\"]"),
+        "flywheel",
+        "quota",
+    )
+    .unwrap();
+    // The file without its pool row.
+    let after = before.replace(pool, "");
+    std::fs::write(dir.join("yard.toml"), &after).unwrap();
+
+    let child = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut daemon = Daemon(child);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let ignored = store.setting_events().unwrap().into_iter().any(|event| {
+            event.name == "setting.ignored" && event.payload["key"] == "models.review"
+        });
+        // Serving is a request answered, not a socket file that exists.
+        if ignored && config.service.socket.exists() && status_answers(&dir) {
+            break;
+        }
+        assert!(
+            daemon.0.try_wait().unwrap().is_none(),
+            "yardd stopped at start"
+        );
+        assert!(Instant::now() < deadline, "yardd never ignored the value");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Serving: a request was answered, and the value did not stop it.
+    assert!(daemon.0.try_wait().unwrap().is_none(), "yardd stopped");
+    let row = &store.settings().unwrap()[0];
+    assert!(row.ignored.as_deref().unwrap().contains("claude-x"));
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// settings.md: a file that fails its load alone still fails the start,
+/// whatever values are stored.
+#[test]
+fn yardd_does_not_start_on_a_file_that_fails_alone_whatever_is_set() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-settings-bad-{}", std::process::id()));
+    let good = settings_config(&dir, "");
+    let config = yard::config::Config::parse(&good, &dir).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    yard::settings::set(
+        &config,
+        &store,
+        "parks.absent_minutes",
+        Some("45"),
+        "flywheel",
+        "w",
+    )
+    .unwrap();
+    let bad = good.replace("absent_minutes = 30", "absent_minutes = 0");
+    std::fs::write(dir.join("yard.toml"), &bad).unwrap();
+    let out = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("absent_minutes is 0"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
