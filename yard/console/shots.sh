@@ -86,4 +86,8 @@ done
 for mode in light dark; do
   shot "column-$mode" "/console/index.html?fixtures=1#inbox" 1280 900 "" "$mode"
 done
+# The thread beside its channel (console-api.md ticket 61): a channel at 1440px with no thread, with a thread, and with the thread by itself.
+shot channel-alone "/console/index.html?fixtures=1#w/identities" 1440 900
+shot channel-thread "/console/index.html?fixtures=1#w/identities/topic/10" 1440 900
+shot thread-solo "/console/index.html?fixtures=1#w/identities/topic/10?solo=1" 1440 900
 echo "shots.sh: wrote $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots to $out"

@@ -94,7 +94,7 @@ impl Console {
     /// The store, as the request's reader: the owner for a live console
     /// session; else the lane or activation a bearer token names.
     fn session_reader(&self, request: &Request<'_>) -> Result<Store, Refusal> {
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let Some(token) = request.session else {
             return Err(sign_in("sign in, or send a job's token as a bearer"));
         };
