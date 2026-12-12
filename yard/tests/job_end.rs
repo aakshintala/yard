@@ -2161,6 +2161,7 @@ fn a_failed_check_resumes_the_authors_session() {
         exit: "exit 101".to_string(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
         flaky: Vec::new(),
         token_lost: false,
     };
