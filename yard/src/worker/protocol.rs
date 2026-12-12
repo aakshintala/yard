@@ -151,6 +151,10 @@ pub enum CacheCall {
     /// Each slot directory and its size; the reply is a
     /// `[SlotDirSize]`.
     SlotDirs,
+    /// The keys of the `yard slot-guard`s still running; the reply is a
+    /// `[String]`, or null when the host cannot say. The worker cannot enter the lane user's worktrees, so it
+    /// asks the runner, which can.
+    Guards,
 }
 
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
@@ -495,6 +499,12 @@ pub enum Message {
         /// runs review, behaviour and verify jobs and no lane's work.
         #[serde(default)]
         scope: Scope,
+        /// The keys of the `yard slot-guard`s still running on the host, so
+        /// a restarted yardd keeps their slots held (repos.md section 3).
+        /// Absent from a worker before it: yardd cannot tell which run, so it
+        /// keeps every hold of a guard it cannot check.
+        #[serde(default)]
+        guards: Option<Vec<String>>,
         /// Every job dir under the worker's jobs root. Last, so that a line
         /// too long for yardd to read before the token is proven still
         /// carries everything else in its first `MAX_REGISTER` bytes
@@ -865,6 +875,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("/c"),
             worktrees: PathBuf::from("/w"),
+            guards: Some(Vec::new()),
             jobs,
             pinned: true,
             tools: Some(ToolsAt {
@@ -874,6 +885,17 @@ mod tests {
             scope: Default::default(),
         };
         round_trip(message, "register");
+    }
+
+    /// A worker from before the guards were reported sends none: that is not
+    /// a worker that runs no guard.
+    #[test]
+    fn a_register_with_no_guards_is_one_whose_guards_are_unknown() {
+        let line = r#"{"type":"register","host":"box","token":"t","version":"1","clones":"/c","worktrees":"/w","pinned":false,"jobs":[]}"#;
+        let Message::Register { guards, .. } = serde_json::from_str(line).unwrap() else {
+            panic!("not a register");
+        };
+        assert_eq!(guards, None);
     }
 
     #[test]
@@ -1154,6 +1176,13 @@ mod tests {
             Message::Cache {
                 id: 6,
                 call: CacheCall::SlotDirs,
+            },
+            "cache",
+        );
+        round_trip(
+            Message::Cache {
+                id: 7,
+                call: CacheCall::Guards,
             },
             "cache",
         );
