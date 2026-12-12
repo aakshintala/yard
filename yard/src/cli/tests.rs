@@ -580,6 +580,17 @@ fn open_pr_router(line: &str) -> Reply {
             reply("", 200, "[]")
         }
         "POST /repos/example/widgets/pulls" => reply("", 201, pull),
+        // The build brief reads main's CI for its known failing tests.
+        "GET /repos/example/widgets/commits/main/check-runs?per_page=100&page=1" => reply(
+            "",
+            200,
+            r#"{"total_count": 1, "check_runs": [{"id": 1, "name": "ci",
+                "status": "completed", "conclusion": "success",
+                "app": {"slug": "other-ci"}}]}"#,
+        ),
+        "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => {
+            reply("", 200, r#"{"state": "success", "statuses": []}"#)
+        }
         other => reply("", 404, &format!("unexpected `{other}`")),
     }
 }

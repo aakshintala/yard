@@ -519,6 +519,11 @@ pub(super) fn run_pass(
             ),
             pr_template: env.config.templates.pr(&repo).clone(),
             title_max: env.config.tickets.title_max,
+            failed_test_pattern: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.failed_test_pattern.clone()),
             second_review: env
                 .config
                 .repos
