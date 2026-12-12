@@ -1,4 +1,4 @@
-//! The bottom bar under 900 points (console-api.md Amendment 2026-12-08 (21)): Home, System, New
+//! The bottom bar under 900 points (console-api.md Amendment 2026-12-08 (21)): Home, Search, System, New
 //! thread and Settings, each an icon over its label and at least 44 points tall, in a panel with
 //! fully rounded ends set 12 points in from the sides, with a soft shadow. It is drawn under
 //! every screen the stack shows but the address field, so Settings is one press away from a
@@ -19,6 +19,7 @@ pub const CLEAR: f32 = TAB + 8.0 + 4.0 + 10.0;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Home,
+    Search,
     System,
     New,
     Settings,
@@ -33,6 +34,7 @@ fn current(st: &State) -> Tab {
         | Screen::Setting(_)
         | Screen::Passkey(_)
         | Screen::Act(_) => Tab::Settings,
+        Screen::Search(_) => Tab::Search,
         Screen::System(_) => Tab::System,
         Screen::Stub(s) if s.name == "New thread" => Tab::New,
         _ => Tab::Home,
@@ -79,6 +81,11 @@ pub(super) fn leave(st: &mut State, open: fn(&mut State)) {
     open(st);
 }
 
+/// Search keeps the place it is opened from (its In chip), so it does not leave the stack first.
+fn open_search(st: &mut State) {
+    super::search::open(st);
+}
+
 fn open_system(st: &mut State) {
     leave(st, super::system::open);
 }
@@ -114,6 +121,14 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     .border(1.0, k.c.border_muted)
                     .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
                     .child(tab("bar-home", "⌂", "Home", now == Tab::Home, go_home, k))
+                    .child(tab(
+                        "bar-search",
+                        "⌕",
+                        "Search",
+                        now == Tab::Search,
+                        open_search,
+                        k,
+                    ))
                     .child(tab(
                         "bar-system",
                         "∿",

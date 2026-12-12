@@ -9,6 +9,7 @@ pub mod files;
 pub mod nav;
 pub mod needs_you;
 pub mod picture;
+pub mod search;
 pub mod settings;
 pub mod signed;
 pub mod system;

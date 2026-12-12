@@ -2,6 +2,7 @@
 //! Each screen is a file of its own under `src/ui/`. The About sheet opens over any of them, and
 //! Home shows the warning that the profile ends (D-295-1).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,7 +10,8 @@ use std::sync::Arc;
 use rune::credentials::Credentials;
 use rune::prefs::Prefs;
 use rune::{
-    App, AppHandle, AppSpec, Cx, El, LocalTime, MenuItem, TextEdit, Tx, col, el, row, text,
+    App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, LocalTime, MenuItem, TextEdit, Tx, col, el,
+    row, text,
 };
 use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
 use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
@@ -49,6 +51,7 @@ screens! {
     Needs: needs,
     Passkey: passkey,
     Picture: picture,
+    Search: search,
     Section: section,
     Setting: setting,
     Settings: settings,
@@ -170,6 +173,9 @@ pub struct State {
     paste: Option<(attach::Target, [f32; 4])>,
     /// Where the platform has the paste control now.
     pasting: Option<(attach::Target, [f32; 4])>,
+    /// The width the screens were last drawn in, inside the safe area: whether a thread in the
+    /// rail covers the main column ([`RAIL_BESIDE`]) is a question of it.
+    width: Cell<f32>,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -211,6 +217,7 @@ impl State {
             notice: None,
             paste: None,
             pasting: None,
+            width: Cell::new(0.0),
             spare_zoom: StageZoom::default(),
             asked: HashSet::new(),
             #[cfg(test)]
@@ -324,6 +331,12 @@ pub fn reset(st: &mut State, screen: Screen) {
     st.nav = stack(id);
 }
 
+/// Whether a thread on top of the stack is drawn over the main column, as on a window under
+/// [`RAIL_BESIDE`] points, or alone, as under [`WIDE`].
+fn rail_covers(st: &State) -> bool {
+    thread(st.top()) && st.width.get() < RAIL_BESIDE
+}
+
 /// Whether `screen` is a thread: on a wide window it opens in the rail.
 fn thread(screen: &Screen) -> bool {
     matches!(screen, Screen::Thread(_))
@@ -374,6 +387,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= search::tick(st, now, tx);
     let on_screen = narrow_target(st);
     attach::sync_paste(st, on_screen);
     if home::pulled(st) {
@@ -450,6 +464,8 @@ fn run<T: Send + 'static>(
     rune::task::spawn("read", move || {
         let answer = work(&*fetch);
         handle.update(move |st, tx| done(st, answer, tx));
+        #[cfg(test)]
+        posted::bump();
     })
     .is_ok()
 }
@@ -486,6 +502,8 @@ fn read<T: Send + 'static>(
                 done(st, work_origin, answer);
             }
         });
+        #[cfg(test)]
+        posted::bump();
     });
     if spawned.is_err() {
         done(st, origin, Err(ReadError::NoAnswer));
@@ -523,6 +541,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(cx.system_dark());
     let [top, right, bottom, left] = cx.safe_area();
     let width = cx.window_size().0 - left - right;
+    st.width.set(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],
@@ -553,6 +572,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     };
     let mut layer = Vec::new();
     about_sheet(st, &k, cx.window_size().0, &mut layer);
+    search::picker(st, &k, width, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }
@@ -677,6 +697,22 @@ fn keep_clock_fresh(handle: AppHandle<State>) {
     });
 }
 
+/// Keys the whole window answers: Command-K opens search, Escape closes it, and Up, Down and
+/// Return go through its rows (Amendment 2026-12-06 (11)).
+fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match &ev.key {
+        Key::Text(t) if ev.mods.cmd && t.eq_ignore_ascii_case("k") => {
+            search::open(st);
+            true
+        }
+        Key::Escape => search::escape(st),
+        Key::Up | Key::Down | Key::Enter if !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => {
+            search::key(st, &ev.key, tx)
+        }
+        _ => false,
+    }
+}
+
 /// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
 pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     let spec = AppSpec::<State> {
@@ -684,7 +720,7 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
         poll: Some(poll),
         ..AppSpec::new("Yard", (1100.0, 720.0), launch, view)
     };
-    let mut app = App::new(spec);
+    let mut app = App::new(spec).on_key_capture(keys);
     if cfg!(target_os = "macos") {
         app = app.menu_item(MenuItem::about("About Yard", |st: &mut State, _| {
             open_about(st)
@@ -708,4 +744,29 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
             });
             keep_clock_fresh(clock.clone());
         })
+}
+
+/// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
+/// next one on a condition instead of sleeping.
+#[cfg(test)]
+pub(crate) mod posted {
+    use std::sync::{Condvar, Mutex};
+
+    static COUNT: Mutex<u64> = Mutex::new(0);
+    static BUMPED: Condvar = Condvar::new();
+
+    pub(crate) fn count() -> u64 {
+        *COUNT.lock().unwrap()
+    }
+
+    /// Called after an answer is queued for the UI thread.
+    pub(crate) fn bump() {
+        *COUNT.lock().unwrap() += 1;
+        BUMPED.notify_all();
+    }
+
+    /// Blocks until the count is not `seen`.
+    pub(crate) fn wait_past(seen: u64) {
+        drop(BUMPED.wait_while(COUNT.lock().unwrap(), |n| *n == seen));
+    }
 }

@@ -42,15 +42,18 @@ reply "" 89 2275 222 51 bg=#e0e0e0 ink=#808080
 send "" 318 2275 56 24 bg=#e0e0e0 ink=#808080 label="Send"
 - "Send" 330 2277 32 20 bg=#e0e0e0 ink=#808080
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 2342 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "⌂" 56 2348 9 21 bg=#e0e0e0 ink=#202020
-- "Home" 45 2369 31 12 bg=#e0e0e0 ink=#202020
-bar-system "" 106 2342 90 44 bg=#e0e0e0 ink=#202020 label="System"
-- "∿" 146 2348 9 21 bg=#e0e0e0 ink=#202020
-- "System" 131 2369 39 12 bg=#e0e0e0 ink=#606060
-bar-new "" 195 2342 90 44 bg=#e0e0e0 ink=#202020 label="New thread"
-- "+" 235 2348 9 21 bg=#e0e0e0 ink=#202020
-- "New thread" 210 2369 60 12 bg=#e0e0e0 ink=#606060
-bar-settings "" 285 2342 90 44 bg=#e0e0e0 ink=#202020 label="Settings"
-- "⚙" 325 2348 9 21 bg=#e0e0e0 ink=#202020
-- "Settings" 308 2369 42 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 2342 72 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 47 2348 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 36 2369 31 12 bg=#e0e0e0 ink=#202020
+bar-search "" 88 2342 72 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 119 2348 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 105 2369 37 12 bg=#e0e0e0 ink=#606060
+bar-system "" 159 2342 72 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 190 2348 9 21 bg=#e0e0e0 ink=#202020
+- "System" 176 2369 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 231 2342 72 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 262 2348 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 237 2369 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 302 2342 72 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 334 2348 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 317 2369 42 12 bg=#e0e0e0 ink=#606060
