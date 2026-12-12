@@ -801,6 +801,11 @@ pub fn run_pass(
 /// For a worker host, `listed` is the job dirs its `register` named: a job
 /// is found when it is listed and not `pending`, without a call per job. One
 /// listed `lost` holds no slot and is not stopped: its wait ends it `lost`.
+///
+/// `guards` are the keys of the slot guards found running on the host: the
+/// worker's `register` names them for a worker host, and yardd reads them
+/// from its own worktrees for a host it runs.
+#[allow(clippy::too_many_arguments)]
 pub fn reserve_unfinished(
     store: &Store,
     config: &Config,
@@ -808,6 +813,7 @@ pub fn reserve_unfinished(
     shared: &Shared,
     jobs: &dyn JobRunner,
     listed: Option<&[JobEntry]>,
+    guards: &[String],
 ) -> Result<(), ServiceError> {
     let slots = &shared.slots(host);
     let find = |key: &str| match listed {
@@ -840,18 +846,25 @@ pub fn reserve_unfinished(
     // slot run`'s hold comes back as it was, for as long as its guard may
     // still be running the command: yardd's restart does not free its slot.
     // A check keeps the number it was given, so it keeps its checkout. A hold
-    // whose guard has not claimed it keeps its deadline; one past its end is
-    // dropped unless, on a host yardd runs, its guard is still running.
+    // whose guard has not claimed it keeps its deadline. One past its
+    // deadline or its end is dropped unless its guard is still running: one
+    // found by its key in `guards`, or, on a host yardd runs, by the pid it
+    // claimed with. A found guard past its deadline gets a fresh one.
     let kept = store.slot_holds(host)?;
     let now_ms = crate::ports::job_runner::remote::now_ms();
     for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
-        let unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
+        let mut unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
+        let overdue = unclaimed_for.is_some_and(|left| left <= 0);
         let ended = hold.until_ms.is_some_and(|until| until < now_ms);
-        if unclaimed_for.is_some_and(|left| left <= 0)
-            || (ended && !(slot::guard_runs(config, host, hold)))
-        {
-            store.drop_slot_hold(&hold.key)?;
-            continue;
+        if overdue || ended {
+            let runs = guards.contains(&hold.key) || slot::guard_runs(config, host, hold);
+            if !runs {
+                store.drop_slot_hold(&hold.key)?;
+                continue;
+            }
+        }
+        if overdue {
+            unclaimed_for = Some(i64::try_from(gate::CLAIM_WITHIN.as_millis()).unwrap_or(i64::MAX));
         }
         if ended {
             let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
@@ -953,7 +966,10 @@ where
             true => {
                 shared.lock().awaiting.insert(host.clone());
             }
-            false => reserve_unfinished(store, config, host, shared, &*local_jobs()?, None)?,
+            false => {
+                let guards = crate::ports::job_runner::slots::running_guards(&config.worktrees);
+                reserve_unfinished(store, config, host, shared, &*local_jobs()?, None, &guards)?
+            }
         }
     }
     Ok(())

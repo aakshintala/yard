@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
-use crate::ports::job_runner::slots::{SlotPaths, fill_check_env};
+use crate::ports::job_runner::slots::{SlotPaths, fill_check_env, mark_guard, unmark_guard};
 
 /// The exit code when the command was killed at the timeout, as
 /// `timeout(1)` gives.
@@ -385,7 +385,26 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         .map(Duration::from_secs);
     let mut process = Process::new(program);
     process.args(&command[1..]);
-    run_guarded(
+    // A file naming this guard's pids, so its host's worker can tell a
+    // restarted yardd the slot is still in use (repos.md section 3). With
+    // no worktrees root found, the guard runs without one.
+    let worktrees = serde_json::from_str::<Value>(&taken.to_string_lossy())
+        .ok()
+        .and_then(|taken| worktrees_root(taken["repo"].as_str()?).ok());
+    let mark = |pids: &[u32]| {
+        if let Some(worktrees) = &worktrees
+            && let Err(error) = mark_guard(worktrees, &key, pids)
+        {
+            eprintln!("yard slot-guard: recording the guard of {key}: {error}");
+        }
+    };
+    let unmark = || {
+        if let Some(worktrees) = &worktrees {
+            unmark_guard(worktrees, &key);
+        }
+    };
+    mark(&[std::process::id()]);
+    let code = run_guarded(
         &mut process,
         timeout,
         &caller_gone,
@@ -409,6 +428,9 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             // in time fails the build: the command is stopped, not left to
             // run under the guard's pid alone.
             started: &|group| {
+                if let Ok(group) = u32::try_from(group) {
+                    mark(&[std::process::id(), group]);
+                }
                 let (config, key) = (config.to_os_string(), key.clone());
                 within(GROUP_RECORD_WAIT, move || {
                     let group = vec!["--pid".to_string(), group.to_string()];
@@ -417,9 +439,14 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     })
                 })
             },
-            free: &|| free_slot(&key, config),
+            free: &|| {
+                unmark();
+                free_slot(&key, config);
+            },
         },
-    )
+    );
+    unmark();
+    code
 }
 
 /// How long yardd has to take the command's group: the request has no

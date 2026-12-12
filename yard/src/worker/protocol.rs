@@ -489,6 +489,10 @@ pub enum Message {
         /// runs review, behaviour and verify jobs and no lane's work.
         #[serde(default)]
         scope: Scope,
+        /// The keys of the `yard slot-guard`s still running on the host, so
+        /// a restarted yardd keeps their slots held (repos.md section 3).
+        #[serde(default)]
+        guards: Vec<String>,
         /// Every job dir under the worker's jobs root. Last, so that a line
         /// too long for yardd to read before the token is proven still
         /// carries everything else in its first `MAX_REGISTER` bytes
@@ -858,6 +862,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("/c"),
             worktrees: PathBuf::from("/w"),
+            guards: Vec::new(),
             jobs,
             pinned: true,
             tools: Some(ToolsAt {

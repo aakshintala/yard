@@ -386,6 +386,7 @@ fn a_register_refused_while_the_host_is_connected_keeps_both_files() {
         version: protocol::VERSION.to_string(),
         clones: PathBuf::from("clones"),
         worktrees: PathBuf::from("worktrees"),
+        guards: Vec::new(),
         jobs: Vec::new(),
         pinned: false,
         tools: None,

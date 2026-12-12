@@ -126,6 +126,63 @@ pub fn clear_cache(worktrees: &Path, repo: &Path) -> io::Result<bool> {
     }
 }
 
+/// `<worktrees>/.guards`: a file per running `yard slot-guard`, named by its
+/// slot's key and holding its pids, so the host's worker (or yardd, on its
+/// own host) can say which guards still run after yardd restarts.
+fn guards_dir(worktrees: &Path) -> PathBuf {
+    worktrees.join(".guards")
+}
+
+/// Record that the guard of `key` runs as `pids`: its own pid, then the
+/// command's process group too once it runs.
+pub fn mark_guard(worktrees: &Path, key: &str, pids: &[u32]) -> io::Result<()> {
+    let dir = guards_dir(worktrees);
+    fs::create_dir_all(&dir)?;
+    let text: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let temp = dir.join(format!(".{key}.{}", std::process::id()));
+    fs::write(&temp, text.join("\n"))?;
+    fs::rename(temp, dir.join(key))
+}
+
+/// Remove the guard file of `key`, as its guard frees the slot.
+pub fn unmark_guard(worktrees: &Path, key: &str) {
+    let _ = fs::remove_file(guards_dir(worktrees).join(key));
+}
+
+/// The keys of the guards under `worktrees` still running: one of a guard
+/// file's pids is alive as a process or as a process group. A file whose
+/// pids are all gone is left by a guard that was killed; it is removed.
+pub fn running_guards(worktrees: &Path) -> Vec<String> {
+    let alive = |pid: libc::pid_t| {
+        // SAFETY: signal 0 only asks whether the process or group exists.
+        let sent = unsafe { libc::kill(pid, 0) };
+        sent == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    };
+    let Ok(entries) = fs::read_dir(guards_dir(worktrees)) else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    for entry in entries.flatten() {
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if key.starts_with('.') {
+            continue;
+        }
+        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+        let runs = text
+            .split_whitespace()
+            .filter_map(|pid| pid.parse::<libc::pid_t>().ok())
+            .any(|pid| pid > 0 && (alive(pid) || alive(-pid)));
+        match runs {
+            true => keys.push(key),
+            false => {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    keys.sort();
+    keys
+}
+
 /// The bytes of the files under `path`, symlinks not followed; 0 when it
 /// cannot be read.
 pub fn dir_size(path: &Path) -> u64 {
@@ -189,6 +246,20 @@ mod tests {
         );
         assert_eq!(fill_check_env(&env, None), ["CARGO_INCREMENTAL=0", "HOME"]);
         assert_eq!(paths.checkout, Path::new("/w/.slots/o/r/2"));
+    }
+
+    #[test]
+    fn a_guard_file_is_running_while_one_of_its_pids_lives() {
+        let root = crate::testing::TempDir::new("slots", "guards");
+        mark_guard(&root, "job.slot.1-1", &[std::process::id()]).unwrap();
+        // A pid past any real one stands for a guard that was killed.
+        mark_guard(&root, "job.slot.1-2", &[999_999_999]).unwrap();
+        mark_guard(&root, "job.slot.1-3", &[999_999_999, std::process::id()]).unwrap();
+        assert_eq!(running_guards(&root), ["job.slot.1-1", "job.slot.1-3"]);
+        // The dead one's file is gone; a freed guard's file is removed.
+        assert!(!root.join(".guards/job.slot.1-2").exists());
+        unmark_guard(&root, "job.slot.1-1");
+        assert_eq!(running_guards(&root), ["job.slot.1-3"]);
     }
 
     #[test]
