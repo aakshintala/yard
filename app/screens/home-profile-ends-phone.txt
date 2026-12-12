@@ -1,11 +1,10 @@
-home "" 0 0 390 844 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 14 283 21 bg=#e0e0e0 ink=#202020
-home-settings "" 299 12 75 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 311 14 51 20 bg=#e0e0e0 ink=#202020
+home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 14 325 21 bg=#e0e0e0 ink=#202020
+- "⚙" 353 14 9 20 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 38 358 12 bg=#e0e0e0 ink=#806000
 profile-warning "" 16 66 163 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 14 days"
 - "Profile ends in 14 days" 28 68 139 20 bg=#e0e0e0 ink=#806000
-home-list "" 0 90 390 701 bg=#e0e0e0 ink=#202020
+home-list "" 0 90 390 688 bg=#e0e0e0 ink=#202020
 needs-you "" 12 94 366 214 bg=#e0e0e0 ink=#202020
 needs-recorded "" 12 98 366 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 28 106 334 40 bg=#e0e0e0 ink=#202020
@@ -41,11 +40,19 @@ needs-recorded "" 12 98 366 56 bg=#e0e0e0 ink=#202020 label="An answer a role re
 - "Release notes" 48 714 326 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 750 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 750 326 20 bg=#e0e0e0 ink=#202020
-about-row "" 16 794 61 24 bg=#e0e0e0 ink=#202020 label="About"
-- "About" 28 796 37 20 bg=#e0e0e0 ink=#202020
-home-bar "" 0 792 390 52 bg=#e0e0e0 ink=#202020
-- "Home" 28 808 37 20 bg=#e0e0e0 ink=#202020
-bar-search "" 98 806 68 24 bg=#e0e0e0 ink=#202020 label="Search"
-- "Search" 110 808 44 20 bg=#e0e0e0 ink=#202020
-- "System" 199 808 46 20 bg=#e0e0e0 ink=#202020
-- "New thread" 290 808 72 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 47 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 36 813 31 12 bg=#e0e0e0 ink=#202020
+bar-search "" 88 786 72 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 119 792 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 105 813 37 12 bg=#e0e0e0 ink=#606060
+bar-system "" 159 786 72 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 190 792 9 21 bg=#e0e0e0 ink=#202020
+- "System" 176 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 231 786 72 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 262 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 237 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 302 786 72 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 334 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 317 813 42 12 bg=#e0e0e0 ink=#606060

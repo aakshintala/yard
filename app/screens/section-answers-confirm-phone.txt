@@ -1,0 +1,34 @@
+section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Answers recorded for you" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "“Yes, rotate the deploy key.”" 16 64 358 20 bg=#e0e0e0 ink=#202020
+- "Recorded by Coordinator 2 Dec 11:31" 16 88 358 12 bg=#e0e0e0 ink=#606060
+- "The answer stops counting. A ticket it let go on that has not merged waits on you again, and Coordinator is told." 16 104 358 24 bg=#e0e0e0 ink=#606060
+- "Not what I said" 28 138 92 20 bg=#e0e0e0 ink=#a04040
+- "Cancel" 152 138 43 20 bg=#e0e0e0 ink=#202020
+- "“Yes, ship it without the flag.”" 16 176 358 20 bg=#e0e0e0 ink=#202020
+- "Recorded by Surveyor 2 Dec 11:18" 16 200 358 12 bg=#e0e0e0 ink=#606060
+- "Not what I said" 28 218 92 20 bg=#e0e0e0 ink=#202020
+- "“Use the second disk for backups.”" 16 256 358 20 bg=#e0e0e0 ink=#202020
+- "Recorded by Flywheel 28 Nov 21:08" 16 280 358 12 bg=#e0e0e0 ink=#606060
+- "Taken back" 16 296 358 12 bg=#e0e0e0 ink=#606060
+- "“From now on, docs-only tickets merge on green without asking me.”" 16 324 358 40 bg=#e0e0e0 ink=#202020
+- "Recorded by Surveyor 10 Sep 00:28" 16 368 358 12 bg=#e0e0e0 ink=#606060
+- "Not what I said" 28 386 92 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 47 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 36 813 31 12 bg=#e0e0e0 ink=#606060
+bar-search "" 88 786 72 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 119 792 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 105 813 37 12 bg=#e0e0e0 ink=#606060
+bar-system "" 159 786 72 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 190 792 9 21 bg=#e0e0e0 ink=#202020
+- "System" 176 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 231 786 72 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 262 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 237 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 302 786 72 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 334 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 317 813 42 12 bg=#e0e0e0 ink=#202020

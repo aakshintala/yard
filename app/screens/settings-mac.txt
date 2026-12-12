@@ -1,0 +1,90 @@
+home "" 0 0 300 720 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
+side-search "" 16 67 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 73 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 77 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 107 300 540 bg=#e0e0e0 ink=#202020
+needs-you "" 0 107 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 115 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 119 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 143 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 184 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 188 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 222 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 260 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 298 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 336 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 365 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 405 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 405 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 409 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 441 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 441 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 445 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 477 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 477 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 481 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 513 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 513 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 549 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 549 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 585 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 585 236 20 bg=#e0e0e0 ink=#202020
+side-system "" 0 648 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 656 46 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 692 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 0 800 720 bg=#e0e0e0 ink=#202020
+settings "" 300 0 800 720 bg=#e0e0e0 ink=#202020
+- "Settings" 316 14 768 21 bg=#e0e0e0 ink=#202020
+settings-list "" 300 48 800 631 bg=#e0e0e0 ink=#202020
+- "This device and your others" 300 48 800 32 bg=#e0e0e0 ink=#808080
+- "laptop" 316 90 687 20 bg=#e0e0e0 ink=#202020
+- "Never used" 1011 94 60 12 bg=#e0e0e0 ink=#606060
+- "›" 1079 90 5 20 bg=#e0e0e0 ink=#808080
+- "phone" 316 130 632 20 bg=#e0e0e0 ink=#202020
+- "Last used 2 Dec 13:43" 956 134 115 12 bg=#e0e0e0 ink=#606060
+- "›" 1079 130 5 20 bg=#e0e0e0 ink=#808080
+- "Add a device" 316 170 755 20 bg=#e0e0e0 ink=#202020
+- "›" 1079 170 5 20 bg=#e0e0e0 ink=#808080
+- "What you see" 300 200 800 32 bg=#e0e0e0 ink=#808080
+- "Notifications" 316 242 755 20 bg=#e0e0e0 ink=#202020
+- "›" 1079 242 5 20 bg=#e0e0e0 ink=#808080
+- "Hidden channels" 316 282 755 20 bg=#e0e0e0 ink=#202020
+- "›" 1079 282 5 20 bg=#e0e0e0 ink=#808080
+settings-picture "" 300 312 800 40 bg=#e0e0e0 ink=#202020 label="Your picture"
+- "Your picture" 316 322 755 20 bg=#e0e0e0 ink=#202020
+- "›" 1079 322 5 20 bg=#e0e0e0 ink=#808080
+- "How Yard runs" 300 352 800 32 bg=#e0e0e0 ink=#808080
+- "Models" 316 394 696 20 bg=#e0e0e0 ink=#202020
+- "2 settings" 1020 398 51 12 bg=#e0e0e0 ink=#606060
+- "›" 1079 394 5 20 bg=#e0e0e0 ink=#808080
+- "Limits and timeouts" 316 434 696 20 bg=#e0e0e0 ink=#202020
+- "4 settings" 1020 438 51 12 bg=#e0e0e0 ink=#606060
+- "›" 1079 434 5 20 bg=#e0e0e0 ink=#808080
+- "Files" 316 474 638 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 1 GB used" 962 478 109 12 bg=#e0e0e0 ink=#606060
+- "›" 1079 474 5 20 bg=#e0e0e0 ink=#808080
+- "Roles" 316 514 755 20 bg=#e0e0e0 ink=#202020
+- "›" 1079 514 5 20 bg=#e0e0e0 ink=#808080
+- "The record" 300 544 800 32 bg=#e0e0e0 ink=#808080
+- "Answers recorded for you" 316 586 740 20 bg=#e0e0e0 ink=#202020
+- "4" 1064 590 7 12 bg=#e0e0e0 ink=#606060
+- "›" 1079 586 5 20 bg=#e0e0e0 ink=#808080
+- "Backups" 316 626 660 20 bg=#e0e0e0 ink=#202020
+- "Last 2 Dec 14:00" 984 630 87 12 bg=#e0e0e0 ink=#606060
+- "›" 1079 626 5 20 bg=#e0e0e0 ink=#808080
+- "Stopping things" 300 656 800 32 bg=#e0e0e0 ink=#808080
+- "Restart a role" 316 698 755 20 bg=#e0e0e0 ink=#202020
+- "›" 1079 698 5 20 bg=#e0e0e0 ink=#e0e0e0
+- "Stop a lane" 316 738 755 20 empty
+- "›" 1079 738 5 20 empty
+- "Restart the workers" 316 778 755 20 empty
+- "›" 1079 778 5 20 empty
+settings-foot "" 300 680 800 40 bg=#e0e0e0 ink=#202020
+settings-version "" 316 688 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
+- "Yard 7.8.9" 328 690 61 20 bg=#e0e0e0 ink=#202020
+settings-yardd "yardd 0.1.0" 409 694 56 12 bg=#e0e0e0 ink=#606060
+settings-address "" 958 688 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
+- "Change address" 970 690 102 20 bg=#e0e0e0 ink=#202020

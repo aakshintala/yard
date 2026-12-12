@@ -180,11 +180,15 @@ fn world_from(
         rp_id: None,
         session_days: 7,
         idle_close_days: 14,
+        summary_reserve_tokens: 20_000,
+        max_summary_tokens_per_day: 200_000,
         signed_writes: false,
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
         quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
+        silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
+        start_command: None,
         file_max_bytes: 10_000_000,
         files_max_total_bytes: 5_000_000_000,
         file_kinds: crate::store::FileKind::ALL.to_vec(),
@@ -202,6 +206,9 @@ fn world_from(
     let store = Store::open(&config.database, clock.clone())
         .unwrap()
         .with_routing(config.park_routing());
+    // yardd's first configured open reads the milestone list once; do it
+    // here so no command's answer is charged with that one-time write.
+    store.seed_milestones(&config.milestones()).unwrap();
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
@@ -212,11 +219,15 @@ fn world_from(
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
             idle_close_days: 14,
+            summary_reserve_tokens: 20_000,
+            max_summary_tokens_per_day: 200_000,
             signed_writes,
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
+            silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
+            start_command: None,
             file_max_bytes: 10_000_000,
             files_max_total_bytes: 5_000_000_000,
             file_kinds: crate::store::FileKind::ALL.to_vec(),

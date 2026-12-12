@@ -1,6 +1,7 @@
 {
   "after": null,
   "decisions": [],
+  "threads": [],
   "done_when": [],
   "group": "done",
   "host": "box",
@@ -108,5 +109,6 @@
     }
   ],
   "labels": [],
+  "milestone": null,
   "waiting": null
 }

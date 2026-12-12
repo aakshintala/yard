@@ -1360,8 +1360,10 @@ function summaryHtml(t) {
   const s = t.summary;
   if (!s || !state.shown.has(t.id)) return "";
   if (s.pending && !s.text) return `<div class="summary on"><p>Summarising… This takes about a minute. You can keep reading.</p></div>`;
+  const failed = s.error ? `<p class="by">The last summary failed: ${esc(s.error)}.</p>` : "";
+  if (!s.text) return failed ? `<div class="summary on">${failed}</div>` : "";
   const n = t.posts.filter(p => p.id <= s.upto).length;
-  return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : ""}</p></div>`;
+  return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : s.upto !== t.last_id ? " There are newer posts it does not cover; hide the summary and show it again for a new one." : ""}</p>${failed}</div>`;
 }
 /* The place a thread's bar names (Amendment 2026-12-07 (19), D-382-1): its piece of work; a Direct thread, the owner
    and one role, names that role and links to their Direct conversation; any other thread with no work is General's. */
@@ -1880,9 +1882,10 @@ function systemHtml(d) {
   cards.push(`<div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${m.state === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl>${d.mains.filter(m => m.note).map(m => `<p class="mnote">${esc(cap(m.repo))}: ${esc(m.note)}</p>`).join("")}</div>`);
   cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>${(h.past || []).length ? `<dt>${esc(cap(h.name))}, takes no work</dt><dd class="bad">past its ${esc(h.past.join(" and "))} floor</dd>` : ""}${h.worker_token ? `<dt>${esc(cap(h.name))}, worker token</dt><dd class="${h.worker_token.state === "expired" ? "bad" : ""}">${workerTokenLine(h.worker_token)}</dd>` : ""}`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
   if (d.waiting) {
-    const by = k => d.waiting.filter(w => w.kind === k).length;
+    // Ready tickets waiting for a lane wait on no one: this card leaves them out.
+    const on = d.waiting.filter(w => w.kind !== "ready"), by = k => on.filter(w => w.kind === k).length;
     cards.push(`<div><h3>Waiting on someone</h3><dl><dt>On you</dt><dd>${by(OWNER_KIND)}</dd><dt>On a role</dt><dd>${by("role")}</dd><dt>On a blocker</dt><dd>${by("blocker")}</dd></dl>
-      ${d.waiting.length ? `<ul class="waits">${d.waiting.map(w => `<li><a href="#system/t/${esc(w.ticket)}">${esc(w.title)}</a>: ${w.kind === OWNER_KIND ? "on you" : w.kind === "blocker" ? `blocked by ${esc(w.on)}` : `on ${esc(w.on)}`}, since ${hm(w.since)}</li>`).join("")}</ul>` : ""}</div>`);
+      ${on.length ? `<ul class="waits">${on.map(w => `<li><a href="#system/t/${esc(w.ticket)}">${esc(w.title)}</a>: ${w.kind === OWNER_KIND ? "on you" : w.kind === "blocker" ? `blocked by ${esc(w.on)}` : `on ${esc(w.on)}`}, since ${hm(w.since)}</li>`).join("")}</ul>` : ""}</div>`);
   }
   const waits = d.conditions || [];
   cards.push(`<div><h3>Waits that clear by themselves</h3>${waits.length ? `<ul class="waits">${waits.map(c => `<li>${esc(c.name)}: ${plural(c.tickets.length, "ticket waits", "tickets wait")} since ${hm(c.since)}; ${c.alerted ? `${esc(cap(c.role))} was told` : "no alert yet"}.${c.detail ? ` ${esc(c.detail)}` : ""}</li>`).join("")}</ul>` : "<p>None.</p>"}</div>`);
@@ -2474,13 +2477,13 @@ const muteLabel = t => `<button type="button" class="new" data-mute="${esc(t.id)
 function moreSheet(id) {
   const t = data[`topics/${id}`];
   if (!t) return;
-  // No Summarise until yardd has its route (Console 17, t-120): a press would send a write nothing answers.
   const pic = `<button type="button" class="new" data-picture="sheet">Your picture</button>`;
+  const sum = `<button type="button" class="new" data-sum="${esc(t.id)}">${state.shown.has(Number(t.id)) ? "Hide summary" : "Summarise"}</button>`;
   // Under 900px the bar has no room for the place and the members: they are the sheet's first lines.
   const lead = wide() ? "" : `<p class="where sheetplace">${placeLink(t)}</p><p class="where">${esc(andList(membersOf(t).map(nameOf)))}</p>`;
   actionSheet(t.title, t.state === "open"
-    ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${muteLabel(t)}${doneButton(t.id)}${pic}`
-    : `<button type="button" class="new" data-continue="${esc(t.id)}">Continue in a new thread</button>${pic}`, lead);
+    ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${sum}${muteLabel(t)}${doneButton(t.id)}${pic}`
+    : `${sum}<button type="button" class="new" data-continue="${esc(t.id)}">Continue in a new thread</button>${pic}`, lead);
 }
 /* Pressing the bar's marks: every member, by mark and name. */
 function peopleSheet(id) {

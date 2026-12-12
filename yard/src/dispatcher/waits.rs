@@ -321,7 +321,11 @@ pub fn placed_word(placed: bool) -> &'static str {
 }
 
 /// Where a ticket that needs a lane stands for one (worker.md section 6a):
-/// the order is `(level, not_fix, fixes_main_at, unplaced, resumed, at)`;
+/// the order is `(tier, not_fix, fixes_main_at, !lead, milestone, level,
+/// unplaced, resumed, at)`, where `tier` puts `urgent` first, `lead` puts a
+/// started or resumed `normal` ticket before the milestone, and `milestone`
+/// counts for the tickets that are neither `urgent` nor leading (order.md
+/// section 3);
 /// `urgent_at`, `milestone` and `id` are the parts of `at`, the ready
 /// list's order, that name why one went first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,6 +333,10 @@ pub struct LaneKey {
     pub level: Option<Priority>,
     pub not_fix: bool,
     pub fixes_main_at: Option<Timestamp>,
+    /// A `normal` ticket that is started (its build has finished) or placed
+    /// and not parked: it goes before the milestone (order.md, Amendment
+    /// 2026-12-10 (2), and worker.md section 6a).
+    pub lead: bool,
     pub unplaced: bool,
     pub resumed: Option<Timestamp>,
     pub at: usize,
@@ -337,21 +345,47 @@ pub struct LaneKey {
     pub id: TicketId,
 }
 
+type LaneOrder = (
+    u8,
+    bool,
+    Option<Timestamp>,
+    bool,
+    usize,
+    Option<Priority>,
+    bool,
+    Option<Timestamp>,
+    usize,
+);
+
 impl LaneKey {
-    pub fn order(
-        &self,
-    ) -> (
-        Option<Priority>,
-        bool,
-        Option<Timestamp>,
-        bool,
-        Option<Timestamp>,
-        usize,
-    ) {
+    /// 0 for no level, 1 for `urgent`, 2 for the rest.
+    fn tier(&self) -> u8 {
+        match self.level {
+            None => 0,
+            Some(Priority::Urgent) => 1,
+            Some(_) => 2,
+        }
+    }
+
+    /// The milestone rank when it orders this ticket: an `urgent` ticket
+    /// goes by the time `urgent` was set, and a leading one by its place
+    /// in the ready list, whatever its milestone.
+    fn ranked(&self) -> usize {
+        if self.tier() == 2 && !self.lead {
+            self.milestone
+        } else {
+            0
+        }
+    }
+
+    pub fn order(&self) -> LaneOrder {
         (
-            self.level,
+            self.tier(),
             self.not_fix,
             self.fixes_main_at,
+            !self.lead,
+            self.ranked(),
+            self.level,
             self.unplaced,
             self.resumed,
             self.at,
@@ -361,17 +395,26 @@ impl LaneKey {
     /// The first key on which `self`, given a lane first, went before
     /// `behind`.
     pub fn ahead_on(&self, behind: &LaneKey) -> &'static str {
-        if self.level != behind.level {
+        if self.tier() != behind.tier() {
             "priority"
         } else if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
             "main_fix"
+        } else if self.lead != behind.lead {
+            match self.resumed.is_some() {
+                true => "placed",
+                false => "started",
+            }
+        } else if self.ranked() != behind.ranked() {
+            "milestone"
+        } else if self.level != behind.level {
+            "priority"
         } else if self.unplaced != behind.unplaced {
             "placed"
         } else if self.resumed != behind.resumed {
             "waited_longer"
         } else if self.urgent_at != behind.urgent_at {
             "urgent_time"
-        } else if self.milestone != behind.milestone {
+        } else if self.tier() == 2 && self.milestone != behind.milestone {
             "milestone"
         } else {
             "id"

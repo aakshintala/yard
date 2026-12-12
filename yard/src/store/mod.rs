@@ -29,6 +29,7 @@ mod github_calls;
 mod guard;
 mod handoffs;
 mod helpers;
+mod host_workers;
 mod import;
 mod improve;
 pub mod reviewer_forms;
@@ -40,6 +41,8 @@ mod major;
 mod marks;
 mod merge_holds;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
+mod milestones;
+pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
@@ -69,9 +72,12 @@ mod session_read;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;
+mod settings;
 pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
+pub use settings::{ADMIN, SettingEvent, SettingRow};
 mod slots;
 mod standup;
+mod summaries;
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
     ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
@@ -135,6 +141,7 @@ pub use handoffs::{
     validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper};
+pub use host_workers::HostWorker;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 #[cfg(test)]
@@ -168,7 +175,7 @@ pub use pictures::{
 };
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
-    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Topic, Unstarted,
+    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Silent, Topic, Unstarted,
     check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
@@ -194,6 +201,7 @@ pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
 pub use slots::{Caps, SlotHold};
+pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
     Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
     RETURNED, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
@@ -202,7 +210,7 @@ pub use tickets::{
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
-pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting};
+pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting, YarddRun};
 pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work, WorkKind};
 
@@ -211,6 +219,15 @@ pub use works::{NewWork, Work, WorkKind};
 /// names have run. Add a file named `<YYYYMMDDHHMM>_<slug>.sql` (UTC); never
 /// edit one that has merged.
 const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
+
+/// The part of a migration SQL cannot say, run in its transaction right
+/// after its SQL: by the migration's name.
+fn data_step(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
+    match name {
+        "202612112000_milestones" => milestones::area_labels(tx),
+        _ => Ok(()),
+    }
+}
 
 /// `user_version` once a store records migrations by name. A binary from
 /// before that counted migrations in `user_version`, so this refuses it.
@@ -287,6 +304,17 @@ pub enum StoreError {
     NotInTopic(i64),
     #[error("topic {0} is closed")]
     TopicClosed(i64),
+    /// A post into a topic written against a stale read: `newer` are the
+    /// topic's posts after `seen`, `newest` the topic's newest post.
+    #[error("newer posts since {seen}; read them and post again with --seen {newest}")]
+    Stale {
+        seen: i64,
+        newest: i64,
+        newer: Vec<Post>,
+    },
+    /// A `--seen` that names no post of the topic, or is on a root post.
+    #[error("{0}")]
+    BadSeen(String),
     #[error("topic {0} is open: only a closed topic is reopened")]
     TopicOpen(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]
@@ -419,9 +447,16 @@ pub enum StoreError {
     /// (roles.md, section 10, Looking things up).
     #[error("{0}")]
     Lookup(String),
+    /// `yard milestone rank` refused (console-api.md, Amendment 25).
+    #[error("{0}")]
+    Milestone(String),
     /// The session log's readers (harness.md section 3) refused the call.
     #[error("{0}")]
     SessionRefused(String),
+    /// `yard set` refused: the value is out of bounds, fails the load
+    /// check, or was set by admin (`docs/design/settings.md`).
+    #[error("{0}")]
+    SettingRefused(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
@@ -483,6 +518,9 @@ pub struct Store {
     branch_heads: Option<workflow_edits::BranchHeads>,
     /// The tools repo (`[tools] repo`): a merge into it asks for a deploy.
     tools_repo: Option<String>,
+    /// The config in force as of the last read of the stored settings that
+    /// succeeded, kept for a read that fails after it (settings.md).
+    pub(crate) last_settings: std::cell::RefCell<Option<Box<crate::config::Config>>>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -544,8 +582,15 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
-            .try_with_routing(config.park_routing())?
+        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        // Who gets each alert, as `yard set` left it
+        // (`docs/design/settings.md`).
+        let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
+            false => config.park_routing(),
+            true => routed(config, &store)?,
+        };
+        let store = store
+            .try_with_routing(routing)?
             .with_environment_hints(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
@@ -563,6 +608,7 @@ impl Store {
             );
         store.route_backfilled()?;
         store.alert_old_records()?;
+        store.seed_milestones(&config.milestones())?;
         Ok(store)
     }
 
@@ -610,6 +656,7 @@ impl Store {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -647,6 +694,7 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
+                data_step(&tx, name)?;
                 if *name == blocks::MIGRATION {
                     self.backfill_blocks()?;
                 }
@@ -778,6 +826,23 @@ impl Store {
     pub fn utc_offset_ms(&self, at: Timestamp) -> i64 {
         self.clock.utc_offset_ms(at)
     }
+
+    /// The database's size in bytes, its pages times their size: `db_bytes`
+    /// on `GET /api/system`.
+    pub fn db_bytes(&self) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+}
+
+/// The park routing of the config in force. Apart, so the config it
+/// builds is on this frame's stack only when a value is set.
+#[inline(never)]
+fn routed(config: &crate::config::Config, store: &Store) -> Result<ParkRouting, StoreError> {
+    Ok(crate::settings::in_force(config, store)?.park_routing())
 }
 
 /// The name of the last applied migration (`user_version_<n>` before
@@ -908,6 +973,11 @@ pub(crate) mod testing {
     use crate::ports::clock::fake::FakeClock;
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
+
+    /// Makes every later read of the stored settings fail.
+    pub(crate) fn break_settings(store: &Store) {
+        store.conn.execute_batch("DROP TABLE settings").unwrap();
+    }
 
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
@@ -1207,6 +1277,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -1536,6 +1607,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,

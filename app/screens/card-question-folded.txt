@@ -1,9 +1,9 @@
-thread "" 0 0 390 2400 bg=#e0e0e0 ink=#202020
+thread "" 0 0 390 2334 bg=#e0e0e0 ink=#202020
 thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 thread-title "Moving the merge queue to the box" 79 14 295 21 bg=#e0e0e0 ink=#202020
-thread-posts "" 0 48 390 2280 bg=#e0e0e0 ink=#202020
+thread-posts "" 0 48 390 2214 bg=#e0e0e0 ink=#202020
 thread-top "" 16 48 358 53 bg=#e0e0e0 ink=#202020
 thread-whole-title "Moving the merge queue to the box" 16 60 358 21 bg=#e0e0e0 ink=#202020
 thread-members "You, Surveyor, Flywheel, Switchyard, Coordinator, Design" 16 85 358 12 bg=#e0e0e0 ink=#606060
@@ -37,7 +37,23 @@ mark-owner "" 16 790 28 28 bg=#e0e0e0 ink=#202020
 - "10:52" 84 794 28 12 bg=#e0e0e0 ink=#808080
 - "✓" 119 791 11 18 bg=#e0e0e0 ink=#808080
 - "A third slower is fine for a week. Go ahead, \u{2066}@flywheel\u{2069}." 54 812 320 45 bg=#e0e0e0 ink=#202020
-- "Attach" 28 2357 41 20 bg=#e0e0e0 ink=#202020
-reply "" 89 2341 222 51 bg=#e0e0e0 ink=#808080
-send "" 318 2341 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 330 2343 32 20 bg=#e0e0e0 ink=#808080
+- "Attach" 28 2291 41 20 bg=#e0e0e0 ink=#202020
+reply "" 89 2275 222 51 bg=#e0e0e0 ink=#808080
+send "" 318 2275 56 24 bg=#e0e0e0 ink=#808080 label="Send"
+- "Send" 330 2277 32 20 bg=#e0e0e0 ink=#808080
+home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 2342 72 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 47 2348 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 36 2369 31 12 bg=#e0e0e0 ink=#202020
+bar-search "" 88 2342 72 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 119 2348 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 105 2369 37 12 bg=#e0e0e0 ink=#606060
+bar-system "" 159 2342 72 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 190 2348 9 21 bg=#e0e0e0 ink=#202020
+- "System" 176 2369 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 231 2342 72 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 262 2348 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 237 2369 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 302 2342 72 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 334 2348 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 317 2369 42 12 bg=#e0e0e0 ink=#606060

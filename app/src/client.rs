@@ -10,9 +10,11 @@ pub mod nav;
 pub mod needs_you;
 pub mod picture;
 pub mod search;
+pub mod settings;
 pub mod signed;
 pub mod system;
 pub mod thread;
+pub mod tickets;
 pub mod topics;
 
 use std::collections::HashMap;
@@ -94,6 +96,13 @@ pub trait Fetch: Send + Sync {
         _body: &[u8],
         _sent: &(dyn Fn(u64) + Sync),
     ) -> Result<Answer, NoAnswer> {
+        Err(NoAnswer)
+    }
+
+    /// `POST` of JSON carrying a one-use challenge in `X-Yard-Challenge`, as every action
+    /// button's write does (console-api.md, Each signed write). The challenge is the `id`
+    /// `POST /auth/challenge` gave for this very request.
+    fn send_signed(&self, _url: &str, _body: &[u8], _challenge: &str) -> Result<Answer, NoAnswer> {
         Err(NoAnswer)
     }
 }
@@ -224,10 +233,11 @@ impl Fetch for Http {
                 .header("Content-Type", KIND)
                 .call(),
         };
-        let mut res = sent.map_err(|_| NoAnswer)?;
-        let status = res.status().as_u16();
-        let body = res.body_mut().read_to_string().unwrap_or_default();
-        Ok(Answer { status, body })
+        answer(sent)
+    }
+
+    fn send_signed(&self, url: &str, body: &[u8], challenge: &str) -> Result<Answer, NoAnswer> {
+        self.send_with(Method::Json, url, body, &[("X-Yard-Challenge", challenge)])
     }
 
     fn upload(
@@ -251,6 +261,14 @@ impl Fetch for Http {
         let body = res.body_mut().read_to_string().unwrap_or_default();
         Ok(Answer { status, body })
     }
+}
+
+/// The status and body of what a write got back.
+fn answer(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer, NoAnswer> {
+    let mut res = sent.map_err(|_| NoAnswer)?;
+    let status = res.status().as_u16();
+    let body = res.body_mut().read_to_string().unwrap_or_default();
+    Ok(Answer { status, body })
 }
 
 /// `request` with `headers` and `Accept: application/json`, and the console's own `Origin` unless

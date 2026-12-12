@@ -1,0 +1,28 @@
+section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Models" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "models.fix" 16 66 81 20 bg=#e0e0e0 ink=#202020
+- "[\"fiber/codex/gpt-6.1-terra\",\"claude-sonnet-5-5\"]" 105 70 256 12 bg=#e0e0e0 ink=#606060
+- "›" 369 66 5 20 bg=#e0e0e0 ink=#808080
+- "Default [\"claude-sonnet-5-5\"]. Set by flywheel: claude weekly at 9%, resets Thursday" 0 96 390 32 bg=#e0e0e0 ink=#606060
+- "roles.surveyor.model" 16 138 238 20 bg=#e0e0e0 ink=#202020
+- "\"claude-opus-5-5\"" 262 142 99 12 bg=#e0e0e0 ink=#606060
+- "›" 369 138 5 20 bg=#e0e0e0 ink=#808080
+- "Default \"claude-opus-5-5\". The file's value" 0 168 390 20 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 47 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 36 813 31 12 bg=#e0e0e0 ink=#606060
+bar-search "" 88 786 72 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 119 792 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 105 813 37 12 bg=#e0e0e0 ink=#606060
+bar-system "" 159 786 72 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 190 792 9 21 bg=#e0e0e0 ink=#202020
+- "System" 176 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 231 786 72 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 262 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 237 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 302 786 72 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 334 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 317 813 42 12 bg=#e0e0e0 ink=#202020

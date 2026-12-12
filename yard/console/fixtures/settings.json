@@ -1,0 +1,16 @@
+{
+  "operating": [
+    {"key": "models.fix", "value": ["fiber/codex/gpt-6.1-terra", "claude-sonnet-5-5"], "default": ["claude-sonnet-5-5"], "bound": "models from the pool", "set_by": "flywheel", "why": "claude weekly at 9%, resets Thursday", "at": 1796210000000},
+    {"key": "roles.surveyor.model", "value": "claude-opus-5-5", "default": "claude-opus-5-5", "bound": "a model from the pool", "set_by": null, "why": null, "at": null},
+    {"key": "limits.pass_errors", "value": 5, "default": 3, "bound": "1 to 20", "set_by": "owner", "why": "the box is flaky this week", "at": 1796212000000},
+    {"key": "jobs.job_timeout_secs", "value": 3600, "default": 3600, "bound": "60 to 86400", "set_by": null, "why": null, "at": null},
+    {"key": "console.stuck_minutes", "value": 60, "default": 60, "bound": "at least 5", "set_by": null, "why": null, "at": null},
+    {"key": "alerts.host", "value": "switchyard", "default": "switchyard", "bound": "a configured role's name", "set_by": null, "why": null, "at": null}
+  ],
+  "kept": [
+    {"key": "console.files_max_total_bytes", "value": 1073741824},
+    {"key": "console.file_kinds", "value": ["png", "jpeg", "webp", "pdf", "txt", "md", "sh"]},
+    {"key": "console.file_script_hosts", "value": ["box"]}
+  ],
+  "files": {"used_bytes": 251658240}
+}

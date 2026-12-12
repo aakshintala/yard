@@ -12,7 +12,9 @@
   "intro": "Why.",
   "issue": null,
   "issue_url": null,
+  "labels": [],
   "merge_hold": null,
+  "milestone": null,
   "note": null,
   "park": null,
   "position": "merged, PR #48",
@@ -114,8 +116,8 @@
       "text": "Closed"
     }
   ],
+  "threads": [],
   "title": "Base-commit check",
   "tone": "good",
-  "labels": [],
   "waiting": null
 }

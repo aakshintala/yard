@@ -117,6 +117,16 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+    /// The ticket and PR templates (descriptions.md, section 7), read by
+    /// [`Config::load`]; the shipped ones when parsed from text.
+    #[serde(skip)]
+    pub templates: crate::templates::Templates,
+    /// The file's text and the directory its relative paths are read
+    /// against, as parsed: what a set value is applied to and checked with
+    /// (`docs/design/settings.md`).
+    /// One pointer, so a config held by value stays its old size.
+    #[serde(skip)]
+    pub file: std::sync::Arc<(String, PathBuf)>,
 }
 
 /// `[tools]` (`docs/design/worker.md`, section 9).
@@ -742,8 +752,8 @@ impl Grant {
 
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
 /// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
-/// commands (harness.md H9).
-pub const PREAMBLE_MAX_BYTES: usize = 6500;
+/// commands (harness.md H9), and to 6,600 for the `--seen` rule (t-364).
+pub const PREAMBLE_MAX_BYTES: usize = 6600;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
@@ -1059,6 +1069,13 @@ pub struct Console {
     /// streams and places threads beside the owner. Default `surveyor`.
     #[serde(default = "triage")]
     pub triage: String,
+    /// The tokens a Summarise press takes from the day's cap, and the most
+    /// its job may use before `yardd` stops it (console-api.md, Summarise).
+    #[serde(default = "summary_reserve_tokens")]
+    pub summary_reserve_tokens: u64,
+    /// The tokens summary jobs started in one UTC day may be charged.
+    #[serde(default = "max_summary_tokens_per_day")]
+    pub max_summary_tokens_per_day: u64,
     /// The role that reads the owner's reply to a post from `yardd` when
     /// the thread's ticket has no open park taken by a role (console-api.md
     /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
@@ -1072,6 +1089,16 @@ pub struct Console {
     /// first (console-api.md Amendment 13). 1 to 100; default 20.
     #[serde(default = "quota_warn_pct")]
     pub quota_warn_pct: u32,
+    /// Minutes a post a role owes on may wait before System calls the role
+    /// silent (console-api.md Amendment 23, "A silent role"). 10 to 1440;
+    /// default 120.
+    #[serde(default = "silent_minutes")]
+    pub silent_minutes: u32,
+    /// The command that starts `yardd`, which System shows while `yardd` is
+    /// not answering (console-api.md Amendment 23). A kept setting; with
+    /// none the page names no command.
+    #[serde(default)]
+    pub start_command: Option<String>,
     /// The largest file a post may carry, in bytes (console-api.md,
     /// Amendment 2026-12-06 (12)). Default 10 MB.
     #[serde(default = "file_max_bytes")]
@@ -1110,6 +1137,14 @@ pub struct Console {
     /// step, and notifications cannot be turned on until it is set.
     #[serde(default, deserialize_with = "push_contact_of")]
     pub push_contact: Option<String>,
+}
+
+fn summary_reserve_tokens() -> u64 {
+    20_000
+}
+
+fn max_summary_tokens_per_day() -> u64 {
+    200_000
 }
 
 /// `[console] push_hosts` when none is given.
@@ -1262,6 +1297,16 @@ pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
 
 fn quota_warn_pct() -> u32 {
     DEFAULT_QUOTA_WARN_PCT
+}
+
+/// `[console] silent_minutes` when none is given.
+pub const DEFAULT_SILENT_MINUTES: u32 = 120;
+
+/// The bound on `[console] silent_minutes`.
+pub const SILENT_MINUTES: std::ops::RangeInclusive<u32> = 10..=1440;
+
+fn silent_minutes() -> u32 {
+    DEFAULT_SILENT_MINUTES
 }
 
 /// `[console] triage` when none is given.
@@ -1451,6 +1496,13 @@ pub struct Repo {
     /// a failed check gets no base run and names no test failing there.
     #[serde(default)]
     pub check_tests: Option<String>,
+    /// Optional: a shell command that writes the repo's formatting, such as
+    /// `cargo fmt`. A build or fix job runs it in its worktree as it ends,
+    /// before its change is committed, so the change is committed formatted
+    /// (pipeline.md section 1). A run that fails logs one line in the job's
+    /// log and fails nothing. Unset: nothing runs.
+    #[serde(default)]
+    pub format: Option<String>,
     /// This repo's check timeout. Unset: `[jobs] check_timeout_secs`.
     #[serde(default)]
     pub check_timeout_secs: Option<u64>,
@@ -1475,6 +1527,13 @@ pub struct Repo {
     /// (contracts.md). Unset, the merge step runs none.
     #[serde(default)]
     pub merge_check: Option<String>,
+    /// Optional: the repo's migrations, `{ dir = "<path>", version =
+    /// "YYYYMMDDHHMM" | "YYYYMMDDHHMMSS" | "number" }`. Set, a merge of main
+    /// renumbers a migration the branch adds that takes a version main's
+    /// newest has or sorts after (contracts.md, the merge step). Unset, none
+    /// is renumbered.
+    #[serde(default)]
+    pub migrations: Option<crate::ports::git::Migrations>,
     /// A regex with one group, the test's name, matched against each line
     /// of a check's log once it is killed at its timeout: the tests still
     /// running then. Unset: libtest's
@@ -1554,10 +1613,11 @@ pub struct Repo {
     /// Absent: no quiet close.
     #[serde(default)]
     pub quiet_close: Option<QuietClose>,
-    /// The repo's milestones in release order (order.md section 3). Within
-    /// a priority level a ready ticket in an earlier one starts first; one
-    /// with no milestone, or one not listed, starts after every listed one.
-    /// A name listed twice fails the load.
+    /// The repo's milestones in release order, read once, by the store's
+    /// first open after the `milestones` migration, to rank them first
+    /// (order.md section 3). After that the `milestones` table orders work
+    /// and this key is not read: it is accepted so an older file still
+    /// loads, and `yard doctor` says so.
     #[serde(default)]
     pub milestones: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
@@ -1591,6 +1651,12 @@ pub struct Repo {
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
     pub receipt_days: u32,
+    /// This repo's own `ticket.md` and `pr.md` (descriptions.md, section
+    /// 7), each resolved as `[jobs] briefs` is. Unset: `[jobs] templates`'.
+    #[serde(default)]
+    pub ticket_template: Option<PathBuf>,
+    #[serde(default)]
+    pub pr_template: Option<PathBuf>,
     /// Where a build a job runs through `yard slot run` keeps its output
     /// (repos.md section 3): `slot`, the slot's directory through
     /// `check_env`; `worktree`, the lane's worktree, taking only the slot.
@@ -2249,6 +2315,11 @@ pub struct Jobs {
     pub state: PathBuf,
     /// The brief templates, one `<kind>.md` per model job kind.
     pub briefs: PathBuf,
+    /// The directory of `ticket.md` and `pr.md` (descriptions.md, section
+    /// 7). Unset: `templates` beside the config, and the shipped file for
+    /// one not there.
+    #[serde(default)]
+    pub templates: Option<PathBuf>,
     /// The root of the per-lane temp dirs the check runs with.
     pub check_tmp: PathBuf,
     /// How long a check may run before it is killed and fails.
@@ -2329,9 +2400,23 @@ pub struct Models {
     pub questions: Step,
     pub fix: Step,
     pub verify: Step,
+    /// A thread's summary for the console. Absent, the `fix` list
+    /// (`docs/design/models.md`, section 1).
+    #[serde(default)]
+    pub summarise: Option<Step>,
+    /// `[[models.pool]]`: model entries a set list may name, each taken
+    /// whole by its name (`docs/design/settings.md`, "The pool"). Kept:
+    /// only the file adds one.
+    #[serde(default)]
+    pub pool: Vec<Model>,
 }
 
 impl Models {
+    /// The `summarise` step, or the `fix` step when none is set.
+    pub fn summarise(&self) -> &Step {
+        self.summarise.as_ref().unwrap_or(&self.fix)
+    }
+
     /// The `display` of the entry a `kind` job's recorded `model` came from:
     /// the entry on that step's list for the `tier` the job ran under whose
     /// recorded identity is `model` (`<model>:<effort>` for an entry with an
@@ -2378,7 +2463,7 @@ impl Models {
     }
 
     /// Every step, by its key.
-    fn steps(&self) -> [(&'static str, &Step); 7] {
+    fn steps(&self) -> [(&'static str, &Step); 8] {
         [
             ("diagnose", &self.diagnose),
             ("build", &self.build),
@@ -2387,6 +2472,7 @@ impl Models {
             ("questions", &self.questions),
             ("fix", &self.fix),
             ("verify", &self.verify),
+            ("summarise", self.summarise()),
         ]
     }
 
@@ -2611,6 +2697,8 @@ pub enum ConfigError {
         path: PathBuf,
         source: Box<toml::de::Error>,
     },
+    #[error("config {path}: {message}")]
+    Template { path: PathBuf, message: String },
 }
 
 /// Names that are not roles: the owner, yardd's own uid and every
@@ -2648,11 +2736,10 @@ impl Default for Standup {
     }
 }
 
-/// Take `[roles] standup_chair` and `standup_wait_minutes` out of `text`'s
-/// `[roles]` table: `None` when it has neither, so the text deserializes as
-/// written; else the table without them and their values.
-fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml::de::Error> {
-    let mut table: toml::Table = toml::from_str(text)?;
+/// Take `[roles] standup_chair` and `standup_wait_minutes` out of the
+/// file's `[roles]` table: `None` when it has neither, so the text
+/// deserializes as written; else their values.
+fn standup_keys(table: &mut toml::Table) -> Result<Option<(Standup, bool)>, toml::de::Error> {
     let Some(toml::Value::Table(roles)) = table.get_mut("roles") else {
         return Ok(None);
     };
@@ -2681,7 +2768,27 @@ fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml
         }
         None => {}
     }
-    Ok(Some((table, standup, given)))
+    Ok(Some((standup, given)))
+}
+
+/// Put `value` at `path` in `table`, making the tables on the way. A step
+/// that is there and is not a table is refused.
+fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(), String> {
+    let Some((last, ways)) = path.split_last() else {
+        return Err("an empty key".to_string());
+    };
+    let mut at = table;
+    for (n, step) in ways.iter().enumerate() {
+        let next = at
+            .entry(step.clone())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        at = match next {
+            toml::Value::Table(table) => table,
+            _ => return Err(format!("{} is not a table", path[..=n].join("."))),
+        };
+    }
+    at.insert(last.clone(), value);
+    Ok(())
 }
 
 /// The role names of a config with no `[roles]` table.
@@ -2944,11 +3051,40 @@ impl Config {
             .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
     }
 
+    /// `[console] summary_reserve_tokens` and `max_summary_tokens_per_day`,
+    /// or their defaults with no console.
+    pub fn summary_limits(&self) -> crate::store::SummaryLimits {
+        match &self.console {
+            Some(console) => crate::store::SummaryLimits {
+                reserve: console.summary_reserve_tokens,
+                per_day: console.max_summary_tokens_per_day,
+            },
+            None => crate::store::SummaryLimits {
+                reserve: summary_reserve_tokens(),
+                per_day: max_summary_tokens_per_day(),
+            },
+        }
+    }
+
     /// `[console] quota_warn_pct`, or its default with no console.
     pub fn quota_warn_pct(&self) -> u32 {
         self.console
             .as_ref()
             .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
+    }
+
+    /// `[console] silent_minutes`, or its default with no console.
+    pub fn silent_minutes(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_SILENT_MINUTES, |console| console.silent_minutes)
+    }
+
+    /// `[console] start_command`, or none.
+    pub fn start_command(&self) -> Option<&str> {
+        self.console
+            .as_ref()
+            .and_then(|console| console.start_command.as_deref())
     }
 
     /// `[console] idle_close_days`, or its default with no console.
@@ -2997,6 +3133,21 @@ impl Config {
             path: path.to_path_buf(),
             source: Box::new(source),
         })?;
+        config.templates = crate::templates::Templates::load(
+            config.jobs.templates.as_deref(),
+            &base.join("templates"),
+            config.repos.iter().map(|(name, repo)| {
+                (
+                    name.as_str(),
+                    repo.ticket_template.as_deref(),
+                    repo.pr_template.as_deref(),
+                )
+            }),
+        )
+        .map_err(|message| ConfigError::Template {
+            path: path.to_path_buf(),
+            message,
+        })?;
         config.source = Some(absolute);
         for warning in config.warnings() {
             eprintln!("yard: config {}: {warning}", path.display());
@@ -3004,7 +3155,8 @@ impl Config {
         Ok(config)
     }
 
-    /// Each repo's `milestones`, for the ready list's order.
+    /// Each repo's `milestones`, for the one read that seeds the store's
+    /// `milestones` table (`Store::seed_milestones`).
     pub fn milestones(&self) -> crate::store::Milestones {
         self.repos
             .iter()
@@ -3014,27 +3166,41 @@ impl Config {
 
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
+        Config::parse_with(text, base, &[])
+    }
+
+    /// Parse config text with `sets` applied over it, each a key's path and
+    /// the TOML value put there, and check the whole as a load does
+    /// (`docs/design/settings.md`).
+    pub fn parse_with(
+        text: &str,
+        base: &Path,
+        sets: &[(Vec<String>, toml::Value)],
+    ) -> Result<Config, toml::de::Error> {
+        let mut table: toml::Table = toml::from_str(text)?;
+        for (path, value) in sets {
+            put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
+        }
         // `[roles]` holds two settings beside the roles' tables: read them
         // out first, so the rest deserializes as the role tables it is.
-        let (mut config, standup, chair_given): (Config, Standup, bool) = match standup_keys(text)?
-        {
-            None => (toml::from_str(text)?, Standup::default(), false),
-            Some((table, standup, given)) => {
-                (toml::Value::Table(table).try_into()?, standup, given)
-            }
-        };
+        let (mut config, standup, chair_given): (Config, Standup, bool) =
+            match standup_keys(&mut table)? {
+                // As written, so an error names its line.
+                None if sets.is_empty() => (toml::from_str(text)?, Standup::default(), false),
+                None => (
+                    toml::Value::Table(table).try_into()?,
+                    Standup::default(),
+                    false,
+                ),
+                Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
+            };
+        config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
         if config.jobs.path.is_empty() {
             return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
         }
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
-            let mut listed = BTreeSet::new();
-            if let Some(twice) = repo.milestones.iter().find(|m| !listed.insert(*m)) {
-                return Err(serde::de::Error::custom(format!(
-                    "[repos.{name:?}] milestones lists {twice:?} twice"
-                )));
-            }
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
@@ -3168,6 +3334,17 @@ impl Config {
                 "[repos.{repo:?}]: a repo name is at most {MAX_REPO_BYTES} bytes"
             )));
         }
+        if let Some(path) = &mut config.jobs.templates {
+            resolve(path);
+        }
+        for repo in config.repos.values_mut() {
+            for path in [&mut repo.ticket_template, &mut repo.pr_template]
+                .into_iter()
+                .flatten()
+            {
+                resolve(path);
+            }
+        }
         for (name, role) in config.roles.iter_mut().flatten() {
             if let Some(path) = &mut role.charter {
                 resolve(path);
@@ -3178,6 +3355,18 @@ impl Config {
             .models
             .check_families()
             .map_err(serde::de::Error::custom)?;
+        let mut pooled = BTreeSet::new();
+        if let Some(twice) = config
+            .models
+            .pool
+            .iter()
+            .find(|entry| !pooled.insert(entry.model.as_str()))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[[models.pool]] lists model {:?} twice: a pool row is a model's one entry",
+                twice.model
+            )));
+        }
         config.quota.check().map_err(serde::de::Error::custom)?;
         for pattern in &config.session_log.remove {
             regex::Regex::new(pattern).map_err(|error| {
@@ -3331,6 +3520,14 @@ impl Config {
                 return Err(serde::de::Error::custom(format!(
                     "[console] quota_warn_pct is {}: it is 1 to 100",
                     console.quota_warn_pct
+                )));
+            }
+            if !SILENT_MINUTES.contains(&console.silent_minutes) {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] silent_minutes is {}: it is {} to {}",
+                    console.silent_minutes,
+                    SILENT_MINUTES.start(),
+                    SILENT_MINUTES.end()
                 )));
             }
         }
@@ -3842,7 +4039,7 @@ mod tests {
     }
 
     #[test]
-    fn milestones_are_read_and_a_name_listed_twice_fails_the_load() {
+    fn milestones_still_load_and_a_name_listed_twice_no_longer_fails() {
         let text = testing::text("yard.db");
         let config = Config::parse(&text, Path::new("")).unwrap();
         assert!(config.repos["example/widgets"].milestones.is_empty());
@@ -3850,23 +4047,11 @@ mod tests {
         let line = "ci_start_minutes = 15\n";
         let listed = text.replacen(
             line,
-            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
-            1,
-        );
-        let config = Config::parse(&listed, Path::new("")).unwrap();
-        assert_eq!(config.repos["example/widgets"].milestones, ["v1", "v2"]);
-        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2"]);
-
-        let twice = text.replacen(
-            line,
             "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\", \"v1\"]\n",
             1,
         );
-        let error = Config::parse(&twice, Path::new("")).unwrap_err();
-        assert!(
-            error.to_string().contains("milestones lists \"v1\" twice"),
-            "{error}"
-        );
+        let config = Config::parse(&listed, Path::new("")).unwrap();
+        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2", "v1"]);
     }
 
     /// Order O7: `release_hold` loads with its defaults, and each bad form
@@ -4181,6 +4366,33 @@ mod tests {
             Some("sh yard/scripts/merge-check.sh")
         );
 
+        // `migrations` is unset unless a repo names its directory and format.
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].migrations, None);
+        let set = with(
+            "migrations = { dir = \"yard/src/store/migrations\", version = \"YYYYMMDDHHMM\" }",
+        );
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].migrations,
+            Some(crate::ports::git::Migrations {
+                dir: "yard/src/store/migrations".to_string(),
+                version: crate::ports::git::VersionFormat::Minute,
+            })
+        );
+        let bad = with("migrations = { dir = \"m\", version = \"YYYY\" }");
+        assert!(Config::parse(&bad, Path::new("")).is_err());
+
+        // `format` is unset unless a repo names one (t-540).
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].format, None);
+        let set = with("format = \"cargo fmt --manifest-path yard/Cargo.toml\"");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].format.as_deref(),
+            Some("cargo fmt --manifest-path yard/Cargo.toml")
+        );
+
         for bad in [
             "failed_test_pattern = '('",
             "failed_test_pattern = 'FAIL .*'",
@@ -4210,9 +4422,11 @@ mod tests {
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             merge_check: None,
+            migrations: None,
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,
+            format: None,
             check_timeout_secs: None,
             base_timeout_secs: None,
             check_env: None,
@@ -4242,6 +4456,8 @@ mod tests {
             build_mem_gb: 0,
             build_free_gb: 0,
             receipt_days: 3,
+            ticket_template: None,
+            pr_template: None,
             job_build_dir: JobBuildDir::Slot,
             cache_max_gb: None,
         };
@@ -4522,6 +4738,38 @@ mod tests {
         assert!(error.contains("[harness.fiber]"), "{error}");
     }
 
+    /// The `summarise` list is checked like every other: a model no harness
+    /// serves, or two serve, fails the load.
+    #[test]
+    fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
+        let with = |model: &str| {
+            testing::text("yard.db")
+                + &format!(
+                    "\n[models.summarise]\nsmall = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
+                     normal = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
+                     deep = [{{ model = \"{model}\", family = \"family-a\" }}]\n"
+                )
+        };
+        let error = Config::parse(&with("nobody-serves-this"), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "[models] summarise: model \"nobody-serves-this\" is served by no harness"
+            ),
+            "{error}"
+        );
+        let both = with("model-a").replacen(
+            "models = [\"fiber/\"]",
+            "models = [\"fiber/\", \"model-\"]",
+            1,
+        );
+        let error = Config::parse(&both, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("model \"model-a\""), "{error}");
+        assert!(error.contains("[harness.fiber]"), "{error}");
+        Config::parse(&with("model-a"), Path::new("")).unwrap();
+    }
+
     /// A harness is one yard drives: any other name fails the load, and
     /// a `via` key is no longer read.
     #[test]
@@ -4730,10 +4978,10 @@ mod tests {
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
         assert!(error.contains("journal_max_bytes 4000"), "{error}");
         assert!(
-            error.contains("sum to 98400, more than brief_max_bytes 98304"),
+            error.contains("sum to 98500, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98400\n");
+        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98500\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).
@@ -5267,6 +5515,64 @@ mod tests {
     }
 
     #[test]
+    fn silent_minutes_defaults_to_120_and_is_set_from_10_to_1440() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new(""))
+                .unwrap()
+                .silent_minutes(),
+            120
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .silent_minutes(),
+            120
+        );
+        for minutes in [10, 45, 1440] {
+            let set = console(&format!("silent_minutes = {minutes}\n"));
+            assert_eq!(
+                Config::parse(&set, Path::new("")).unwrap().silent_minutes(),
+                minutes
+            );
+        }
+        for minutes in [0, 9, 1441] {
+            let error = Config::parse(
+                &console(&format!("silent_minutes = {minutes}\n")),
+                Path::new(""),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("[console] silent_minutes is"), "{error}");
+            assert!(error.contains("10 to 1440"), "{error}");
+        }
+    }
+
+    #[test]
+    fn start_command_is_kept_from_the_file_and_none_by_default() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new("")).unwrap().start_command(),
+            None
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .start_command(),
+            None
+        );
+        let set = console("start_command = \"systemctl --user start yardd\"\n");
+        assert_eq!(
+            Config::parse(&set, Path::new("")).unwrap().start_command(),
+            Some("systemctl --user start yardd")
+        );
+    }
+
+    #[test]
     fn file_settings_default_and_a_host_that_is_not_bare_stops_the_load() {
         let text = testing::text("yard.db");
         let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
@@ -5700,6 +6006,64 @@ mod tests {
             assert!(path.is_absolute(), "{}", path.display());
             assert_eq!(*path, dir.join(relative));
         }
+    }
+
+    /// descriptions.md section 7: `[jobs] templates` and a repo's own
+    /// `ticket_template` and `pr_template` load, the repo's winning per
+    /// file; a missing file, an unknown placeholder or a `pr.md` without
+    /// `{link}` fails the load, naming the file.
+    #[test]
+    fn the_templates_load_and_a_bad_one_fails_naming_its_file() {
+        let dir = crate::testing::TempDir::new("config", "templates");
+        let with = |jobs: &str, repo: &str| {
+            let text = testing::text("yard.db")
+                .replacen("[jobs]\n", &format!("[jobs]\n{jobs}"), 1)
+                .replacen(
+                    "[repos.\"example/widgets\"]\n",
+                    &format!("[repos.\"example/widgets\"]\n{repo}"),
+                    1,
+                );
+            let path = dir.join("yard.toml");
+            std::fs::write(&path, text).unwrap();
+            Config::load(&path)
+        };
+        // None named and no `templates/` beside the config: the shipped ones.
+        let config = with("", "").unwrap();
+        assert_eq!(config.templates, crate::templates::Templates::default());
+
+        std::fs::create_dir_all(dir.join("t")).unwrap();
+        std::fs::write(dir.join("t/ticket.md"), "## Why\n").unwrap();
+        std::fs::write(dir.join("t/pr.md"), "{link}\n\n{changed}\n").unwrap();
+        std::fs::write(dir.join("own.md"), "{link}\n\n{problem}\n").unwrap();
+        let config = with("templates = \"t\"\n", "pr_template = \"own.md\"\n").unwrap();
+        let templates = &config.templates;
+        assert_eq!(templates.ticket(Some("example/widgets")), "## Why\n");
+        assert_eq!(
+            *templates.pr("example/widgets"),
+            crate::templates::PrTemplate::parse("{link}\n\n{problem}\n").unwrap()
+        );
+        assert_eq!(*templates.pr("other/repo"), templates.pr);
+
+        let error = with("templates = \"none\"\n", "").unwrap_err().to_string();
+        assert!(error.contains("none/ticket.md"), "{error}");
+        let error = with("templates = \"t\"\n", "ticket_template = \"gone.md\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("gone.md"), "{error}");
+        std::fs::write(dir.join("own.md"), "{link}\n\n{summary}\n").unwrap();
+        let error = with("templates = \"t\"\n", "pr_template = \"own.md\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("own.md") && error.contains("unknown placeholder {summary}"),
+            "{error}"
+        );
+        std::fs::write(dir.join("t/pr.md"), "## Problem\n\n{problem}\n").unwrap();
+        let error = with("templates = \"t\"\n", "").unwrap_err().to_string();
+        assert!(
+            error.contains("t/pr.md") && error.contains("no {link}"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -127,8 +127,9 @@ pub enum Hold {
     Issue { issue: IssueNumber },
 }
 
-/// Each repo's milestones in release order, as `[repos."<owner>/<name>"]
-/// milestones` lists them: the ready list's milestone key reads them.
+/// Each repo's milestone names in rank order, as the `milestones` table
+/// holds them (`Store::milestone_order`), or as `[repos."<owner>/<name>"]
+/// milestones` lists them for the one read that seeds the table.
 pub type Milestones = BTreeMap<String, Vec<String>>;
 
 /// The longest `why` a priority takes, in bytes.
@@ -323,7 +324,7 @@ pub(super) fn bad_why(why: &str) -> Option<String> {
 }
 
 /// A label set as stored: sorted, each once.
-fn labels_text(labels: &[String]) -> Result<String, StoreError> {
+pub(super) fn labels_text(labels: &[String]) -> Result<String, StoreError> {
     let mut labels = labels.to_vec();
     labels.sort();
     labels.dedup();
@@ -402,7 +403,9 @@ impl Store {
     /// Add `label` to an open ticket, or take it off with `remove`. Adding a
     /// label it has, or removing one it lacks, changes nothing.
     pub fn label(&self, id: TicketId, label: &str, remove: bool) -> Result<Ticket, StoreError> {
-        let tx = self.transaction()?;
+        // Joins the caller's transaction: `yard ticket new --label` files
+        // the ticket and its labels as one write.
+        let tx = self.join()?;
         let mut ticket = self.open_ticket(id)?;
         ticket.labels.retain(|have| have != label);
         if !remove {
@@ -418,7 +421,9 @@ impl Store {
         };
         self.note_ticket_action(id, &action)?;
         let ticket = self.ticket(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(ticket)
     }
 
@@ -1279,20 +1284,13 @@ impl Store {
     }
 
     /// Each open ticket's effective milestone (`docs/design/order.md`,
-    /// section 3): the earliest position, in its repo's list in
+    /// section 3): the earliest rank, counted from 0, in its repo's
     /// `milestones`, of its own milestone and that of every open ticket it
-    /// blocks, through any number of edges. A ticket with no position in
-    /// that set is absent, as is every ticket of a repo with no list.
-    pub fn effective_milestones(
-        &self,
-        milestones: &Milestones,
-    ) -> Result<BTreeMap<TicketId, usize>, StoreError> {
-        if milestones.values().all(Vec::is_empty) {
-            return Ok(BTreeMap::new());
-        }
+    /// blocks, through any number of edges. A ticket with no milestone in
+    /// that set is absent.
+    pub fn effective_milestones(&self) -> Result<BTreeMap<TicketId, usize>, StoreError> {
+        let milestones = self.milestone_order()?;
         let mut own: BTreeMap<TicketId, Option<usize>> = BTreeMap::new();
-        // The tickets whose repo has a list: the others skip the key.
-        let mut listed_repo: BTreeSet<TicketId> = BTreeSet::new();
         {
             let mut statement = self
                 .conn
@@ -1306,9 +1304,6 @@ impl Store {
             })?;
             for row in rows {
                 let (id, repo, milestone) = row?;
-                if milestones.get(&repo).is_some_and(|list| !list.is_empty()) {
-                    listed_repo.insert(id);
-                }
                 let position = milestone.and_then(|milestone| {
                     milestones
                         .get(&repo)?
@@ -1334,7 +1329,7 @@ impl Store {
                     }
                 }
             }
-            if let Some(earliest) = earliest.filter(|_| listed_repo.contains(&id)) {
+            if let Some(earliest) = earliest {
                 effective.insert(id, earliest);
             }
         }
@@ -1383,11 +1378,10 @@ impl Store {
     }
 
     /// The ready list: every open ticket with no open blocker, no live claim
-    /// and no hold that has not ended, in the order of [`Store::ready_ordered`]
-    /// with no milestone lists.
+    /// and no hold that has not ended, in the order of [`Store::ready_ordered`].
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
         Ok(self
-            .ready_ordered(&Milestones::new())?
+            .ready_ordered()?
             .into_iter()
             .map(|(ticket, _)| ticket)
             .collect())
@@ -1395,18 +1389,18 @@ impl Store {
 
     /// The ready list with each ticket's [`Effective`] priority, in the
     /// order the dispatcher starts them (`docs/design/order.md`, section
-    /// 3): effective priority, then among `urgent` tickets those whose
-    /// `fixes_main` mark is in effect, by the time each was marked (section
-    /// 4), then the time `urgent` was set, earliest first, then a
-    /// [started](Store::started) ticket before an unstarted one (the
-    /// amendment of 2026-12-10 (2)), then the effective milestone's position in its repo's list in
-    /// `milestones` (a ticket with none comes after every listed one), then id.
-    pub fn ready_ordered(
-        &self,
-        milestones: &Milestones,
-    ) -> Result<Vec<(Ticket, Effective)>, StoreError> {
+    /// 3): effectively `urgent` tickets first, those whose `fixes_main`
+    /// mark is in effect leading, by the time each was marked (section 4),
+    /// then by the time `urgent` was set, earliest first; then a
+    /// [started](Store::started) `normal` ticket before an unstarted one (the
+    /// amendment of 2026-12-10 (2); a started `low` one is not first, so
+    /// `normal` still goes before `low` in a milestone); then the effective milestone's rank (a
+    /// ticket with none comes after every ranked one); then `normal` before
+    /// `low`; then id. The ranks are read from `milestones` at each call, so
+    /// a new rank applies at the next tick.
+    pub fn ready_ordered(&self) -> Result<Vec<(Ticket, Effective)>, StoreError> {
         let effective = self.effective_priorities()?;
-        let positions = self.effective_milestones(milestones)?;
+        let positions = self.effective_milestones()?;
         let started = self.started()?;
         let mut ready: Vec<(Ticket, Effective)> = self
             .ready_by_id()?
@@ -1422,13 +1416,22 @@ impl Store {
             })
             .collect();
         ready.sort_by_key(|(ticket, effective)| {
+            let urgent = effective.level == Priority::Urgent;
+            // A started `low` ticket does not lead: within a milestone
+            // `normal` goes before `low`, started or not (order.md,
+            // Amendment 2026-12-10 (2), as read with D-451-1).
+            let leads = started.contains(&ticket.id) && effective.level != Priority::Low;
             (
-                effective.level,
+                !urgent,
                 effective.fixes_main_at.is_none(),
                 effective.fixes_main_at,
                 effective.urgent_at,
-                !started.contains(&ticket.id),
-                positions.get(&ticket.id).copied().unwrap_or(usize::MAX),
+                !leads,
+                match urgent {
+                    true => 0,
+                    false => positions.get(&ticket.id).copied().unwrap_or(usize::MAX),
+                },
+                effective.level,
                 ticket.id,
             )
         });
@@ -2167,12 +2170,8 @@ mod tests {
         assert_eq!(store.effective_priority(blocker).unwrap().from, None);
     }
 
-    fn ready_in(store: &Store, milestones: &[&str]) -> Vec<TicketId> {
-        let lists = Milestones::from([(
-            "example/widgets".to_string(),
-            milestones.iter().map(|m| m.to_string()).collect(),
-        )]);
-        let ready = store.ready_ordered(&lists).unwrap();
+    fn ready_in(store: &Store) -> Vec<TicketId> {
+        let ready = store.ready_ordered().unwrap();
         ready.iter().map(|(ticket, _)| ticket.id).collect()
     }
 
@@ -2180,23 +2179,47 @@ mod tests {
         store.set_milestone(id, Some(milestone)).unwrap();
     }
 
+    /// Move `name` of `example/widgets` to place `to`.
+    fn rank(store: &Store, name: &str, to: i64) {
+        store
+            .rank_milestone(Some("example/widgets"), name, to, "surveyor", "order")
+            .unwrap();
+    }
+
     #[test]
-    fn within_a_level_the_earlier_milestone_starts_first_and_none_comes_last() {
+    fn the_earlier_ranked_milestone_starts_first_none_last_and_a_new_rank_applies_at_the_next_read()
+    {
         let (store, _) = store();
         let none = ticket(&store, "no milestone", &[]).id;
-        let unlisted = ticket(&store, "unlisted", &[]).id;
+        let third = ticket(&store, "v9", &[]).id;
         let later = ticket(&store, "later", &[]).id;
         let earlier = ticket(&store, "earlier", &[]).id;
-        in_milestone(&store, unlisted, "v9");
+        // Named first, v9 is ranked first until moved.
+        in_milestone(&store, third, "v9");
         in_milestone(&store, later, "v2");
         in_milestone(&store, earlier, "v1");
-        assert_eq!(
-            ready_in(&store, &["v1", "v2"]),
-            vec![earlier, later, none, unlisted]
-        );
-        // With no list the key is skipped: id order.
-        assert_eq!(ready_in(&store, &[]), vec![none, unlisted, later, earlier]);
-        assert_eq!(ready_ids(&store), vec![none, unlisted, later, earlier]);
+        assert_eq!(ready_in(&store), vec![third, later, earlier, none]);
+        rank(&store, "v1", 1);
+        rank(&store, "v2", 2);
+        assert_eq!(ready_in(&store), vec![earlier, later, third, none]);
+        assert_eq!(ready_ids(&store), vec![earlier, later, third, none]);
+    }
+
+    #[test]
+    fn within_one_milestone_normal_starts_before_low() {
+        let (store, _) = store();
+        let low = ticket(&store, "low", &[]).id;
+        let normal = ticket(&store, "normal", &[]).id;
+        let elsewhere = ticket(&store, "normal in v2", &[]).id;
+        in_milestone(&store, low, "v1");
+        in_milestone(&store, normal, "v1");
+        in_milestone(&store, elsewhere, "v2");
+        store
+            .set_priority(low, Priority::Low, "surveyor", Some("later"))
+            .unwrap();
+        // A low ticket in an earlier milestone still starts before a normal
+        // one in a later.
+        assert_eq!(ready_in(&store), vec![normal, low, elsewhere]);
     }
 
     #[test]
@@ -2208,21 +2231,19 @@ mod tests {
         let target = ticket(&store, "target in v1", &[blocker]).id;
         in_milestone(&store, other, "v2");
         in_milestone(&store, target, "v1");
+        rank(&store, "v1", 1);
         // Two edges away, `deeper` takes v1 from `target`.
-        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![deeper, other]);
+        assert_eq!(ready_in(&store), vec![deeper, other]);
         // A blocker in a later milestone takes the earlier one it blocks.
         in_milestone(&store, deeper, "v2");
-        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![deeper, other]);
+        assert_eq!(ready_in(&store), vec![deeper, other]);
         // Once the edge goes, it sorts by its own.
         store.unblock(blocker, deeper).unwrap();
-        assert_eq!(
-            ready_in(&store, &["v1", "v2"]),
-            vec![blocker, other, deeper]
-        );
+        assert_eq!(ready_in(&store), vec![blocker, other, deeper]);
     }
 
     #[test]
-    fn a_ticket_of_a_repo_with_no_list_keeps_id_order_whatever_it_blocks() {
+    fn a_blocker_of_another_repo_sorts_with_the_milestone_it_blocks() {
         let (store, _) = store();
         let other = |title: &str| {
             let new = NewTicket {
@@ -2242,8 +2263,7 @@ mod tests {
         let target = ticket(&store, "target in v1", &[]).id;
         in_milestone(&store, target, "v1");
         store.block(target, newer).unwrap();
-        // `example/gadgets` has no list: `newer` takes no rank from `target`.
-        assert_eq!(ready_in(&store, &["v1"]), vec![older, newer]);
+        assert_eq!(ready_in(&store), vec![newer, older]);
     }
 
     #[test]
@@ -2251,25 +2271,26 @@ mod tests {
         let (store, clock) = store();
         let marked_first = ticket(&store, "in v2", &[]).id;
         let marked_second = ticket(&store, "in v1", &[]).id;
-        in_milestone(&store, marked_first, "v2");
         in_milestone(&store, marked_second, "v1");
+        in_milestone(&store, marked_first, "v2");
         urgent(&store, marked_first);
         clock.advance(Duration::from_secs(1));
         urgent(&store, marked_second);
-        assert_eq!(
-            ready_in(&store, &["v1", "v2"]),
-            vec![marked_first, marked_second]
-        );
+        assert_eq!(ready_in(&store), vec![marked_first, marked_second]);
     }
 
     #[test]
-    fn an_urgent_ticket_with_no_milestone_starts_before_a_normal_one_in_the_first() {
+    fn an_urgent_ticket_in_a_later_milestone_starts_before_a_normal_one_in_an_earlier() {
         let (store, _) = store();
         let first = ticket(&store, "first milestone", &[]).id;
         let fix = ticket(&store, "fix", &[]).id;
+        let none = ticket(&store, "urgent, no milestone", &[]).id;
         in_milestone(&store, first, "v1");
+        in_milestone(&store, fix, "v2");
         urgent(&store, fix);
-        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![fix, first]);
+        assert_eq!(ready_in(&store), vec![fix, first, none]);
+        urgent(&store, none);
+        assert_eq!(ready_in(&store), vec![fix, none, first]);
     }
 
     fn build_done(store: &Store, id: TicketId) {
@@ -2285,10 +2306,10 @@ mod tests {
         let started = ticket(&store, "started in v2", &[]).id;
         in_milestone(&store, fresh, "v1");
         in_milestone(&store, started, "v2");
-        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![fresh, started]);
+        assert_eq!(ready_in(&store), vec![fresh, started]);
         build_done(&store, started);
         assert_eq!(store.started().unwrap(), BTreeSet::from([started]));
-        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![started, fresh]);
+        assert_eq!(ready_in(&store), vec![started, fresh]);
     }
 
     #[test]
@@ -2299,7 +2320,7 @@ mod tests {
         let fix = ticket(&store, "fix", &[]).id;
         build_done(&store, started);
         urgent(&store, pressing);
-        assert_eq!(ready_in(&store, &[]), vec![pressing, started, fix]);
+        assert_eq!(ready_in(&store), vec![pressing, started, fix]);
 
         // A fix for red main goes first, though it was marked later and
         // neither it nor the urgent one is started.
@@ -2310,7 +2331,7 @@ mod tests {
         store
             .set_fixes_main(fix, true, "surveyor", Some("main fails"))
             .unwrap();
-        assert_eq!(ready_in(&store, &[]), vec![fix, pressing, started]);
+        assert_eq!(ready_in(&store), vec![fix, pressing, started]);
     }
 
     #[test]
@@ -2327,10 +2348,42 @@ mod tests {
         for id in [early_too, late, early] {
             build_done(&store, id);
         }
-        assert_eq!(
-            ready_in(&store, &["v1", "v2"]),
-            vec![early, early_too, late, unstarted]
-        );
+        assert_eq!(ready_in(&store), vec![early, early_too, late, unstarted]);
+    }
+
+    #[test]
+    fn a_started_low_ticket_does_not_go_before_an_unstarted_normal_one_of_its_milestone() {
+        let (store, _) = store();
+        let normal = ticket(&store, "normal, unstarted", &[]).id;
+        let low = ticket(&store, "low, started", &[]).id;
+        for id in [normal, low] {
+            in_milestone(&store, id, "v1");
+        }
+        store
+            .set_priority(low, Priority::Low, "flywheel", None)
+            .unwrap();
+        build_done(&store, low);
+        assert_eq!(ready_in(&store), vec![normal, low]);
+    }
+
+    /// Started first is the rule that lifts a built ticket over the
+    /// milestone (order.md, Amendment 2026-12-10 (2)); it cannot also be
+    /// held back by a `low` ticket of an earlier milestone, or the order
+    /// would loop: started normal, then unstarted normal of v1, then low of
+    /// v1, then started normal of v2 again.
+    #[test]
+    fn a_started_normal_ticket_goes_before_a_low_one_of_an_earlier_milestone() {
+        let (store, _) = store();
+        let low = ticket(&store, "low in v1", &[]).id;
+        let started = ticket(&store, "started normal in v2", &[]).id;
+        in_milestone(&store, low, "v1");
+        in_milestone(&store, started, "v2");
+        store
+            .set_priority(low, Priority::Low, "flywheel", None)
+            .unwrap();
+        assert_eq!(ready_in(&store), vec![low, started]);
+        build_done(&store, started);
+        assert_eq!(ready_in(&store), vec![started, low]);
     }
 
     #[test]
@@ -2532,7 +2585,7 @@ mod tests {
                 .unwrap();
         }
         let order: Vec<TicketId> = store
-            .ready_ordered(&Milestones::new())
+            .ready_ordered()
             .unwrap()
             .into_iter()
             .map(|(ticket, _)| ticket.id)

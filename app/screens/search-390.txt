@@ -1,4 +1,4 @@
-search "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+search "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "Search" 79 14 295 21 bg=#e0e0e0 ink=#202020
@@ -11,7 +11,7 @@ chip-in "" 76 92 35 24 bg=#e0e0e0 ink=#202020 label="In"
 - "In" 88 94 11 20 bg=#e0e0e0 ink=#202020
 chip-from "" 120 92 56 24 bg=#e0e0e0 ink=#202020 label="From"
 - "From" 132 94 32 20 bg=#e0e0e0 ink=#202020
-search-list "" 0 125 390 719 bg=#e0e0e0 ink=#202020
+search-list "" 0 125 390 653 bg=#e0e0e0 ink=#202020
 result-30 "" 0 125 390 96 bg=#e0e0e0 ink=#202020 label="Moving the merge queue to the box"
 - "Moving the merge queue to the box" 16 135 289 20 bg=#e0e0e0 ink=#202020
 - "2 Dec 10:52" 313 135 61 20 bg=#e0e0e0 ink=#606060
@@ -26,3 +26,19 @@ result-t-56 "" 0 337 390 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version sk
 - "t-56 Show a version skew between the box and a Mac lane host" 16 347 286 20 bg=#e0e0e0 ink=#202020
 - "2 Dec 08:00" 310 347 64 20 bg=#e0e0e0 ink=#606060
 - "Ticket · open" 16 369 358 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 47 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 36 813 31 12 bg=#e0e0e0 ink=#606060
+bar-search "" 88 786 72 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 119 792 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 105 813 37 12 bg=#e0e0e0 ink=#202020
+bar-system "" 159 786 72 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 190 792 9 21 bg=#e0e0e0 ink=#202020
+- "System" 176 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 231 786 72 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 262 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 237 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 302 786 72 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 334 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 317 813 42 12 bg=#e0e0e0 ink=#606060

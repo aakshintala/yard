@@ -507,6 +507,12 @@ impl Store {
         Ok(())
     }
 
+    /// The bytes `files/` holds now: the figure [`Store::check_room`] counts against the total,
+    /// and what the console's Settings reads as "space used" (console-api.md, Amendment 13).
+    pub fn files_used_bytes(&self) -> Result<u64, StoreError> {
+        Ok(stored(&self.files_dir()?)?.values().sum())
+    }
+
     /// Whether `extra` more bytes fit: with what `files/` holds and what the
     /// open uploads declared, under the total; with what they have still to
     /// write, over the disk's floor. Refused, coded `size`. A chunked upload
@@ -521,7 +527,7 @@ impl Store {
         own: Option<i64>,
     ) -> Result<(), StoreError> {
         let dir = self.files_dir()?;
-        let held: u64 = stored(&dir)?.values().sum();
+        let held = self.files_used_bytes()?;
         let mut declared = 0u64;
         let mut unwritten = 0u64;
         let mut statement = self.conn.prepare("SELECT id, size FROM file_uploads")?;
