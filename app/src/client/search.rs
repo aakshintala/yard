@@ -5,7 +5,18 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::topics::escape;
-use super::{Fetch, ReadError};
+use super::{Fetch, NoAnswer, ReadError};
+
+/// The most bytes of words the console takes in `q`, after trimming (console-api.md).
+pub const LONGEST: usize = 200;
+
+/// Why a page was not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failed {
+    /// The console refused `q` for its length, a 400.
+    TooLong,
+    Read(ReadError),
+}
 
 /// What is asked: the words and the three chips. A chip left at Any is `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -48,8 +59,16 @@ pub fn get(
     origin: &str,
     query: &Query,
     before: Option<&Value>,
-) -> Result<Page, ReadError> {
-    super::read(fetch, &query.url(origin, before))
+) -> Result<Page, Failed> {
+    let answer = fetch
+        .get(&query.url(origin, before))
+        .map_err(|NoAnswer| Failed::Read(ReadError::NoAnswer))?;
+    match answer.status {
+        // The app sends only the chips it lists, so the one thing left to refuse is `q`.
+        400 => Err(Failed::TooLong),
+        200 => serde_json::from_str(&answer.body).map_err(|_| Failed::Read(ReadError::NotYard)),
+        _ => Err(Failed::Read(ReadError::NotYard)),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

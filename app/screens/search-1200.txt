@@ -53,12 +53,12 @@ result-30 "" 430 125 640 76 bg=#e0e0e0 ink=#202020 label="Moving the merge queue
 - "2 Dec 10:52" 993 135 61 20 bg=#e0e0e0 ink=#606060
 - "Fiber cutover · 4 matches" 446 157 608 12 bg=#e0e0e0 ink=#606060
 - "You: Can the merge queue run on the box now, or is the box still too small?" 446 171 608 20 bg=#e0e0e0 ink=#606060
-result-50 "" 430 201 640 96 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "Socket test fails on the box only" 446 211 538 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 10:00" 992 211 62 20 bg=#e0e0e0 ink=#606060
-- "Flaky tests · 2 matches" 446 233 608 12 bg=#e0e0e0 ink=#606060
-- "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 446 247 608 40 bg=#e0e0e0 ink=#606060
-result-t-56 "" 430 297 640 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version skew between the box and a Mac lane host"
-- "t-56 Show a version skew between the box and a Mac lane host" 446 307 536 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 08:00" 990 307 64 20 bg=#e0e0e0 ink=#606060
-- "Ticket · open" 446 329 608 12 bg=#e0e0e0 ink=#606060
+result-50 "" 430 202 640 96 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Socket test fails on the box only" 446 212 538 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 10:00" 992 212 62 20 bg=#e0e0e0 ink=#606060
+- "Flaky tests · 2 matches" 446 234 608 12 bg=#e0e0e0 ink=#606060
+- "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 446 248 608 40 bg=#e0e0e0 ink=#606060
+result-t-56 "" 430 299 640 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version skew between the box and a Mac lane host"
+- "t-56 Show a version skew between the box and a Mac lane host" 446 309 536 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:00" 990 309 64 20 bg=#e0e0e0 ink=#606060
+- "Ticket · open" 446 331 608 12 bg=#e0e0e0 ink=#606060

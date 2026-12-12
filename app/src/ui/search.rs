@@ -18,7 +18,7 @@ use serde_json::Value;
 use super::{Device, Screen, State, WIDE, channel, home, thread};
 use crate::client::ReadError;
 use crate::client::nav::Nav;
-use crate::client::search::{self, Found, Page, Query};
+use crate::client::search::{self, Failed, Found, LONGEST, Page, Query};
 use crate::client::topics;
 
 /// How long after the last key the app asks, in seconds.
@@ -62,6 +62,8 @@ pub enum Read {
     Loading,
     Ready,
     Failed,
+    /// The console refused the words for their length: said so, with no Try again.
+    TooLong,
 }
 
 pub struct Search {
@@ -265,7 +267,14 @@ pub fn open(st: &mut State) {
         let place = here(st);
         st.opened += 1;
         let uid = st.opened;
-        super::open_place(st, Screen::Search(Search::new(origin, uid, place)));
+        let screen = Screen::Search(Search::new(origin, uid, place));
+        // Narrow, Search opens over the place it was opened from, so Back returns to it. Wide,
+        // it takes the main column, as the other places do.
+        if st.width.get() < WIDE {
+            super::push(st, screen);
+        } else {
+            super::open_place(st, screen);
+        }
     }
     if super::rail_covers(st) {
         super::back(st);
@@ -278,6 +287,7 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(s) = find(st) else {
         return false;
     };
+    cap(s);
     let query = s.query();
     let mut changed = false;
     if s.edit.text != s.typed {
@@ -309,6 +319,28 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Holds the field to [`LONGEST`] bytes of UTF-8 (D-317-8). A character typed past the limit adds
+/// nothing; a paste is cut at the last whole character within it.
+fn cap(s: &mut Search) {
+    let edit = &mut s.edit;
+    if edit.text.len() <= LONGEST {
+        return;
+    }
+    if edit.text.chars().count() == s.typed.chars().count() + 1 && s.typed.len() <= LONGEST {
+        // One character: put the field back as the last frame had it.
+        let added = edit.text.len() - s.typed.len();
+        edit.text = s.typed.clone();
+        edit.set_caret(edit.focus.saturating_sub(added).min(edit.text.len()));
+        return;
+    }
+    let mut end = LONGEST;
+    while !edit.text.is_char_boundary(end) {
+        end -= 1;
+    }
+    edit.text.truncate(end);
+    edit.set_caret(end);
+}
+
 /// Asks for the first page of what the field and chips hold, unless it is what was asked last.
 fn ask(st: &mut State) {
     let Some(s) = find(st) else {
@@ -337,7 +369,7 @@ fn ask(st: &mut State) {
         landed(st, (uid, seq), false, answer)
     });
     if !started {
-        landed(st, (uid, seq), false, Err(ReadError::NoAnswer));
+        landed(st, (uid, seq), false, Err(Failed::Read(ReadError::NoAnswer)));
     }
 }
 
@@ -367,7 +399,7 @@ fn more(st: &mut State) {
 
 /// An answer: dropped unless it answers the last ask of this Search screen. A next page is
 /// added to the list.
-fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Page, ReadError>) {
+fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Page, Failed>) {
     #[cfg(test)]
     {
         st.landed += 1;
@@ -391,6 +423,7 @@ fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Pag
             s.more = false;
             s.more_failed = true;
         }
+        (Err(Failed::TooLong), false) => s.read = Read::TooLong,
         (Err(_), false) => s.read = Read::Failed,
     }
 }
@@ -737,6 +770,13 @@ fn list(s: &Search, k: &Kit) -> El {
     let mut rows = col().w_full().pb(16.0);
     match s.read {
         Read::Idle => {}
+        Read::TooLong => {
+            rows = rows.child(note(
+                "Search is limited to 200 bytes",
+                "search-too-long",
+                k,
+            ))
+        }
         Read::Loading => rows = rows.child(note("Loading", "search-loading", k)),
         Read::Failed => {
             rows = rows.child(
@@ -776,6 +816,16 @@ fn list(s: &Search, k: &Kit) -> El {
                             more(st)
                         }
                     });
+                }
+                if i > 0 {
+                    // Rows are ruled: a line between one and the next.
+                    rows = rows.child(
+                        el().key(format!("search-rule-{i}"))
+                            .w_full()
+                            .h(1.0)
+                            .fill(k.c.border_muted)
+                            .a11y_hidden(),
+                    );
                 }
                 rows = rows.child(r);
             }
@@ -1038,6 +1088,120 @@ mod tests {
             ["q=box"],
             "only the words after the last key are asked"
         );
+    }
+
+    #[test]
+    fn on_the_phone_search_opens_over_the_channel_and_back_returns_to_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        rt.click("channel-eval");
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
+        open(&mut rt, "bar-search");
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().place.clone()),
+            Some(("eval".to_owned(), "Eval".to_owned())),
+            "In starts set to the channel"
+        );
+        rt.update(|st, _| super::super::back(st));
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))),
+            "Back returns to the channel, not Home"
+        );
+    }
+
+    #[test]
+    fn a_thread_row_and_a_ticket_row_are_ruled() {
+        let fake = Arc::new(Fake::console());
+        for size in [PHONE, WIDE] {
+            let mut rt = home(&fake, size);
+            if size == PHONE {
+                open(&mut rt, "bar-search");
+            } else {
+                cmd(&mut rt, Key::Text("k".into()));
+            }
+            search(&mut rt, "box");
+            assert_eq!(ids(&mut rt).len(), 3);
+            assert!(!has(&rt, "search-rule-0"), "no rule above the first row");
+            assert!(has(&rt, "search-rule-1") && has(&rt, "search-rule-2"));
+            assert!(!has(&rt, "search-rule-3"));
+        }
+    }
+
+    /// The text of the field.
+    fn field_text(rt: &mut Runtime<State>) -> String {
+        read(rt, |st| shown(st).unwrap().edit.text.clone())
+    }
+
+    #[test]
+    fn the_field_takes_at_most_200_bytes_and_a_paste_is_cut_at_a_whole_character() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        typed(&mut rt, &"a".repeat(200));
+        typed(&mut rt, "b");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(field_text(&mut rt), "a".repeat(200), "a key past the limit adds nothing");
+        // A paste of 201 bytes lands in the field.
+        let paste = |rt: &mut Runtime<State>, text: String| {
+            rt.update(move |st, _| {
+                let e = &mut find(st).unwrap().edit;
+                e.text = text;
+                e.set_caret(e.text.len());
+            });
+            rt.frame(1.0 / 60.0);
+            field_text(rt)
+        };
+        assert_eq!(paste(&mut rt, "a".repeat(201)), "a".repeat(200));
+        // A two-byte character that starts at byte 199 does not fit: the cut is before it.
+        let at_the_edge = format!("{}é", "a".repeat(199));
+        assert_eq!(at_the_edge.len(), 201);
+        assert_eq!(paste(&mut rt, at_the_edge), "a".repeat(199));
+        // One that ends at byte 200 fits.
+        let fits = format!("{}é", "a".repeat(198));
+        assert_eq!(paste(&mut rt, fits.clone()), fits);
+    }
+
+    /// Answers every search with 400, and counts them.
+    struct Refuse(Arc<Fake>, Mutex<usize>);
+
+    impl Fetch for Refuse {
+        fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+            if url.contains("/api/search") {
+                *self.1.lock().unwrap() += 1;
+                return Ok(Answer {
+                    status: 400,
+                    body: r#"{"error":"bad_request"}"#.into(),
+                });
+            }
+            self.0.get(url)
+        }
+    }
+
+    #[test]
+    fn a_search_the_console_refuses_for_length_says_so_and_offers_no_retry() {
+        let refuse = Arc::new(Refuse(Arc::new(Fake::console()), Mutex::new(0)));
+        let mut rt = crate::ui_tests::headless(
+            crate::ui::app(
+                Arc::clone(&refuse) as _,
+                kept(KEPT),
+                crate::ui_tests::device(PHONE, crate::profile::Profile::None),
+            ),
+            PHONE,
+        );
+        rt.frame(0.0);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        open(&mut rt, "bar-search");
+        search(&mut rt, "box");
+        assert!(has(&rt, "search-too-long"));
+        assert!(texts(&rt).iter().any(|t| t == "Search is limited to 200 bytes"));
+        assert!(!has(&rt, "search-error") && !has(&rt, "search-try-again"));
+        rt.frame(1.0);
+        assert_eq!(*refuse.1.lock().unwrap(), 1, "it is not asked again");
     }
 
     /// Holds the ask for `q=bo` until let through, then answers it with no results.
@@ -1329,6 +1493,18 @@ mod tests {
         );
         // The default window: the newest post is in it.
         assert!(has(&rt, "post-38"));
+    }
+
+    #[test]
+    fn a_title_that_holds_only_some_of_the_words_is_not_a_title_hit() {
+        let fake = Arc::new(Fake::console());
+        // "merge" is in the title, "tests" would be in a post, and no post holds both.
+        found(&fake, "merge tests", "Moving the merge queue", json!([]), None);
+        let mut rt = home(&fake, PHONE);
+        open_found(&mut rt, "merge tests");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(find_count(&mut rt), "No matches");
+        assert_eq!(marked_title(&mut rt), ["merge"], "the word it holds is still marked");
     }
 
     #[test]

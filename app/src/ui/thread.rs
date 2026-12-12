@@ -453,6 +453,18 @@ fn title_marks(t: &Thread) -> Vec<std::ops::Range<usize>> {
     })
 }
 
+/// Whether the title holds every word of the search, as a hit on the title alone does. A title
+/// that holds only some of the words, with the rest in the posts, is not one.
+fn title_hit(t: &Thread) -> bool {
+    t.find.as_ref().is_some_and(|f| {
+        let words = words(&f.words);
+        !words.is_empty()
+            && words
+                .iter()
+                .all(|w| !super::search::matched(&t.title, &[w]).is_empty())
+    })
+}
+
 /// The words of the title the search marked, for the tests.
 #[cfg(test)]
 pub(super) fn title_marked(t: &Thread) -> Vec<String> {
@@ -1270,7 +1282,7 @@ fn find_bar(t: &Thread, k: &Kit) -> Option<El> {
     let count = match f.matches.len() {
         0 if !f.placed && matches!(t.read, Read::Loading) => "Finding".to_owned(),
         // A hit on the title alone: no post to step to (D-317-3).
-        0 if !title_marks(t).is_empty() => "Matched the title".to_owned(),
+        0 if title_hit(t) => "Matched the title".to_owned(),
         0 => "No matches".to_owned(),
         n => format!("{} of {n}", f.at + 1),
     };
