@@ -3360,6 +3360,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let build = world.store.new_job(here, a, JobKind::Check).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -3823,6 +3824,7 @@ impl World {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
         let build = self.store.new_job(run, ticket, kind).unwrap();
         let spec = JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -11303,6 +11305,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
     jobs.start(
         &job.key,
         &JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),

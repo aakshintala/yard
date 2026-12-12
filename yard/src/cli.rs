@@ -638,11 +638,30 @@ pub enum CheckCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PipelineCommand {
-    /// Print a pipeline as a table of node, type and edges. Only the
-    /// built-in `default`, today's order, exists yet.
+    /// Print a pipeline as a table of node, type and edges: the built-in
+    /// `default`, today's order, or one config gives as
+    /// `[pipeline.<name>]`.
     Show {
         /// The pipeline. Default: `default`.
         name: Option<String>,
+    },
+    /// Run the load rules of `docs/design/pipeline.md`, section 1, on the
+    /// `[pipeline.<name>]` and `[forms.<name>]` tables of a file, and print
+    /// each refusal. Exits non-zero when one is refused.
+    Check {
+        /// A config file, or one holding only those tables.
+        file: PathBuf,
+        /// Also list the open tickets the file's pipelines would park
+        /// `pipeline_changed`, as `yardd` would refuse to start on it. A
+        /// repo the file gives no `pipeline` keeps the one config gives it.
+        /// A role's.
+        #[arg(long)]
+        #[serde(default)]
+        against_open: bool,
+        /// The file's text, which the client reads and sends.
+        #[arg(skip)]
+        #[serde(default)]
+        text: Option<String>,
     },
 }
 
@@ -1224,6 +1243,25 @@ pub enum TicketCommand {
         body_file: Option<PathBuf>,
         /// The role ruling. Checked against the caller's token: it must be
         /// the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Put a ticket at a node of its pipeline (`docs/design/pipeline.md`,
+    /// "How the position is derived"): the walk starts there from now on.
+    /// The remedy for a `pipeline_changed` park, which it releases. A role's,
+    /// under a decision recorded on the ticket. The merge guard still reads
+    /// the head: a ticket placed at the merge merges only a reviewed head
+    /// with no open finding.
+    Place {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// A node of the ticket's pipeline (`yard pipeline show`).
+        node: String,
+        /// The decision on this ticket that says why, `D-<ticket>-<n>`.
+        #[arg(long)]
+        decision: String,
+        /// The role placing it. Checked against the caller's token: it must
+        /// be the caller's own name. Default: the caller.
         #[arg(long)]
         by: Option<String>,
     },
@@ -2976,10 +3014,50 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
             &mut std::io::stdin(),
         );
     }
-    // Built into this binary: no store or yardd is needed to print it.
-    if let Command::Pipeline { command } = &cli.command {
-        return pipeline_command(command);
+    // Built into this binary: no store or yardd is needed to print it or
+    // check a file. A check against the open tickets reads the store, so
+    // it sends the file's text on.
+    let mut read_pipeline = None;
+    match &cli.command {
+        Command::Pipeline {
+            command:
+                PipelineCommand::Check {
+                    file,
+                    against_open: true,
+                    ..
+                },
+        } => {
+            let text = std::fs::read_to_string(file)
+                .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?;
+            pipeline_file(&text)?;
+            let mut command = cli.command.clone();
+            if let Command::Pipeline {
+                command: PipelineCommand::Check { text: slot, .. },
+            } = &mut command
+            {
+                *slot = Some(text);
+            }
+            read_pipeline = Some(command);
+        }
+        Command::Pipeline { command } => {
+            let config = cli.config.as_deref().map(Config::load).transpose()?;
+            return pipeline_command(command, None, config.as_ref());
+        }
+        _ => {}
     }
+    let sent;
+    let cli = match read_pipeline {
+        Some(command) => {
+            sent = Cli {
+                config: cli.config.clone(),
+                json: cli.json,
+                direct: cli.direct,
+                command,
+            };
+            &sent
+        }
+        None => cli,
+    };
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         let output = run_live(cli, &yard)?;
@@ -3141,19 +3219,107 @@ fn config_path(cli: &Cli) -> Result<&Path, CliError> {
         .ok_or_else(|| CliError::Usage("name the config with --config or YARD_CONFIG".to_string()))
 }
 
-/// `yard pipeline show`: the named pipeline as a table, and as JSON its
-/// nodes with their type, edges, `when` and `limit`.
-fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
-    use conductor::pipeline::{NodeType, When};
-    let PipelineCommand::Show { name } = command;
-    let pipeline = conductor::Pipeline::default_pipeline();
-    let name = name.as_deref().unwrap_or("default");
-    if name != pipeline.name {
-        return Err(CliError::Usage(format!(
-            "no pipeline {name}: only the built-in {} exists",
-            pipeline.name
-        )));
+/// `n` and `noun`, plural but for one.
+fn plural(n: usize, noun: &str) -> String {
+    match n {
+        1 => format!("1 {noun}"),
+        n => format!("{n} {noun}s"),
     }
+}
+
+/// The pipelines and forms of a file's text, or every refusal, one per
+/// line.
+fn pipeline_file(text: &str) -> Result<conductor::pipeline_load::Loaded, CliError> {
+    conductor::pipeline_load::load(text).map_err(|faults| {
+        CliError::Usage(format!(
+            "{} refused:\n{}",
+            plural(faults.len(), "rule"),
+            faults.join("\n")
+        ))
+    })
+}
+
+/// `yard pipeline show`: the named pipeline as a table, and as JSON its
+/// nodes with their type, edges, `when` and `limit`. `yard pipeline check`:
+/// the file's pipelines refused or loaded, and with `--against-open` the
+/// open tickets of `store` they would park.
+fn pipeline_command(
+    command: &PipelineCommand,
+    store: Option<&Store>,
+    config: Option<&Config>,
+) -> Result<Output, CliError> {
+    use conductor::pipeline::{NodeType, When};
+    let name = match command {
+        PipelineCommand::Show { name } => name,
+        PipelineCommand::Check {
+            file,
+            against_open,
+            text,
+        } => {
+            let text = match text {
+                Some(text) => text.clone(),
+                None => std::fs::read_to_string(file)
+                    .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?,
+            };
+            let loaded = pipeline_file(&text)?;
+            let names: Vec<&String> = loaded.pipelines.keys().collect();
+            let mut lines = vec![format!(
+                "{}: {} and {} load",
+                file.display(),
+                plural(loaded.pipelines.len(), "pipeline"),
+                plural(loaded.forms.len(), "form")
+            )];
+            let mut parks = Vec::new();
+            if *against_open {
+                let (Some(store), Some(config)) = (store, config) else {
+                    return Err(CliError::NeedsService("pipeline check --against-open"));
+                };
+                let settings = conductor::pipeline_load::repo_settings(&text)
+                    .map_err(|faults| CliError::Usage(faults.join("\n")))?;
+                for (repo, setting) in &settings {
+                    let refused = loaded.refuse_choice(repo, setting);
+                    if !refused.is_empty() {
+                        return Err(CliError::Usage(refused.join("\n")));
+                    }
+                }
+                let pipeline_of = |ticket: &Ticket| {
+                    let setting = settings.get(&ticket.repo).cloned().or_else(|| {
+                        config
+                            .repos
+                            .get(&ticket.repo)
+                            .and_then(|repo| repo.pipeline.clone())
+                    });
+                    loaded.for_kind(setting.as_ref(), ticket.kind)
+                };
+                parks = conductor::pipeline_load::would_park(store, &pipeline_of)?;
+                lines.push(match parks.len() {
+                    0 => "no open ticket would park pipeline_changed".to_string(),
+                    n => format!("{} would park pipeline_changed:", plural(n, "open ticket")),
+                });
+                lines.extend(parks.iter().map(|park| format!("  {}", park.line())));
+            }
+            let value = json!({"pipelines": names, "forms": loaded.forms.keys().collect::<Vec<_>>(), "parks": parks});
+            return Output::new(value, lines.join("\n"));
+        }
+    };
+    let name = name.as_deref().unwrap_or("default");
+    let configured = config.map(|config| &config.pipelines);
+    let Some(pipeline) = configured.map_or_else(
+        || conductor::pipeline_load::Loaded::default().get(name),
+        |loaded| loaded.get(name),
+    ) else {
+        let mut known = vec!["default".to_string()];
+        known.extend(
+            configured
+                .into_iter()
+                .flat_map(|loaded| loaded.pipelines.keys().cloned()),
+        );
+        known.dedup();
+        return Err(CliError::Usage(format!(
+            "no pipeline {name}: config gives {}",
+            known.join(", ")
+        )));
+    };
     let nodes: Vec<Value> = pipeline
         .nodes
         .iter()
@@ -3173,8 +3339,17 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
                 NodeType::Review(kind) => value["kind"] = json!(kind),
                 _ => {}
             }
-            if let Some(When::Diagnoses) = node.when {
-                value["when"] = json!("diagnoses");
+            if let Some(command) = &node.command {
+                value["run"] = json!(command.run);
+                value["receipt"] = json!(command.receipt);
+                if let Some(secs) = command.timeout_secs {
+                    value["timeout_secs"] = json!(secs);
+                }
+            }
+            match node.when {
+                Some(When::Diagnoses) => value["when"] = json!("diagnoses"),
+                Some(When::Bug) => value["when"] = json!("bug"),
+                None => {}
             }
             if let Some(limit) = node.limit {
                 value["limit"] = json!({
@@ -3190,6 +3365,7 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
         "name": pipeline.name,
         "nodes": nodes,
         "rounds_node": pipeline.rounds_node,
+        "unreviewed": pipeline.unreviewed,
     });
     Output::new(value, pipeline.table().trim_end().to_string())
 }
@@ -3557,6 +3733,7 @@ pub fn live_ports(
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        pipeline: None,
         ticket_template: None,
         pr_template: None,
         job_build_dir: crate::config::JobBuildDir::Slot,
@@ -3980,7 +4157,7 @@ pub fn execute_store_on(
         Command::Credential { .. } => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
         )),
-        Command::Pipeline { command } => pipeline_command(command),
+        Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
         Command::Waits { days } => waits(store, *days),
         Command::Flake {
             command: FlakeCommand::List,
@@ -5355,6 +5532,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit(EditArgs { by, .. })
                 | TicketCommand::Capture { by, .. }
+                | TicketCommand::Place { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
                 | TicketCommand::Hold(HoldArgs { by, .. })
@@ -6503,6 +6681,44 @@ fn ticket_command(
             );
             Output::new(capture, text)
         }
+        TicketCommand::Place {
+            ticket,
+            node,
+            decision,
+            by,
+        } => {
+            let by = named(by)?;
+            let read = store.ticket(*ticket)?;
+            if read.state == crate::store::TicketState::Closed {
+                return Err(CliError::Usage(format!("{ticket} is closed")));
+            }
+            let pipeline = config.shape(&read).pipeline;
+            if pipeline.node(node).is_none() {
+                let nodes: Vec<&str> = pipeline.nodes.iter().map(|n| n.name.as_str()).collect();
+                return Err(CliError::Usage(format!(
+                    "pipeline {} has no node {node}; its nodes: {}",
+                    pipeline.name,
+                    nodes.join(", ")
+                )));
+            }
+            let named_decision = store.decision_named(decision)?;
+            if named_decision.ticket != Some(*ticket) {
+                return Err(CliError::Usage(format!(
+                    "{decision} is not a decision on {ticket}: record one there first"
+                )));
+            }
+            let name = named_decision.name();
+            let rows = store.place_ticket(*ticket, node, by, &name, |_| guard())?;
+            let text = format!(
+                "{ticket} placed at {node} of pipeline {} under {name}; {}",
+                pipeline.name,
+                rows.iter().map(event_line).collect::<Vec<_>>().join("; ")
+            );
+            Output::new(
+                json!({"ticket": ticket, "node": node, "decision": name}),
+                text,
+            )
+        }
         TicketCommand::Ready => ready(store.ready_ordered()?, &store.started()?),
         TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
@@ -6745,6 +6961,7 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .map_or(0, |repo| repo.receipt_days),
+            pipelines: env.config.repo_pipelines(&repo),
             merge_check: env
                 .config
                 .repos
@@ -11923,6 +12140,186 @@ mod tests {
         assert_eq!(world.git.removed().len(), 1);
     }
 
+    /// A valid pipeline that has one review, a code review, and no
+    /// behaviour review.
+    const ONE_REVIEW: &str = r#"
+[pipeline.default.build]
+type = "job"
+brief = "build"
+done = "check"
+
+[pipeline.default.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.default.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "check"
+
+[pipeline.default.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.default.wait_ci]
+type = "wait_ci"
+pass = "review"
+
+[pipeline.default.review]
+type = "review"
+kind = "code"
+approved = "merge"
+findings = "fix"
+
+[pipeline.default.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "check"
+
+[pipeline.default.merge]
+type = "merge"
+"#;
+
+    /// Append `event` to t-1's record.
+    fn append_to_t1(world: &World, event: &Event) {
+        let (name, payload) = event.to_record().unwrap();
+        world
+            .store
+            .append_event(TicketId(1), &name, &payload)
+            .unwrap();
+    }
+
+    /// pipeline.md, P7: `yard pipeline check` prints each refusal of a
+    /// file, and with `--against-open` names the open tickets it would park
+    /// `pipeline_changed`.
+    #[test]
+    fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
+        let world = World::new("pipeline-check");
+        world.new_ticket("Work", &[]);
+        // t-1's last node done is the behaviour review, which the file's
+        // pipeline does not have.
+        append_to_t1(
+            &world,
+            &Event::Reviewed {
+                node: None,
+                job: crate::types::JobId(1),
+                review: crate::types::ReviewId(1),
+                commit: crate::types::CommitSha("c1".to_string()),
+                findings: Vec::new(),
+                kind: crate::store::ReviewKind::Behaviour,
+                causes: Vec::new(),
+            },
+        );
+        let file = world.dir.join("pipeline.toml");
+        std::fs::write(&file, ONE_REVIEW).unwrap();
+        let path = file.to_str().unwrap();
+        let loaded = world.yard(&["pipeline", "check", path]).unwrap();
+        assert!(
+            loaded.text.ends_with("1 pipeline and 0 forms load"),
+            "{}",
+            loaded.text
+        );
+        let open = world
+            .yard(&["pipeline", "check", path, "--against-open"])
+            .unwrap();
+        assert_eq!(open.value["parks"][0]["ticket"], "t-1");
+        assert_eq!(open.value["parks"][0]["node"], "behaviour_review");
+        assert!(
+            open.text.contains(
+                "t-1 (example/widgets): its last node behaviour_review is not in pipeline default"
+            ),
+            "{}",
+            open.text
+        );
+        // A file with no review: refused, each rule on its line.
+        let no_review = ONE_REVIEW
+            .split("[pipeline.default.review]")
+            .next()
+            .unwrap()
+            .replace("pass = \"review\"", "pass = \"merge\"")
+            + "[pipeline.default.merge]\ntype = \"merge\"\n";
+        std::fs::write(&file, no_review).unwrap();
+        let refused = world
+            .yard(&["pipeline", "check", path])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("no review node"), "{refused}");
+        assert!(refused.contains("wait_ci `pass` → merge"), "{refused}");
+    }
+
+    /// `yard ticket place`: a role puts a ticket at a node of its pipeline
+    /// under a decision on it, which releases a `pipeline_changed` park; a
+    /// node the pipeline lacks and a decision on another ticket are refused.
+    #[test]
+    fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
+        let world = World::new("ticket-place");
+        world.new_ticket("Work", &[]);
+        world.new_ticket("Other", &[]);
+        let on = |ticket| {
+            world
+                .store
+                .record_decision(
+                    TicketId(ticket),
+                    crate::store::DecisionKind::Role,
+                    "Its review node was renamed: place it at the review.",
+                    None,
+                    Some("flywheel"),
+                    None,
+                )
+                .unwrap()
+                .name()
+        };
+        let decision = on(1);
+        let elsewhere = on(2);
+        append_to_t1(
+            &world,
+            &Event::Parked(crate::conductor::ParkReport {
+                step: crate::conductor::Step::Review,
+                reason: ParkReason::PipelineChanged,
+                seen: "the ticket's last node, security_review, is gone".to_string(),
+                logs: Vec::new(),
+            }),
+        );
+        let place = |node: &str, decision: &str| {
+            world.yard_as(
+                "flywheel",
+                &[
+                    "ticket",
+                    "place",
+                    "t-1",
+                    node,
+                    "--decision",
+                    decision,
+                    "--by",
+                    "flywheel",
+                ],
+            )
+        };
+        let error = place("security_review", &decision).unwrap_err().to_string();
+        assert!(
+            error.contains("pipeline default has no node security_review"),
+            "{error}"
+        );
+        let error = place("merge", &elsewhere).unwrap_err().to_string();
+        assert!(error.contains("is not a decision on t-1"), "{error}");
+        let placed = place("code_review", &decision).unwrap();
+        assert_eq!(placed.value["node"], "code_review");
+        let rows = world.store.events(TicketId(1)).unwrap();
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names[names.len() - 2..], ["ticket.placed", "unparked"]);
+        let placed = &rows[rows.len() - 2].payload;
+        assert_eq!(placed["node"], "code_review");
+        assert_eq!(placed["by"], "flywheel");
+        assert_eq!(placed["decision"], decision.as_str());
+        // With no park open, a placement releases nothing.
+        place("merge", &decision).unwrap();
+        let rows = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(rows.last().unwrap().name, "ticket.placed");
+    }
+
     #[test]
     fn check_forget_deletes_the_ticket_s_receipts() {
         let world = World::new("check-forget");
@@ -12263,6 +12660,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let repo = &config.repos["example/widgets"];
         assert_eq!(repo.check_timeout_secs, Some(5400));
         let spec = JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),

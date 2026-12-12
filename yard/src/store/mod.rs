@@ -137,8 +137,8 @@ pub use files::{
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, reviewer_claims,
-    validate,
+    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, finding_key, form, node_of, question_role,
+    reviewer_claims, validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper};
 pub use host_workers::HostWorker;
@@ -500,6 +500,9 @@ pub struct Store {
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
     hints: std::collections::BTreeMap<String, Vec<crate::config::EnvironmentHint>>,
+    /// The `[forms.<name>]` of config: what a job node's configured form
+    /// checks a `yard job end` against.
+    forms: std::collections::BTreeMap<String, crate::conductor::pipeline_load::FormSpec>,
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
     /// CLI; a store opened without it redacts nothing.
@@ -592,6 +595,7 @@ impl Store {
         let store = store
             .try_with_routing(routing)?
             .with_environment_hints(config)
+            .with_forms(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
             .with_once_days(config.owner.once_days)
@@ -651,6 +655,7 @@ impl Store {
             keep_hosts: std::cell::Cell::new(false),
             routing: ParkRouting::default(),
             hints: Default::default(),
+            forms: Default::default(),
             redactor: None,
             held: None,
             only_marked: Default::default(),
@@ -1272,6 +1277,7 @@ mod tests {
             keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
+            forms: Default::default(),
             redactor: None,
             held: None,
             only_marked: Default::default(),
@@ -1602,6 +1608,7 @@ mod tests {
             keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
+            forms: Default::default(),
             redactor: None,
             held: None,
             only_marked: Default::default(),

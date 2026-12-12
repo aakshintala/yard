@@ -97,6 +97,25 @@ impl fmt::Display for JobKind {
     }
 }
 
+/// A command a check job runs in place of the repo's check, under the
+/// check's environment, with no base run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckCommand {
+    pub run: String,
+    /// In place of the repo's `check_timeout_secs`; `None` keeps it.
+    pub timeout: Option<std::time::Duration>,
+}
+
+impl CheckCommand {
+    /// `run` under the check's own timeout.
+    pub fn new(run: &str) -> CheckCommand {
+        CheckCommand {
+            run: run.to_string(),
+            timeout: None,
+        }
+    }
+}
+
 /// What a job is started with. A job gets this and nothing else: never an
 /// earlier job's context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +173,9 @@ pub struct JobSpec {
     /// (`docs/design/models.md`, section 3). Empty when no reading is
     /// stored.
     pub quota: QuotaView,
+    /// The step whose model list the job takes, when its pipeline node
+    /// names one (`models = "fix"`); `None` takes the list of `kind`.
+    pub models: Option<JobKind>,
     /// The commit the job is for, when the step names one: the head a
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
@@ -164,9 +186,9 @@ pub struct JobSpec {
     /// that takes none.
     pub slot: Option<u32>,
     /// For a check run at the merge step: the repo's `merge_check`, run in
-    /// place of its check, with no base run. `None` for every other job,
-    /// the local check included.
-    pub command: Option<String>,
+    /// place of its check, with no base run; for a `command` node's run, its
+    /// command. `None` for every other job, the local check included.
+    pub command: Option<CheckCommand>,
     /// The host's build cap in effect as the job starts, which the gate
     /// fills for a job that takes a build slot: a check's runner divides the
     /// host's cores by it for `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`

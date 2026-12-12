@@ -2,14 +2,15 @@
 //! each outcome leads to (`docs/design/pipeline.md`, section 1). The
 //! position is found by walking it from the start.
 //!
-//! Only the built-in default exists yet, and it is today's order. What a
-//! node does stays its type's: whether a node is done is read from the
-//! folded record, keyed on the head where the type says so.
+//! The built-in default is today's order; a repo may name another, loaded
+//! from `[pipeline.<name>]` (`pipeline_load`). What a node does stays its
+//! type's: whether a node is done is read from the folded record, keyed on
+//! the head where the type says so.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
-use super::event::default_review_node;
+use super::event::{Event, default_review_node};
 use super::position::{Facts, Shape};
 use super::rounds::Limit;
 use super::step::{ParkReason, Step};
@@ -56,6 +57,12 @@ pub enum NodeType {
     Job(Brief),
     Review(ReviewKind),
     Check,
+    /// Runs the node's configured command in the worktree, as the check
+    /// runs: through the build slot, with the check's environment.
+    Command,
+    /// Parks the ticket with the node's `reason`; an unpark leaves by its
+    /// `released` edge.
+    Park,
     Publish,
     WaitCi,
     Merge,
@@ -67,6 +74,8 @@ impl NodeType {
             NodeType::Job(_) => "job",
             NodeType::Review(_) => "review",
             NodeType::Check => "check",
+            NodeType::Command => "command",
+            NodeType::Park => "park",
             NodeType::Publish => "publish",
             NodeType::WaitCi => "wait_ci",
             NodeType::Merge => "merge",
@@ -78,9 +87,25 @@ impl NodeType {
         match self {
             NodeType::Job(_) => &["done", "question", "blocked"],
             NodeType::Review(_) => &["approved", "findings"],
-            NodeType::Check | NodeType::WaitCi => &["pass", "fail"],
+            NodeType::Check | NodeType::Command | NodeType::WaitCi => &["pass", "fail"],
+            NodeType::Park => &["released"],
             NodeType::Publish => &["done"],
             NodeType::Merge => &["merged"],
+        }
+    }
+
+    /// The outcomes a node of this type leads on by an edge, each of which
+    /// must name one. The others are the type's own: a job's `question` and
+    /// `blocked` park, as does `wait_ci` `fail`, and `merged` goes to the
+    /// after-merge work, which is not a node.
+    pub fn routed(self) -> &'static [&'static str] {
+        match self {
+            NodeType::Job(_) | NodeType::Publish => &["done"],
+            NodeType::Review(_) => &["approved", "findings"],
+            NodeType::Check | NodeType::Command => &["pass", "fail"],
+            NodeType::Park => &["released"],
+            NodeType::WaitCi => &["pass"],
+            NodeType::Merge => &[],
         }
     }
 }
@@ -88,8 +113,49 @@ impl NodeType {
 /// A node runs only for some tickets; the rest pass through on `done`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
-    /// A bug, or a ticket marked `diagnose_first`.
+    /// `when = "diagnose_first"`: a ticket diagnosed before its build, a bug
+    /// or one marked `diagnose_first`. The default's `diagnose`.
     Diagnoses,
+    /// `when = "bug"`: a bug only.
+    Bug,
+}
+
+impl When {
+    /// The word config gives it.
+    pub fn word(self) -> &'static str {
+        match self {
+            When::Diagnoses => "diagnose_first",
+            When::Bug => "bug",
+        }
+    }
+
+    /// Whether a ticket of `shape` runs the node.
+    fn runs(self, shape: Shape) -> bool {
+        match self {
+            When::Diagnoses => shape.diagnoses(),
+            When::Bug => shape.kind == crate::store::TicketKind::Bug,
+        }
+    }
+}
+
+/// A `command` node's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// The command line, run as the check's is.
+    pub run: String,
+    /// In place of the repo's `check_timeout_secs`.
+    pub timeout_secs: Option<u64>,
+    /// A pass leaves a receipt, and a receipt answers a later run on the
+    /// same tree (pipeline.md section 5). Only for a command whose one
+    /// result is its exit status for the tree.
+    pub receipt: bool,
+}
+
+/// Which session a `job` node's job runs in (pipeline.md section 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Session {
+    Continue,
+    Fresh,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,10 +167,21 @@ pub struct Node {
     pub edges: Vec<(String, String)>,
     pub limit: Option<Limit>,
     pub when: Option<When>,
+    /// A `command` node's command; `None` on every other type.
+    pub command: Option<Command>,
+    /// A `job` node's `session`; `None` takes the type's default.
+    pub session: Option<Session>,
+    /// A `job` node's `form`, when config names one: a shipped form or a
+    /// `[forms.<name>]`. `None`: its brief's shipped form.
+    pub form: Option<String>,
+    /// A `job` node's `models` list, when config names one.
+    pub models: Option<String>,
+    /// A `park` node's reason; `None` on every other type.
+    pub reason: Option<ParkReason>,
 }
 
 impl Node {
-    fn new(name: &str, kind: NodeType, edges: &[(&str, &str)]) -> Node {
+    pub(super) fn new(name: &str, kind: NodeType, edges: &[(&str, &str)]) -> Node {
         Node {
             name: name.to_string(),
             kind,
@@ -114,10 +191,15 @@ impl Node {
                 .collect(),
             limit: None,
             when: None,
+            command: None,
+            session: None,
+            form: None,
+            models: None,
+            reason: None,
         }
     }
 
-    fn edge(&self, outcome: &str) -> Option<&str> {
+    pub fn edge(&self, outcome: &str) -> Option<&str> {
         self.edges
             .iter()
             .find(|(known, _)| known == outcome)
@@ -132,6 +214,9 @@ pub struct Pipeline {
     pub nodes: Vec<Node>,
     /// The node whose `limit` a ticket's `rounds_before` counts toward.
     pub rounds_node: Option<String>,
+    /// `unreviewed = true`: the owner let this pipeline merge on passed CI
+    /// with no review. Never set by a role or a lane (pipeline.md section 1).
+    pub unreviewed: bool,
 }
 
 /// Whether a node is done, read from the record.
@@ -207,7 +292,28 @@ impl Pipeline {
                 Node::new("merge", NodeType::Merge, &[]),
             ],
             rounds_node: Some("fix".to_string()),
+            unreviewed: false,
         }
+    }
+
+    /// The configured pipeline `pipeline`, kept for the life of the process:
+    /// a [`Shape`] carries a `&'static` one. One equal to a pipeline kept
+    /// before is that one, so loading the same config again keeps nothing
+    /// more.
+    pub fn keep(pipeline: Pipeline) -> &'static Pipeline {
+        static KEPT: std::sync::Mutex<Vec<&'static Pipeline>> = std::sync::Mutex::new(Vec::new());
+        if pipeline == *Pipeline::default_pipeline() {
+            return Pipeline::default_pipeline();
+        }
+        let mut kept = KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(known) = kept.iter().find(|known| ***known == pipeline) {
+            return known;
+        }
+        let leaked: &'static Pipeline = Box::leak(Box::new(pipeline));
+        kept.push(leaked);
+        leaked
     }
 
     pub fn node(&self, name: &str) -> Option<&Node> {
@@ -252,13 +358,50 @@ impl Pipeline {
         None
     }
 
-    /// The limit `rounds_before` counts toward: the round rule.
+    /// The limit `rounds_before` counts toward: the round rule. The
+    /// `rounds_node`'s, else the first `fix` job node's that has one.
     pub fn rounds_limit(&self) -> Limit {
         self.rounds_node
             .as_deref()
             .and_then(|name| self.node(name))
+            .or_else(|| {
+                self.nodes
+                    .iter()
+                    .find(|node| node.kind == NodeType::Job(Brief::Fix) && node.limit.is_some())
+            })
             .and_then(|node| node.limit)
             .unwrap_or(Limit::ROUNDS)
+    }
+
+    /// Whether the node the walk stops at for `step` has run as often as
+    /// its `limit` allows, and no role has acknowledged: the reason it
+    /// parks with, and what to say. The fix rounds and the check repair
+    /// have their own count and are not asked here.
+    pub fn limit_hit(
+        &self,
+        shape: Shape,
+        facts: &Facts,
+        step: Step,
+    ) -> Option<(ParkReason, String)> {
+        let (found, node) = self.walk_to(shape, facts);
+        let node = node.filter(|_| found == step)?;
+        let limit = node.limit?;
+        let key = match node.kind {
+            NodeType::Job(Brief::Fix | Brief::Repair) => return None,
+            NodeType::Job(brief) => brief.name(),
+            NodeType::Command => node.name.as_str(),
+            _ => return None,
+        };
+        let ran = facts.node_runs.get(key).copied().unwrap_or(0);
+        limit.starting(ran + 1, facts.acknowledged).stop.then(|| {
+            (
+                limit.reason,
+                format!(
+                    "the {} node has run {ran} time(s), its limit; no role has acknowledged",
+                    node.name
+                ),
+            )
+        })
     }
 
     /// The first step the record does not show as done, walking from the
@@ -267,9 +410,56 @@ impl Pipeline {
     /// verify then, so one set of edges gives the first pass and every
     /// round.
     pub fn walk(&self, shape: Shape, facts: &Facts) -> Step {
+        self.walk_to(shape, facts).0
+    }
+
+    /// The `park` node the walk stops at, when it stops at one.
+    pub fn park_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
+        match self.walk_to(shape, facts) {
+            (Step::Park, node) => node,
+            _ => None,
+        }
+    }
+
+    /// The `command` node the walk stops at, when it stops at one.
+    pub fn command_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
+        match self.walk_to(shape, facts) {
+            (Step::Command, node) => node,
+            _ => None,
+        }
+    }
+
+    /// The `review` node the next review is the job of: the one the walk
+    /// stops at when it is not yet read on this head, else the first in
+    /// declaration order not yet read (the merge guard sends a ticket to a
+    /// review without a walk). None when every one is read.
+    pub fn review_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
+        let unread = |node: &Node| {
+            matches!(node.kind, NodeType::Review(_)) && !facts.reviewed_nodes.contains(&node.name)
+        };
+        match self.walk_to(shape, facts) {
+            (Step::Review, Some(node)) if unread(node) => Some(node),
+            _ => self.nodes.iter().find(|node| unread(node)),
+        }
+    }
+
+    /// The `job` node the walk stops at when it runs `step`.
+    pub fn job_due(&self, shape: Shape, facts: &Facts, step: Step) -> Option<&Node> {
+        match self.walk_to(shape, facts) {
+            (found, Some(node)) if found == step && matches!(node.kind, NodeType::Job(_)) => {
+                Some(node)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Pipeline::walk`], with the node it stopped at when a node's own
+    /// rule stopped it. A role's `yard ticket place` starts the walk at the
+    /// node it names in place of the first.
+    fn walk_to(&self, shape: Shape, facts: &Facts) -> (Step, Option<&Node>) {
         // The claim comes before the first node; it is not one.
         if facts.worktree.is_none() {
-            return Step::Claim;
+            return (Step::Claim, None);
         }
         // An answer named a node: it runs next, whether or not the walk's
         // edges would come to it.
@@ -277,11 +467,19 @@ impl Pipeline {
             && let NodeType::Job(brief) = node.kind
             && let Some(step) = brief.step()
         {
-            return step;
+            return (step, Some(node));
         }
         let mut visits: Vec<(&str, u32)> = Vec::new();
-        let Some(mut at) = self.nodes.first() else {
-            return self.guard(facts);
+        // The `park` nodes this walk has passed: each is released by an
+        // unpark of a park at a `park` node, in order.
+        let mut parks = 0;
+        let start = facts
+            .placed
+            .as_deref()
+            .and_then(|name| self.node(name))
+            .or_else(|| self.nodes.first());
+        let Some(mut at) = start else {
+            return (self.guard(facts), None);
         };
         loop {
             let count = match visits.iter_mut().find(|(name, _)| *name == at.name) {
@@ -297,21 +495,28 @@ impl Pipeline {
             // A lap that comes round a third time is not a round any rule
             // knows: the merge guard names what is not done.
             if count > 2 {
-                return self.guard(facts);
+                return (self.guard(facts), None);
             }
-            let outcome = match self.state(at, shape, facts, count > 1) {
-                State::Run(step) => return step,
+            if at.kind == NodeType::Park {
+                parks += 1;
+                if facts.park_releases < parks {
+                    return (Step::Park, Some(at));
+                }
+            }
+            let outcome = match self.state(at, shape, facts, count) {
+                State::Run(step) => return (step, Some(at)),
                 State::Done(outcome) => outcome,
             };
             match at.edge(outcome).and_then(|to| self.node(to)) {
                 Some(next) => at = next,
-                None => return self.guard(facts),
+                None => return (self.guard(facts), None),
             }
         }
     }
 
     /// Whether `node` is done, by its type's rule.
-    fn state(&self, node: &Node, shape: Shape, facts: &Facts, again: bool) -> State {
+    fn state(&self, node: &Node, shape: Shape, facts: &Facts, visit: u32) -> State {
+        let again = visit > 1;
         let head = facts.head.as_ref();
         match node.kind {
             // An answer sent the ticket back here: it runs again, whatever
@@ -320,7 +525,7 @@ impl Pipeline {
                 Some(step) => State::Run(step),
                 None => State::Done("done"),
             },
-            NodeType::Job(_) if node.when == Some(When::Diagnoses) && !shape.diagnoses() => {
+            NodeType::Job(_) if node.when.is_some_and(|when| !when.runs(shape)) => {
                 State::Done("done")
             }
             NodeType::Job(Brief::Questions) => {
@@ -351,15 +556,27 @@ impl Pipeline {
             NodeType::Job(Brief::Fix) if facts.fix_unverified => State::Done("done"),
             NodeType::Job(Brief::Fix) => State::Run(Step::Fix),
             NodeType::Check if facts.checked.as_ref() == head => State::Done("pass"),
-            NodeType::Check
-                if facts
-                    .check_failed
-                    .as_ref()
-                    .is_some_and(|failed| Some(&failed.commit) == head) =>
-            {
-                State::Done("fail")
-            }
+            NodeType::Check if facts.failed_here(None) => State::Done("fail"),
             NodeType::Check => State::Run(Step::Check),
+            // Done only on the head, as the check is: a later commit runs
+            // it again, whatever its tree. A command with no `receipt` runs
+            // each time the walk reaches it: its visit needs a pass of its
+            // own on the head.
+            NodeType::Command
+                if head.is_some_and(|head| {
+                    let passes = facts
+                        .commands
+                        .iter()
+                        .filter(|(name, commit)| *name == node.name && commit == head)
+                        .count() as u32;
+                    let receipted = node.command.as_ref().is_some_and(|command| command.receipt);
+                    passes >= if receipted { 1 } else { visit }
+                }) =>
+            {
+                State::Done("pass")
+            }
+            NodeType::Command if facts.failed_here(Some(&node.name)) => State::Done("fail"),
+            NodeType::Command => State::Run(Step::Command),
             NodeType::Publish if facts.pushed.as_ref() != head => State::Run(Step::Push),
             NodeType::Publish if facts.pr.is_none() => State::Run(Step::OpenPr),
             NodeType::Publish => State::Done("done"),
@@ -379,6 +596,8 @@ impl Pipeline {
             }
             NodeType::Review(_) if self.owns_findings(node, facts) => State::Done("findings"),
             NodeType::Review(_) => State::Done("approved"),
+            // Released: the walk checked the unparks before it asked.
+            NodeType::Park => State::Done("released"),
             NodeType::Merge => State::Run(self.guard(facts)),
         }
     }
@@ -461,6 +680,80 @@ impl Pipeline {
         }
     }
 
+    /// The node of this pipeline `event` is the result of, or the name it
+    /// gives when this pipeline has no such node. An event that names its
+    /// node (a review's, a verify's, a command's) is of the node so named;
+    /// any other is of the one node of its type, or of its brief for a job.
+    pub fn node_of(&self, event: &Event) -> Result<&Node, String> {
+        let job = |brief: Brief| {
+            self.nodes
+                .iter()
+                .find(|node| node.kind == NodeType::Job(brief))
+                .ok_or_else(|| match brief {
+                    Brief::Repair => "repair".to_string(),
+                    brief => brief.name().to_string(),
+                })
+        };
+        let typed = |kind: NodeType, name: &str| {
+            self.nodes
+                .iter()
+                .find(|node| node.kind == kind)
+                .ok_or_else(|| name.to_string())
+        };
+        let named = |name: &str, fits: &dyn Fn(NodeType) -> bool| match self.node(name) {
+            Some(node) if fits(node.kind) => Ok(node),
+            _ => Err(name.to_string()),
+        };
+        let review = |kind: NodeType| matches!(kind, NodeType::Review(_));
+        match event {
+            Event::QuestionsAsked { .. } => job(Brief::Questions),
+            Event::Diagnosed { .. } => job(Brief::Diagnose),
+            Event::Built { .. } => job(Brief::Build),
+            Event::CheckRepaired { .. } => job(Brief::Repair),
+            Event::Fixed { .. } => job(Brief::Fix),
+            Event::Checked { .. } | Event::CheckFailed { .. } => typed(NodeType::Check, "check"),
+            Event::Pushed { .. } | Event::PrOpened { .. } => typed(NodeType::Publish, "publish"),
+            Event::CiPassed { .. } => typed(NodeType::WaitCi, "wait_ci"),
+            Event::Merged { .. } => typed(NodeType::Merge, "merge"),
+            Event::Reviewed {
+                node: Some(name), ..
+            }
+            | Event::Verified {
+                node: Some(name), ..
+            } => named(name, &review),
+            // A record from before pipelines names no node: the default's
+            // node of its kind, or this pipeline's first of that kind.
+            Event::Reviewed { kind, .. } => named(default_review_node(*kind), &review)
+                .or_else(|_| typed(NodeType::Review(*kind), default_review_node(*kind))),
+            Event::Verified { .. } => {
+                named("code_review", &review).or_else(|gone| self.first_review().ok_or(gone))
+            }
+            Event::CommandPassed { node, .. } | Event::CommandFailed { node, .. } => {
+                named(node, &|kind| kind == NodeType::Command)
+            }
+            _ => Err(String::new()),
+        }
+    }
+
+    /// The node the ticket last did that this pipeline no longer has, when
+    /// it has none: the pipeline changed under an open ticket, which then
+    /// parks `pipeline_changed` (pipeline.md, "How the position is
+    /// derived"). A placement since it names where the walk starts, and is
+    /// gone itself only when its node is.
+    pub fn gone(&self, facts: &Facts) -> Option<String> {
+        if let Some(placed) = &facts.placed
+            && self.node(placed).is_none()
+        {
+            return Some(placed.clone());
+        }
+        let last = facts.last_done.as_ref()?;
+        match self.node_of(last) {
+            Ok(_) => None,
+            Err(name) if name.is_empty() => None,
+            Err(name) => Some(name),
+        }
+    }
+
     /// `yard pipeline show`: one line per node, its type and its edges.
     pub fn table(&self) -> String {
         let width = self
@@ -476,6 +769,10 @@ impl Pipeline {
             let kind = match node.kind {
                 NodeType::Job(brief) => format!("job ({})", brief.name()),
                 NodeType::Review(kind) => format!("review ({})", review_name(kind)),
+                NodeType::Command => match &node.command {
+                    Some(command) => format!("command ({})", command.run),
+                    None => "command".to_string(),
+                },
                 other => other.name().to_string(),
             };
             let mut edges: Vec<String> = node
@@ -487,9 +784,13 @@ impl Pipeline {
                 edges.push("merged → after-merge".to_string());
             }
             let mut line = format!("{:width$}  {kind:18}  {}", node.name, edges.join(", "));
-            if let Some(when) = node.when {
-                let When::Diagnoses = when;
-                line.push_str("  [bugs and diagnose_first only]");
+            match node.when {
+                Some(When::Diagnoses) => line.push_str("  [bugs and diagnose_first only]"),
+                Some(When::Bug) => line.push_str("  [bugs only]"),
+                None => {}
+            }
+            if node.command.as_ref().is_some_and(|command| command.receipt) {
+                line.push_str("  [receipt]");
             }
             if let Some(limit) = node.limit {
                 line.push_str("  [limit:");
@@ -506,6 +807,9 @@ impl Pipeline {
         }
         if let Some(node) = &self.rounds_node {
             let _ = writeln!(text, "rounds_before counts toward: {node}");
+        }
+        if self.unreviewed {
+            let _ = writeln!(text, "unreviewed: merges on passed CI with no review");
         }
         text
     }
@@ -604,7 +908,7 @@ mod tests {
             node,
             Shape::from(crate::store::TicketKind::Task),
             facts,
-            again,
+            u32::from(again) + 1,
         ) {
             State::Done(outcome) => Some(outcome),
             State::Run(_) => None,

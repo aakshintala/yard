@@ -105,6 +105,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             docs: Default::default(),
             merge: Default::default(),
             receipt_days: 0,
+            pipelines: Default::default(),
             merge_lock_lease: std::time::Duration::from_secs(60),
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),

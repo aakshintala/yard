@@ -57,6 +57,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 |---|---|---|
 | `questions` | The role that filed the ticket; surveyor when no role did | The filer knows what was meant |
 | `question` (pipeline.md, P3) | By the question's `kind`: `design` surveyor, `process` flywheel, `tools` switchyard | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
+| `pipeline_changed` (pipeline.md, P7) | flywheel | The ticket's last node is gone from its pipeline: a role places it at a node with `yard ticket place`, under a decision |
 | `spec_gap` (review-rounds.md) | The role that filed the ticket; surveyor when no role did | The same |
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |

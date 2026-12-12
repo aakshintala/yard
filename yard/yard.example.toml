@@ -112,6 +112,13 @@ merge_uncounted = ["Cargo.lock"]
 # the same tree, command and tools on the same host, which then does not
 # run. 0 turns receipts off. Default 3.
 # receipt_days = 3
+# Optional: the pipeline this repo's tickets run, a `[pipeline.<name>]`
+# below, or one per kind: `{ task = "default", bug = "default", sweep =
+# "sweep" }`. Unset: the built-in `default`, today's order
+# (`yard pipeline show`). Changing a repo's pipeline is a major decision;
+# setting `unreviewed`, or taking a review or wait_ci node off a path, is the
+# owner's (docs/design/pipeline.md, section 1).
+# pipeline = "default"
 
 # Optional: the repo docs every model job's brief names, by file name, never
 # their text, in this order: `always`, the job kind's `by_step` list, the
@@ -552,3 +559,21 @@ absent_minutes = 30
 # token_cap = "flywheel"
 # activation_failed = "switchyard"
 # owner_after_minutes = 60
+
+# Optional: pipelines beside the built-in `default` (docs/design/pipeline.md,
+# section 1). Each node is a table under its pipeline, in walk order, with a
+# `type` (job, review, check, command, publish, wait_ci, merge) and one edge
+# per outcome. `yard pipeline check <file>` runs the load rules on a file.
+# A formatter's check before the local check:
+# [pipeline.formatted.format]
+# type = "command"
+# run = "cargo fmt --check"
+# pass = "check"
+# fail = "repair"
+# Optional: forms beside the shipped ones (section 3), each field with
+# `required`, `max_lines` or `max_bytes`, and `readers` (pr, reviewer,
+# author, role).
+# [forms.summary.summary]
+# required = true
+# max_lines = 3
+# readers = ["pr", "reviewer"]

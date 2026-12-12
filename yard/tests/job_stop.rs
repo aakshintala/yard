@@ -155,6 +155,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
@@ -274,6 +275,7 @@ struct InWorktree<'a> {
 impl InWorktree<'_> {
     fn spec(&self, spec: &JobSpec) -> JobSpec {
         JobSpec {
+            models: None,
             worktree: self.worktree.clone(),
             ..spec.clone()
         }

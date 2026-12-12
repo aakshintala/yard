@@ -33,6 +33,7 @@ fn migrated_with(rows: &[(&str, &str, Option<&str>)], before: impl FnOnce(&Store
         once_days: 7,
         keep_hosts: Default::default(),
         last_settings: Default::default(),
+        forms: Default::default(),
     };
     let all = crate::store::MIGRATIONS;
     let upto = all.iter().position(|(name, _)| *name == MIGRATION).unwrap();

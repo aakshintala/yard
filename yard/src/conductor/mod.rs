@@ -13,6 +13,7 @@ mod fix_quotes;
 mod measure;
 mod path_filter;
 pub mod pipeline;
+pub mod pipeline_load;
 mod position;
 mod rounds;
 mod step;

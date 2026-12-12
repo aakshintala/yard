@@ -2094,6 +2094,11 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
 /// carries a path is decided here.
 fn names_a_path(command: &Command) -> Option<&'static str> {
     match command {
+        // The client sends the file's text; with none, yardd would open it.
+        Command::Pipeline {
+            command: crate::cli::PipelineCommand::Check { text: None, .. },
+        } => Some("file"),
+        Command::Pipeline { .. } => None,
         Command::Role {
             command: crate::cli::RoleCommand::Picture { file, .. },
         } => file
@@ -2118,6 +2123,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Milestone { .. }
             | TicketCommand::Hold(crate::cli::HoldArgs { .. })
             | TicketCommand::Ready
+            | TicketCommand::Place { .. }
             | TicketCommand::Close { .. }
             | TicketCommand::Return { .. }
             | TicketCommand::Tier { .. }
@@ -2215,7 +2221,6 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Lane { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. }
-        | Command::Pipeline { .. }
         | Command::Waits { .. }
         | Command::Flake { .. }
         | Command::Check { .. } => None,
@@ -2345,6 +2350,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit(crate::cli::EditArgs { by, .. })
                 | TicketCommand::Capture { by, .. }
+                | TicketCommand::Place { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
                 | TicketCommand::Hold(crate::cli::HoldArgs { by, .. })

@@ -480,6 +480,7 @@ fn start(
         .map_err(|error| format!("{}: {error}", worktree.display()))?;
     hook_settings(&worktree, role.compaction_hooks)?;
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -728,6 +729,7 @@ pub fn run_helper(
             .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
     };
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),

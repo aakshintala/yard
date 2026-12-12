@@ -147,6 +147,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
@@ -1617,6 +1618,7 @@ impl JobRunner for EndsBuild<'_> {
     }
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         let spec = JobSpec {
+            models: None,
             worktree: self.worktree.clone(),
             ..spec.clone()
         };
