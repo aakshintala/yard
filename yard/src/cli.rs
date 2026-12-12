@@ -3589,6 +3589,7 @@ pub fn live_ports(
         cache_max_gb: repo.cache_max_gb,
         running_test_pattern: repo.running_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
+        session_keep_days: config.jobs.session_keep_days,
         lease: None,
         harness: live_jobs::Harnesses {
             table: config.harness.clone(),
@@ -12285,6 +12286,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             head: None,
             slot: None,
             builds: None,
+            lane: Default::default(),
         };
         let order = |config: &Config| {
             let live = live_ports(

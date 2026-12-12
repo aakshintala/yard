@@ -44,6 +44,42 @@ pub fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<Stri
     args
 }
 
+/// The variable Claude Code reads the context size it compacts a session at
+/// from.
+pub const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+
+/// The arguments that make Claude Code keep a session's file `days` days:
+/// its `cleanupPeriodDays` setting, given for this run only.
+pub fn keep_args(days: u64) -> Vec<String> {
+    vec![
+        "--settings".into(),
+        format!("{{\"cleanupPeriodDays\":{days}}}"),
+    ]
+}
+
+/// The directory Claude Code keeps the session files of the sessions run in
+/// `cwd` in: `projects/<cwd>` under its config directory
+/// (`$CLAUDE_CONFIG_DIR`, else `$HOME/.claude`), each character of the path
+/// that is not an ASCII letter or digit written as `-`. `var` reads the
+/// environment. `None` with neither variable set.
+pub fn sessions_dir(
+    cwd: &std::path::Path,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::path::PathBuf> {
+    let config = match var("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => {
+            std::path::PathBuf::from(var("HOME").filter(|home| !home.is_empty())?).join(".claude")
+        }
+    };
+    let name: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(config.join("projects").join(name))
+}
+
 /// One user message as a line of the harness's stream-json input.
 pub fn user_line(text: &str) -> String {
     let line = serde_json::json!({
@@ -524,5 +560,35 @@ mod tests {
         assert!(is_limit("You've hit your limit · resets 5pm"));
         assert!(is_limit("Claude AI usage limit reached|1765000000"));
         assert!(!is_limit("There's an issue with the selected model"));
+    }
+
+    #[test]
+    fn retention_is_given_as_a_settings_argument() {
+        assert_eq!(
+            keep_args(60),
+            ["--settings", "{\"cleanupPeriodDays\":60}"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn a_directorys_sessions_are_kept_under_its_path_with_dashes() {
+        let var = |name: &str| match name {
+            "HOME" => Some("/home/lane".to_string()),
+            _ => None,
+        };
+        let dir = sessions_dir(std::path::Path::new("/srv/work/t-230.x"), &var);
+        assert_eq!(
+            dir,
+            Some(std::path::PathBuf::from(
+                "/home/lane/.claude/projects/-srv-work-t-230-x"
+            ))
+        );
+        let config = |name: &str| match name {
+            "CLAUDE_CONFIG_DIR" => Some("/etc/cc".to_string()),
+            _ => None,
+        };
+        let dir = sessions_dir(std::path::Path::new("/w"), &config);
+        assert_eq!(dir, Some(std::path::PathBuf::from("/etc/cc/projects/-w")));
+        assert_eq!(sessions_dir(std::path::Path::new("/w"), &|_| None), None);
     }
 }

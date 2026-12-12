@@ -172,6 +172,28 @@ pub struct JobSpec {
     /// host's cores by it for `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`
     /// (repos.md section 5). `None` before then, and where no gate runs.
     pub builds: Option<u32>,
+    /// What an author's job of the lane's session carries
+    /// (`docs/design/pipeline.md`, section 4). Empty for every other job.
+    pub lane: LaneJob,
+}
+
+/// What an author's job carries for the lane's session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaneJob {
+    /// The entry the lane's session runs on: a `continue` node's pick takes
+    /// it ahead of the list's order while it may run.
+    pub session_model: Option<String>,
+    /// For a job that resumes the session: the key of the job it continues,
+    /// and what is new on the ticket since the session's last prompt. Its
+    /// prompt is then the node's ask, this, the node's own input and how to
+    /// end, in place of the full brief.
+    pub resume: Option<String>,
+    pub news: Option<String>,
+    /// What the session is given again when the harness compacts it: the
+    /// ticket, every decision on it and the open findings.
+    pub restore: Option<String>,
+    /// The context size the harness compacts the session at.
+    pub compact_window_tokens: Option<u64>,
 }
 
 /// The quota readings as a pick reads them.
@@ -771,6 +793,10 @@ impl JobRunner for FreshJobs<'_> {
         self.held.can_resume(job)
     }
 
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        self.held.same_harness(job, model)
+    }
+
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.held.recorded_by(kind)
     }
@@ -897,6 +923,14 @@ pub trait JobRunner {
     fn can_resume(&self, job: &JobHandle) -> bool {
         let _ = job;
         false
+    }
+
+    /// Whether the harness that serves `model` now is the one the ended job
+    /// `job` ran in: a session id is the harness's own, so another harness
+    /// cannot resume it. A runner that keeps one harness says so.
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        let _ = (job, model);
+        true
     }
 
     /// The actor the record of a `kind` job's result carries: the identity

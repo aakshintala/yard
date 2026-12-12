@@ -2997,6 +2997,7 @@ fn running_build(world: &World) -> (TicketId, String) {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -5344,6 +5345,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
         head: None,
         slot: None,
         builds: None,
+        lane: Default::default(),
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -6438,6 +6440,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -6838,6 +6841,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     assert_eq!(spec.findings.len(), 2);
@@ -7454,7 +7458,9 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
         serde_json::json!({
             "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": [],
             "revision": 1,
-            "list": [{ "model": "a-large", "provider": "p-a" }]
+            "list": [{ "model": "a-large", "provider": "p-a" }],
+            // The lane's first author session.
+            "session": "new"
         })
     );
 }
@@ -9632,6 +9638,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
@@ -10560,6 +10567,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -14891,6 +14899,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         activation: None,
         docs: String::new(),
         not_harness: Vec::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();

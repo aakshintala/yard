@@ -15,9 +15,7 @@ use clap::Parser;
 use crate::config::{Config, Harness};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
-use crate::ports::job_runner::live::{
-    MERGE_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, TASK_QUESTIONS_BRIEF,
-};
+use crate::ports::job_runner::live::{MERGE_BRIEF, MERGE_REVIEW_BRIEF, TASK_QUESTIONS_BRIEF};
 
 /// One thing checked and what is wrong with it, if anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,8 +57,8 @@ fn job_api_check(config: &Config) -> Check {
     }
 }
 
-/// The brief files `prepare` reads: one per model job kind, the check
-/// repair section and the merge repair brief, and the activation preamble
+/// The brief files `prepare` reads: one per model job kind, the merge
+/// repair brief, and the activation preamble
 /// `yard activation brief` reads.
 pub fn brief_files() -> Vec<String> {
     let kinds = [
@@ -76,7 +74,6 @@ pub fn brief_files() -> Vec<String> {
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
     files.extend(
         [
-            REPAIR_BRIEF,
             MERGE_BRIEF,
             MERGE_REVIEW_BRIEF,
             TASK_QUESTIONS_BRIEF,

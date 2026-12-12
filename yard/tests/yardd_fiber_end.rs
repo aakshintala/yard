@@ -115,6 +115,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         failed_test_pattern: None,
         running_test_pattern: None,
         job_timeout: None,
+        session_keep_days: 60,
         harness: Harnesses {
             table: Default::default(),
             idle_secs: 3600,

@@ -1550,6 +1550,7 @@ impl LiveLanes {
             head: None,
             builds: None,
             token: None,
+            lane: Default::default(),
             slot: None,
         };
         jobs.pick(&spec)

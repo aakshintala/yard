@@ -289,6 +289,9 @@ pub struct LiveConfig {
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
+    /// `[jobs] session_keep_days`: the days a harness keeps a lane
+    /// session's file.
+    pub session_keep_days: u64,
     /// The host's lease file, which each supervisor holds its job to
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
     /// `yardd`, whose own jobs hold no lease.
@@ -492,6 +495,19 @@ pub struct Order {
     /// start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessOrder>,
+    /// For a job of a lane's author session: what the supervisor gives the
+    /// session again when the harness compacts it (`docs/design/pipeline.md`,
+    /// section 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<String>,
+    /// The context size the harness compacts the session at, where the
+    /// harness takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_window_tokens: Option<u64>,
+    /// The days the harness keeps the lane session's file, `[jobs]
+    /// session_keep_days`, for a job of a lane's author session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_keep_days: Option<u64>,
     /// The build slot a check holds, from 1: it runs in that slot's
     /// checkout with `check_env` filled for it (repos.md section 3). `None`
     /// for every other job, and for a check started with no slot, which
@@ -1826,6 +1842,9 @@ impl LiveJobRunner {
             pin_tools: false,
             review: None,
             harness: None,
+            restore: None,
+            compact_window_tokens: None,
+            session_keep_days: None,
             slot: None,
             head: None,
             permission: None,
@@ -1913,12 +1932,36 @@ impl LiveJobRunner {
             let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
             spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
         }
+        order.restore = spec.lane.restore.clone();
+        order.compact_window_tokens = spec.lane.compact_window_tokens;
+        order.session_keep_days = spec
+            .lane
+            .restore
+            .as_ref()
+            .map(|_| self.config.session_keep_days);
         if let Some(failure) = &spec.repair {
-            let path = self.config.briefs.join(REPAIR_BRIEF);
-            let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
             let output = check_output(&self.config.state, &failure.log);
-            let section = repair_section(&section, failure, &output);
+            let section = repair_section(REPAIR_SECTION, failure, &output);
+            // A repair that resumes the session that wrote the code is
+            // sent the failure, what is new and how to end: it holds the
+            // ticket and its own work already.
+            if let Some(news) = &spec.lane.news {
+                let end = template.find(HOW_TO_END).map_or("", |at| &template[at..]);
+                let end = fill(end, &spec, &self.config.base_branch);
+                order.prompt = Some(format!(
+                    "{section}\n\n{}\n\n{end}",
+                    resumed_brief(news).trim_end()
+                ));
+                return Ok(order);
+            }
             spec.brief = format!("{}\n\n{}", spec.brief, section);
+        }
+        // A resumed node is sent its ask, its own input and how to end, with
+        // what is new on the ticket in place of the ticket: the session read
+        // the ticket and the repo docs already.
+        if let Some(news) = &spec.lane.news {
+            spec.brief = resumed_brief(news);
+            spec.docs = String::new();
         }
         order.prompt = Some(fill(&template, &spec, &self.config.base_branch));
         Ok(order)
@@ -2683,8 +2726,43 @@ fn check_state(ended: &str) -> JobState {
 /// The prompt for a model job: the kind's template with its placeholders
 /// filled. The brief goes in last, so text in it is never taken for a
 /// placeholder.
-/// The section a repair job's brief gets after the ticket, in the briefs dir.
-pub const REPAIR_BRIEF: &str = "check-repair.md";
+/// The section a repair job's prompt gets: the failed tests, the end of
+/// the check's output and the path of its log. A repair resumes the
+/// session that wrote the code, so its rules are here and not in a brief of
+/// their own (`docs/design/pipeline.md`, section 5).
+pub const REPAIR_SECTION: &str = "## The local check failed
+
+Your last commit for this ticket failed the local check. Repair it in this worktree: make the check pass without weakening or deleting a test the ticket asked for. Change nothing else. Leave your changes uncommitted: yard commits them.
+
+Failed tests:
+
+{{tests}}
+The last lines of the check's output:
+
+```text
+{{output}}
+```
+
+The full log is at `{{log}}`.
+
+End through `yard job end` as the brief says, with the repair's form, which differs from the build's and the fix's: `done` gives `changed`, `check`, `left_out` and `weakened` for the branch as it now stands, and may give `traps` and `state`; it gives no `approach`, `rejected`, `claims` or `evidence`. A `question` and a `blocked` are as the brief says.";
+
+/// The heading a brief's ending lines start under.
+const HOW_TO_END: &str = "## How to end";
+
+/// What a resumed session is told in place of the ticket: what is new on
+/// it since the session's last prompt.
+fn resumed_brief(news: &str) -> String {
+    let news = news.trim();
+    let news = match news.is_empty() {
+        true => "Nothing is new on the ticket since your last prompt.",
+        false => news,
+    };
+    format!(
+        "You hold this ticket, and what you did on it, from earlier in this session. \
+         What is new since your last prompt:\n\n{news}\n"
+    )
+}
 
 /// The section a `task` ticket's question brief gets, in the briefs dir.
 pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
@@ -2997,7 +3075,17 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         };
         rules.then_some(at)
     });
-    let chosen = same.or_else(|| {
+    // The lane's session's model is taken ahead of the list's order while
+    // it may run: quota and the ticket's marks bar it, the build's family
+    // does not, since the session is the build's own or replaced it
+    // (`docs/design/pipeline.md`, section 4).
+    let continues = spec.lane.session_model.as_deref().map(model_id);
+    let session = continues.and_then(|id| {
+        list.iter().position(|entry| {
+            entry.model == id && !marked_off(entry, spec) && quota_bar(entry).is_none()
+        })
+    });
+    let chosen = same.or(session).or_else(|| {
         (0..list.len())
             .filter(may)
             .find(known)
@@ -3011,6 +3099,10 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
             let why = match (&quota.same, same, why) {
                 (Some(name), Some(_), _) => format!("the retry stays on {name}"),
                 (_, _, Some(why)) => why.clone(),
+                (..) if session.is_some() => format!(
+                    "the lane's session runs on {}",
+                    continues.unwrap_or_default()
+                ),
                 (..) => format!(
                     "no reading of {}: tried after an entry known to have room",
                     entry.provider
@@ -3029,6 +3121,14 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         list: listed,
         marked,
         harness_gap: false,
+    }
+}
+
+/// The model id of an entry's name, `<model>[:<effort>]`, effort left out.
+pub fn model_id(name: &str) -> &str {
+    match name.rsplit_once(':') {
+        Some((id, "low" | "medium" | "high" | "xhigh" | "max")) => id,
+        _ => name,
     }
 }
 
@@ -3147,6 +3247,16 @@ impl JobRunner for LiveJobRunner {
         self.resumable_id(&job.0).is_ok()
     }
 
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        let Some(was) = ordered_harness(&self.dir(&job.0)) else {
+            return true;
+        };
+        self.config
+            .harness
+            .serving(model)
+            .is_none_or(|now| now.name == was.name)
+    }
+
     /// A new job under `key` that resumes `from`'s harness session
     /// with `prompt`. It is a job of `spec`'s kind in every other way: its
     /// model, findings and timeout come from `spec`.
@@ -3162,7 +3272,10 @@ impl JobRunner for LiveJobRunner {
             return Ok(started);
         }
         let mut order = self.prepare(spec)?;
-        order.prompt = Some(prompt.to_string());
+        // A lane's resume has its prompt from `prepare`.
+        if spec.lane.news.is_none() {
+            order.prompt = Some(prompt.to_string());
+        }
         order.resume = Some(from.0.clone());
         self.launch(key, &order)
     }

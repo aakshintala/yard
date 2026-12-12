@@ -398,6 +398,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         failed_test_pattern: None,
         running_test_pattern: None,
         job_timeout: Some(Duration::from_secs(2)),
+        session_keep_days: 60,
         harness,
         cache_max_gb: None,
     });
