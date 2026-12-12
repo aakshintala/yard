@@ -56,12 +56,14 @@ function fixtureTopics(name, text) {
 /* Direct: no work, the owner and one role. A triage note (sent with no role named) whose root tags a role is General: tagging
    the triage role, its addressee, adds no member (t-439). A thread sent to a role stays Direct whatever it tags. */
 const isDirect = t => !t.work && t.members.length === 2 && t.members.includes(OWNER) && !(t.triage_note && (t.root_tags || []).some(n => n !== OWNER));
-const owed = t => t.state === "open" && t.owes.includes(OWNER);
+/* An expired permission's thread stays owed, though closed, until the owner opens it: yardd lists it with the open
+   threads and owes ["owner"] (Amendment 2026-12-05 (8)). */
+const owed = t => (t.state === "open" || t.kind === "permission") && Array.isArray(t.owes) && t.owes.includes(OWNER);
 function fixtureThreads(name, text) {
   const q = new URLSearchParams(name.split("?")[1]), st = q.get("state") || "open";
   const all = JSON.parse(text).topics, streams = new Set(((data.nav || {}).works || []).filter(w => w.kind === "stream").map(w => w.slug));
   const mine = t => t.members.includes(OWNER) && (!streams.has(t.work) || owed(t));
-  const keep = t => (st === "any" || t.state === st) && (
+  const keep = t => (st === "any" || t.state === st || (st === "open" && owed(t))) && (
     q.get("all") ? true : q.get("needs") ? owed(t) : q.get("work") ? t.work === q.get("work")
       : q.get("general") ? mine(t) && !t.work && !isDirect(t) : mine(t));
   const kept = all.filter(keep);
@@ -542,12 +544,15 @@ function threadRow(t, inWork) {
 /* Under 900px a row has no buttons of its own: a swipe uncovers these, and a long press offers both in a sheet, which
    is also how a screen reader reaches them (the "Actions" button, drawn only when it has focus). Hidden from 900px, where the row's hover controls stand. */
 const swipeActs = t => `<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button></span>`;
-/* Rows that need the owner first, then the rest, then muted ones under "Muted"; newest first in each. */
+/* Rows that need the owner first, a waiting permission first among them, then the rest, then muted ones under "Muted";
+   newest first in each. */
 function sortRows(ts) {
   const by = (a, b) => b.last_at - a.last_at;
   const lifted = t => !t.muted || owed(t);
+  // A waiting permission card sorts first in Needs you: it expires (Amendment 2026-12-05 (8)).
+  const asking = t => t.kind === "permission" && t.state === "open";
   return {
-    needs: ts.filter(t => lifted(t) && owed(t)).sort(by),
+    needs: ts.filter(t => lifted(t) && owed(t)).sort((a, b) => asking(b) - asking(a) || by(a, b)),
     rest: ts.filter(t => lifted(t) && !owed(t)).sort(by),
     muted: ts.filter(t => !lifted(t)).sort(by)
   };
@@ -1134,6 +1139,35 @@ function questionHtml(p, t, ctx) {
     <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${toOwner ? mergePast(t.ci_failed) : ""}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
 }
+/* A permission request's card (console-api.md, Amendment 2026-12-05 (8)): what the role wants to run, its reason, the tool
+   and its input cut at 2,000 bytes with Show all, how long it has waited, and while it waits Allow once and Deny. The reason
+   and the input are text a model wrote: each is escaped and drawn as plain text, never through the Markdown renderer, so
+   nothing in them shows as bold, a link or a control. Answered or expired, it keeps all but the buttons and says how it
+   was ruled; "Not answered" is not drawn as a deny. Edged in yellow only while it waits. */
+const waitWords = ms => { const m = Math.floor(Math.max(0, ms) / 60000); return m < 1 ? "under a minute" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`; };
+function permissionHtml(p) {
+  const r = p.permission, who = esc(nameOf(p.sender)), waiting = r.state === "waiting";
+  const whole = r.input_more ? data[`permissions/${r.id}`] : null;
+  const more = r.input_more && !whole ? `<button type="button" class="qshow" data-perm-all="${esc(r.id)}">Show all</button>` : "";
+  const hidden = r.hidden > 0 ? `<p class="pline">${r.hidden === 1 ? "1 value" : `${r.hidden} values`} hidden: Allow runs the full command</p>` : "";
+  // asked_before counts the earlier requests; the line counts this one too.
+  const before = r.asked_before > 0 ? `<p class="pline">Asked ${r.asked_before + 1} times this week. A standing rule is yours to add in the harness's settings</p>` : "";
+  const ruled = { allowed: "Allowed", denied: "Denied", expired: "Not answered" }[r.state] || "Answered";
+  const status = waiting ? `Waiting ${waitWords(Date.now() - r.asked_at)}` : `${ruled} ${when(r.answered_at)}`;
+  const note = r.state === "denied" && r.note ? `<p class="pnote">${esc(r.note)}</p>` : "";
+  const acts = waiting ? `<div class="picks" role="group" aria-label="Your answer"><button type="button" class="pick" data-perm-allow="${esc(r.id)}">Allow once</button><button type="button" class="pick" data-perm-deny="${esc(r.id)}">Deny</button></div>` : "";
+  return `<section class="perm${waiting ? " owed" : ` done ${esc(r.state)}`}" aria-label="${who} wants to run a command${waiting ? "" : `, ${esc(status)}`}">
+    <p class="head">${who} wants to run a command</p>
+    <p class="psays">${who} says</p><p class="preason">${esc(r.reason)}</p>
+    <p class="ptool">${esc(r.tool)}</p><pre class="pinput"><code>${esc(whole ? whole.input : r.input)}</code></pre>${more}${hidden}
+    <p class="pstate">${esc(status)}</p>${note}${before}${acts}</section>`;
+}
+/* Deny opens a one-line note, which may be empty, and sends the answer with it. */
+function denySheet(id) {
+  openSheet(`<h3 id="sheet-title">Deny this command?</h3><p class="q">The role is told it was denied, with your note if you write one.</p>
+    <div class="field"><label for="deny-note">Note <span class="note">Optional.</span></label><textarea id="deny-note" rows="1"></textarea></div>`,
+  () => { const t = $("#deny-note"), note = t ? String(t.value).trim() : ""; return send(`permissions/${encodeURIComponent(id)}`, note ? { answer: "deny", note } : { answer: "deny" }, "Denied"); }, "Deny", true);
+}
 /* Under a question to the owner while its ticket is stopped on a failing check (its last record a `ci_failed` park): the
    console's own line, since yard never merges past red CI and the owner answers in the thread (console-api.md, the cards
    table). yardd says only that the park is the last record, and the pull request. */
@@ -1291,7 +1325,7 @@ function postHtml(p, ctx, prev) {
   const name = `${esc(nameOf(p.sender))}${p.kind === "answer" ? " answered" : ""}`;
   const who = `<div class="who">${cont ? SR(name) : `<b>${name}</b>`} <time>${when(p.at)}</time>${own ? tickHtml(p) : ""}${tagged ? `<span class="tags">, ${tagged}</span>` : ""}</div>`;
   let text;
-  if (p.question) text = "";   // a question's text is its title, which heads its card
+  if (p.question || p.permission) text = "";   // a question's text is its title, which heads its card; a permission's text is its card
   else if (p.card) {
     // A card from yardd: its text is read open, below the headline its first line repeats; its detail, when it has one, is kept apart, closed, as written.
     const t = String(p.text || ""), rest = firstLine(t) === headOf(p) ? t.slice(firstLine(t).length).trim() : t;
@@ -1299,7 +1333,7 @@ function postHtml(p, ctx, prev) {
   }
   else if (own) text = mdHtml(p.text, ctx.ids, "text");
   else text = longText(p.text, ctx.ids, `p${p.id}`);
-  const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
+  const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : p.permission ? permissionHtml(p) : "";
   const acts = `${canReply(p, ctx.thread) ? "Reply, " : ""}Copy text and Copy link`;
   const marked = state.marked && state.marked.id === p.id && Date.now() < state.marked.until;
   const menuOn = state.menu && String(state.menu.pid) === String(p.id);
@@ -3094,6 +3128,14 @@ document.addEventListener("click", async e => {
     return;
   }
   if (d.retract) { retractSheet(d.retract); return; }
+  if (d.permAllow) { if (!b.disabled) { b.disabled = true; await send(`permissions/${encodeURIComponent(d.permAllow)}`, { answer: "allow" }, "Allowed"); b.disabled = false; } return; }
+  if (d.permDeny) { denySheet(d.permDeny); return; }
+  if (d.permAll) {   // Show all: the whole input, from its own read; the thread carries the first 2,000 bytes
+    const name = `permissions/${d.permAll}`;
+    if (!data[name]) await load(name);
+    if (!data[name]) { toast(`Could not load the whole command: ${errors[name] || "no answer"}`); return; }
+    renderOpen(false); return;
+  }
   if (d.confirmAnswer) { confirmAnswerSheet(d.confirmAnswer); return; }
   if (d.endAnswer) { endAnswerSheet(d.endAnswer); return; }
   if (d.picture) { if (d.picture === "sheet") pictureSheet(); else await pictureWrite(d.picture); return; }

@@ -77,6 +77,10 @@ shot channel-light "/console/index.html?fixtures=1#w/identities" 390 844
 shot channel-dark "/console/index.html?fixtures=1#w/identities" 390 844 "" dark
 # Files on a post (console-api.md ticket 44): post 12 of topic 10 holds two images and a PDF's row, at 390px.
 shot files "/console/index.html?fixtures=1#needs/topic/10" 390 3200
+# The permission card (console-api.md ticket 35): waiting, denied with a note, and expired, at 390px.
+shot perm-waiting "/console/index.html?fixtures=1#needs/topic/100" 390 1400
+shot perm-denied "/console/index.html?fixtures=1#needs/topic/102" 390 844
+shot perm-expired "/console/index.html?fixtures=1#needs/topic/104" 390 844
 # Four weights of the face (ticket t-499): a channel and the ticket page at 1280px, light and dark.
 for mode in light dark; do
   shot "weights-channel-$mode" "/console/index.html?fixtures=1#w/identities" 1280 900 "" "$mode"

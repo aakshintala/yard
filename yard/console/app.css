@@ -292,6 +292,21 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 .qnote { font-size: 15px; margin: 6px 0 2px 26px; }
 .question .picks { margin: 4px 0 6px; }
 .question .answered { margin: 4px 0 8px; font-size: 15px; }
+/* A permission card (Amendment 2026-12-05 (8)): the question card's frame, yellow-edged only while it waits. The input is
+   plain text in the fixed-width face; a long line scrolls inside the card. */
+.perm { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px 8px; margin: 6px 0 4px; min-width: 0; }
+.perm.owed { border-color: var(--lamp); box-shadow: 0 0 0 1px var(--lamp), inset 5px 0 0 var(--lamp); }
+.perm .head { font-size: 18px; font-weight: 700; margin: 0 0 8px; }
+.perm .psays { font-size: 13px; color: var(--quiet); margin: 0; }
+.perm .preason { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 68ch; }
+.perm .ptool { font-size: 13px; font-weight: 700; margin: 0 0 4px; }
+.perm .pinput { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width: 100%; overflow-x: auto; white-space: pre; margin: 0 0 6px; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
+.perm .qshow { background: none; border: 1px solid var(--rule); border-radius: 6px; padding: 2px 10px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; margin: 0 0 6px; }
+.perm .pline, .perm .pstate, .perm .pnote { font-size: 14px; margin: 0 0 6px; max-width: 68ch; }
+.perm .pstate { color: var(--quiet); }
+.perm.done .pstate { color: var(--ink); font-weight: 700; }
+.perm .pnote { white-space: pre-wrap; overflow-wrap: anywhere; }
+.perm .picks { margin: 4px 0 2px; }
 /* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
 /* A word wider than its post wraps inside it; a code block and a table keep their own scroll (t-361). */
 .md { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
@@ -366,7 +381,7 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .picker .tagit .lbl { color: var(--quiet); font-size: 14px; }
 .picker .ccit { background: none; border: 1px solid var(--rule); border-radius: 8px; padding: 4px 10px; font-size: 14px; color: var(--quiet); }
 
-.post > .question { grid-column: 2; }
+.post > .question, .post > .perm { grid-column: 2; }
 .post > .after { grid-column: 2; }
 /* An open thread, from 900px: one column at most 1,000px wide, centred in the pane, 28px from its sides when narrower
    (Amendment 2026-12-07 (18)). The header's row, the posts, the stop bar and the box share its edges through their
@@ -382,7 +397,7 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
   .thread:has(> header.one) .posts > .event { margin: 0 0 20px 42px; text-align: left; }
   .thread:has(> header.one) .posts > .event:has(+ .day) { margin-bottom: 0; }
   /* A question's card spans the column, under its post's mark and name. */
-  .post > .question { grid-column: 1 / -1; }
+  .post > .question, .post > .perm { grid-column: 1 / -1; }
 }
 
 /* forms */
@@ -557,6 +572,6 @@ pre.evt.code, pre.evt.result { font: 13px/1.45 ui-monospace, Menlo, Consolas, mo
 @media (prefers-color-scheme: dark) {
   .threads, .trow .t { background: var(--ballast); }
   .t:hover, .work button:hover { background: var(--card); }
-  .md code, .md pre { background: rgba(255, 255, 255, .08); }
+  .md code, .md pre, .perm .pinput { background: rgba(255, 255, 255, .08); }
   .body { color: var(--ink); }
 }
