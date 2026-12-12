@@ -451,7 +451,10 @@ mod tests {
         }
         fn holds(&self, host: &str) -> Vec<SlotHold> {
             let kept = self.0.lock().unwrap();
-            kept.iter().filter(|hold| hold.host == host).cloned().collect()
+            kept.iter()
+                .filter(|hold| hold.host == host)
+                .cloned()
+                .collect()
         }
         fn extended(&self, key: &str, until_ms: i64) {
             for hold in self.0.lock().unwrap().iter_mut() {
@@ -686,7 +689,8 @@ mod tests {
     /// A guard killed outright leaves its hold claimed, past its end, with no
     /// process: the next waiter must get the slot with no yardd restart.
     #[test]
-    fn a_claimed_hold_past_its_end_whose_guard_died_is_given_to_the_next_waiter_without_a_restart() {
+    fn a_claimed_hold_past_its_end_whose_guard_died_is_given_to_the_next_waiter_without_a_restart()
+    {
         let config = config(Path::new("/tmp/yard-none"));
         let (store, _) = store();
         let shared = Shared::new(1);
@@ -695,7 +699,16 @@ mod tests {
         let host = config.service.host.clone();
         shared.slots(&host).set_cap(1);
         let (id, job) = lane(&store, &host);
-        let first = take(&config, &store, &shared, id, &job, Duration::ZERO, &mut never()).unwrap();
+        let first = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
         let key = first.value["key"].as_str().unwrap().to_string();
         // The guard claims with a pid that is not running, then is killed.
         claim(&config, &store, &shared, id, &key, Some(i32::MAX as u32)).unwrap();
