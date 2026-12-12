@@ -10,11 +10,23 @@ Holds: Ids (`TicketId`, `IssueNumber`, `PrNumber`, row ids), `CommitSha`, `Times
 
 Edit it for: A new shared id. Additions only.
 
-### `src/store/mod.rs`, `store/migrations/`, `build.rs`
+### `src/store/mod.rs`
 
 Holds: `Store`, open and migrate, the schema.
 
 Edit it for: A schema change: add one file to `store/migrations/` and nothing else (see Migrations below).
+
+### `store/migrations/`
+
+Holds: The schema, one file per migration.
+
+Edit it for: A schema change: add one file here and nothing else (see Migrations below).
+
+### `build.rs`
+
+Holds: The compile-time list of `store/migrations/`.
+
+Edit it for: Nothing: there is no list to edit (see Migrations below).
 
 ### `src/store/tickets.rs`
 
@@ -40,11 +52,23 @@ Holds: `append_held` (the conductor's append), `append_event` (for anyone else),
 
 Edit it for: Event queries.
 
-### `src/store/runs.rs`, `slots.rs`, `reviews.rs`
+### `src/store/runs.rs`
 
-Holds: Runs and jobs; caps per host; reviews and findings.
+Holds: Runs and jobs.
 
-Edit it for: Spend, slot accounting, review records.
+Edit it for: Spend.
+
+### `src/store/slots.rs`
+
+Holds: Caps per host.
+
+Edit it for: Slot accounting.
+
+### `src/store/reviews.rs`
+
+Holds: Reviews and findings.
+
+Edit it for: Review records.
 
 ### `src/store/decisions.rs`
 
@@ -64,33 +88,75 @@ Holds: Commitments (`C-<n>`): add, list, done, drop; firing in the store call th
 
 Edit it for: `yard commitment`, triggers (`docs/design/roles.md`).
 
-### `src/store/lessons.rs`, `experiment.rs`
+### `src/store/lessons.rs`
 
-Holds: Lessons (`L-<n>`) with their scopes, the lessons matching a subject and the cut; misses (`M-<n>`; a `spec_gap` miss names a ticket, a finding and `against` in place of a post, written by `yard unpark --ruling`) and session days.
+Holds: Lessons (`L-<n>`) with their scopes, the lessons matching a subject and the cut.
 
-Edit it for: `yard lesson`, `yard miss`, `yard session` (`docs/design/roles.md`).
+Edit it for: `yard lesson` (`docs/design/roles.md`).
 
-### `src/store/journal.rs`, `src/cli/journal.rs`
+### `src/store/experiment.rs`
+
+Holds: Misses (`M-<n>`; a `spec_gap` miss names a ticket, a finding and `against` in place of a post, written by `yard unpark --ruling`) and session days.
+
+Edit it for: `yard miss`, `yard session` (`docs/design/roles.md`).
+
+### `src/store/journal.rs`
 
 Holds: Journal lines (`J-<n>`): add from an activation, stamped with role, activation, session, ticket or topic and time; close by a later line; read by the line's own role, the owner or admin.
 
+Edit it for: What a journal line holds and who reads it (`docs/design/roles.md`, section 10).
+
+### `src/cli/journal.rs`
+
+Holds: The commands over journal lines.
+
 Edit it for: `yard journal add`, `list`, `show` (`docs/design/roles.md`, section 10).
 
-### `src/store/session_read.rs`, `src/cli/lessons.rs`, `src/service/console/sessions.rs`
+### `src/store/session_read.rs`
 
 Holds: Reading the session log: runs listed, a run's events shown, full-text search, each held to the reader the caller's token makes.
 
-Edit it for: `yard session list`, `show`, `search`; `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}/events`, `GET /api/sessions/search` (`docs/design/harness.md`, section 3).
+Edit it for: What the session log shows and to whom (`docs/design/harness.md`, section 3).
 
-### `src/store/search.rs`, `src/cli/search.rs`
+### `src/cli/lessons.rs`
+
+Holds: The commands over the session log.
+
+Edit it for: `yard session list`, `show`, `search` (`docs/design/harness.md`, section 3).
+
+### `src/service/console/sessions.rs`
+
+Holds: The console's reads of the session log.
+
+Edit it for: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}/events`, `GET /api/sessions/search` (`docs/design/harness.md`, section 3).
+
+### `src/store/search.rs`
 
 Holds: Looking things up: full-text search over posts, decisions, journal lines, lessons and commitments; one read-only `SELECT` over the listed tables; each run by a role counted with its rows.
 
+Edit it for: What can be searched or queried (`docs/design/roles.md`, section 10).
+
+### `src/cli/search.rs`
+
+Holds: The commands over search and query.
+
 Edit it for: `yard search`, `yard query`, `yard query --schema` (`docs/design/roles.md`, section 10).
 
-### `src/store/standup.rs`, `src/standup.rs`, `src/cli/ledger.rs`
+### `src/store/standup.rs`
 
-Holds: The stand-up and the ledger: an `improve` run's lesson commands held as proposed changes (`LC-<n>`), the stand-up opened from the runs of one tick, `OBJECTION` and `WITHDRAWN` and the one exchange, the close that applies or drops, the ledger (`LE-<n>`) and its figures; the stand-up's brief part and what its token may run.
+Holds: An `improve` run's lesson commands held as proposed changes (`LC-<n>`), `OBJECTION` and `WITHDRAWN` and the one exchange, the close that applies or drops, the ledger (`LE-<n>`) and its figures.
+
+Edit it for: The stand-up's and the ledger's records (`docs/design/roles.md`, section 4).
+
+### `src/standup.rs`
+
+Holds: The stand-up opened from the runs of one tick; the stand-up's brief part and what its token may run.
+
+Edit it for: How a stand-up opens and what its token may run (`docs/design/roles.md`, section 4).
+
+### `src/cli/ledger.rs`
+
+Holds: The commands over the ledger.
 
 Edit it for: `yard ledger` (`docs/design/roles.md`, section 4).
 
@@ -106,23 +172,41 @@ Holds: A decision post's reach: the checks of `yard post --kind decision --reach
 
 Edit it for: Decision reach (`docs/design/roles.md`, section 2b).
 
-### `src/activations.rs`, `src/store/activations.rs`
+### `src/activations.rs`
 
-Holds: Activations: queued on a subject event in the store call that writes it, started by the dispatcher's tick as job kind `activation`, ended with a reason read from the store; topics attached to a session.
+Holds: Activations started by the dispatcher's tick as job kind `activation`, ended with a reason read from the store.
 
-Edit it for: `yard activation list`, `show`, `start`, `stop`, `cost`; `yard topic attach`, `detach` (`docs/design/roles.md`, sections 3, 5, 6, 7 and 8).
+Edit it for: `yard activation start`, `stop` (`docs/design/roles.md`, sections 3, 5, 6, 7 and 8).
 
-### `src/sends.rs`, `src/store/sends.rs`
+### `src/store/activations.rs`
 
-Holds: What `yardd` sends a running job or activation (`docs/design/harness.md` section 2, H6): the `sends` queue, the deliverer thread, `message.delivered`, notes to the lane.
+Holds: Activations queued on a subject event in the store call that writes it; topics attached to a session.
+
+Edit it for: `yard activation list`, `show`, `cost`; `yard topic attach`, `detach` (`docs/design/roles.md`, sections 3, 5, 6, 7 and 8).
+
+### `src/sends.rs`
+
+Holds: What `yardd` sends a running job or activation (`docs/design/harness.md` section 2, H6): the deliverer thread, `message.delivered`, notes to the lane.
 
 Edit it for: What reaches a running session, and how.
 
-### `src/brief.rs`, `src/store/brief_facts.rs`
+### `src/store/sends.rs`
+
+Holds: The `sends` queue.
+
+Edit it for: What is queued for a running session.
+
+### `src/brief.rs`
 
 Holds: An activation's brief: ten parts, each cut to its budget; parts 1 to 3 the stable part.
 
 Edit it for: `yard activation brief` (`docs/design/roles.md`, sections 3 and 6).
+
+### `src/store/brief_facts.rs`
+
+Holds: The facts the brief's parts are read from.
+
+Edit it for: A fact a brief part needs (`docs/design/roles.md`, sections 3 and 6).
 
 ### `src/store/tokens.rs`
 
@@ -142,11 +226,17 @@ Holds: `Event`: the names and payloads below.
 
 Edit it for: A new event. Additions only; update this page.
 
-### `src/conductor/position.rs`, `rounds.rs`
+### `src/conductor/position.rs`
 
-Holds: `position` (pure), `Facts`, `Rounds`, `Limit`.
+Holds: `position` (pure), `Facts`.
 
-Edit it for: Where a ticket is; the round brakes.
+Edit it for: Where a ticket is.
+
+### `src/conductor/rounds.rs`
+
+Holds: `Rounds`, `Limit`.
+
+Edit it for: The round brakes.
 
 ### `src/conductor/pipeline.rs`
 
@@ -166,23 +256,47 @@ Holds: The trait and its value types.
 
 Edit it for: A change to the port's contract. Update the fake and the adapter in the same PR.
 
-### `src/ports/<port>/live.rs`, `fake.rs`, `remote.rs`
+### `src/ports/<port>/live.rs`
 
-Holds: The real adapter; the fake; the adapter over a worker's connection.
+Holds: The real adapter.
 
 Edit it for: The ticket that builds that adapter.
 
-### `harness/` (crate), `src/ports/job_runner/builtin.rs`
+### `src/ports/<port>/fake.rs`
 
-Holds: The harness layer: start, resume, events, send, stop and result of one harness run, its recorded streams and contract tests; `yard supervise --builtin`, which holds every model job with it.
+Holds: The fake.
 
-Edit it for: A new harness driver; what a builtin job writes (`docs/design/harness.md`).
+Edit it for: The ticket that builds that adapter.
 
-### `src/cli.rs`, `src/main.rs`
+### `src/ports/<port>/remote.rs`
+
+Holds: The adapter over a worker's connection.
+
+Edit it for: The ticket that builds that adapter.
+
+### `harness/` (crate)
+
+Holds: The harness layer: start, resume, events, send, stop and result of one harness run, its recorded streams and contract tests.
+
+Edit it for: A new harness driver (`docs/design/harness.md`).
+
+### `src/ports/job_runner/builtin.rs`
+
+Holds: `yard supervise --builtin`, which holds every model job with the harness layer.
+
+Edit it for: What a builtin job writes (`docs/design/harness.md`).
+
+### `src/cli.rs`
 
 Holds: The `yard` command; one JSON value per command. `yard ticket mark <t> run` and `run --clear` set and clear the `run` mark (`docs/design/parks.md`, section 3, "Tickets no lane works"); `ticket show` prints `run: closed by hand, no lane`.
 
 Edit it for: A new subcommand.
+
+### `src/main.rs`
+
+Holds: The `yard` binary's entry.
+
+Edit it for: Nothing but the entry.
 
 ### `src/cli/doctor.rs`
 
@@ -190,11 +304,17 @@ Holds: `yard doctor` and the checks `yardd` will not start without.
 
 Edit it for: What an install must have before a ticket runs.
 
-### `src/cli/check_perms.rs`, `src/accounts.rs`
+### `src/cli/check_perms.rs`
 
-Holds: `yard check-perms`: each path's owner and mode against `deploy/INSTALL.md` section 10; users and groups by name and id.
+Holds: `yard check-perms`: each path's owner and mode against `deploy/INSTALL.md` section 10.
 
 Edit it for: A path `yardd` relies on to keep lanes out.
+
+### `src/accounts.rs`
+
+Holds: Users and groups by name and id.
+
+Edit it for: A lookup of a user or group.
 
 ### `src/worker/`
 
@@ -202,23 +322,47 @@ Holds: `yard worker` and its messages with `yardd` (`protocol.rs`).
 
 Edit it for: The worker protocol; `docs/design/worker.md`.
 
-### `src/service/`, `src/dispatcher.rs`, `src/bin/yardd.rs`
+### `src/service/`
 
-Holds: `yardd`: the socket server, the dispatcher, the build cap and merge hold around a pass, backups.
+Holds: `yardd`: the socket server, backups.
 
-Edit it for: Scheduling, caps, brakes, the CLI's socket.
+Edit it for: The CLI's socket.
 
-### `src/settings.rs`, `src/store/settings.rs`
+### `src/dispatcher.rs`
 
-Holds: Operating settings (`docs/design/settings.md`): the keys `yard set` takes and their bounds, the pool, the config in force (the file with every set value), the check at start; the stored rows, admin's rule and the `setting.*` events.
+Holds: The dispatcher, the build cap and merge hold around a pass.
+
+Edit it for: Scheduling, caps, brakes.
+
+### `src/bin/yardd.rs`
+
+Holds: The `yardd` binary's entry.
+
+Edit it for: What `yardd` starts.
+
+### `src/settings.rs`
+
+Holds: Operating settings (`docs/design/settings.md`): the keys `yard set` takes and their bounds, the pool, the config in force (the file with every set value), the check at start.
 
 Edit it for: A key joining the list, a bound.
 
-### `src/service/actor.rs`, `src/service/tokens.rs`
+### `src/store/settings.rs`
 
-Holds: The actor per request (peer uid, token), token format and hash; `yard token`.
+Holds: The stored rows, admin's rule and the `setting.*` events.
+
+Edit it for: How a set value is stored.
+
+### `src/service/actor.rs`
+
+Holds: The actor per request (peer uid, token).
 
 Edit it for: Who is asking (design: `docs/design/identities.md`).
+
+### `src/service/tokens.rs`
+
+Holds: Token format and hash; `yard token`.
+
+Edit it for: How a token is made and checked (design: `docs/design/identities.md`).
 
 ### `src/service/authz.rs`
 
