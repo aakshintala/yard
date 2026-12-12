@@ -212,6 +212,21 @@ pub enum Command {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Approve a ticket's pushed head for merge as its repo's
+    /// `second_review.role`: it stands in for the second review for named
+    /// paths, and is the only approval a change to a required check takes.
+    /// A new head needs a new approval.
+    Approve {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The head approved: the ticket's current pushed head, in full.
+        #[arg(long)]
+        head: String,
+        /// The role approving. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
     Unpark(UnparkArgs),
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
@@ -581,6 +596,13 @@ pub enum Command {
         #[arg(long, conflicts_with = "workflows")]
         #[serde(default)]
         read_only: bool,
+        /// The review worker's job the token is for, by its key: the review
+        /// worker gets a token only for a job with a receipt that has not
+        /// ended, and only for the receipt's repo (identities.md, the
+        /// amendment of 2026-12-06). Read by no other caller's check.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<String>,
     },
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
@@ -1023,6 +1045,10 @@ pub enum ReviewCommand {
     /// runs jobs as its own children, or while the store holds any
     /// `worker:review` token or record. It is never turned off. Admin only.
     TrustOn,
+    /// Read, for each configured repo, whether it allows GitHub's
+    /// auto-merge: what `yard doctor` reports, asked of `yardd` because the
+    /// agents App's key is its to read. Admin only.
+    AutoMerge,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -3213,8 +3239,10 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
                 NodeType::Review(kind) => value["kind"] = json!(kind),
                 _ => {}
             }
-            if let Some(When::Diagnoses) = node.when {
-                value["when"] = json!("diagnoses");
+            match node.when {
+                Some(When::Diagnoses) => value["when"] = json!("diagnoses"),
+                Some(When::SecondReview) => value["when"] = json!("second_review"),
+                None => {}
             }
             if let Some(limit) = node.limit {
                 value["limit"] = json!({
@@ -3261,6 +3289,7 @@ fn credential_helper(
                 repo: repo.to_string(),
                 workflows: false,
                 read_only: false,
+                job: None,
             },
             stdin: String::new(),
             token: token(config, env_token)?,
@@ -3592,6 +3621,7 @@ pub fn live_ports(
         import: crate::config::Import::default(),
         export: crate::config::Export::default(),
         release_hold: None,
+        second_review: None,
         lanes: None,
         builds: None,
         build_mem_gb: 0,
@@ -4302,6 +4332,7 @@ pub fn execute_store_on(
             let text = events.iter().map(event_line).collect::<Vec<_>>().join("\n");
             Output::new(events, text)
         }
+        Command::Approve { ticket, head, by } => approve(store, config, *ticket, head, named(by)?),
         Command::Ack { ticket, by } => {
             let by = named(by)?.to_string();
             let event = Event::RoundsAcknowledged { by };
@@ -5345,6 +5376,57 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
         .ok_or_else(|| CliError::Usage("give --by".to_string()))
 }
 
+/// `yard approve`: record `second_review.approved` by `by` for `head`, when
+/// `by` is the ticket's repo's `second_review.role` and `head` the ticket's
+/// current head, pushed, read in the transaction that writes.
+fn approve(
+    store: &Store,
+    config: &Config,
+    ticket: TicketId,
+    head: &str,
+    by: &str,
+) -> Result<Output, CliError> {
+    let repo = store.ticket(ticket)?.repo;
+    let Some(second) = config
+        .repos
+        .get(&repo)
+        .and_then(|repo| repo.second_review.as_ref())
+    else {
+        return Err(CliError::Service(format!(
+            "{repo} sets no second_review: no approval is asked for"
+        )));
+    };
+    if by != second.role {
+        return Err(CliError::Service(format!(
+            "{by} is not {repo}'s second_review role: only {} approves",
+            second.role
+        )));
+    }
+    let head = crate::types::CommitSha(head.trim().to_string());
+    let check = |rows: &[EventRow]| {
+        let events: Vec<Event> = rows
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect();
+        let facts = conductor::Facts::fold(&events);
+        match (facts.head, facts.pushed) {
+            (Some(current), _) if current != head => Err(format!(
+                "{head} is not {ticket}'s head: its current head is {current}"
+            )),
+            (Some(_), Some(pushed)) if pushed == head => Ok(()),
+            (Some(_), _) => Err(format!("{head} is not pushed yet: push it, then approve")),
+            (None, _) => Err(format!("{ticket} has no head to approve")),
+        }
+    };
+    let event = Event::SecondReviewApproved {
+        role: by.to_string(),
+        head: head.clone(),
+    };
+    let rows = store.append_events_if(ticket, check, &[event.to_row()?])?;
+    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
+    Output::new(rows, text)
+}
+
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
 /// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket edit`,
 /// `ticket priority`, `miss` and `session record`.
@@ -5358,6 +5440,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
         | Command::Ack { by, .. }
+        | Command::Approve { by, .. }
         | Command::Pause { by, .. }
         | Command::Unpark(UnparkArgs { by, .. })
         | Command::Adopt { by, .. }
@@ -6809,6 +6892,11 @@ fn run_pass(
             ),
             pr_template: env.config.templates.pr(&repo).clone(),
             title_max: env.config.tickets.title_max,
+            second_review: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.second_review_gate()),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -6854,6 +6942,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::PrNotRead => "the PR was not read".to_string(),
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::MergeHeld(held) => format!("a merge hold, {held}"),
+        Wait::SecondReview(why) => format!("a second review, {why}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {
@@ -6876,6 +6965,9 @@ fn waiting_on(wait: &Wait) -> String {
             "GitHub still reports a conflict with main that is already merged".to_string()
         }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
+        Wait::Fenced => "review trust was turned on during the pass: the next pass reads \
+                         the record again"
+            .to_string(),
     }
 }
 
@@ -7053,6 +7145,14 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     let waiting = store.open_wait(id)?;
     if let Some(waiting) = &waiting {
         text += &format!("\n{}", waiting.line());
+        // A merge wait names its cause: a merge hold, a red release run or
+        // a second review, and what it waits for.
+        if let (Some(cause), "merge") = (&waiting.cause, waiting.reason.as_str()) {
+            text += &format!(", cause {cause}");
+            if let Some(detail) = &waiting.detail {
+                text += &format!(": {detail}");
+            }
+        }
     }
     let spent = Spent::of(&store.jobs(id)?);
     if spent.jobs > 0 {
@@ -12098,6 +12198,95 @@ mod tests {
         assert_eq!(
             events.text,
             "1\t1000\tpush.done\t{\"commit\":\"c1\"}\n2\t1000\trounds.acknowledged\t{\"by\":\"flywheel\"}"
+        );
+    }
+
+    /// D-630-1: `yard approve` records `second_review.approved` only from
+    /// the repo's `second_review.role` and only for the ticket's pushed head;
+    /// `ticket show` names a second review wait's cause.
+    #[test]
+    fn approve_takes_only_the_role_and_the_pushed_head() {
+        let mut world = World::new("approve");
+        world.new_ticket("Work", &[]);
+        world
+            .store
+            .append_event(
+                TicketId(1),
+                "build.done",
+                &json!({"job": 1, "commit": "c1"}),
+            )
+            .unwrap();
+        world
+            .store
+            .append_event(TicketId(1), "push.done", &json!({"commit": "c1"}))
+            .unwrap();
+        let refused = world.yard(&["approve", "t-1", "--head", "c1", "--by", "surveyor"]);
+        assert!(
+            matches!(&refused, Err(CliError::Service(why)) if why.contains("sets no second_review")),
+            "{refused:?}"
+        );
+        world
+            .config
+            .repos
+            .get_mut("example/widgets")
+            .unwrap()
+            .second_review = Some(crate::config::SecondReview {
+            paths: vec!["src".to_string()],
+            role: "surveyor".to_string(),
+            check_paths: Vec::new(),
+        });
+        let refused = world.yard(&["approve", "t-1", "--head", "c1", "--by", "flywheel"]);
+        assert!(
+            matches!(&refused, Err(CliError::Service(why)) if why.contains("only surveyor approves")),
+            "{refused:?}"
+        );
+        let refused = world.yard(&["approve", "t-1", "--head", "c0", "--by", "surveyor"]);
+        assert!(
+            format!("{refused:?}").contains("its current head is c1"),
+            "{refused:?}"
+        );
+        let approved = world
+            .yard(&["approve", "t-1", "--head", "c1", "--by", "surveyor"])
+            .unwrap();
+        assert_eq!(
+            approved.text,
+            "3\t1000\tsecond_review.approved\t{\"head\":\"c1\",\"role\":\"surveyor\"}"
+        );
+
+        // A new local head, not pushed: the old pushed head is no longer the
+        // ticket's head, and the new one is not pushed.
+        world
+            .store
+            .append_event(
+                TicketId(1),
+                "fix.done",
+                &json!({"job": 2, "commit": "c2", "round": 1}),
+            )
+            .unwrap();
+        for head in ["c1", "c2"] {
+            let refused = world.yard(&["approve", "t-1", "--head", head, "--by", "surveyor"]);
+            assert!(refused.is_err(), "{head}: {refused:?}");
+        }
+
+        world.store.start_yardd_run().unwrap();
+        world.store.yardd_ticked().unwrap();
+        world
+            .store
+            .wait_set(
+                TicketId(1),
+                &crate::store::Waiting::new(crate::store::Reason::Merge)
+                    .cause("second_review")
+                    .detail("surveyor's approval of c1 (`yard approve`)"),
+            )
+            .unwrap();
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown.text.contains(
+                "waiting: merge since 1970-01-01T00:00Z, cause second_review: surveyor's \
+                 approval of c1 (`yard approve`)"
+            ),
+            "{}",
+            shown.text
         );
     }
 

@@ -193,8 +193,9 @@ pub struct UnfinishedJob {
     pub key: String,
     pub kind: JobKind,
     pub handle: Option<String>,
-    /// Sent to the review worker, which holds the job, not this host.
-    pub review_sent: bool,
+    /// Ordered from the review worker (its row carries the launch's nonce),
+    /// which holds the job, not this host. Where the job runs, never a grant.
+    pub to_review_worker: bool,
 }
 
 const SPEND: &str = "
@@ -417,7 +418,7 @@ impl Store {
     /// The jobs sent to the review worker that have not ended, whichever
     /// host's run started them, oldest first.
     pub fn unfinished_review_jobs(&self) -> Result<Vec<UnfinishedJob>, StoreError> {
-        self.unfinished_where("jobs.review_sent = 1", [])
+        self.unfinished_where("jobs.review_nonce IS NOT NULL", [])
     }
 
     fn unfinished_where(
@@ -426,7 +427,8 @@ impl Store {
         bound: impl rusqlite::Params,
     ) -> Result<Vec<UnfinishedJob>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle, jobs.review_sent FROM jobs
+            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle,
+                    jobs.review_nonce IS NOT NULL FROM jobs
              JOIN runs ON runs.id = jobs.run_id
              WHERE {filter} AND jobs.state IS NULL ORDER BY jobs.id"
         ))?;
@@ -442,14 +444,14 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         let mut jobs = Vec::new();
-        for (ticket, key, kind, handle, review_sent) in rows {
+        for (ticket, key, kind, handle, to_review_worker) in rows {
             let kind = serde_json::from_value(serde_json::Value::String(kind))?;
             jobs.push(UnfinishedJob {
                 ticket: TicketId(ticket),
                 key,
                 kind,
                 handle,
-                review_sent,
+                to_review_worker,
             });
         }
         Ok(jobs)
