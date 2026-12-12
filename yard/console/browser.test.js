@@ -28,6 +28,10 @@
    - at 1280px and 390px section headings are 13px, weight 600, 14px above and 6px below; a day line is 12px with a hairline
      each side, 14px above and 4px below; a channel entry has 10px above and below, its text 15px and cut at two lines (three
      in a channel 560px wide or more);
+   - at 1440px a channel alone fills the window, its entries and box in one centred column of at most 860px; a thread opens
+     as a second card 560px wide; each handle drags and takes its keys within its limits, and the widths are kept after a
+     reload; Expand shows the thread by itself, centred at 860px, and Collapse thread puts the channel back; ?solo=1
+     restores it; Close closes; at 1000px the thread covers the channel; at 390px there are no handles;
    - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
      typing @ opens the roles above the box, inside the page, and a press on one writes @<name>; in the Direct composer
@@ -524,7 +528,7 @@ wait("the thread", () => D().querySelector("#posts .question.owed") && D().query
   const st = d.createElement("style"); st.textContent = "::-webkit-scrollbar { width: 15px; height: 15px }"; d.head.appendChild(st);
   f.contentWindow.dispatchEvent(new Event("resize"));
   out.pane = edges(q("#thread"));
-  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one .dots")).right };
+  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one [data-closethread]")).right };   // the bar's last control, Close
   out.post = edges(post);
   out.text = edges(post.querySelector(".who"));
   out.day = edges(q("#posts > .day"));
@@ -620,6 +624,73 @@ wait("the page", () => D().querySelector("#list .t, #posts > .day, #thread #chat
     out.synth = { eventToDay: Math.round((box(d1).top - box(ev).bottom) * 10) / 10, dayToCont: Math.round((box(c).top - box(d1).bottom) * 10) / 10, postToDay: Math.round((box(d2).top - box(p2).bottom) * 10) / 10 }; }
   done();
 }, done));
+</script>`;
+
+/* The thread beside its channel (console-api.md Amendment 2026-12-07 (20), as changed by Amendment 2026-12-09 (23)) at width
+   w. The channel alone: where its entries and its box stand. A thread opened: each card's box, and the handles. Each
+   handle dragged with a real pointer and moved with its keys; a reload with the widths kept; Expand, then Collapse thread;
+   ?solo=1 after a reload; Close. Each step's boxes are read once the page holds still. The widths are cleared at the start
+   and the end, as one browser profile runs every harness. */
+const cardsHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const clear = () => { localStorage.removeItem("yard.width.nav"); localStorage.removeItem("yard.width.thread"); };
+const done = msg => { if (msg) out.error = msg; clear(); document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+const shown = e => !!e && e.checkVisibility() && e.getBoundingClientRect().width > 0;
+const R = e => { const r = e.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }; };
+const boxes = () => { const d = D(), sep = h => ({ shown: shown(h), role: h.getAttribute("role"), now: Number(h.getAttribute("aria-valuenow")), min: Number(h.getAttribute("aria-valuemin")), max: Number(h.getAttribute("aria-valuemax")), cursor: getComputedStyle(h).cursor, width: Math.round(h.getBoundingClientRect().width) });
+  return { nav: R(d.getElementById("nav")), list: shown(d.getElementById("list")) ? R(d.getElementById("list")) : null, thread: R(d.getElementById("thread")),
+    hNav: sep(d.getElementById("h-nav")), hThread: sep(d.getElementById("h-thread")), layout: d.getElementById("app").dataset.layout, hash: W().location.hash,
+    solo: (d.querySelector("#thread [data-solo]") || {}).ariaLabel || null, close: (d.querySelector("#thread [data-closethread]") || {}).ariaLabel || null,
+    soloShown: shown(d.querySelector("#thread [data-solo]")), closeShown: shown(d.querySelector("#thread [data-closethread]")),
+    current: !!d.querySelector('#list [data-open="topic"][data-id="10"][aria-current="true"]') }; };
+let loads = 0;   // each load its own address: a change of the hash alone would not load the page again
+const go = (hash, ready, then) => { f.onload = () => wait(hash, ready, () => settled(W(), then, done)); f.src = "index.html?fixtures=1&load=" + (++loads) + "#" + hash; };
+const later = then => settled(W(), then, done);
+const drag = (h, toX) => { const r = h.getBoundingClientRect(), y = r.top + 100, x = r.left + r.width / 2, P = W().PointerEvent;
+  h.dispatchEvent(new P("pointerdown", { bubbles: true, pointerId: 7, button: 0, buttons: 1, clientX: x, clientY: y, isPrimary: true }));
+  h.dispatchEvent(new P("pointermove", { bubbles: true, pointerId: 7, buttons: 1, clientX: toX, clientY: y, isPrimary: true }));
+  h.dispatchEvent(new P("pointerup", { bubbles: true, pointerId: 7, button: 0, clientX: toX, clientY: y, isPrimary: true })); };
+const press = (h, key) => { h.focus(); h.dispatchEvent(new (W().KeyboardEvent)("keydown", { key, bubbles: true, cancelable: true })); };
+const posts = () => D().querySelector("#thread #posts .post");
+clear();
+go("w/identities", () => D().querySelector("#thread #chat-posts .ew"), () => {
+  const d = D(), ew = [...d.querySelectorAll("#thread #chat-posts .ew")].map(R), box = d.querySelector("#thread > .composer");
+  const inner = e => { const r = R(e), c = getComputedStyle(e); return { left: Math.round(r.left + parseFloat(c.paddingLeft)), right: Math.round(r.right - parseFloat(c.paddingRight)) }; };
+  out.alone = { ...boxes(), entries: ew, box: box ? inner(box) : null };
+  go("w/identities/topic/10", posts, () => {
+    out.open = boxes();
+    if (${w} < 900) return done();
+    if (${w} < 1100) return done();
+    const d = D(), ht = d.getElementById("h-thread"), hn = d.getElementById("h-nav");
+    drag(ht, R(ht).left + 4 - 200); later(() => { out.dragWider = boxes();
+    drag(ht, ${w} - 100); later(() => { out.dragNarrow = boxes();
+    drag(ht, 10); later(() => { out.dragWidest = boxes();
+    drag(hn, 400); later(() => { out.dragNav = boxes();
+    press(hn, "Home"); press(ht, "Home"); press(ht, "ArrowLeft"); press(ht, "ArrowLeft"); later(() => { out.keys = boxes();
+    press(hn, "End"); press(hn, "ArrowRight"); later(() => { out.navEnd = boxes();
+    press(hn, "ArrowLeft"); later(() => {
+    go("w/identities/topic/10", posts, () => { out.reloaded = boxes();
+    D().querySelector("#thread [data-solo]").click(); later(() => {
+      const hd = D().querySelector("#thread > header.one"), p = parseFloat(getComputedStyle(hd).paddingLeft), q = parseFloat(getComputedStyle(hd).paddingRight);
+      out.solo = { ...boxes(), column: Math.round(R(hd).width - p - q), padLeft: Math.round(p), padRight: Math.round(q), focused: D().activeElement && D().activeElement.ariaLabel };
+      D().querySelector("#thread [data-solo]").click(); later(() => { out.collapsed = boxes();
+      D().querySelector("#thread [data-solo]").click(); later(() => {
+      go("w/identities/topic/10?solo=1", posts, () => { out.soloReload = boxes();
+        D().querySelector("#thread [data-closethread]").click(); later(() => { out.closed = boxes();
+          [...D().querySelectorAll("#thread #chat-posts .ew .t.e")].at(-1).click(); later(() => { out.another = boxes(); done(); });
+        });
+      });
+      }); });
+    }); });
+    }); }); }); }); }); }); });
+  });
+});
 </script>`;
 
 /* A question's card (console-api.md Amendment 2026-12-07 (20)) at width w on thread `hash`. A folded card is measured as
@@ -737,7 +808,7 @@ const key = (k, mods) => D().activeElement.dispatchEvent(new (W().KeyboardEvent)
 const sheet = () => { const s = D().getElementById("sheet"); return { open: s.open, acts: [...s.querySelectorAll("button")].map(b => b.textContent.trim()) }; };
 wait("the thread", () => D().getElementById("post-14") && D().querySelector("#thread > header.one .people"), () => settled(W(), () => {
   const head = D().querySelector("#thread > header"), ttl = D().getElementById("thread-title"), h = R(head), t = R(ttl), cs = e => W().getComputedStyle(e);
-  const parts = [...head.querySelectorAll(":scope > div a, :scope > div button, :scope > button")].filter(seen).map(b => ({ text: b.innerText.trim(), left: R(b).left, top: R(b).top, bottom: R(b).bottom, border: ["Top", "Right", "Bottom", "Left"].map(k => cs(b)["border" + k + "Width"]).join(" ") }));
+  const parts = [...head.querySelectorAll(":scope > div a, :scope > div button, :scope > button")].filter(seen).map(b => ({ text: b.innerText.trim() || b.getAttribute("aria-label"), left: R(b).left, top: R(b).top, bottom: R(b).bottom, border: ["Top", "Right", "Bottom", "Left"].map(k => cs(b)["border" + k + "Width"]).join(" ") }));
   out.header = { height: h.height, title: ttl.textContent, tip: ttl.title, titleHeight: t.height, line: parseFloat(cs(ttl).lineHeight) || parseFloat(cs(ttl).fontSize) * 1.3,
     cut: ttl.scrollWidth > ttl.clientWidth, ellipsis: cs(ttl).textOverflow, oneRow: parts.every(p => p.top < t.bottom && p.bottom > t.top), parts: parts.map(p => p.text),
     inOrder: parts.every((p, k) => k === 0 || p.left > parts[k - 1].left), borders: parts.map(p => p.border), rule: cs(head).borderBottomWidth,
@@ -1021,6 +1092,7 @@ function olderPage(d) {
     if (url.pathname === "/files.html") return res.writeHead(200, { "content-type": "text/html" }).end(filesHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("role") || "design"));
     if (url.pathname === "/question.html") return res.writeHead(200, { "content-type": "text/html" }).end(questionHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
+    if (url.pathname === "/cards.html") return res.writeHead(200, { "content-type": "text/html" }).end(cardsHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/spacing.html") return res.writeHead(200, { "content-type": "text/html" }).end(spacingHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/confirm.html") return res.writeHead(200, { "content-type": "text/html" }).end(confirmHarness);
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
@@ -1324,7 +1396,7 @@ function olderPage(d) {
       assert.ok(v.header.cut && v.header.ellipsis === "ellipsis" && v.header.titleHeight <= v.header.line * 1.5, at + "the header's title is one line, cut with an ellipsis" + show);
       assert.ok(v.header.oneRow && v.header.height < 90 && v.header.inOrder, at + "the bar is one row, in order" + show);
       if (w < 900) assert.deepEqual(v.header.parts, ["Back", TITLE, "⋯"], at + "Back, the title and ⋯" + show);
-      else assert.deepEqual(v.header.parts, ["Identities", TITLE, "6", "⋯"], at + "the place, the title, the members' count and ⋯" + show);
+      else assert.deepEqual(v.header.parts, ["Identities", TITLE, "6", "⋯", "Expand thread", "Close thread"], at + "the place, the title, the members' count, ⋯, Expand and Close" + show);
       assert.equal(v.header.tip, TITLE, at + "the title is the bar's tooltip" + show);
       assert.ok(v.header.pageScroll, at + "the page does not scroll sideways" + show);
       assert.equal(v.header.rule, "0px", at + "no rule under the bar" + show);
@@ -1341,7 +1413,7 @@ function olderPage(d) {
         assert.ok(v.people.enter && v.people.marks === 6, at + "Enter on the focused marks opens the list, and the bar draws all six marks" + show);
         assert.deepEqual(v.people.list, names.replace(" and ", ", ").split(", "), at + "pressing them lists the members" + show);
       }
-      assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Mute,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);
+      assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Summarise,Mute,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);
       if (w < 900) assert.ok(v.dots.lead[0] === "Identities" && v.dots.link === "#w/identities" && v.dots.lead[1] === names, at + "the sheet starts with the place, as a link, and the members" + show);
       if (w < 900) assert.ok(v.reply.before.display === "none" && v.reply.focused.display === "none", at + "a post has no bar" + show);
       else assert.ok(v.reply.before.visibility === "hidden" && v.reply.focused.visibility === "visible" && v.reply.focused.display !== "none", at + "the bar shows when the post has focus, not before" + show);
@@ -1435,6 +1507,75 @@ function olderPage(d) {
       }
     }
     console.log("ok   headless Chrome: at 1280px and 390px section headings are 13px, weight 600 and quiet, with 14px above and 6px below; a day line is 12px with a hairline each side, 14px above and 4px below; a channel entry has 10px above and below and its 15px text cut at two lines, and at three in a channel 560px wide or more");
+    // The thread beside its channel (Amendment 2026-12-07 (20); Amendment 2026-12-09 (23)): at 1440px, 1000px and 390px.
+    for (const w of [1440, 1000, 390]) {
+      const o = await dump(`${base}/cards.html?w=${w}`, BUDGET);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${w}px: the cards harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 1, at + what + `: ${a}, not ${b}` + show);
+      if (w === 390) {
+        assert.ok(!v.alone.hNav.shown && !v.open.hNav.shown && !v.open.hThread.shown, at + "no handles" + show);
+        assert.ok(!v.open.soloShown && !v.open.closeShown, at + "no Expand or Close: Back closes the thread" + show);
+        assert.ok(!v.open.list && v.open.thread.left === 0 && v.open.thread.width >= 375, at + "the thread covers the screen, less a classic scrollbar" + show);
+        continue;
+      }
+      // The channel alone fills the window beside the left column, its entries and its box in one column of at most 860px, centred.
+      assert.equal(v.alone.layout, "", at + "no thread open" + show);
+      assert.ok(!v.alone.list && !v.alone.hThread.shown, at + "no second card and no thread handle" + show);
+      near(v.alone.thread.left, v.alone.nav.right + 8, "the channel starts at the left column's handle");
+      near(v.alone.thread.right, w, "the channel fills the window");
+      assert.deepEqual([v.alone.hNav.role, v.alone.hNav.width, v.alone.hNav.cursor], ["separator", 8, "col-resize"], at + "the left column's handle is a separator 8px wide" + show);
+      const mid = (v.alone.thread.left + v.alone.thread.right) / 2, entries = v.alone.entries;
+      assert.ok(entries.length >= 3, at + "the channel holds entries" + show);
+      for (const e of entries) {
+        assert.ok(e.width <= 860, at + "an entry is at most 860px wide" + show);
+        assert.ok(Math.abs((e.left + e.right) / 2 - mid) <= 12, at + "the entries are centred in the channel" + show);
+      }
+      if (w === 1440) assert.ok(entries[0].width >= 820, at + "the column is the full 860px, less its entry's padding, at 1440px" + show);
+      assert.ok(v.alone.box && Math.abs(v.alone.box.left - entries[0].left) <= 16 && Math.abs(v.alone.box.right - entries[0].right) <= 16, at + "the box is as wide as the entries' column" + show);
+      if (w === 1000) {   // 216px + 8px + 320px + 8px + 460px do not fit: the thread covers the channel, the left column stays
+        assert.equal(v.open.layout, "cover", at + show);
+        assert.ok(!v.open.list && !v.open.hThread.shown, at + "the channel is covered" + show);
+        near(v.open.thread.left, v.open.nav.right + 8, "the thread starts at the left column's handle");
+        near(v.open.thread.right, 1000, "the thread takes the rest");
+        assert.ok(v.open.hNav.shown, at + "the left column stays, with its handle" + show);
+        continue;
+      }
+      // A thread opened: the second card, 560px wide at first; the channel's card takes the rest; the entry is marked.
+      assert.equal(v.open.layout, "two", at + show);
+      assert.equal(v.open.thread.width, 560, at + "the thread's card is 560px at first" + show);
+      near(v.open.thread.right, w, "the thread's card ends at the window's edge");
+      assert.ok(v.open.list && v.open.list.left === v.open.nav.right + 8 && v.open.list.right === v.open.thread.left - 8, at + "the channel's card takes the rest" + show);
+      assert.ok(v.open.current, at + "the opened entry is marked" + show);
+      assert.deepEqual([v.open.hThread.role, v.open.hThread.now, v.open.hThread.min, v.open.hThread.max], ["separator", 560, 460, w - 216 - 16 - 320], at + "the thread's handle is a separator with its values" + show);
+      assert.deepEqual([v.open.hNav.now, v.open.hNav.min, v.open.hNav.max], [216, 180, 340], at + "the left column's handle has its values" + show);
+      assert.deepEqual([v.open.solo, v.open.close], ["Expand thread", "Close thread"], at + "Expand and Close in the thread's header, by name" + show);
+      // Dragging: wider by 200px; then as narrow as it goes, 460px; then as wide as leaves the channel 320px; the left column to its greatest.
+      assert.equal(v.dragWider.thread.width, 760, at + "dragging the thread's handle 200px left widens the thread by 200px" + show);
+      assert.equal(v.dragNarrow.thread.width, 460, at + "dragging cannot make the thread narrower than 460px" + show);
+      assert.equal(v.dragWidest.list.width, 320, at + "dragging cannot make the channel narrower than 320px" + show);
+      assert.equal(v.dragNav.nav.width, 340, at + "dragging the left column stops at 340px" + show);
+      // Keys: Home takes each to its least width; the arrows move by 16px; End to the greatest, and no further.
+      assert.deepEqual([v.keys.nav.width, v.keys.thread.width, v.keys.hThread.now], [180, 492, 492], at + "Home, and the left arrow twice on the thread's handle" + show);
+      assert.equal(v.navEnd.nav.width, 340, at + "End, and the right arrow past it" + show);
+      // Kept after a reload.
+      assert.deepEqual([v.reloaded.nav.width, v.reloaded.thread.width], [324, 492], at + "each width is kept after a reload" + show);
+      // Expand: the channel's card hidden, the thread beside the left column, centred at the channel's reading width.
+      assert.equal(v.solo.layout, "solo", at + show);
+      assert.ok(!v.solo.list && !v.solo.hThread.shown, at + "Expand hides the channel's card" + show);
+      near(v.solo.thread.left, v.solo.nav.right + 8, "the thread takes the width beside the left column");
+      assert.ok(v.solo.column <= 860 && Math.abs(v.solo.padLeft - v.solo.padRight) <= 16, at + "the thread is centred at 860px" + show);
+      assert.equal(v.solo.solo, "Collapse thread", at + "the button then reads Collapse thread" + show);
+      assert.equal(v.solo.focused, "Collapse thread", at + "focus stays on it" + show);
+      assert.ok(v.solo.hash.endsWith("?solo=1"), at + "the address keeps it" + show);
+      assert.ok(v.collapsed.layout === "two" && v.collapsed.list && v.collapsed.thread.width === 492 && v.collapsed.solo === "Expand thread", at + "Collapse thread puts the channel back at its kept width" + show);
+      assert.ok(v.soloReload.layout === "solo" && !v.soloReload.list && v.soloReload.solo === "Collapse thread", at + "?solo=1 restores it after a reload" + show);
+      assert.ok(v.closed.layout === "" && /^#w\/identities$/.test(v.closed.hash), at + "Close closes the thread, and the channel takes the window" + show);
+      assert.ok(v.another.layout === "two" && v.another.list && !v.another.hash.includes("solo"), at + "another thread opens beside the channel" + show);
+    }
+    console.log("ok   headless Chrome: at 1440px a channel alone fills the window in a centred column of at most 860px; a thread opens as a second card 560px wide; both handles drag and take their keys within their limits and the widths are kept; Expand shows the thread by itself centred at 860px and Collapse thread puts the channel back; ?solo=1 restores it; Close closes; at 1000px the thread covers the channel; at 390px nothing changes");
     // The confirm card at 390px (ticket 34).
     {
       const o = await dump(`${base}/confirm.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
@@ -1706,7 +1847,7 @@ function olderPage(d) {
         assert.deepEqual(seq, ["Copy text", "Copy link", "Reply", "Copy link", "Copy link", "Reply"], "the arrows move through the menu and wrap; Home and End go to its ends");
         await press("End", "End"); await press("Enter", "Enter", { text: "\r" });
         await until(`copied.length === 1`, "Copy link by Enter");
-        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#needs/topic/10/post/14`, "Enter on Copy link copies the post's address");
+        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#inbox/topic/10/post/14`, "Enter on Copy link copies the post's address");
         m = await menu();
         assert.ok(!m.open && m.active === "post-14", "the menu closes and focus goes back to the post " + JSON.stringify(m));
         // Escape, a click outside and scrolling the thread close it.
@@ -1791,7 +1932,7 @@ function olderPage(d) {
         await click(cl.x, cl.y);
         await until(`copied.length === 3`, "Copy link from the bar");
         const link = await ev(`copied[2]`);
-        assert.equal(link, `${base}/index.html?fixtures=1#needs/topic/10/post/12`);
+        assert.equal(link, `${base}/index.html?fixtures=1#inbox/topic/10/post/12`);
         await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
         await send("Page.navigate", { url: "about:blank" });
         await until(`location.href === "about:blank"`, "a blank page");

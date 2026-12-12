@@ -376,6 +376,7 @@ impl WorkerConfig {
             failed_test_pattern: None,
             running_test_pattern: None,
             job_timeout: None,
+            session_keep_days: crate::config::DEFAULT_SESSION_KEEP_DAYS,
             harness: Harnesses {
                 refuse: self.refuse_harness.clone(),
                 ..Harnesses::default()
@@ -680,6 +681,10 @@ pub struct Worker {
     connections: AtomicU64,
     /// The live connection's writer, by its number.
     writer: Mutex<Option<(u64, TcpStream)>>,
+    /// Each `finished` for a job that ended while the connection was still
+    /// registering: its `register` may have listed the job running, so it
+    /// goes once the writer is in. Taken under `writer`'s lock, after it.
+    unsent: Mutex<Vec<Message>>,
     /// The connection being registered, by its number, until it is the live
     /// one: a rotate that starts meanwhile hangs up on it.
     registering: Mutex<Option<(u64, TcpStream)>>,
@@ -925,6 +930,7 @@ impl Worker {
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
             writer: Mutex::new(None),
+            unsent: Mutex::new(Vec::new()),
             registering: Mutex::new(None),
             current_link: Mutex::new(None),
             unsynced: AtomicBool::new(false),
@@ -1009,7 +1015,7 @@ impl Worker {
                 finished.count += 1;
                 let number = finished.count;
                 finished.keys.insert(key.clone(), number);
-                worker.send(&Message::Finished {
+                worker.send_finished(Message::Finished {
                     key: key.clone(),
                     ended,
                 });
@@ -1095,6 +1101,9 @@ impl Worker {
             .set_read_timeout(Some(self.silence))
             .map_err(protocol)?;
         let mut writer = stream.try_clone().map_err(protocol)?;
+        // What an earlier connection held back is this one's `register`'s
+        // to report, from the runner's jobs.
+        self.lock_unsent().clear();
         *self
             .registering
             .lock()
@@ -1103,6 +1112,9 @@ impl Worker {
         let jobs = self
             .jobs(link)
             .map_err(|e| WorkerError::Protocol(format!("listing the runner's jobs: {e}")))?;
+        let guards = self
+            .guards(link)
+            .map_err(|e| WorkerError::Protocol(format!("listing the runner's guards: {e}")))?;
         let sent = SystemTime::now();
         let (token, from_next) = self.presented();
         // A rotate's new token: no push uses the old one from here until the
@@ -1123,6 +1135,7 @@ impl Worker {
                 .tools
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
+            guards,
             jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
@@ -1189,7 +1202,13 @@ impl Worker {
             }
         }
         self.lock_beats().clear();
-        *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
+        let mut live = writer.try_clone().map_err(protocol)?;
+        let mut held = self.lock_writer();
+        for message in self.lock_unsent().drain(..) {
+            let _ = live.write_all(message.line().as_bytes());
+        }
+        *held = Some((number, live));
+        drop(held);
         self.live.store(number, Ordering::SeqCst);
         // A `SIGHUP` while no connection was live is still owed its reread:
         // the first `capacity` of this connection must carry the new ceiling.
@@ -1527,6 +1546,22 @@ impl Worker {
         }
     }
 
+    fn lock_unsent(&self) -> MutexGuard<'_, Vec<Message>> {
+        self.unsent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Send a job's `finished` on the live connection, or hold it for the
+    /// connection being registered to send once it is live.
+    fn send_finished(&self, message: Message) {
+        let mut writer = self.lock_writer();
+        match writer.as_mut() {
+            Some((_, live)) => {
+                let _ = live.write_all(message.line().as_bytes());
+            }
+            None => self.lock_unsent().push(message),
+        }
+    }
+
     /// Send on the live connection; dropped when there is none.
     fn send(&self, message: &Message) {
         if let Some((_, writer)) = self.lock_writer().as_mut() {
@@ -1775,6 +1810,17 @@ impl Worker {
     fn jobs(&self, link: &Link) -> Result<Vec<JobEntry>, PortError> {
         let listed = link.value(Message::Jobs { id: 0 })?;
         serde_json::from_value(listed).map_err(|e| failed(format!("the runner's jobs: {e}")))
+    }
+
+    /// The keys of the slot guards the runner finds running, or `None` when
+    /// it could not tell. Only the runner can enter the lane user's
+    /// worktrees, where their files are.
+    fn guards(&self, link: &Link) -> Result<Option<Vec<String>>, PortError> {
+        let listed = link.value(Message::Cache {
+            id: 0,
+            call: protocol::CacheCall::Guards,
+        })?;
+        serde_json::from_value(listed).map_err(|e| failed(format!("the runner's guards: {e}")))
     }
 
     /// Forward one of yardd's calls to the runner and send its reply back

@@ -107,6 +107,7 @@ impl World {
     /// A conductor whose jobs start through `jobs`.
     fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
         Conductor {
+            fresh: None,
             store: &self.store,
             github: &self.github,
             jobs,
@@ -1364,6 +1365,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         runs_down: Cell::new(false),
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1453,6 +1455,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         runs_down: Cell::new(false),
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1636,6 +1639,7 @@ fn outlasted(world: &World, ticket: TicketId, kind: JobKind) -> Result<Report, C
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1739,6 +1743,7 @@ fn a_pass_that_dies_with_a_job_running_does_not_start_that_job_twice() {
             ..jobs
         };
         let conductor = Conductor {
+            fresh: None,
             jobs: &jobs,
             ..world.conductor("lane-a")
         };
@@ -1990,6 +1995,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
         before_merge: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -2034,6 +2040,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             before_merge: &|| {},
         };
         let conductor = Conductor {
+            fresh: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -2079,6 +2086,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             before_merge: &|| {},
         };
         let conductor = Conductor {
+            fresh: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -2134,6 +2142,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
         before_merge: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -2997,6 +3006,7 @@ fn running_build(world: &World) -> (TicketId, String) {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -4633,6 +4643,7 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
     }
 }
 
@@ -4694,6 +4705,7 @@ fn rerun_check(failed: &[&str], flaky: &[&str]) -> (JobState, JobOutput) {
         flaky: names(flaky),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
     };
     (state, output)
 }
@@ -4800,6 +4812,7 @@ fn check_ended(exit: &str) -> JobOutput {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
     }
 }
 
@@ -4818,6 +4831,7 @@ fn timed_out(
         exit: "timeout".to_string(),
         running: names(running),
         base_timed_out,
+        token_lost: false,
         flaky: Vec::new(),
     }
 }
@@ -4995,6 +5009,7 @@ fn a_repair_that_changes_nothing_then_a_timeout_parks_naming_the_hang() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5091,6 +5106,80 @@ fn a_check_lost_a_third_time_on_one_head_parks_and_an_unpark_allows_two_more() {
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 5);
 }
 
+/// A failed check whose runner lost its lane token in a restart had no
+/// base run.
+fn token_lost() -> JobOutput {
+    let mut output = check_ended("exit 101");
+    if let JobOutput::Check { token_lost, .. } = &mut output {
+        *token_lost = true;
+    }
+    output
+}
+
+/// t-497, D-497-1: a check that lost its lane token in a restart runs again
+/// as a new job with a fresh token, starting no repair; it is not a host
+/// loss.
+#[test]
+fn a_check_that_lost_its_lane_token_runs_again_as_a_new_job() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, token_lost());
+    assert_eq!(world.run(ticket), done());
+    let record = world.record(ticket);
+    assert_eq!(record[2..5], ["build.done", "check.lost", "check.done"]);
+    assert!(!record.contains(&"check.failed".to_string()));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+}
+
+/// t-497, D-497-1: a receipt another ticket wrote for the tree while the
+/// check ran does not answer the rerun of a check that lost its lane token:
+/// the fresh job runs, so its base run can judge the failure.
+#[test]
+fn a_receipt_written_while_a_check_lost_its_token_does_not_answer_its_rerun() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, token_lost());
+    let written = std::cell::Cell::new(false);
+    let at_start = |kind| {
+        if kind == JobKind::Check && !written.replace(true) {
+            let _ = earlier_receipt(&world, "test-host");
+        }
+    };
+    assert_eq!(drive_receipts(&world, ticket, &at_start), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    let checked = checks_done(&world, ticket);
+    assert!(checked[0].get("receipt").is_none(), "{}", checked[0]);
+}
+
+/// t-497, D-497-1: a check that loses its lane token a second time in a row
+/// on one head parks `job_failed` saying so, once, with no repair.
+#[test]
+fn a_check_that_lost_its_lane_token_twice_parks_job_failed() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..2 {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, token_lost());
+    }
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("lane token"), "{}", report.seen);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    let record = world.record(ticket);
+    assert_eq!(record.iter().filter(|n| *n == "check.lost").count(), 1);
+    assert!(!record.contains(&"check.failed".to_string()));
+}
+
 #[test]
 fn a_check_that_exited_75_or_a_signal_killed_is_lost_and_runs_again_with_no_repair() {
     for exit in ["exit 75", "signal"] {
@@ -5158,6 +5247,7 @@ fn drive_receipts(world: &World, ticket: TicketId, at_start: &dyn Fn(JobKind)) -
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5219,6 +5309,7 @@ fn a_flaky_check_leaves_no_receipt_when_its_sighting_is_not_recorded() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5344,6 +5435,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
         head: None,
         slot: None,
         builds: None,
+        lane: Default::default(),
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -5459,6 +5551,35 @@ fn a_receipt_on_this_host_answers_another_ticket_s_check_of_the_same_tree() {
     assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 0);
     assert_eq!(checks_done(&world, ticket)[0]["receipt"], job.0);
+}
+
+#[test]
+fn a_conductor_with_a_fresh_config_reads_it_and_not_the_one_the_pass_began_with() {
+    // settings.md ticket 3: a reload during a pass is seen by what the
+    // conductor does next, not only by the runner.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut now = world.conductor("lane-a").config.clone();
+    now.passes = world.passes.join("reloaded");
+    let now = std::rc::Rc::new(now);
+    let reads = Cell::new(0);
+    let fresh = || {
+        reads.set(reads.get() + 1);
+        now.clone()
+    };
+    let mut conductor = world.conductor("lane-a");
+    conductor.fresh = Some(&fresh);
+    let _ = conductor.run(ticket);
+    assert!(reads.get() > 0);
+    assert!(
+        world
+            .passes
+            .join("reloaded")
+            .join(format!("{ticket}.lock"))
+            .exists(),
+        "the pass lock is in the config in force now"
+    );
+    assert!(!world.passes.join(format!("{ticket}.lock")).exists());
 }
 
 #[test]
@@ -5848,6 +5969,7 @@ fn a_repair_that_changes_nothing_parks_when_the_check_run_again_fails() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5894,6 +6016,7 @@ fn a_repair_that_changes_nothing_goes_on_when_the_check_run_again_passes() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5946,6 +6069,7 @@ fn parked_after_a_check_failed(world: &World, state: JobState, output: JobOutput
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6216,6 +6340,7 @@ fn a_ruling_on_a_repair_that_changed_nothing_starts_the_check_repair_with_the_ru
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6281,6 +6406,7 @@ fn a_ruled_repair_that_changes_nothing_checks_again_and_goes_on_to_push() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6438,6 +6564,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -6838,6 +6965,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     assert_eq!(spec.findings.len(), 2);
@@ -6892,6 +7020,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6957,6 +7086,7 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -7073,7 +7203,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         findings: vec![(
-            "the widget crashes on an empty list".to_string(),
+            "the widget crashes on an empty list (src/widget.rs)".to_string(),
             Cause::Implementation,
         )],
     };
@@ -7219,6 +7349,131 @@ fn a_verify_s_titles_name_the_tickets_it_files() {
     );
 }
 
+/// D-506-1: a pre-existing finding or an `elsewhere` string is filed only
+/// when the code it cites is on main as it says. A finding quoting a line
+/// main no longer has, and a sighting in a file main lacks, close here with
+/// no ticket, and `verify.done` says each was not found on main.
+#[test]
+fn a_finding_whose_cited_code_main_lacks_files_no_ticket() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_absent_on_main(&["let fields = text.split(',');"]);
+    world.git.set_not_on_main(&["src/gone.rs", "worker.toml"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: `let fields = text.split(',');` drops the last field",
+            "src/widget.rs:9: `let n = list[0];` panics on an empty list",
+            "`test_threads` in worker.toml is rejected",
+            "the widget panics on an empty list",
+        ],
+        &[
+            "src/gone.rs:3: the gone module leaks a handle",
+            "src/list.rs:9: the list loses its last item",
+            "`src/gone.rs` calls `old_call()` without checking its error",
+            "something leaks a handle",
+        ],
+        &[],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let filed = world.store.list_tickets().unwrap();
+    let bodies: Vec<&str> = filed[1..].iter().map(|t| t.body.as_str()).collect();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert!(bodies[0].starts_with("src/widget.rs:9:"), "{bodies:?}");
+    assert!(bodies[1].starts_with("src/list.rs:9:"), "{bodies:?}");
+    assert!(world.store.open_findings(ticket).unwrap().is_empty());
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    assert!(warning.contains("finding 1 not found on main"), "{warning}");
+    assert!(
+        warning.contains("elsewhere:0 not found on main"),
+        "{warning}"
+    );
+    assert!(!warning.contains("finding 2"), "{warning}");
+    // A citation with no line number is checked too, and one citing no file
+    // is not shown to hold.
+    assert!(warning.contains("finding 3 not found on main"), "{warning}");
+    assert!(warning.contains("finding 4 not found on main"), "{warning}");
+    assert!(
+        warning.contains("elsewhere:2 not found on main"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("elsewhere:3 not found on main"),
+        "{warning}"
+    );
+}
+
+/// D-506-1 and review-rounds.md sections 1a-1b: a finding listed as
+/// pre-existing takes the cause `older` whether or not a ticket is filed. A
+/// text is checked on every quoted span (backticks, single or double
+/// quotes) and on every file it cites: a second span, a quoted line or a
+/// second file that main lacks keeps it from being filed.
+#[test]
+fn a_preexisting_finding_not_found_on_main_is_older_and_every_quote_and_file_is_checked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_absent_on_main(&["old_call()", "let n = list[0];"]);
+    world.git.set_not_on_main(&["src/gone.rs"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: `parse()` calls `old_call()` without checking it",
+            "src/widget.rs:4: 'let n = list[0];' panics on an empty list",
+            "src/gone.rs leaks a handle; see src/other.rs",
+            "src/widget.rs:4: `parse()` leaks a handle",
+        ],
+        &[],
+        &[],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let filed = world.store.list_tickets().unwrap();
+    assert_eq!(filed.len(), 2, "{filed:?}");
+    assert!(
+        filed[1].body.contains("`parse()` leaks"),
+        "{}",
+        filed[1].body
+    );
+    let causes: Vec<_> = world
+        .store
+        .findings(ticket)
+        .unwrap()
+        .into_iter()
+        .map(|finding| finding.cause)
+        .collect();
+    assert_eq!(causes, [Cause::Older; 4]);
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    for id in 1..=3 {
+        assert!(
+            warning.contains(&format!("finding {id} not found on main")),
+            "{warning}"
+        );
+    }
+    assert!(!warning.contains("finding 4"), "{warning}");
+    assert_eq!(verified.payload["causes"]["1"], "older", "{verified:?}");
+}
+
 /// A missing, an empty and an over-long title each fall back: to `Review
 /// finding in <path>` for text with a `path:line` prefix, to the text's
 /// words cut at a word otherwise, within `title_max` characters, and the
@@ -7228,7 +7483,7 @@ fn a_missing_empty_or_long_title_falls_back_within_the_limit() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let words = "the widget drops its fourth item whenever the list it was handed is \
-                 already full and nobody is told";
+                 already full and nobody is told (src/widget.rs)";
     let long = "é".repeat(81);
     verify_files(
         &world,
@@ -7454,7 +7709,9 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
         serde_json::json!({
             "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": [],
             "revision": 1,
-            "list": [{ "model": "a-large", "provider": "p-a" }]
+            "list": [{ "model": "a-large", "provider": "p-a" }],
+            // The lane's first author session.
+            "session": "new"
         })
     );
 }
@@ -7496,6 +7753,7 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
         wait: &|| Ok(()),
     };
     let mut conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -7895,6 +8153,7 @@ fn a_mark_set_between_the_pick_and_the_start_keeps_the_job_off_that_harness() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -8706,6 +8965,7 @@ fn a_restart_while_the_retry_of_a_refused_merge_repair_runs_waits_on_the_retry()
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -8737,6 +8997,7 @@ fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_s
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9022,6 +9283,7 @@ fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId, Report) {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9270,6 +9532,7 @@ fn try_run_with_deep_paths(
     deep_paths: &[&str],
 ) -> Result<Report, ConductorError> {
     let conductor = Conductor {
+        fresh: None,
         store: &world.store,
         github: &world.github,
         jobs: &world.jobs,
@@ -9462,6 +9725,7 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9569,6 +9833,7 @@ fn a_commit_made_while_the_check_runs_is_not_recorded_as_checked() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9632,6 +9897,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
@@ -9849,6 +10115,7 @@ fn dies_once_the_retry_starts(world: &World, ticket: TicketId) {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -10083,6 +10350,7 @@ fn lose_claim_after(world: &World, ticket: TicketId, kind: JobKind) {
         fired: Cell::new(false),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -10560,6 +10828,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -10744,6 +11013,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
         before_merge: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -11691,6 +11961,7 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -11840,6 +12111,7 @@ fn repaired_to_done(
         wait: &|| Ok(()),
     };
     let mut conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12533,6 +12805,7 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12675,6 +12948,7 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12722,6 +12996,7 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
         before_merge: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -12771,6 +13046,7 @@ fn an_edit_before_a_check_starts_reaches_the_check_and_its_start_names_the_revis
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12824,6 +13100,7 @@ fn a_no_block_retry_after_an_edit_starts_fresh_on_the_new_text() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12863,6 +13140,7 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
         die_at_start: &die,
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -14891,6 +15169,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         activation: None,
         docs: String::new(),
         not_harness: Vec::new(),
+        lane: Default::default(),
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
@@ -15696,6 +15975,96 @@ fn with_the_base_still_the_merge_check_runs_once() {
     );
 
     assert_eq!(merge_checks(&world).len(), 1);
+}
+
+/// DECISION-mergerecheck-1: a merge check that passed leaves a receipt keyed
+/// by the merge's tree, so the retry after main moved during the merge call
+/// checks the same tree by the receipt and runs no second merge check.
+#[test]
+fn a_merge_check_on_a_tree_it_passed_before_is_answered_by_its_receipt() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main1"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(merge_checks(&world).len(), 1, "the receipt answered it");
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// The script's result depends on the head and main it merged: the same tree
+/// from another main is checked again, as a pass the first main excused or
+/// one the head's own copy of main made needless would not hold for it.
+#[test]
+fn a_merge_check_on_the_same_tree_from_another_main_runs_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main2"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        merge_checks(&world).len(),
+        2,
+        "another main is another check"
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
 }
 
 #[test]
