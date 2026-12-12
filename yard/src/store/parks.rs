@@ -216,7 +216,8 @@ impl ParkRouting {
             "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => {
                 "surveyor"
             }
-            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
+            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost"
+            | "ready_failed" => "switchyard",
             // models.md M6: the host's harness refusals are the host
             // role's to cure.
             "host_fit" => self.alerts.host.as_str(),
@@ -1124,6 +1125,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "denied" => "A permission guard refused a command the job needed",
         "pass_failed" => "Yard itself failed three times on this",
         "host_lost" => "A host failed, not the change",
+        "ready_failed" => "GitHub would not mark the draft pull request ready",
         "host_fit" => "Its host can run no model entry of the next step",
         "workflow_edit" => "The change edits a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
@@ -1343,6 +1345,7 @@ mod tests {
             ("denied", "switchyard"),
             ("pass_failed", "switchyard"),
             ("host_lost", "switchyard"),
+            ("ready_failed", "switchyard"),
             ("workflow_edit", "switchyard"),
             // `[alerts] host`, whose default is switchyard (models.md M6).
             ("host_fit", "switchyard"),
