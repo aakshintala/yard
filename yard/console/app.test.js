@@ -5459,6 +5459,35 @@ test("notifications: a device that refuses permission is not subscribed", async 
   assert.match(page.el("#sheet-body").innerHTML, /blocked for Yard in this device's settings/);
 });
 
+test("notifications: two quick switch changes are saved in order, so the older never lands last", async () => {
+  const b = pushBrowser();
+  const y = pushYardd(pushRead([{ id: 1, label: "iPhone, Safari", added_at: 1, last_sent_at: null, failing: false }]));
+  let first = true, release;
+  const gate = new Promise(r => { release = r; });
+  const landed = [];
+  const slow = async (url, opt = {}) => {
+    const isSave = opt.method === "POST" && String(url).endsWith("api/push/settings");
+    const mine = isSave && first;
+    if (mine) { first = false; await gate; }
+    const r = await y.fetch(url, opt);
+    if (isSave) landed.push(JSON.parse(opt.body));
+    return r;
+  };
+  const page = boot({ fixtures: false, fetch: slow, globals: b.globals });
+  await settle();
+  await page.click({ dataset: { push: "sheet" } });
+  const set = (k, on) => { const i = page.el(`[data-pushset="${k}"]`); i.checked = on; i.dataset.pushset = k; page.change(i); };
+  set("replies", true);
+  set("alerts", false);
+  await settle();
+  release();
+  await settle();
+  await settle();
+  assert.equal(landed.length, 2);
+  assert.deepEqual(landed.at(-1), { permission: true, needs_you: true, alerts: false, replies: true }, "the last write carries both changes");
+  assert.deepEqual(y.sent.at(-1)[2], landed.at(-1));
+});
+
 test("notifications: the sheet lists and removes devices, holds the four switches and sends a test", async () => {
   const b = pushBrowser();
   const y = pushYardd(pushRead([
@@ -5598,6 +5627,9 @@ test("the service worker opens the thread on a press: in an open console, else i
   assert.equal(closed, 1);
   assert.deepEqual(msgs, [{ open: "#needs/topic/42" }, "focus"]);
   assert.deepEqual(w.opened, []);
+  const other = worker({ clients: [{ url: "https://yard.example/enrol", postMessage: () => assert.fail("not a console") }, { url: "https://yard.example/files/3", postMessage: () => assert.fail("not a console") }] });
+  await other.fire("notificationclick", { notification: { data: { url: "./#needs/topic/9" }, close() {} } });
+  assert.deepEqual(other.opened, ["https://yard.example/#needs/topic/9"], "a same-origin page that is not the console does not take the press");
   const none = worker();
   await none.fire("notificationclick", { notification: { data: { url: "./#needs/topic/7" }, close() {} } });
   assert.deepEqual(none.opened, ["https://yard.example/#needs/topic/7"]);

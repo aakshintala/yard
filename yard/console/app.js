@@ -2494,7 +2494,14 @@ async function pushRemove(id) {
   await load("push");
   if ($("#sheet").open) pushSheet();
 }
-async function pushSwitch() {
+/* Saves go one at a time, each reading the switches when its turn comes, so an older request never lands after a newer one. */
+let pushSaving = Promise.resolve();
+function pushSwitch() {
+  const run = pushSaving.then(pushSave, pushSave);
+  pushSaving = run.catch(() => {});
+  return run;
+}
+async function pushSave() {
   const p = data.push;
   if (!p) return;
   const body = {};

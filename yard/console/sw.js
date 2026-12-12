@@ -33,7 +33,9 @@ self.addEventListener("notificationclick", e => {
   const url = new URL((e.notification.data && e.notification.data.url) || "./#needs", self.registration.scope);
   e.waitUntil((async () => {
     const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    const here = open.find(c => new URL(c.url).origin === url.origin);
+    // Only the console page itself takes the message: /enrol and a file viewer share the origin but do not listen.
+    const home = new URL(self.registration.scope).pathname;
+    const here = open.find(c => { const u = new URL(c.url); return u.origin === url.origin && (u.pathname === home || u.pathname === home + "index.html"); });
     if (here) {
       here.postMessage({ open: url.hash });
       if (here.focus) await here.focus();
