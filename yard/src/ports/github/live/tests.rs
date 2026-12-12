@@ -7,20 +7,20 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
-use rsa::RsaPrivateKey;
+use base64::Engine;
+use ring::signature::{UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256};
 use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+use rsa::RsaPrivateKey;
 use serde_json::Value;
 
 mod replay;
 
-use super::stub::{Reply, Stub, reply};
+use super::stub::{reply, Reply, Stub};
 use super::*;
 use crate::conductor::{Conductor, Config, Outcome};
-use crate::ports::clock::Clock;
 use crate::ports::clock::fake::FakeClock;
+use crate::ports::clock::Clock;
 use crate::ports::git::fake::FakeGit;
 use crate::ports::github::TestPatterns;
 use crate::ports::job_runner::fake::FakeJobRunner;
@@ -1409,9 +1409,7 @@ fn one_ticket_router(line: &str) -> Reply {
         "GET /repos/example/widgets/commits/main/check-runs?per_page=100&page=1" => {
             ok(&check_runs(&[("ci", "completed", r#""success""#)]))
         }
-        "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => {
-            ok(&statuses(&[]))
-        }
+        "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => ok(&statuses(&[])),
         "POST /repos/example/widgets/statuses/c1" => reply("", 201, "{}"),
         "PUT /repos/example/widgets/pulls/1/merge" => ok(r#"{"sha": "m1", "merged": true}"#),
         // Green CI with no rerun recorded asks whether a rerun was lost.
@@ -2169,11 +2167,9 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
     );
     let calls = store.github_calls(Timestamp(0)).unwrap();
     assert_eq!(calls.len(), 3);
-    assert!(
-        calls
-            .iter()
-            .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
-    );
+    assert!(calls
+        .iter()
+        .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1")));
 }
 
 #[test]
@@ -2240,10 +2236,9 @@ fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() 
 
     let sent = stub.sent();
     assert_eq!(sent.len(), 3, "{:?}", stub.lines());
-    assert!(
-        sent.iter()
-            .all(|sent| sent.authorization == "Bearer ghs_from_yardd")
-    );
+    assert!(sent
+        .iter()
+        .all(|sent| sent.authorization == "Bearer ghs_from_yardd"));
     // Cached like a token the key made.
     assert_eq!(*asked.borrow(), [REPO]);
 }
