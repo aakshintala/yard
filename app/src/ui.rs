@@ -41,12 +41,16 @@ macro_rules! screens {
 }
 
 screens! {
+    Act: act,
     Channel: channel,
     Field: field,
     Home: home,
     Image: image,
     Needs: needs,
+    Passkey: passkey,
     Picture: picture,
+    Section: section,
+    Setting: setting,
     Settings: settings,
     Stub: stub,
     System: system,
@@ -54,6 +58,7 @@ screens! {
 }
 
 pub mod attach;
+pub mod bar;
 pub mod cards;
 pub mod compose;
 pub mod mark;
@@ -75,8 +80,8 @@ const LEFT: f32 = 300.0;
 /// What the app knows of the device it runs on.
 #[derive(Clone)]
 pub struct Device {
-    /// The iPhone, where About opens from a row at the foot of Home; on the Mac it opens from the
-    /// app's menu.
+    /// The iPhone, where the number keyboard is used; About opens from the version at the foot
+    /// of Settings on both, and on the Mac from the app's menu too.
     pub phone: bool,
     /// The profile the app was installed with.
     pub profile: Profile,
@@ -114,6 +119,11 @@ pub struct State {
     pub about: bool,
     /// Bumped by every read; an answer to an older one changes nothing.
     attempt: u64,
+    /// Bumped by every read of Settings; only the newest lands.
+    settings_read: u64,
+    /// The newest read of Settings that has landed; lets a test wait for one.
+    #[cfg(test)]
+    pub settings_landed: u64,
     /// Reads whose answer has arrived, stale or not; lets a test wait for one.
     #[cfg(test)]
     pub landed: u32,
@@ -206,6 +216,9 @@ impl State {
             device,
             about: false,
             attempt: 0,
+            settings_read: 0,
+            #[cfg(test)]
+            settings_landed: 0,
             #[cfg(test)]
             landed: 0,
             nav: stack(0),
@@ -434,8 +447,8 @@ fn run<T: Send + 'static>(
     .is_ok()
 }
 
-/// Opens the About sheet: from the app's menu on the Mac, from Home's foot on the iPhone, and
-/// from Home's warning.
+/// Opens the About sheet: from the app's menu on the Mac, from the version at the foot of
+/// Settings, and from Home's warning.
 pub fn open_about(st: &mut State) {
     st.about = true;
 }
@@ -550,7 +563,7 @@ fn narrow_target(st: &State) -> Option<attach::Target> {
 /// One screen at a time on Rune's stack, which slides and pops by the edge swipe.
 fn narrow(st: &State, k: &Kit, device: &Device) -> El {
     let below = |id: &u64| st.nav.entries().first() != Some(id) && st.nav.entries().contains(id);
-    NavigationStack::new("stack", &st.nav)
+    let stack = NavigationStack::new("stack", &st.nav)
         .page(|id| {
             NavigationPage::new(
                 format!("s{id}"),
@@ -561,7 +574,27 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
             .background(k.c.bg_base)
         })
         .bind(|st: &mut State| &mut st.nav)
-        .build(k)
+        .build(k);
+    // The bottom bar is on every screen under 900 points but the address field (Amendment
+    // 2026-12-08 (21)); it stays while the screens slide.
+    match bar::view(st, k) {
+        // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the
+        // bar's height clear below it, so a thread's reply box and a list's last line are not
+        // under the panel.
+        Some(bar) => col()
+            .w_full()
+            .h_full()
+            .child(
+                col()
+                    .key("screen-area")
+                    .w_full()
+                    .h_full()
+                    .pb(bar::CLEAR)
+                    .child(stack),
+            )
+            .child(bar.pin(Some(0.0), None, Some(0.0), Some(0.0))),
+        None => stack,
+    }
 }
 
 /// Home's parts as the left column, the place picked in the main column, and the open thread
@@ -649,6 +682,12 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
         app = app.menu_item(MenuItem::about("About Yard", |st: &mut State, _| {
             open_about(st)
         }));
+        let comma = "cmd+comma".parse().expect("a shortcut Rune knows");
+        app = app.menu_item(
+            MenuItem::new("Settings…", settings::open_from_menu)
+                .id("settings")
+                .key_equivalent(comma),
+        );
     }
     let handle = app.handle();
     let ready = handle.clone();

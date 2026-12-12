@@ -47,6 +47,8 @@ pub struct FakeJobRunner {
     resumed_specs: RefCell<Vec<JobSpec>>,
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
+    /// What the jobs report once a stop is confirmed, when set.
+    tokens_after_stop: std::cell::Cell<Option<Option<u64>>>,
     confirmed: std::cell::Cell<Option<u32>>,
     pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
@@ -108,6 +110,7 @@ impl FakeJobRunner {
             resumed_specs: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
+            tokens_after_stop: std::cell::Cell::new(None),
             confirmed: std::cell::Cell::new(None),
             pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
@@ -121,6 +124,12 @@ impl FakeJobRunner {
     /// for a job that reports no usage. 100 until set.
     pub fn use_tokens(&self, tokens: Option<u64>) {
         self.tokens.set(tokens);
+    }
+
+    /// Say what every job reports once a stop of it succeeds, as a job
+    /// that took one more turn before its supervisor wrote its record does.
+    pub fn use_tokens_after_stop(&self, tokens: Option<u64>) {
+        self.tokens_after_stop.set(Some(tokens));
     }
 
     /// Say what the job `handle` runs with, as its host would read it.
@@ -557,6 +566,9 @@ impl JobRunner for FakeJobRunner {
             });
         }
         self.stopped.borrow_mut().push(key.to_string());
+        if let Some(tokens) = self.tokens_after_stop.get() {
+            self.tokens.set(tokens);
+        }
         Ok(())
     }
 

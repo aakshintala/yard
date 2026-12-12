@@ -759,11 +759,16 @@ pub fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            migrations: config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.migrations.clone()),
             merge_lock_lease: config.merge_lock_lease(),
             check_timeout: config.repos.get(&repo).map_or_else(
                 || config.check_timeout(),
                 |repo| config.repo_check_timeout(repo),
             ),
+            pr_template: config.templates.pr(&repo).clone(),
             title_max: config.tickets.title_max,
         },
     };

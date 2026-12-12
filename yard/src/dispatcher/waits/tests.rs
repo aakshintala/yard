@@ -349,6 +349,7 @@ fn key(id: i64) -> LaneKey {
         level: Some(Priority::Normal),
         not_fix: true,
         fixes_main_at: None,
+        lead: false,
         unplaced: true,
         resumed: None,
         at: id as usize,
@@ -376,6 +377,22 @@ fn a_lane_winner_is_ahead_on_the_first_key_that_differs() {
                 ..key(1)
             },
             "main_fix",
+        ),
+        (
+            LaneKey {
+                lead: true,
+                unplaced: false,
+                resumed: Some(Timestamp(5)),
+                ..key(1)
+            },
+            "placed",
+        ),
+        (
+            LaneKey {
+                lead: true,
+                ..key(1)
+            },
+            "started",
         ),
         (
             LaneKey {
@@ -414,4 +431,36 @@ fn a_lane_winner_is_ahead_on_the_first_key_that_differs() {
     let (early, late) = (placed(2, 5), placed(1, 9));
     assert!(early.order() < late.order());
     assert_eq!(early.ahead_on(&late), "waited_longer");
+}
+
+/// A started or placed `normal` ticket goes before an unstarted one in an
+/// earlier milestone (order.md, Amendment 2026-12-10 (2)).
+#[test]
+fn a_leading_ticket_goes_before_an_earlier_milestone() {
+    let leading = LaneKey {
+        lead: true,
+        milestone: 5,
+        ..key(2)
+    };
+    let fresh = LaneKey {
+        milestone: 0,
+        ..key(1)
+    };
+    assert!(leading.order() < fresh.order());
+    assert_eq!(leading.ahead_on(&fresh), "started");
+}
+
+/// Two `urgent` tickets set at the same time go by id, whatever their
+/// milestones, and the cause says so.
+#[test]
+fn tied_urgent_tickets_are_ahead_on_id_not_milestone() {
+    let urgent = |id, milestone| LaneKey {
+        level: Some(Priority::Urgent),
+        urgent_at: Some(Timestamp(5)),
+        milestone,
+        ..key(id)
+    };
+    let (first, second) = (urgent(1, 7), urgent(2, 3));
+    assert!(first.order() < second.order());
+    assert_eq!(first.ahead_on(&second), "id");
 }

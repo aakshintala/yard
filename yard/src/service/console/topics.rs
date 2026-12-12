@@ -55,6 +55,11 @@ fn shown(topics: Vec<Topic>) -> Vec<Topic> {
     topics.into_iter().map(without_events).collect()
 }
 
+/// Where the topic of root `root` is placed (see `Thread::place`).
+pub(super) fn place_of(store: &Store, root: i64) -> Result<String, StoreError> {
+    Ok(Thread::read(store, store.topic(root)?)?.place())
+}
+
 fn without_events(mut topic: Topic) -> Topic {
     topic.replies.retain(|post| post.kind != PostKind::Event);
     topic
@@ -507,6 +512,20 @@ impl Thread {
             triage_note: store.is_triage_note(root)?,
             topic: without_events(topic),
         })
+    }
+
+    /// Where the thread is placed: `#<slug>` for a channel, the role's name
+    /// when it is Direct with one, else `General`.
+    fn place(&self) -> String {
+        if let Some(work) = &self.work {
+            return format!("#{}", work.slug);
+        }
+        self.topic
+            .members
+            .iter()
+            .find(|role| *role != OWNER && self.direct_with(role))
+            .cloned()
+            .unwrap_or_else(|| "General".to_string())
     }
 
     fn member(&self, name: &str) -> bool {
@@ -985,8 +1004,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let fields = json!({
         "question": question_of(&topic.root).as_ref().map(question_json),
         "posts": posts,
-        // Built by ticket 17; until then no summary is stored.
-        "summary": null,
+        "summary": summary_json(&store.topic_summary(topic.root.id)?),
         "continues": continues,
         "continued_in": continued_in,
         // Until activations and live sessions are recorded, nobody reads.
@@ -997,6 +1015,19 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         value.extend(fields);
     }
     Ok(Some(value))
+}
+
+/// A thread's `summary`: the stored row's `text`, `upto` and `at` (each
+/// null with none), `pending` while a job is queued or running, and the
+/// newest job's `error` when it failed.
+pub fn summary_json(view: &crate::store::SummaryView) -> Value {
+    json!({
+        "text": view.text,
+        "upto": view.upto,
+        "at": view.at.map(|at| at.0),
+        "pending": view.pending.is_some(),
+        "error": view.error,
+    })
 }
 
 /// `{pr, pr_url}` of the topic's ticket while its last record is a
@@ -1595,7 +1626,7 @@ mod tests {
         };
         let waited =
             crate::cli::wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
-        assert_eq!(waited.value[0]["id"], note);
+        assert_eq!(waited.value["posts"][0]["id"], note);
         let thread = one(&store, &ROLES, note).unwrap().unwrap();
         assert_eq!(
             (

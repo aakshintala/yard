@@ -240,6 +240,7 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         403 => "Forbidden",
         409 => "Conflict",
+        429 => "Too Many Requests",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         421 => "Misdirected Request",
@@ -630,6 +631,18 @@ impl Console {
                 }
             },
             "/api/status" => self.status(request),
+            "/api/settings" => self.read("/api/settings", |store| {
+                // `operating[]` waits for settings.md's ticket 1, the store
+                // behind `yard set`; `files` is live now (D-326-2, D-326-6).
+                Ok(Some(json!({
+                    "operating": [],
+                    "kept": [{
+                        "key": "console.files_max_total_bytes",
+                        "value": self.config.file_limits().max_total,
+                    }],
+                    "files": { "used_bytes": store.files_used_bytes()? },
+                })))
+            }),
             "/api/activity" => {
                 let query = target.split('#').next().unwrap_or("");
                 let query = query.split_once('?').map_or("", |(_, query)| query);
@@ -854,7 +867,10 @@ impl Console {
                 .and_then(|store| {
                     let roles = self.config.role_names();
                     let triage = self.config.triage();
-                    by.run(&store, || writes::run(&store, &roles, triage, target, body))
+                    let limits = self.config.summary_limits();
+                    by.run(&store, || {
+                        writes::run(&store, &roles, triage, target, body, limits)
+                    })
                 }),
         };
         match done {
@@ -991,13 +1007,68 @@ impl Console {
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
+        let run = store.yardd_run_now()?;
+        let up_since = run.as_ref().map(|run| run.started_at.0);
+        // Tickets waiting on each host, by what refused them: each ticket
+        // has at most one open row, so a row is a ticket.
+        let mut waits_on: std::collections::BTreeMap<(String, &str), usize> =
+            std::collections::BTreeMap::new();
+        for wait in store.open_waits()? {
+            let resource = match wait.reason.as_str() {
+                "lane_cap" => "lanes",
+                "build_slot" => "builds",
+                "job_cap" => "jobs",
+                _ => continue,
+            };
+            if let Some(host) = wait.host {
+                *waits_on.entry((host, resource)).or_default() += 1;
+            }
+        }
+        let held_on = |host: &str, resource: &str| {
+            waits_on
+                .get(&(host.to_string(), resource))
+                .copied()
+                .unwrap_or(0)
+        };
+        let workers = &self.shared.workers;
         let mut hosts = Vec::new();
         let mut running = Vec::new();
         for name in self.config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
+            let jobs =
+                crate::dispatcher::job_caps(&store, &self.config, &self.shared, name, caps.lanes)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
+            let connected = crate::dispatcher::connected(&self.config, &self.shared, name);
+            // A host inside yardd is connected while yardd runs and runs
+            // yardd's own version; a worker's is what it last sent.
+            let (since, worker) = match self.config.remote(name) {
+                false => (
+                    up_since,
+                    json!({
+                        "version": crate::worker::protocol::VERSION,
+                        "threads": crate::config::Host::test_threads_of(&self.config, name),
+                    }),
+                ),
+                true => (
+                    match connected {
+                        true => workers.connected_since(name),
+                        // After a restart of yardd the store has the last.
+                        false => match workers.down_since(name) {
+                            Some(at) => Some(at),
+                            None => store.host_worker(name)?.and_then(|kept| kept.down_at),
+                        },
+                    },
+                    match workers.sent(name) {
+                        Some(sent) => json!({"version": sent.version, "threads": sent.threads}),
+                        None => store.host_worker(name)?.map_or(
+                            Value::Null,
+                            |kept| json!({"version": kept.version, "threads": kept.threads}),
+                        ),
+                    },
+                ),
+            };
             let lanes = host_lanes(&store, &self.config, &self.shared, name)?;
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
@@ -1012,12 +1083,28 @@ impl Console {
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
                 "past": guards["past"],
+                "connected": connected,
+                "since": since,
+                "jobs": jobs.cap,
+                "jobs_busy": slots.jobs_in_use(),
+                "waiting": {
+                    "lanes": held_on(name, "lanes"),
+                    "builds": held_on(name, "builds"),
+                    "jobs": held_on(name, "jobs"),
+                },
+                "worker": worker,
                 "worker_token": match self.config.remote(name) {
                     true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
                     false => Value::Null,
                 },
             }));
         }
+        let roles = self.config.role_names();
+        let silent: Vec<Value> = store
+            .silent(&roles, self.config.silent_minutes())?
+            .into_iter()
+            .map(|silent| json!({"role": silent.role, "since": silent.since.0}))
+            .collect();
         let mains: Vec<Value> = self
             .config
             .repos
@@ -1046,6 +1133,7 @@ impl Console {
             .iter()
             .map(|credential| {
                 json!({
+                    "id": credential.id,
                     "label": credential.label,
                     "kind": passkey::kind(&credential.passkey),
                     "created_at": credential.created_at.0,
@@ -1159,9 +1247,12 @@ impl Console {
             "trouble": trouble,
             "running": running,
             "roles_running": topics::roles_running(&store)?,
-            "merged_today": tickets::merged_today(&store)?,
-            "quota_warn_pct": self.config.quota_warn_pct(),
             "version": crate::worker::protocol::VERSION,
+            "up_since": up_since,
+            "deployed": run.map_or(Value::Null, |run| json!({"at": run.deployed_at.0})),
+            "db_bytes": store.db_bytes()?,
+            "silent": silent,
+            "start_command": self.config.start_command(),
         }))
     }
 }
@@ -1179,8 +1270,9 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 9] = [
+    const READS: [&str; 10] = [
         "/api/system",
+        "/api/settings",
         "/api/status",
         "/api/activity",
         "/api/tickets",

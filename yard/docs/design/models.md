@@ -55,6 +55,7 @@ deep   = [{ model = "<large-model>",  family = "a", provider = "p1" }]
 | Inside the tier | The list is walked by the rules of section 3, quota included. Quota never moves a job to another tier's list: with no entry of its tier able to run, the ticket waits (section 4) |
 | The default config | `build` and `fix` by tier, a small, a medium and a large model of one family; `questions`, `diagnose`, `merge` and `check-repair` stay single lists |
 | Reviews | The rule that a review list holds a family outside the author's is checked against the build and fix lists of every tier |
+| The `summarise` step | Optional (ticket 17, console-api.md Summarise). A thread's summary job takes its `small` list, as a small job. With no `summarise` key it takes the `fix` step's, since the default config gives the review steps no tiers to take the lowest from |
 
 Rejected: letting quota fall through to a cheaper tier. A deep ticket built on the small model fails review rounds that cost more than the wait. Rejected: a job choosing its own model by reading the ticket. The tier is already the record of how hard the work is, set by a role or by the diff.
 

@@ -9184,3 +9184,17 @@ fn a_job_whose_supervisor_is_killed_finishes_lost_once() {
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A bare `refused` sends the reader to yardd's log; a proven refusal's
+/// reason is logged as yardd gave it.
+#[test]
+fn a_bare_refusal_says_the_reason_is_in_yardds_log() {
+    assert_eq!(
+        WorkerError::Refused("refused".to_string()).to_string(),
+        "yardd refused the register; the reason is in yardd's log"
+    );
+    assert_eq!(
+        WorkerError::Refused("worker version 1 is not yardd's 2".to_string()).to_string(),
+        "yardd refused this worker: worker version 1 is not yardd's 2"
+    );
+}
