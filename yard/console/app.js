@@ -2147,7 +2147,8 @@ function urgentWhy(t) {
   if (t.priority_from) return `Urgent: it blocks ${t.priority_from}, which is urgent`;
   return "Urgent";
 }
-/* A Tickets row's chips (Amendment 23, "Chips"): "urgent" first, then labels. No "low" or "fixes main" chip. */
+/* A Tickets row's chips (Amendment 23, "Chips"): "urgent" first, then labels. No "low" or "fixes main" chip.
+   The console has no Tickets place yet: t-452 builds it, is blocked by t-138, and its rows call this. */
 function ticketChips(t) {
   const why = urgentWhy(t);
   const urgent = why ? `<span class="tag urgent" role="img" title="${esc(why)}" aria-label="${esc(why)}">urgent</span>` : "";
