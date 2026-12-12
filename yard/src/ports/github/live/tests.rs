@@ -1079,11 +1079,7 @@ fn a_graphql_refusal_that_is_no_rate_limit_is_a_failure() {
 #[test]
 fn the_read_of_a_pr_shows_whether_it_is_a_draft() {
     let mut script = vec![installation(), token(1)];
-    script.extend(read(
-        DRAFT_PULL.to_string(),
-        check_runs(&[]),
-        statuses(&[]),
-    ));
+    script.extend(read(DRAFT_PULL.to_string(), check_runs(&[]), statuses(&[])));
     script.extend(read(
         pull(7, "open", "null", "c1"),
         check_runs(&[]),
