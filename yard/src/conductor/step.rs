@@ -211,12 +211,18 @@ pub enum ParkReason {
     /// a host that fits, or a config change after which the host fits,
     /// ends it at the dispatcher's next tick.
     HostFit,
+    /// Yard could not mark the draft PR ready after its last review round:
+    /// GitHub refused (403, 404, 422), or an error that may clear failed
+    /// again after one retry. `seen` holds GitHub's status and message; the
+    /// repo's tools role mends the App's access (move.md, "Draft pull
+    /// requests").
+    ReadyFailed,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 27] = [
+    pub const ALL: [ParkReason; 28] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -244,6 +250,7 @@ impl ParkReason {
         ParkReason::Question,
         ParkReason::PipelineChanged,
         ParkReason::HostFit,
+        ParkReason::ReadyFailed,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it

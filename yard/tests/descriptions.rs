@@ -110,9 +110,11 @@ impl World {
                 receipt_days: 0,
                 pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
                 title_max: 80,
+                failed_test_pattern: None,
                 second_review: None,
             },
         };
@@ -327,6 +329,8 @@ fn a_pr_opened_by_hand_gets_the_conductors_body_when_the_ticket_has_no_decision(
     world
         .github
         .open_pr(&yard::ports::github::OpenPr {
+            draft: false,
+            labels: Vec::new(),
             repo: REPO.to_string(),
             branch: format!("yard/{ticket}"),
             head: CommitSha("c1".to_string()),
