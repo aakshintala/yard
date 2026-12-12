@@ -2921,6 +2921,7 @@ mod tests {
                     findings: Vec::new(),
                 },
                 files: Vec::new(),
+                cut: false,
             };
             let mut ok = serde_json::to_value(how).unwrap();
             ok["nonce"] = kept.clone().into();
