@@ -14,7 +14,9 @@
 # branches that each pass CI against their own base can leave main unable
 # to build together. A clippy failure on the merged tree is checked against
 # main alone: when main fails too, the failure is main's, and the script says
-# so and passes; main's fix-forward owns it.
+# so and passes; main's fix-forward owns it. Cargo exits 101 for a failure of
+# its own as well (a read-only target dir, no network), so main's failure
+# counts only with rustc's `error: could not compile` in its output.
 #
 # Usage: merge-check.sh [<crate dir>], default the directory above this script.
 # CARGO names the cargo to run, default `cargo`.
@@ -145,7 +147,7 @@ for dir in $dirs; do
   if [ "$main_status" -eq 0 ]; then
     echo "merge-check.sh: clippy fails on the merge with main and passes on main: the merge does not build"
     failed=1
-  elif [ "$main_status" -eq 101 ]; then
+  elif [ "$main_status" -eq 101 ] && grep -q '^error: could not compile' "$scratch/main.log"; then
     echo "merge-check.sh: clippy fails on main too: the failure is main's, so this merge is not held for it"
     tail -n 20 "$scratch/main.log"
   else

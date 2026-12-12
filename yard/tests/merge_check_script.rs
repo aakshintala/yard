@@ -108,10 +108,14 @@ echo "$PWD $*" >> "$CLIPPY_LOG"
 case "$PWD" in
   */main/yard|*/main/app)
     seq 1 300 | sed 's/^/   Compiling crate-/'
-    if [ -n "${MAIN_EXIT:-}" ]; then exit "$MAIN_EXIT"; fi ;;
+    if [ -n "${MAIN_EXIT:-}" ]; then
+      echo "error: failed to create directory: Operation not permitted"
+      exit "$MAIN_EXIT"
+    fi ;;
 esac
 if [ -e broken ] || { [ -e half1 ] && [ -e half2 ]; }; then
   echo "error[E0599]: no field \`lane\` on type \`JobSpec\`"
+  echo "error: could not compile \`yard\` (lib) due to 1 previous error"
   exit 101
 fi
 "#;
@@ -343,6 +347,22 @@ fn a_main_only_cargo_that_does_not_run_to_a_result_holds_the_merge() {
     assert_eq!(output.status.code(), Some(1), "{}", text(&output));
     assert!(
         text(&output).contains("did not run to a result (exit 2)"),
+        "{}",
+        text(&output)
+    );
+    assert_eq!(ran.len(), 2, "{ran:?}");
+}
+
+#[test]
+fn a_main_only_cargo_that_fails_with_101_but_compiled_nothing_holds_the_merge() {
+    let clone = Clone::new("main-env-101");
+    clone.diverge("yard/half2", "yard/half1", true);
+
+    let (output, ran) = clone.run_with(&[("MAIN_EXIT", "101")]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(
+        text(&output).contains("did not run to a result (exit 101)"),
         "{}",
         text(&output)
     );
