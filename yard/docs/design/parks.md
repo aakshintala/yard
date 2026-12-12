@@ -66,7 +66,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 |---|---|---|
 | `questions` | The role that filed the ticket; surveyor when no role did | The filer knows what was meant |
 | `question` (pipeline.md, P3) | By the question's `kind`: `design` surveyor, `process` flywheel, `tools` switchyard | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
-| `spec_gap` (review-rounds.md) | The role that filed the ticket; surveyor when no role did | The same |
+| `spec_gap` (review-rounds.md) | The role that filed the ticket; when no role did, the repo's `import.triage` role, and surveyor when that is unset | The same |
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |
 | `cause_not_found` (review-rounds.md) | surveyor | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |

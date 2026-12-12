@@ -111,6 +111,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             pr_template: Default::default(),
             title_max: 80,
             failed_test_pattern: None,
+            second_review: None,
         },
     };
     let outcome = conductor.run(ticket).unwrap().outcome;

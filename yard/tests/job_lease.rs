@@ -159,6 +159,7 @@ impl World {
                 pr_template: Default::default(),
                 title_max: 80,
                 failed_test_pattern: None,
+                second_review: None,
             },
         };
         conductor.run(ticket).map(|report| report.outcome)
