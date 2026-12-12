@@ -95,6 +95,10 @@ pub struct Config {
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
+    /// The repo's `failed_test_pattern`, with which main's failed CI logs
+    /// are read for the known failing tests a brief names. `None`: the
+    /// libtest line.
+    pub failed_test_pattern: Option<crate::ports::github::TestPatterns>,
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
@@ -1977,13 +1981,22 @@ impl Conductor<'_> {
         // Only the jobs that write to the branch are told of the work on it:
         // build, diagnose and fix, the repairs of a failed check and of a
         // conflicting merge of main included, which run as a build or fix job.
-        let existing = match step {
-            Step::Diagnose | Step::Build | Step::Fix => self.existing_work(ticket)?,
-            Step::Check if facts.check_failed.is_some() => self.existing_work(ticket)?,
-            Step::MergeMain if facts.merge_repair.is_some() => self.existing_work(ticket)?,
-            _ => None,
+        // They are also the jobs that run the tests, and are told main's
+        // known failing tests (order.md section 4).
+        let writes = match step {
+            Step::Diagnose | Step::Build | Step::Fix => true,
+            Step::Check => facts.check_failed.is_some(),
+            Step::MergeMain => facts.merge_repair.is_some(),
+            _ => false,
         };
-        let brief = self.brief(ticket, existing.as_deref())?;
+        let existing = match writes {
+            true => self.existing_work(ticket)?,
+            false => None,
+        };
+        let mut brief = self.brief(ticket, existing.as_deref())?;
+        if writes {
+            brief.push_str(&known_failures_note(&self.known_failures(ticket)?));
+        }
         let event = match step {
             Step::Claim => {
                 // The host goes in the record before anything touches its
@@ -3618,6 +3631,45 @@ impl Conductor<'_> {
             brief.push_str(&override_section(found));
         }
         Ok(brief)
+    }
+
+    /// Main's known failing tests (order.md section 4, DECISION-trial-1),
+    /// read fresh for each brief, each by exact name once with the ticket
+    /// that owns it: first each test an open host ticket of the repo names
+    /// (the check's base run filed it, `host.filed`), with that ticket;
+    /// then, while main is red, each test main's head's failed CI logs name,
+    /// read with the repo's `failed_test_pattern`, with the ticket marked
+    /// `fixes_main` (`None`: no fix ticket yet). Empty with neither: a test
+    /// whose host ticket closed, or that main's CI no longer fails, is not
+    /// listed.
+    fn known_failures(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Vec<(String, Option<TicketId>)>, ConductorError> {
+        let mut known: Vec<(String, Option<TicketId>)> = self
+            .store
+            .open_host_failures(&ticket.repo)?
+            .into_iter()
+            .map(|(test, host)| (test, Some(host)))
+            .collect();
+        let Some(commit) = self.red_main(ticket)?.and_then(|red| red.commit) else {
+            return Ok(known);
+        };
+        let pattern = self
+            .config()
+            .failed_test_pattern
+            .as_ref()
+            .and_then(|patterns| patterns.compile().ok());
+        let fix = self.store.red_main_fix(&ticket.repo)?;
+        let github = self.github.for_ticket(ticket.id);
+        for FailedLog { log, .. } in github.failed_logs(&ticket.repo, &commit)? {
+            for test in crate::ports::github::log_failed_tests(pattern.as_ref(), &log) {
+                if !known.iter().any(|(listed, _)| *listed == test) {
+                    known.push((test, fix));
+                }
+            }
+        }
+        Ok(known)
     }
 
     /// For a ticket whose work exists on its `branch`, the paragraph that
@@ -6731,6 +6783,29 @@ fn main_red_note(repo: &str, red: &RedMain) -> String {
          and its check runs again once main is green.\n",
         red.what()
     )
+}
+
+/// The section a brief of a job that runs the tests gets listing main's
+/// known failing tests (order.md section 4); nothing when there are none.
+fn known_failures_note(known: &[(String, Option<TicketId>)]) -> String {
+    if known.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from(
+        "\n\n## Main's known failing tests\n\nThese tests fail on main now, each with the \
+         ticket that owns it:\n\n",
+    );
+    for (test, owner) in known {
+        let owner = owner.map_or_else(|| "no fix ticket yet".to_string(), |id| id.to_string());
+        text.push_str(&format!("- `{test}`: {owner}\n"));
+    }
+    text.push_str(
+        "\nWhen your test run fails only on tests named here, by exact name, the failures are \
+         main's, not yours: do not end blocked for them. Finish the ticket and end `done`, with \
+         a line in `check` naming them as main's known failures, each with its ticket. A failure \
+         of any test not named here is yours.\n",
+    );
+    text
 }
 
 /// The job whose `no_block` retry is recorded: its log and runner handle.

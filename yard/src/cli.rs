@@ -6868,6 +6868,11 @@ fn run_pass(
             ),
             pr_template: env.config.templates.pr(&repo).clone(),
             title_max: env.config.tickets.title_max,
+            failed_test_pattern: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.failed_test_pattern.clone()),
             second_review: env
                 .config
                 .repos
@@ -12485,6 +12490,17 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
                 reply("", 200, "[]")
             }
             "POST /repos/example/widgets/pulls" => reply("", 201, pull),
+            // The build brief reads main's CI for its known failing tests.
+            "GET /repos/example/widgets/commits/main/check-runs?per_page=100&page=1" => reply(
+                "",
+                200,
+                r#"{"total_count": 1, "check_runs": [{"id": 1, "name": "ci",
+                    "status": "completed", "conclusion": "success",
+                    "app": {"slug": "other-ci"}}]}"#,
+            ),
+            "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => {
+                reply("", 200, r#"{"state": "success", "statuses": []}"#)
+            }
             other => reply("", 404, &format!("unexpected `{other}`")),
         }
     }
