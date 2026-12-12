@@ -81,7 +81,7 @@ pub fn take(
         || config.check_timeout(),
         |settings| config.repo_check_timeout(settings),
     );
-    let mut need = Need::of(config, &repo, lane);
+    let mut need = Need::of_ticket(config, store, &repo, lane);
     need.hold_secs = Some(timeout.as_secs()).filter(|secs| *secs > 0);
     need.claim_within = Some(CLAIM_WITHIN);
     let host_slots = shared.slots(&host);

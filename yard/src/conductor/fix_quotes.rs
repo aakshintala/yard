@@ -141,6 +141,8 @@ mod tests {
             body: body.to_string(),
             state: FindingState::Open,
             cause: Cause::Implementation,
+            blocks_main: false,
+            follow_up: None,
         }
     }
 

@@ -697,7 +697,7 @@ pub fn run_pass_on(
     let repo = ports.store.ticket(ticket)?.repo;
     let need = |id: TicketId| {
         let now = live.map(crate::config::Live::get);
-        gate::Need::of(now.as_deref().unwrap_or(config), &repo, id)
+        gate::Need::of_ticket(now.as_deref().unwrap_or(config), ports.store, &repo, id)
     };
     let clear_one = |ticket: TicketId| {
         let repo = ports.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
@@ -915,6 +915,7 @@ pub fn reserve_unfinished(
             disk_gb: hold.disk_gb,
             hold_secs: None,
             claim_within: None,
+            fix: false,
         };
         slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
         if let Some(left) = unclaimed_for {

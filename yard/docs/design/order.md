@@ -359,3 +359,16 @@ Started first only within a milestone. Milestone order stays strict, but a start
 - [ ] A started ticket of a later milestone sorts before an unstarted ticket of an earlier one at the same priority (test).
 - [ ] An urgent unstarted ticket still sorts before a normal started one, and a fix for red main before both (tests).
 - [ ] Two started tickets keep milestone order, then id (test).
+
+## Amendment 2026-12-12: the fix of a red main goes first for a build slot and gets one review round
+
+From DECISION-trial-1, ratified by design on 12-12 (t-623). While main was red, a fix for it waited like any other ticket.
+
+### The rule
+
+While a ticket carries `fixes_main` and its repo's main is red (as section 4 reads it for effective priority):
+
+- A build of the ticket (a check, or a lane's `yard slot run`) takes the next free build slot of its host ahead of every waiting build without the mark, on any host it fits. A build without the mark that would fit waits with `build_slot` cause `main_fix` while such a fix waits and would fit too. A fix the host does not fit (its repo's ceiling, memory, disk) holds nobody back. Section 3's rejection of ordering build slots by priority stands for every other ticket.
+- It gets one review round: review-rounds.md, Amendment 2026-12-12. Only findings marked `blocks_main` go to a fix; the rest become follow-up tickets.
+
+When main is green or the mark is cleared, the ticket's builds wait in the plain order again and its findings take the normal rounds. The PR still passes the required `check`; nothing here skips CI.

@@ -8213,6 +8213,7 @@ mod tests {
         world.new_ticket("Work", &[]);
         let findings: Vec<String> = bodies.iter().map(|body| body.to_string()).collect();
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: findings
                 .iter()
                 .map(|body| (body.clone(), Cause::Implementation))
@@ -8252,6 +8253,7 @@ mod tests {
         let world = World::new("finding-stuck");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![("off by one\nin the loop".to_string(), Cause::Implementation)],
         };
         world
@@ -8292,6 +8294,7 @@ mod tests {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![("doc line a user sees".to_string(), Cause::Implementation)],
         };
         world
@@ -8323,6 +8326,174 @@ mod tests {
             .filter(|spec| spec.kind == JobKind::Fix)
             .map(|spec| spec.brief)
             .collect()
+    }
+
+    /// A ticket marked `fixes_main` on a red main, in milestone `v1`, whose
+    /// review gives `findings`, with those at the places in `blocks_main`
+    /// marked as leaving main red.
+    fn red_main_fix(name: &str, findings: &[(&str, Cause)], blocks_main: &[usize]) -> World {
+        let world = World::new(name);
+        world.new_ticket(
+            "Fix main",
+            &["--by", "surveyor", "--fixes-main", "--why", "x fails"],
+        );
+        world.store.set_milestone(TicketId(1), Some("v1")).unwrap();
+        world.github.set_main_red("main-1", &["ci"]);
+        let review = JobOutput::Review {
+            findings: findings
+                .iter()
+                .map(|(text, cause)| (text.to_string(), *cause))
+                .collect(),
+            blocks_main: blocks_main.to_vec(),
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        world
+    }
+
+    /// order.md, Amendment 2026-12-12: a `fixes_main` ticket on a red main
+    /// gets one review round. A finding not marked `blocks_main`, a
+    /// `spec_gap` one included, is deferred to a follow-up ticket in the
+    /// parent's milestone that links it; no fix runs, and the ticket merges.
+    /// The review's brief names main's failing check.
+    #[test]
+    fn a_red_mains_fix_stops_after_one_round_and_files_the_rest() {
+        let world = red_main_fix(
+            "red-main-defer",
+            &[
+                ("src/a.rs:3: an unrelated name", Cause::Implementation),
+                ("which unit is the timeout in", Cause::SpecGap),
+            ],
+            &[],
+        );
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert!(fix_briefs(&world).is_empty());
+        let reviews: Vec<String> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Review)
+            .map(|spec| spec.brief)
+            .collect();
+        assert!(reviews[0].contains("## Main is red"), "{}", reviews[0]);
+        assert!(reviews[0].contains("`ci`"), "{}", reviews[0]);
+        assert!(reviews[0].contains("blocks_main"), "{}", reviews[0]);
+
+        let findings = world.store.findings(TicketId(1)).unwrap();
+        assert_eq!(findings.len(), 2);
+        let record = world.store.events(TicketId(1)).unwrap();
+        for finding in &findings {
+            assert_eq!(finding.state, crate::store::FindingState::Deferred);
+            let follow_up = finding.follow_up.unwrap();
+            let deferred = record
+                .iter()
+                .find(|e| e.name == "finding.deferred" && e.payload["finding"] == finding.id.0)
+                .unwrap();
+            assert_eq!(deferred.payload["ticket"], follow_up.to_string());
+            let filed = world.store.ticket(follow_up).unwrap();
+            assert_eq!(filed.milestone.as_deref(), Some("v1"));
+            assert!(
+                filed.body.contains(&format!("finding {}", finding.id)),
+                "{}",
+                filed.body
+            );
+            assert!(filed.body.contains("t-1"), "{}", filed.body);
+        }
+        assert!(record.iter().any(|e| e.name == "merge.done"));
+    }
+
+    /// A finding marked `blocks_main` still gets a fix round, and is the only
+    /// one sent to it; the others are deferred. The verify after the fix
+    /// splits its findings the same way: a new finding it adds is deferred.
+    #[test]
+    fn a_finding_that_leaves_main_red_gets_a_fix_round() {
+        let world = red_main_fix(
+            "red-main-blocks",
+            &[
+                ("src/a.rs:3: an unrelated name", Cause::Implementation),
+                ("src/b.rs:9: main's test still fails", Cause::Implementation),
+            ],
+            &[1],
+        );
+        let verify = JobOutput::Verify {
+            quotes: Vec::new(),
+            reading: None,
+            open: Vec::new(),
+            new: vec!["src/b.rs:10: the fix leaks a handle".to_string()],
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
+            titles: Default::default(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, verify);
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let fixes: Vec<JobSpec> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix)
+            .collect();
+        assert_eq!(fixes.len(), 1);
+        let sent: Vec<FindingId> = fixes[0].findings.iter().map(|f| f.id).collect();
+        assert_eq!(sent, [FindingId(2)]);
+        let findings = world.store.findings(TicketId(1)).unwrap();
+        let states: Vec<_> = findings.iter().map(|f| (f.id.0, f.state)).collect();
+        use crate::store::FindingState::{Closed, Deferred};
+        assert_eq!(states, [(1, Deferred), (2, Closed), (3, Deferred)]);
+        assert!(findings[1].blocks_main);
+    }
+
+    /// With main green, or the mark cleared, a `fixes_main` ticket's
+    /// findings go to the normal fix rounds.
+    #[test]
+    fn with_main_green_or_the_mark_cleared_the_normal_rounds_apply() {
+        for case in ["green", "cleared"] {
+            let world = red_main_fix(
+                &format!("red-main-{case}"),
+                &[("src/a.rs:3: an unrelated name", Cause::Implementation)],
+                &[],
+            );
+            match case {
+                "green" => world.github.set_base(crate::ports::github::BaseCi::Green),
+                _ => {
+                    let clear = ["ticket", "fixes-main", "t-1", "--by", "surveyor", "--clear"];
+                    world.yard(&clear).unwrap();
+                }
+            }
+            let verify = JobOutput::Verify {
+                quotes: Vec::new(),
+                reading: None,
+                open: Vec::new(),
+                new: Vec::new(),
+                surveyor: Vec::new(),
+                preexisting: Vec::new(),
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
+                titles: Default::default(),
+            };
+            world
+                .jobs
+                .script(JobKind::Verify, JobState::Succeeded, verify);
+            // Cleared on a red main, the ticket waits at its merge as any.
+            let done = drive(&world);
+            if case == "green" {
+                assert_eq!(done.code, EXIT_DONE, "{case}: {}", done.text);
+            }
+            assert_eq!(fix_briefs(&world).len(), 1, "{case}: {}", done.text);
+            let findings = world.store.findings(TicketId(1)).unwrap();
+            assert_eq!(
+                findings[0].state,
+                crate::store::FindingState::Closed,
+                "{case}"
+            );
+            assert_eq!(findings[0].follow_up, None, "{case}");
+        }
     }
 
     /// A ruling on a `surveyor` park takes the held finding out of the hold
@@ -8595,6 +8766,7 @@ mod tests {
         let world = World::new("settle-stuck-keeps");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![
                 ("off by one".to_string(), Cause::Implementation),
                 ("typo".to_string(), Cause::Implementation),
@@ -8650,6 +8822,7 @@ mod tests {
         let world = World::new("settle-after-tier");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
@@ -8705,6 +8878,7 @@ mod tests {
         let world = World::new("settle-stuck");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
@@ -9485,6 +9659,7 @@ mod tests {
         let world = World::new("spec-gap");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "which unit is the timeout in\nseconds or ms".to_string(),
                 Cause::SpecGap,
@@ -9624,6 +9799,7 @@ mod tests {
         let world = World::new("environment-finding");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "the widget test fails\nmore".to_string(),
                 Cause::Implementation,
@@ -9704,6 +9880,7 @@ mod tests {
         let world = World::new("environment-ruling");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![
                 ("the widget test fails".to_string(), Cause::Implementation),
                 ("the unit is unsettled".to_string(), Cause::Implementation),
@@ -9873,6 +10050,7 @@ mod tests {
         let world = World::new("not-a-gap");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![("which unit?".to_string(), Cause::SpecGap)],
         };
         world
@@ -9983,6 +10161,7 @@ mod tests {
         let world = World::new("settle-spec-gap");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![("which unit?".to_string(), Cause::SpecGap)],
         };
         world
@@ -10493,6 +10672,7 @@ mod tests {
 
         // The review finds one thing; its fix is pushed.
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
@@ -10526,6 +10706,7 @@ mod tests {
             .unwrap();
         store.unpark(TicketId(1), "owner", || Ok(())).unwrap();
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
@@ -10563,6 +10744,7 @@ mod tests {
         let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
         world.yard(&unpark).unwrap();
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![("off by one".to_string(), Cause::Implementation)],
         };
         world
@@ -12104,6 +12286,7 @@ mod tests {
         let world = World::new("run-wait");
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "The widget drops its fourth item.".to_string(),
                 Cause::Implementation,

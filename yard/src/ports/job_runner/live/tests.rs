@@ -289,6 +289,8 @@ impl Setup {
             body: "The widget drops its fourth item.".to_string(),
             state: FindingState::Open,
             cause: Cause::TestGap,
+            blocks_main: false,
+            follow_up: None,
         };
         JobSpec {
             command: None,

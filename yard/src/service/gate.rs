@@ -166,6 +166,10 @@ pub struct Need {
     /// For a `yard slot run`: how long the hold waits for its guard to claim
     /// it before it is given back. `None` for a check.
     pub claim_within: Option<Duration>,
+    /// The ticket is its repo's `fixes_main` and main is red: it takes the
+    /// next free slot ahead of every build without the mark that waits on
+    /// the host (order.md, Amendment 2026-12-12).
+    pub fix: bool,
 }
 
 impl Need {
@@ -180,8 +184,33 @@ impl Need {
             disk_gb: settings.map_or(0, |repo| repo.build_free_gb),
             hold_secs: None,
             claim_within: None,
+            fix: false,
         }
     }
+
+    /// [`Need::of`], marked as a red main's fix when `ticket` is one now.
+    pub fn of_ticket(
+        config: &crate::config::Config,
+        store: &Store,
+        repo: &str,
+        ticket: TicketId,
+    ) -> Need {
+        Need {
+            fix: fixes_red_main(store, ticket),
+            ..Need::of(config, repo, ticket)
+        }
+    }
+}
+
+/// Whether `ticket` carries the `fixes_main` mark while its repo's main is
+/// red, as the job slots read it ([`job_ask_in`]). A failed read is no fix:
+/// the build then waits in the plain order.
+pub fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
+    store.effective_priorities().is_ok_and(|effective| {
+        effective
+            .get(&ticket)
+            .is_some_and(|e| e.fixes_main_at.is_some())
+    })
 }
 
 /// How long a `yard slot run`'s hold may go on after its command's timeout
@@ -241,6 +270,9 @@ pub enum HeldBack {
     /// Free space on the lanes disk, less what running builds were
     /// promised, is short of the build's need plus the disk's floor.
     Disk { have_gb: u64, need_gb: u64 },
+    /// A red main's fix that fits the host waits for a slot, and takes it
+    /// first (order.md, Amendment 2026-12-12).
+    MainFix { ticket: Option<TicketId> },
 }
 
 impl HeldBack {
@@ -262,6 +294,7 @@ impl HeldBack {
             HeldBack::Unkept { .. } => "unkept",
             HeldBack::Memory { .. } => "memory",
             HeldBack::Disk { .. } => "disk",
+            HeldBack::MainFix { .. } => "main_fix",
         }
     }
 }
@@ -281,6 +314,17 @@ impl std::fmt::Display for HeldBack {
                 write!(f, "{repo}'s build cache is being cleared on this host")
             }
             HeldBack::Unkept { why } => write!(f, "the slot's hold could not be kept: {why}"),
+            HeldBack::MainFix {
+                ticket: Some(ticket),
+            } => {
+                write!(
+                    f,
+                    "a free slot goes first to {ticket}, the fix for red main"
+                )
+            }
+            HeldBack::MainFix { ticket: None } => {
+                write!(f, "a free slot goes first to the fix for red main")
+            }
             HeldBack::Memory { have_mb, need_mb } => write!(
                 f,
                 "{have_mb} MB of memory is free to promise, under the {need_mb} MB the build and the floor need"
@@ -347,6 +391,9 @@ struct Taken {
     handles: HashMap<JobHandle, String>,
     /// How many starts are waiting for a slot.
     queued: usize,
+    /// The takes waiting for a slot that are a red main's fix, by key, each
+    /// with its need: while one of them fits, no other take is given a slot.
+    fixes: HashMap<String, Need>,
     /// What the host last read of its disks and memory; `None` before its
     /// first reading, and then nothing is guarded.
     gauges: Option<Gauges>,
@@ -424,7 +471,23 @@ impl Taken {
     /// Why a build needing `need` may not start now, or `None` when it may.
     /// Read, tested and, by the caller, promised under one lock, so two
     /// builds cannot both pass on one reading.
+    /// What holds a build asking `need` now: [`Taken::fits`], and for a
+    /// build that is not a red main's fix, a waiting fix that would fit.
     fn held(&self, cap: u32, need: &Need) -> Option<HeldBack> {
+        if let Some(why) = self.fits(cap, need) {
+            return Some(why);
+        }
+        if need.fix {
+            return None;
+        }
+        self.fixes
+            .values()
+            .find(|fix| self.fits(cap, fix).is_none())
+            .map(|fix| HeldBack::MainFix { ticket: fix.ticket })
+    }
+
+    /// What holds a build asking `need` on the host alone, waiters aside.
+    fn fits(&self, cap: u32, need: &Need) -> Option<HeldBack> {
         if self.keys.len() >= cap as usize {
             return Some(HeldBack::Full);
         }
@@ -974,6 +1037,9 @@ impl BuildSlots {
             return Ok(*number);
         }
         taken.queued += 1;
+        if need.fix {
+            taken.fixes.insert(key.to_string(), need.clone());
+        }
         self.changed.notify_all();
         let mut cause = None;
         let granted = loop {
@@ -1016,6 +1082,7 @@ impl BuildSlots {
                 .0;
         };
         taken.queued -= 1;
+        taken.fixes.remove(key);
         if let Ok(number) = granted {
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
@@ -2445,6 +2512,7 @@ mod tests {
             disk_gb,
             hold_secs: None,
             claim_within: None,
+            fix: false,
         }
     }
 
@@ -3388,7 +3456,8 @@ mod tests {
             | HeldBack::Clearing { .. }
             | HeldBack::Unkept { .. }
             | HeldBack::Memory { .. }
-            | HeldBack::Disk { .. } => held.cause(),
+            | HeldBack::Disk { .. }
+            | HeldBack::MainFix { .. } => held.cause(),
         };
         let held =
             |slots: &BuildSlots, need: &Need| slots.take("b", Duration::ZERO, need).unwrap_err();
@@ -3456,6 +3525,72 @@ mod tests {
         slots.set_gauges(Some(reading(20_000, 100)));
         assert_eq!(waiting.join().unwrap(), Ok(1));
         assert_eq!(told.try_iter().collect::<Vec<_>>(), Vec::<&str>::new());
+    }
+
+    /// order.md, Amendment 2026-12-12: a red main's fix takes the next free
+    /// slot ahead of a build without the mark that waited longer; the other
+    /// waits as `main_fix` and takes the slot after it. A fix the host does
+    /// not fit holds nobody back.
+    #[test]
+    fn a_red_mains_fix_takes_the_next_free_slot_first() {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("x", None);
+        let (tell, told) = std::sync::mpsc::channel();
+        let plain = {
+            let (slots, tell) = (slots.clone(), tell.clone());
+            std::thread::spawn(move || {
+                let noted = |why: &HeldBack| tell.send(("plain", why.cause())).unwrap();
+                let got = slots.take_noting("plain", FOREVER, &need("small", 0, 0), &noted);
+                tell.send(("plain", "took")).unwrap();
+                got
+            })
+        };
+        assert_eq!(told.recv().unwrap(), ("plain", "full"));
+        let fix = Need {
+            fix: true,
+            ticket: Some(TicketId(2)),
+            ..need("small", 0, 0)
+        };
+        let fixing = {
+            let (slots, tell) = (slots.clone(), tell.clone());
+            std::thread::spawn(move || {
+                let noted = |why: &HeldBack| tell.send(("fix", why.cause())).unwrap();
+                let got = slots.take_noting("fix", FOREVER, &fix, &noted);
+                tell.send(("fix", "took")).unwrap();
+                got
+            })
+        };
+        assert_eq!(told.recv().unwrap(), ("fix", "full"));
+        slots.free_key("x");
+        let mut seen = Vec::new();
+        while seen.last() != Some(&("fix", "took")) {
+            seen.push(told.recv().unwrap());
+        }
+        assert!(!seen.contains(&("plain", "took")), "{seen:?}");
+        assert_eq!(fixing.join().unwrap(), Ok(1));
+        assert!(seen.contains(&("plain", "main_fix")), "{seen:?}");
+        slots.free_key("fix");
+        assert_eq!(plain.join().unwrap(), Ok(1));
+
+        // A fix held by its repo's ceiling does not hold back another repo.
+        let slots = BuildSlots::new(2);
+        let ceiling = Need {
+            builds: Some(1),
+            fix: true,
+            ..need("large", 0, 0)
+        };
+        slots.reserve_with("l1", None, ceiling.clone());
+        let waiting = Arc::new(slots);
+        let fixing = {
+            let slots = waiting.clone();
+            std::thread::spawn(move || slots.take("fix", Duration::from_millis(300), &ceiling))
+        };
+        waiting.until(|taken| taken.fixes.contains_key("fix"));
+        assert_eq!(
+            waiting.take("small", Duration::ZERO, &need("small", 0, 0)),
+            Ok(2)
+        );
+        assert!(fixing.join().unwrap().is_err());
     }
 
     /// A check held for a build slot waits as `build_slot` on the pass's

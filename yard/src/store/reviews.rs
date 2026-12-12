@@ -28,6 +28,10 @@ pub enum FindingState {
     Open,
     /// Fixed, or refuted with evidence a verify accepted.
     Closed,
+    /// Closed with no fix while its ticket fixes a red main: the finding
+    /// was right, and a follow-up ticket carries it (order.md, Amendment
+    /// 2026-12-12). It counts no review miss.
+    Deferred,
 }
 
 /// Why a finding exists. Stored in `findings.cause`; NULL there, from a
@@ -66,6 +70,9 @@ impl Cause {
         Cause::Environment,
     ];
 }
+
+/// The event a deferred finding appends to its ticket's record.
+pub const FINDING_DEFERRED: &str = "finding.deferred";
 
 /// The causes a verify set, by finding id: what `verify.done` carries.
 pub type Causes = std::collections::BTreeMap<FindingId, Cause>;
@@ -107,6 +114,10 @@ pub struct Finding {
     pub state: FindingState,
     /// NULL in the store reads as [`Cause::Implementation`].
     pub cause: Cause,
+    /// The reviewer said the change does not fix its repo's red main.
+    pub blocks_main: bool,
+    /// The follow-up ticket a deferred finding was filed as.
+    pub follow_up: Option<TicketId>,
 }
 
 /// The cause in column `index`: NULL reads as [`Cause::Implementation`].
@@ -132,6 +143,22 @@ impl Store {
         findings: &[(String, Cause)],
         event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
+        self.record_review_marked(held, kind, commit, job, findings, &[], event)
+    }
+
+    /// [`Store::record_review`], marking the findings at the places in
+    /// `blocks_main` as saying the change does not fix red main.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_review_marked(
+        &self,
+        held: Held<'_>,
+        kind: ReviewKind,
+        commit: &CommitSha,
+        job: JobId,
+        findings: &[(String, Cause)],
+        blocks_main: &[usize],
+        event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
+    ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
         let open = text(&FindingState::Open)?;
         let kind = text(&kind)?;
         self.while_held(held, || {
@@ -142,11 +169,12 @@ impl Store {
                 |row| row.get(0),
             )?;
             let mut ids = Vec::with_capacity(findings.len());
-            for (body, cause) in findings {
+            for (n, (body, cause)) in findings.iter().enumerate() {
+                let blocks = i64::from(blocks_main.contains(&n));
                 let id = self.conn.query_row(
-                    "INSERT INTO findings (review_id, body, state, cause)
-                     VALUES (?1, ?2, ?3, ?4) RETURNING id",
-                    params![review, body, open, text(cause)?],
+                    "INSERT INTO findings (review_id, body, state, cause, blocks_main)
+                     VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+                    params![review, body, open, text(cause)?, blocks],
                     |row| row.get(0),
                 )?;
                 ids.push(FindingId(id));
@@ -160,7 +188,7 @@ impl Store {
     /// A ticket's open findings, oldest first.
     pub fn open_findings(&self, ticket: TicketId) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT findings.id, review_id, body, state, cause
+            "SELECT findings.id, review_id, body, state, cause, blocks_main, follow_up
              FROM findings JOIN reviews ON reviews.id = findings.review_id
              WHERE reviews.ticket_id = ?1 AND state = ?2 ORDER BY findings.id",
         )?;
@@ -172,6 +200,8 @@ impl Store {
                     body: row.get(2)?,
                     state: parsed(row, 3)?,
                     cause: cause(row, 4)?,
+                    blocks_main: row.get::<_, i64>(5)? != 0,
+                    follow_up: row.get::<_, Option<i64>>(6)?.map(TicketId),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -207,7 +237,7 @@ impl Store {
     /// Every finding of the ticket, open or closed, oldest first.
     pub fn findings(&self, ticket: TicketId) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT findings.id, review_id, body, state, cause
+            "SELECT findings.id, review_id, body, state, cause, blocks_main, follow_up
              FROM findings JOIN reviews ON reviews.id = findings.review_id
              WHERE reviews.ticket_id = ?1 ORDER BY findings.id",
         )?;
@@ -219,6 +249,8 @@ impl Store {
                     body: row.get(2)?,
                     state: parsed(row, 3)?,
                     cause: cause(row, 4)?,
+                    blocks_main: row.get::<_, i64>(5)? != 0,
+                    follow_up: row.get::<_, Option<i64>>(6)?.map(TicketId),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -349,6 +381,45 @@ impl Store {
             let (name, payload) = event(&kept, &surveyor, &causes)?;
             self.append_event(held.ticket, &name, &payload)?;
             Ok(ids)
+        })
+    }
+
+    /// Defer open findings of a ticket that fixes a red main, under its
+    /// claim, in one transaction: for each `(finding, follow-up)`, create
+    /// the follow-up ticket with `milestone`, close the finding as
+    /// [`FindingState::Deferred`] naming it, and append `finding.deferred`
+    /// {`finding`, `ticket`} (order.md, Amendment 2026-12-12). A finding no
+    /// longer open is skipped. Returns the tickets created.
+    pub fn defer_findings(
+        &self,
+        held: Held<'_>,
+        deferred: &[(FindingId, NewTicket)],
+        milestone: Option<&str>,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let state = text(&FindingState::Deferred)?;
+        self.while_held(held, || {
+            let open = self.open_findings(held.ticket)?;
+            let mut created = Vec::new();
+            for (finding, new) in deferred {
+                if !open.iter().any(|known| known.id == *finding) {
+                    continue;
+                }
+                let ticket = self.insert_ticket(new, super::YARDD)?.id;
+                if milestone.is_some() {
+                    self.conn.execute(
+                        "UPDATE tickets SET milestone = ?2 WHERE id = ?1",
+                        params![ticket.0, milestone],
+                    )?;
+                }
+                self.conn.execute(
+                    "UPDATE findings SET state = ?2, follow_up = ?3 WHERE id = ?1",
+                    params![finding.0, state, ticket.0],
+                )?;
+                let payload = serde_json::json!({ "finding": finding, "ticket": ticket });
+                self.append_event(held.ticket, FINDING_DEFERRED, &payload)?;
+                created.push(ticket);
+            }
+            Ok(created)
         })
     }
 
@@ -545,6 +616,8 @@ mod tests {
                 body: "missing test".to_string(),
                 state: FindingState::Open,
                 cause: Cause::TestGap,
+                blocks_main: false,
+                follow_up: None,
             }
         );
         // The verify's new finding is open and its event carries the id.

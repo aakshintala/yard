@@ -286,6 +286,14 @@ pub enum Event {
         finding: FindingId,
         ticket: TicketId,
     },
+    /// `finding` closed as deferred, filed as the follow-up `ticket`: its
+    /// ticket fixes a red main and the finding did not say the change
+    /// leaves main red (order.md, Amendment 2026-12-12).
+    #[serde(rename = "finding.deferred")]
+    FindingDeferred {
+        finding: FindingId,
+        ticket: TicketId,
+    },
     /// A ticket was filed for `text`: a verify saw a defect in code the fix
     /// did not touch. Filed once per text across every record.
     #[serde(rename = "sighting.filed")]
