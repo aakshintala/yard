@@ -1067,7 +1067,7 @@ pub enum HostCommand {
     Resume {
         host: String,
         /// `<node>:<model>` as `yard status` names it, such as
-        /// `review:gpt-5:high`; `<node>` alone resumes every model of it.
+        /// `code_review:gpt-5:high`; `<node>` alone resumes every model of it.
         step: String,
         /// Who resumes it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.

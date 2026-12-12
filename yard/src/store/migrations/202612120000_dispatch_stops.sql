@@ -5,14 +5,18 @@
 -- and the model entry.
 --
 -- `dispatch_streaks` holds the run of identical instant failures counted so
--- far, one row per host, node and model. `error` is the failure's first
--- line with ids and numbers stripped. A success, a failure that reached a
--- model, or a different error ends or restarts the run.
+-- far, one row per host, node and model. `key` is the failure's whole text
+-- with ids and numbers stripped, which two failures must share to be one
+-- run; `error` is its first line, for the stop to show. `job` is the last
+-- job counted, so one job is never counted twice. A success, a failure that
+-- reached a model, or a different error ends or restarts the run.
 CREATE TABLE dispatch_streaks (
     host  TEXT    NOT NULL,
     node  TEXT    NOT NULL,
     model TEXT    NOT NULL,
+    key   TEXT    NOT NULL,
     error TEXT    NOT NULL,
+    job   INTEGER NOT NULL,
     count INTEGER NOT NULL,
     PRIMARY KEY (host, node, model)
 ) STRICT;

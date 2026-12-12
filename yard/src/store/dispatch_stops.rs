@@ -14,10 +14,13 @@ use serde_json::{Value, json};
 use super::conditions::ResetFlag;
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::types::{JobId, Timestamp};
 
-/// The longest error a stop keeps, in bytes.
+/// The longest error a stop shows, in bytes.
 const ERROR_MAX: usize = 300;
+
+/// How much of an error is compared, in bytes: past it two errors are one.
+const KEY_MAX: usize = 16 * 1024;
 
 /// One stop in force, or one ended by a resume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -69,31 +72,65 @@ pub fn stopped_why(host: &str, error: &str) -> String {
     format!("{STOPPED}{host} after repeated instant failures: {error}")
 }
 
-/// `text`'s first non-blank line with ids and numbers stripped: each word
-/// holding a digit reads `#`. Two failures are the same error when this is
-/// equal.
+/// `text` with its ids and numbers stripped: each run of digits reads `#`,
+/// and so does a word that is a hex id (6 or more hex digits and dashes
+/// holding a digit), whose letters would otherwise tell two ids apart. The
+/// text is kept whole, its lines joined by one space, up to [`KEY_MAX`].
+/// Two failures are the same error when this is equal.
 pub fn error_key(text: &str) -> String {
+    let mut key = String::new();
+    for word in text.split_whitespace() {
+        if !key.is_empty() {
+            key.push(' ');
+        }
+        let trimmed = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let id = trimmed.len() >= 6
+            && trimmed.chars().any(|c| c.is_ascii_digit())
+            && trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+        match id {
+            true => key.push_str(&word.replace(trimmed, "#")),
+            false => {
+                let mut digits = false;
+                for c in word.chars() {
+                    match (c.is_ascii_digit(), digits) {
+                        (true, true) => {}
+                        (true, false) => key.push('#'),
+                        (false, _) => key.push(c),
+                    }
+                    digits = c.is_ascii_digit();
+                }
+            }
+        }
+        if key.len() >= KEY_MAX {
+            break;
+        }
+    }
+    cut(&mut key, KEY_MAX);
+    key
+}
+
+/// What a stop shows of an error: the first line of its key's text, cut to
+/// [`ERROR_MAX`].
+fn error_shown(text: &str) -> String {
     let line = text
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or_default();
-    let words: Vec<&str> = line
-        .split_whitespace()
-        .map(|word| match word.chars().any(|c| c.is_ascii_digit()) {
-            true => "#",
-            false => word,
-        })
-        .collect();
-    let mut key = words.join(" ");
-    if key.len() > ERROR_MAX {
-        let mut cut = ERROR_MAX;
-        while !key.is_char_boundary(cut) {
-            cut -= 1;
+    let mut shown = error_key(line);
+    cut(&mut shown, ERROR_MAX);
+    shown
+}
+
+/// `text` cut to at most `max` bytes, on a char boundary.
+fn cut(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut at = max;
+        while !text.is_char_boundary(at) {
+            at -= 1;
         }
-        key.truncate(cut);
+        text.truncate(at);
     }
-    key
 }
 
 const ROW: &str = "id, host, node, model, error, count, at, alert";
@@ -112,45 +149,48 @@ fn row_stop(row: &rusqlite::Row<'_>) -> rusqlite::Result<DispatchStop> {
 }
 
 impl Store {
-    /// Count a job of `node` on `model` on `host` that failed before any
+    /// Count `job`, of `node` on `model` on `host`, that failed before any
     /// model turn with `error`. The run of such failures goes on while the
-    /// error is the same (by [`error_key`]) and starts again at one when it
-    /// is not. At `after` in a row, the step is stopped on the host:
+    /// whole error is the same (by [`error_key`]) and starts again at one
+    /// when it is not. At `after` in a row, the step is stopped on the host:
     /// `dispatch.stopped` is appended, the role `[alerts] host` names gets
     /// one alert, and the stop is returned. Nothing new while a stop of the
-    /// step on the host is in force.
+    /// step on the host is in force, or for a job already counted.
     pub fn dispatch_failed(
         &self,
         host: &str,
         node: &str,
         model: &str,
+        job: JobId,
         error: &str,
         after: u32,
     ) -> Result<Option<DispatchStop>, StoreError> {
-        let error = error_key(error);
+        let (key, error) = (error_key(error), error_shown(error));
         self.joined(|| {
             if self.dispatch_stop(host, node, model)?.is_some() {
                 return Ok(None);
             }
-            let before: Option<(String, u32)> = self
+            let before: Option<(String, i64, u32)> = self
                 .conn
                 .query_row(
-                    "SELECT error, count FROM dispatch_streaks
+                    "SELECT key, job, count FROM dispatch_streaks
                      WHERE host = ?1 AND node = ?2 AND model = ?3",
                     params![host, node, model],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
             let count = match before {
-                Some((was, count)) if was == error => count + 1,
+                Some((_, counted, _)) if counted == job.0 => return Ok(None),
+                Some((was, _, count)) if was == key => count + 1,
                 _ => 1,
             };
             if count < after.max(1) {
                 self.conn.execute(
-                    "INSERT INTO dispatch_streaks (host, node, model, error, count)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT (host, node, model) DO UPDATE SET error = ?4, count = ?5",
-                    params![host, node, model, error, count],
+                    "INSERT INTO dispatch_streaks (host, node, model, key, error, job, count)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT (host, node, model)
+                     DO UPDATE SET key = ?4, error = ?5, job = ?6, count = ?7",
+                    params![host, node, model, key, error, job.0, count],
                 )?;
                 return Ok(None);
             }
@@ -356,18 +396,57 @@ mod tests {
     }
 
     #[test]
-    fn an_error_is_its_first_line_with_ids_and_numbers_stripped() {
+    fn an_error_is_its_whole_text_with_ids_and_numbers_stripped() {
         assert_eq!(
             error_key("\n this host refuses harness fiber: job-123 is not started\nmore"),
-            "this host refuses harness fiber: # is not started"
+            "this host refuses harness fiber: job-# is not started more"
         );
         assert_eq!(
             error_key("this host refuses harness fiber: job-9 is not started"),
             error_key("this host refuses harness fiber: job-4410 is not started")
         );
+        assert_eq!(
+            error_key("session 3f9a1c07-aaaa-4b2e failed"),
+            error_key("session 90b2d8e4-bbbb-1c7f failed")
+        );
         assert_ne!(
             error_key("this host refuses harness fiber"),
             error_key("this host refuses harness codex")
+        );
+        // A word with a digit in it is not blanked whole.
+        assert_ne!(
+            error_key("cannot start fiber2"),
+            error_key("cannot start codex3")
+        );
+        // Nor is everything after the first line, or after the 300th byte.
+        assert_ne!(
+            error_key("cannot start\nbecause a"),
+            error_key("cannot start\nbecause b")
+        );
+        let long = |tail: &str| format!("{} {tail}", "x".repeat(400));
+        assert_ne!(error_key(&long("a")), error_key(&long("b")));
+        // What a stop shows is still the first line, cut short.
+        assert_eq!(error_shown("\n first 12 line\nsecond"), "first # line");
+        assert!(error_shown(&long("a")).len() <= ERROR_MAX);
+    }
+
+    /// A job is counted once, however often it is offered again.
+    #[test]
+    fn a_job_counts_once() {
+        let (store, _) = store();
+        for _ in 0..9 {
+            assert_eq!(
+                store
+                    .dispatch_failed("box", "fix", "m", JobId(1), "error a", 2)
+                    .unwrap(),
+                None
+            );
+        }
+        assert!(
+            store
+                .dispatch_failed("box", "fix", "m", JobId(2), "error a", 2)
+                .unwrap()
+                .is_some()
         );
     }
 
@@ -380,12 +459,12 @@ mod tests {
         let refused = |n: u32| format!("this host refuses harness fiber: job-{n} is not started");
         for n in 1..5 {
             let stop = store
-                .dispatch_failed("box", "review", "m-1", &refused(n), 5)
+                .dispatch_failed("box", "review", "m-1", JobId(i64::from(n)), &refused(n), 5)
                 .unwrap();
             assert_eq!(stop, None, "failure {n}");
         }
         let stop = store
-            .dispatch_failed("box", "review", "m-1", &refused(5), 5)
+            .dispatch_failed("box", "review", "m-1", JobId(5), &refused(5), 5)
             .unwrap()
             .expect("the fifth stops it");
         assert_eq!(stop.step(), "review:m-1");
@@ -406,7 +485,7 @@ mod tests {
         for n in 6..12 {
             assert_eq!(
                 store
-                    .dispatch_failed("box", "review", "m-1", &refused(n), 5)
+                    .dispatch_failed("box", "review", "m-1", JobId(i64::from(n)), &refused(n), 5)
                     .unwrap(),
                 None
             );
@@ -445,7 +524,14 @@ mod tests {
         // A stop after the resume raises a new alert.
         for n in 1..=5 {
             store
-                .dispatch_failed("box", "review", "m-1", &refused(n), 5)
+                .dispatch_failed(
+                    "box",
+                    "review",
+                    "m-1",
+                    JobId(100 + i64::from(n)),
+                    &refused(n),
+                    5,
+                )
                 .unwrap();
         }
         assert_eq!(alerts(&store).len(), 2);
@@ -455,27 +541,23 @@ mod tests {
     #[test]
     fn a_different_error_or_a_success_resets_the_count() {
         let (store, _) = store();
+        let job = std::cell::Cell::new(0);
+        let fail = |error: &str| {
+            job.set(job.get() + 1);
+            store
+                .dispatch_failed("box", "fix", "m", JobId(job.get()), error, 5)
+                .unwrap()
+        };
         for _ in 0..4 {
-            store
-                .dispatch_failed("box", "fix", "m", "error a", 5)
-                .unwrap();
+            fail("error a");
         }
-        store
-            .dispatch_failed("box", "fix", "m", "error b", 5)
-            .unwrap();
+        fail("error b");
         for _ in 0..3 {
-            store
-                .dispatch_failed("box", "fix", "m", "error a", 5)
-                .unwrap();
+            fail("error a");
         }
         store.dispatch_went_on("box", "fix", "m").unwrap();
         for _ in 0..4 {
-            assert_eq!(
-                store
-                    .dispatch_failed("box", "fix", "m", "error a", 5)
-                    .unwrap(),
-                None
-            );
+            assert_eq!(fail("error a"), None);
         }
         assert!(store.dispatch_stops().unwrap().is_empty());
         assert!(alerts(&store).is_empty());

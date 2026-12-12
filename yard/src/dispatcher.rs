@@ -958,7 +958,20 @@ impl Dispatcher {
         kind: JobKind,
         tier: crate::types::Tier,
     ) -> Fit {
-        let stopped = match self.store.dispatch_stopped(host, &kind.to_string()) {
+        // A review, behaviour or verify that review trust sends to the review
+        // worker runs there whichever host holds the ticket, so a stop of it
+        // is no reason to place the ticket elsewhere.
+        if matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+            && self.store.review_trusted().unwrap_or(true)
+        {
+            return Fit::Fits;
+        }
+        let node = match kind {
+            JobKind::Review | JobKind::Verify => "code_review".to_string(),
+            JobKind::Behaviour => "behaviour_review".to_string(),
+            kind => kind.to_string(),
+        };
+        let stopped = match self.store.dispatch_stopped(host, &node) {
             Ok(stopped) if stopped.is_empty() => return Fit::Fits,
             Ok(stopped) => stopped,
             Err(_) => return Fit::Unread,
