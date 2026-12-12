@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Answer, Console, Request, passkey, writes};
-use crate::push::{LABEL_MAX_BYTES, PushKey, binding, check_endpoint, device_keys, key_path};
-use crate::store::{OWNER, PushSwitches, Store};
+use crate::push::{LABEL_MAX_CHARS, PushKey, binding, check_endpoint, device_keys, key_path};
+use crate::store::{OWNER, PushSwitches, Store, format_stamp};
 
 /// `GET`: the public key, the switches and the devices.
 pub const PUSH: &str = "/api/push";
@@ -60,7 +60,7 @@ impl Console {
         let Some(device) = request.visible.and_then(|id| id.trim().parse::<i64>().ok()) else {
             return;
         };
-        let signed_in = Store::open_configured(&self.config, self.clock.clone())
+        let signed_in = Store::open_configured(&self.config.get(), self.clock.clone())
             .and_then(|store| self.signed_in(&store, request));
         if matches!(signed_in, Ok(true)) {
             self.shared.push.seen(device, self.clock.monotonic());
@@ -108,7 +108,7 @@ impl Console {
 
     /// `GET /api/push`. The private half of the key is never in it.
     fn push_read(&self) -> Answer {
-        let key = match PushKey::open(&key_path(&self.config)) {
+        let key = match PushKey::open(&key_path(&self.config.get())) {
             Ok(key) => key,
             Err(error) => {
                 eprintln!("yardd: console {PUSH}: the push key: {error}");
@@ -117,6 +117,7 @@ impl Console {
         };
         let contact = self
             .config
+            .get()
             .console
             .as_ref()
             .is_some_and(|console| console.push_contact.is_some());
@@ -136,8 +137,8 @@ impl Console {
                 .collect();
             Ok(Some(json!({
                 "public_key": key.public(),
-                "fingerprint": key.fingerprint(),
-                "made_at": key.made_at().0,
+                "key_fingerprint": key.fingerprint(),
+                "key_made_at": format_stamp(key.made_at()),
                 "contact": contact,
                 "settings": store.push_switches()?,
                 "devices": devices,
@@ -152,7 +153,8 @@ impl Console {
             Ok(subscription) => subscription,
             Err(refusal) => return refusal.answer(),
         };
-        let console = self.config.console.as_ref();
+        let config = self.config.get();
+        let console = config.console.as_ref();
         if console
             .and_then(|console| console.push_contact.as_ref())
             .is_none()
@@ -172,21 +174,24 @@ impl Console {
             return writes::Refusal::new(400, why).answer();
         }
         let label = subscription.label.trim();
-        if label.is_empty() || label.len() > LABEL_MAX_BYTES || label.contains(char::is_control) {
+        if label.is_empty()
+            || label.chars().count() > LABEL_MAX_CHARS
+            || label.contains(char::is_control)
+        {
             return writes::Refusal::new(
                 400,
-                format!("label is one line of 1 to {LABEL_MAX_BYTES} bytes"),
+                format!("label is one line of 1 to {LABEL_MAX_CHARS} characters"),
             )
             .answer();
         }
         self.push_write(by, |store| {
             // Read inside the write transaction, so a rotation cannot land
             // between reading the key and storing the device.
-            let key = PushKey::open(&key_path(&self.config)).map_err(|error| {
+            let key = PushKey::open(&key_path(&self.config.get())).map_err(|error| {
                 eprintln!("yardd: console {SUBSCRIPTIONS}: the push key: {error}");
                 writes::Refusal::new(500, "the push key could not be read")
             })?;
-            let bound_to = binding(&self.config, &key);
+            let bound_to = binding(&self.config.get(), &key);
             let id = store.add_push_device(
                 &subscription.endpoint,
                 &subscription.keys.p256dh,
@@ -204,7 +209,7 @@ impl Console {
         by: &passkey::Admitted,
         write: impl FnOnce(&Store) -> Result<Value, writes::Refusal>,
     ) -> Answer {
-        let done = Store::open_configured(&self.config, self.clock.clone())
+        let done = Store::open_configured(&self.config.get(), self.clock.clone())
             .map_err(writes::Refusal::from)
             .and_then(|store| by.run(&store, || Ok((write(&store)?, None))));
         match done {

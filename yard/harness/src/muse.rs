@@ -401,8 +401,12 @@ pub(crate) fn attempt(
 }
 
 #[cfg(test)]
+#[path = "../../src/testing/hermetic.rs"]
+mod hermetic;
+
+#[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{hermetic, *};
 
     #[test]
     fn a_muse_model_runs_by_its_own_id_and_never_through_fiber() {
@@ -424,7 +428,13 @@ mod tests {
         assert_eq!(args[0], "exec");
         assert_eq!(args.last().map(String::as_str), Some("--"));
         assert!(args.iter().all(|a| !a.contains("fiber/")));
-        let plain = argv("muse-spark-1.3", None, "s1", Path::new("/w"), Path::new("/p"));
+        let plain = argv(
+            "muse-spark-1.3",
+            None,
+            "s1",
+            Path::new("/w"),
+            Path::new("/p"),
+        );
         assert!(!plain.contains(&"--reasoning-effort".to_string()));
     }
 
@@ -451,7 +461,7 @@ mod tests {
 
     #[test]
     fn a_session_log_is_found_under_its_start_date() {
-        let root = std::env::temp_dir().join(format!("yard-muse-{}", random_uuid()));
+        let root = hermetic::temp_path("muse-session-log");
         let dir = root.join("sessions/2026/12/12/s1");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("session.jsonl"), "").unwrap();

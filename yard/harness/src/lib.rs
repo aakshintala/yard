@@ -175,6 +175,32 @@ impl Driver {
     }
 
     pub const NAMES: [&str; 3] = ["claude", "fiber", "muse"];
+
+    /// The variable and value that make this harness compact a session at
+    /// `tokens` of context, set in the job's environment. `None` for a
+    /// harness that takes none: a Fiber session gets no environment, and Muse
+    /// has no such variable.
+    pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
+        match self {
+            Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
+            Driver::Fiber | Driver::Muse => None,
+        }
+    }
+
+    /// The directory this harness keeps the files of the sessions run in
+    /// `cwd` in, on this host, as the user `var` reads the environment of.
+    /// `None` for a harness whose sessions are kept elsewhere: Fiber's are
+    /// in its hub, and Muse's are found by session id (`muse::session_log`).
+    pub fn sessions_dir(
+        self,
+        cwd: &std::path::Path,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<PathBuf> {
+        match self {
+            Driver::Claude => claude::sessions_dir(cwd, var),
+            Driver::Fiber | Driver::Muse => None,
+        }
+    }
 }
 
 /// What to run.
@@ -205,6 +231,10 @@ pub struct Spec {
     /// The MCP tool Claude Code puts a permission prompt to; None for a
     /// run that gets none (a lane job), and for Fiber.
     pub prompt_tool: Option<PromptTool>,
+    /// Days the harness keeps this session's file, where it has a setting
+    /// for it (Claude Code's `cleanupPeriodDays`); Fiber's sessions are in
+    /// its hub and take none. None leaves the harness's own.
+    pub keep_days: Option<u64>,
 }
 
 /// A permission prompt tool (harness.md, H12): Claude Code is started with

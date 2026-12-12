@@ -17,6 +17,9 @@ use harness::muse::{Parser, compactions};
 use harness::{Event, Outcome, Usage, status};
 use std::path::{Path, PathBuf};
 
+#[path = "../../src/testing/hermetic.rs"]
+mod hermetic;
+
 fn streams() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/streams")
 }
@@ -103,7 +106,10 @@ fn a_harness_error_is_never_the_text() {
     assert_eq!(out.api_error_status, Some(404));
     assert!(!out.limit);
     let error = out.error.as_deref().unwrap();
-    assert!(error.starts_with("model `no-such-model` does not exist"), "{error}");
+    assert!(
+        error.starts_with("model `no-such-model` does not exist"),
+        "{error}"
+    );
     assert_eq!(
         status::derive(&out.text, out.is_error, out.clean_exit),
         "ERROR"
@@ -172,7 +178,7 @@ fn a_stream_cut_short() {
 fn a_message_sent_during_a_tool_call_is_held_and_read() {
     use harness::{Driver, Handle, Sent, Spec};
     use std::time::Duration;
-    let cwd = std::env::temp_dir().join(format!("yard-muse-live-{}", std::process::id()));
+    let cwd = hermetic::temp_path("muse-live");
     std::fs::create_dir_all(&cwd).unwrap();
     let spec = Spec {
         driver: Driver::Muse,
@@ -189,6 +195,7 @@ fn a_message_sent_during_a_tool_call_is_held_and_read() {
         deadline: None,
         grace: Duration::from_secs(5),
         prompt_tool: None,
+        keep_days: None,
     };
     let handle = Handle::default();
     let sender = handle.clone();
@@ -213,5 +220,8 @@ fn a_message_sent_during_a_tool_call_is_held_and_read() {
         "{}",
         finished.last.text
     );
-    assert_eq!(finished.last.version.as_deref().map(|v| !v.is_empty()), Some(true));
+    assert_eq!(
+        finished.last.version.as_deref().map(|v| !v.is_empty()),
+        Some(true)
+    );
 }

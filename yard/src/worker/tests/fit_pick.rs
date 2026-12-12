@@ -32,7 +32,7 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
         });
     lane.store.trust_reviews("owner").unwrap();
     let lanes = LiveLanes {
-        config: lane.config.clone(),
+        config: crate::config::Live::from(lane.config.clone()),
         yard: yard_binary(),
         workers: lane.shared.workers.clone(),
         tokens: Default::default(),
@@ -69,7 +69,7 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
 fn an_admission_pick_reads_the_stored_lists() {
     let lane = Lane::new("fit-pick-stored", "true");
     let lanes = LiveLanes {
-        config: lane.config.clone(),
+        config: lane.config.clone().into(),
         yard: yard_binary(),
         workers: lane.shared.workers.clone(),
         tokens: Default::default(),

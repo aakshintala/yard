@@ -1,0 +1,44 @@
+search "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Search" 79 14 295 21 bg=#e0e0e0 ink=#202020
+search-capsule "" 16 48 358 36 bg=#e0e0e0 ink=#202020
+search-field "" 28 50 334 32 bg=#e0e0e0 ink=#202020
+- "box" 40 56 310 21 bg=#e0e0e0 ink=#202020 label="Search"
+chip-kind "" 16 92 52 24 bg=#e0e0e0 ink=#202020 label="Kind"
+- "Kind" 28 94 28 20 bg=#e0e0e0 ink=#202020
+chip-in "" 76 92 35 24 bg=#e0e0e0 ink=#202020 label="In"
+- "In" 88 94 11 20 bg=#e0e0e0 ink=#202020
+chip-from "" 120 92 56 24 bg=#e0e0e0 ink=#202020 label="From"
+- "From" 132 94 32 20 bg=#e0e0e0 ink=#202020
+search-list "" 0 125 390 653 bg=#e0e0e0 ink=#202020
+result-30 "" 0 125 390 96 bg=#e0e0e0 ink=#202020 label="Moving the merge queue to the box"
+- "Moving the merge queue to the box" 16 135 289 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 10:52" 313 135 61 20 bg=#e0e0e0 ink=#606060
+- "Fiber cutover · 4 matches" 16 157 358 12 bg=#e0e0e0 ink=#606060
+- "You: Can the merge queue run on the box now, or is the box still too small?" 16 171 358 40 bg=#e0e0e0 ink=#606060
+result-50 "" 0 222 390 116 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Socket test fails on the box only" 16 232 288 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 10:00" 312 232 62 20 bg=#e0e0e0 ink=#606060
+- "Flaky tests · 2 matches" 16 254 358 12 bg=#e0e0e0 ink=#606060
+- "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 16 268 358 60 bg=#e0e0e0 ink=#606060
+result-t-56 "" 0 339 390 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version skew between the box and a Mac lane host"
+- "t-56 Show a version skew between the box and a Mac lane host" 16 349 286 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:00" 310 349 64 20 bg=#e0e0e0 ink=#606060
+- "Ticket · open" 16 371 358 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 47 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 36 813 31 12 bg=#e0e0e0 ink=#606060
+bar-search "" 88 786 72 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 119 792 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 105 813 37 12 bg=#e0e0e0 ink=#202020
+bar-system "" 159 786 72 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 190 792 9 21 bg=#e0e0e0 ink=#202020
+- "System" 176 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 231 786 72 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 262 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 237 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 302 786 72 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 334 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 317 813 42 12 bg=#e0e0e0 ink=#606060
