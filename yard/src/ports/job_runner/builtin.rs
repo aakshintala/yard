@@ -573,8 +573,25 @@ fn record(
             "sendsRefused": sends_refused,
             "compactions": compactions,
             "lastContext": last_context,
+            "cut": cut(finished),
         },
     })
+}
+
+/// Whether the harness's process died with no result of its own: it exited
+/// unclean, by itself, and its stream gave no result line (a kill, an
+/// out-of-memory stop). An error the harness reported, a limit, a stop and a
+/// timeout are not this.
+fn cut(finished: &Finished) -> bool {
+    let last = &finished.last;
+    last.ended == Ended::Exited
+        && !last.clean_exit
+        && last.error.as_deref() == Some(harness::claude::NO_RESULT)
+}
+
+/// Whether `record` says its job's harness process was cut short ([`cut`]).
+pub fn cut_in(record: &Value) -> bool {
+    record.pointer("/yard/cut").and_then(Value::as_bool) == Some(true)
 }
 
 /// Make `dir` for the send sockets: mode 0750, so the worker's group

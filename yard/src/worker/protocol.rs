@@ -457,6 +457,10 @@ pub struct Ended {
     #[serde(default)]
     pub usage: Usage,
     pub output: JobOutput,
+    /// The job was cut short ([`crate::ports::job_runner::JobResult::cut`]).
+    /// Absent from a worker that predates it.
+    #[serde(default)]
+    pub cut: bool,
     /// The [`FILES`] the job dir holds.
     pub files: Vec<JobFile>,
 }
@@ -860,6 +864,7 @@ mod tests {
             log: "stdout".to_string(),
             tokens: None,
             usage: Usage::default(),
+            cut: false,
             output: JobOutput::Check {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
