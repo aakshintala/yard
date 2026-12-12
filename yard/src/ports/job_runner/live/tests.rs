@@ -4449,9 +4449,11 @@ fn a_resume_continues_the_first_jobs_harness_session() {
     // job dir, so a start under the same key is a fresh session.
     let gone = JobHandle("t-3-review-1-7".to_string());
     assert!(!runner.can_resume(&gone));
-    assert!(runner
-        .resume("t-3-review-1-8", &gone, &spec, "ask")
-        .is_err());
+    assert!(
+        runner
+            .resume("t-3-review-1-8", &gone, &spec, "ask")
+            .is_err()
+    );
     assert!(!setup.root.join("state/t-3-review-1-8").exists());
     runner.start("t-3-review-1-8", &spec).unwrap();
     wait_for_file(&setup.root.join("state/t-3-review-1-8/exit"));
@@ -5062,10 +5064,12 @@ fn a_builtin_job_is_held_by_the_supervisor() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert!(lines[0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("STATUS: NEEDS_CONTEXT."));
+    assert!(
+        lines[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("STATUS: NEEDS_CONTEXT.")
+    );
     assert_eq!(lines[2]["name"], "Bash");
     assert_eq!(lines[2]["result"], "hello-yard");
     assert_eq!(lines[3]["text"], "hello-yard\n\nSTATUS: DONE");
@@ -5392,9 +5396,11 @@ fn a_builtin_job_stops_through_ctl() {
     );
     let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
     assert!(events.contains("\"ended\":\"stopped\""), "{events}");
-    assert!(fs::read_to_string(dir.join("stderr"))
-        .unwrap()
-        .contains("the job was stopped"));
+    assert!(
+        fs::read_to_string(dir.join("stderr"))
+            .unwrap()
+            .contains("the job was stopped")
+    );
     assert!(!dir.join("ctl").exists());
 }
 /// repos.md section 5: a host's `check_env` entry `NAME=value` sets the
