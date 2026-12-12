@@ -1,6 +1,6 @@
 # Review {{ticket}}
 
-You are reviewing the change on this branch against `origin/{{base}}`. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job: run `yard job end` once, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
+You are reviewing the change on this branch against `origin/{{base}}`. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job with `yard job end`, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
 Review on two axes, following the `code-review` skill:
 - Standards: does the code follow this repo's documented standards? Tests must be reliable: no sleeps standing in for a condition, no dependence on the network, the clock or test order.
@@ -12,6 +12,9 @@ The ticket ends with its amendments: decisions and answers recorded after it was
 
 The author's claims, at the end of the ticket, are what the author says it changed, how to check it, what it left out and which tests it weakened. Run and read them: they are not facts. A claim the branch does not bear out is a finding. The author's `check` names the tests it ran: read each against the diff. A claim with no test, or with a test that would pass on broken code, is a `test_gap` finding.
 
+<!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
+On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
+
 {{docs}}
 ## Ticket
 
@@ -19,7 +22,7 @@ The author's claims, at the end of the ticket, are what the author says it chang
 
 ## How to end
 
-End by running `yard job end <outcome> --form -` once, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
+End the job with `yard job end <outcome> --form -`, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
 
 The form has one field, `findings`: one object per finding, with its `text` and its `cause`. End with `approved` and an empty list when you approve, and with `findings` when there is one. For example:
 
