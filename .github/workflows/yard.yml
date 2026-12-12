@@ -8,8 +8,9 @@ on:
 permissions:
   contents: read
 
-# Light-gate trial (owner, yard post 2785/2793): a PR runs formatting and clippy
-# only; the full suite runs on main. On a PR a new push cancels the old run. On
+# Light-gate trial (owner, yard post 2785/2793): a PR runs formatting, clippy
+# and two fixed test sets (the hermetic lint, the console check) by what it
+# changed; the full suite runs on main. On a PR a new push cancels the old run. On
 # main a run is never cancelled: one runs and the newest push waits, so main is
 # tested back to back.
 concurrency:
@@ -55,9 +56,23 @@ jobs:
             | grep -qE '^(yard/(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|build\.rs)|\.github/workflows/)'; then
             full=true
           fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          printf 'changed:\n%s\ndocs only: %s\nfull: %s\n' "$files" "$docs_only" "$full"
+          # A PR that is not full runs two fixed test sets, by what it changed:
+          # the hermetic lint for Rust, the console check for the console. No
+          # other mapping from paths to tests (owner, 12-11).
+          rust=false
+          console=false
+          if [ "$EVENT" = pull_request ] && [ "$full" = false ]; then
+            if printf '%s\n' "$files" | grep -qE '^yard/.*\.rs$'; then rust=true; fi
+            if printf '%s\n' "$files" | grep -q '^yard/console/'; then console=true; fi
+          fi
+          {
+            echo "docs_only=$docs_only"
+            echo "full=$full"
+            echo "rust=$rust"
+            echo "console=$console"
+          } >> "$GITHUB_OUTPUT"
+          printf 'changed:\n%s\ndocs only: %s\nfull: %s\nrust: %s\nconsole: %s\n' \
+            "$files" "$docs_only" "$full" "$rust" "$console"
       # Installs the toolchain pinned in yard/rust-toolchain.toml.
       - if: steps.scope.outputs.docs_only != 'true'
         run: rustup toolchain install && cargo --version
@@ -74,6 +89,24 @@ jobs:
         run: cargo fmt --check
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+      # On a PR, the console check when the console changed, and the hermetic
+      # lint in yard/src/testing.rs, by exact name, when Rust changed. A full
+      # run runs both above and below.
+      - if: steps.scope.outputs.console == 'true'
+        run: bash console/check.sh
+      - if: steps.scope.outputs.rust == 'true'
+        run: |
+          cargo test --lib -- --exact \
+            testing::tests::test_code_reaches_the_host_only_through_the_helpers \
+            testing::tests::the_lint_sees_test_code_only \
+            testing::tests::the_lint_sees_spaced_cfg_attributes \
+            testing::tests::the_lint_refuses_a_test_outside_a_test_module \
+            testing::tests::the_lint_sees_a_host_read_through_a_test_only_import \
+            testing::tests::the_lint_sees_a_host_read_through_a_production_import \
+            testing::tests::test_modules_are_followed_to_their_files \
+            testing::tests::a_module_inside_an_inline_test_module_is_scanned_whole \
+            testing::tests::the_wait_module_testing_loads_is_scanned_whole \
+            testing::tests::the_lint_sees_every_spelling_of_a_host_read
       # The viewer's browser test runs in full Chrome, which the runner image
       # has, and in chrome-headless-shell, fetched here from Chrome for
       # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
