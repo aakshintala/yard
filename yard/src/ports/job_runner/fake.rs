@@ -25,6 +25,10 @@ pub struct FakeJobRunner {
     /// where each started job's is.
     errors: RefCell<HashMap<JobKind, VecDeque<(String, bool)>>>,
     error_files: RefCell<HashMap<String, String>>,
+    /// Whether each scripted job of a kind is cut short, in step with
+    /// `scripted`, and the handles of the jobs that were.
+    cuts: RefCell<HashMap<JobKind, VecDeque<bool>>>,
+    cut: RefCell<std::collections::HashSet<String>>,
     jobs: RefCell<Vec<(JobSpec, Scripted)>>,
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
@@ -89,6 +93,8 @@ impl FakeJobRunner {
             scripted: RefCell::new(HashMap::new()),
             errors: RefCell::new(HashMap::new()),
             error_files: RefCell::new(HashMap::new()),
+            cuts: RefCell::new(HashMap::new()),
+            cut: RefCell::new(std::collections::HashSet::new()),
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
@@ -186,6 +192,16 @@ impl FakeJobRunner {
             .entry(kind)
             .or_default()
             .push_back((state, output, None));
+        self.cuts.borrow_mut().entry(kind).or_default().push_back(false);
+    }
+
+    /// Cut the next unscripted job of `kind` short, as a restart, a kill or
+    /// a lost worker does: it fails with no end recorded.
+    pub fn script_cut(&self, kind: JobKind) {
+        self.script(kind, JobState::Failed, JobOutput::None);
+        if let Some(last) = self.cuts.borrow_mut().get_mut(&kind).and_then(|c| c.back_mut()) {
+            *last = true;
+        }
     }
 
     /// [`FakeJobRunner::script`] with the job's final text: its log is a file
@@ -196,6 +212,7 @@ impl FakeJobRunner {
             .entry(kind)
             .or_default()
             .push_back((state, output, Some(text.to_string())));
+        self.cuts.borrow_mut().entry(kind).or_default().push_back(false);
     }
 
     /// Give the next job of `kind` this error output, as a builtin harness
@@ -302,9 +319,18 @@ impl FakeJobRunner {
             Some((text, false)) => Some(self.write_text(&text)?),
             None => None,
         };
+        let cut = self
+            .cuts
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or(false);
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
         let handle = format!("job-{}", jobs.len());
+        if cut {
+            self.cut.borrow_mut().insert(handle.clone());
+        }
         if let Some(errors) = errors {
             self.error_files.borrow_mut().insert(handle.clone(), errors);
         }
@@ -594,6 +620,7 @@ impl JobRunner for FakeJobRunner {
             usage: self.usage.borrow().clone(),
             output,
             errors: self.error_files.borrow().get(&job.0).cloned(),
+            cut: self.cut.borrow().contains(&job.0),
         })
     }
 }

@@ -32,6 +32,15 @@ The rule for the conductor and for every new failure it learns to see:
 | Clears with no change to the ticket, its branch or a decision: a GitHub outage, a rate limit, a host whose worker is not connected, CI still running, a red main | A wait. It holds no build slot, is retried on the dispatcher's tick, and does not count toward `pass_failed` |
 | Needs someone to change the ticket, its branch, a document or a decision | A park |
 
+A job that did not finish is retried once before the ticket parks (DECISION-pipeline-3, D-546-1). Two cases share one retry per job kind and commit:
+
+| Case | Rule |
+|---|---|
+| Ended its turn with no result recorded (`no_result`) | As before: a fresh job with the brief unchanged, plus what the first job left uncommitted |
+| Cut short (`cut`): a model job whose process or host went with no end recorded, a restart, a kill or a lost worker (the job's `exit` is `lost`) | The same: a fresh job with the same input, plus the same note about uncommitted work |
+
+The retry is logged as `job.retried` with the first job's id and its rule. A second cut or no-result on the same commit, in either order, parks `job_failed` as today. A timeout, a stop, a harness that failed, and a check or command job are not cuts and keep their own rules; `check.lost` is unchanged.
+
 Built or filed: a GitHub 5xx or transport error waits (#189); a refused merge waits up to its cap (#189); a host with no connected worker waits (#175); a main whose CI is still running is not red (#164, #171).
 
 A wait has no end, so one that lasts needs a voice. `yardd` keeps one record per condition, not per ticket: `github`, `host:<name>`, `main:<repo>` and `ci:<repo>`, a host's guards, `host:<name>:disk` and `host:<name>:memory` (repos.md section 5), and `host:<name>:harness`, a ticket marked for the host whose step has no harness entry the host can run (D-164-1). While the host's worker is not connected, the wait ends on the tick its ticket loses the host mark or a `not-harness` mark it waited under, which `yardd` reads from its own state, but sends no harness alert, since entries cannot be read: worker.md's alert that the host is down is the voice (D-164-2, D-341-1). The first three open when the first pass waits on them. `ci:<repo>` opens when a ticket of the repo has waited on one head's checks for `[waits] ci_minutes` (default 60), counted from the step that began the wait, not from the push, since CI running for less than that is the common path; it closes when no ticket of the repo is past that time.

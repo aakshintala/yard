@@ -1943,6 +1943,7 @@ mod tests {
                 usage: Default::default(),
                 output: JobOutput::None,
                 errors: None,
+                cut: false,
             })
         }
     }
