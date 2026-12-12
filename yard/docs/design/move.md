@@ -440,19 +440,18 @@ No yard lane on Fiber before Fiber's v1.0.0 release has shipped. Two pipelines m
 
 ### The first batch
 
-Five issues from Fiber's `v1.1` milestone, all `ready-for-agent`, chosen for a small blast radius:
+Four issues from Fiber's `v1.1` milestone, all `ready-for-agent`, chosen for a small blast radius:
 
 | Issue | What | Why it fits |
 |---|---|---|
 | #6070 | Docs: what counts toward a connection's 4,096 unanswered commands | Docs only |
-| #6044 | A flaky TUI test on macOS | Test only. It needs a Mac host, so it also covers section 6's second-host bar |
 | #5898 | One journey test failure | One test, one area |
 | #6069 | A tool-setup eval kit in `research/harness-bench` | No product code |
 | #5913 | Fix the new toolchain's lints | Mechanical, but it touches many files: it runs alone, after the others merge |
 
-The old tools keep everything else: tickets marked `needs-plan` or `blocked`, the `area:reviewer` and providers tickets, and any ticket with a ruled route on an existing branch. Section 6's "What goes in" rule still holds: no ticket a lane of the old tools has started.
+The old tools keep everything else: tickets marked `needs-plan` or `blocked`, the `area:reviewer` and providers tickets, and any ticket with a ruled route on an existing branch. #6044, a flaky test that fails only on macOS, waits for the second batch, once the Mac host is in: a Linux host can neither reproduce it nor prove a fix. Section 6's "What goes in" rule still holds: no ticket a lane of the old tools has started.
 
-The batch passes when, within 7 days of its start, 4 of the 5 have merged under Fiber's unchanged merge rule, with no owner action, no bypass of a rule or guard, no hand repair of a ticket's head, and spend inside the share set for yard below. Section 6's bars for the switch are unchanged. A batch that passes widens the trial to `needs-plan` tickets, which take Fiber's planning step first.
+The batch passes when, within 7 days of its start, 3 of the 4 have merged under Fiber's unchanged merge rule, with no owner action, no bypass of a rule or guard, no hand repair of a ticket's head, and spend inside the share set for yard below. Section 6's bars for the switch are unchanged. A batch that passes widens the trial to `needs-plan` tickets, which take Fiber's planning step first.
 
 ### Fiber's settings
 
@@ -491,11 +490,19 @@ A repo's config names the paths, with the role whose approval stands in for the 
 
 ```toml
 [repos."<owner>/<name>".second_review]
-paths = ["crates/loop/src/reviewer", "crates/loop/src/sandbox", "crates/loop/src/permission", "crates/cli/src/release", "crates/cli/src/update"]
+paths = [
+  "crates/loop/src/reviewer", "crates/routing/src/reviewer", "crates/main/src/reviewer",
+  "crates/loop/src/sandbox", "crates/tools/src/shell/sandbox", "crates/loop/src/permission",
+  "crates/config/src/rules", "crates/contract/src/rules", "crates/log/src/escalations",
+  "crates/cli/src/login",
+  "crates/cli/src/release", "crates/cli/src/update",
+  "crates/extensions/src/release", "crates/extensions/src/update",
+  "scripts/release",
+]
 role = "surveyor"
 ```
 
-The paths are prefixes. Fiber's list above is a first draft for its surveyor to settle in F2.
+The paths are prefixes, so a test file beside the code matches too: weakening a test there is the same regression. The list is Fiber's, as its surveyor settled it: the reviewer, the sandbox and permission rules, the record of what the reviewer allowed, provider login, and the release and update channels of Fiber and its extensions.
 
 When a pushed head's diff touches a named path, the merge waits for one more review, from a model family neither the builder nor the first reviewer used, or for an approval by `role` on the PR. The wait is a merge wait with cause `second_review`, not a park. Its findings go through the usual fix rounds. A diff that changes what a required check does needs `role`'s approval whatever the paths, as Fiber's workflow already says.
 
