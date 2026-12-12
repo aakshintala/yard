@@ -1323,7 +1323,7 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     );
 }
 
-/// Both review briefs compare against the repo's own base branch.
+/// Both review briefs read the diff against the repo's own base branch.
 #[test]
 fn a_review_for_a_repo_on_develop_names_origin_develop() {
     let setup = Setup::new("base-branch");
@@ -1339,11 +1339,76 @@ fn a_review_for_a_repo_on_develop_names_origin_develop() {
     for kind in [JobKind::Review, JobKind::Behaviour] {
         let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
         assert!(
-            prompt.contains("against `origin/develop`"),
+            prompt.contains("`git diff origin/develop...HEAD`"),
             "{kind}: {prompt}"
         );
         assert!(!prompt.contains("{{"), "{kind}: {prompt}");
     }
+}
+
+/// A review of a branch behind main (t-506): the diff its brief names is
+/// run on a branch whose main gained a config key after the branch's base.
+/// The key is not in that diff; the two-end diff against main's tip, which
+/// the brief used to name, shows it as removed.
+#[test]
+fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
+    let setup = Setup::new("review-merge-base");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Behaviour, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+
+    let repo = crate::testing::temp_path("review-behind-main");
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = crate::testing::command("git")
+            .current_dir(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let commit = |file: &str, text: &str, message: &str| {
+        std::fs::write(repo.join(file), text).unwrap();
+        git(&["add", file]);
+        git(&["commit", "--quiet", "-m", message]);
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    commit("worker.toml", "path = \"/bin\"\n", "base");
+    git(&["checkout", "--quiet", "-b", "branch"]);
+    commit("feature.txt", "the branch's change\n", "branch");
+    git(&["checkout", "--quiet", "main"]);
+    commit(
+        "worker.toml",
+        "path = \"/bin\"\ntest_threads = 2\n",
+        "main moves",
+    );
+    git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    git(&["checkout", "--quiet", "branch"]);
+
+    // The tip-of-main diff reads main's key as the branch's removal.
+    assert!(git(&["diff", "origin/main", "HEAD"]).contains("-test_threads = 2"));
+
+    for kind in [JobKind::Review, JobKind::Behaviour] {
+        let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
+        let named: Vec<&str> = prompt
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|span| span.starts_with("git diff "))
+            .collect();
+        assert_eq!(named.len(), 1, "{kind}: the diff the brief names: {prompt}");
+        let args: Vec<&str> = named[0].split_whitespace().skip(1).collect();
+        let diff = git(&args);
+        assert!(diff.contains("+the branch's change"), "{kind}: {diff}");
+        assert!(!diff.contains("test_threads"), "{kind}: {diff}");
+    }
+    let _ = std::fs::remove_dir_all(&repo);
 }
 
 /// A check's failed tests are read with the repo's `failed_test_pattern`.
