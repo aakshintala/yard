@@ -509,6 +509,7 @@ impl Server {
                 repo,
                 workflows,
                 read_only,
+                ..
             } => gh_token(
                 &self.config.get(),
                 &caller.actor,
@@ -609,13 +610,46 @@ impl Server {
                 super::tools::deploy(&store, &self.config.get(), &*self.lanes, sha, named(by)?)
             }
             Command::Review {
+                command: ReviewCommand::AutoMerge,
+            } => {
+                let config = self.config.get();
+                let repos: serde_json::Map<String, serde_json::Value> = config
+                    .repos
+                    .keys()
+                    .map(|repo| {
+                        let answer = match self.lanes.allows_auto_merge(repo) {
+                            Ok(allows) => json!({"allows": allows}),
+                            Err(error) => json!({"error": error.to_string()}),
+                        };
+                        (repo.clone(), answer)
+                    })
+                    .collect();
+                Ok(Output {
+                    value: json!({"repos": repos}),
+                    text: String::new(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Review {
                 command: ReviewCommand::TrustOn,
             } => {
                 if let Some(why) = self.config.get().review_trust_refusal() {
                     return Err(CliError::Service(format!("review trust-on: {why}")));
                 }
-                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-                let trust = store.trust_reviews("admin")?;
+                let config = self.config.get();
+                let store = Store::open_configured(&config, self.clock.clone())?;
+                let repos: Vec<String> = config.repos.keys().cloned().collect();
+                let lanes = &self.lanes;
+                let trust = crate::conductor::review_gate::trust_on(
+                    &store,
+                    &repos,
+                    &|repo| lanes.allows_auto_merge(repo).map_err(|e| e.to_string()),
+                    crate::ports::github::live::GITHUB_TIMEOUT,
+                    "admin",
+                )
+                .map_err(|why| CliError::Service(format!("review trust-on: {why}")))?;
                 Ok(Output {
                     value: json!({"at": trust.at.0, "by": trust.by}),
                     text: "review trust is on: only worker:review's review and verify \
@@ -2493,8 +2527,12 @@ impl Facts for StoreFacts<'_> {
         Facts::repo(&self.store()?, ticket)
     }
 
-    fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
-        self.store()?.review_launched(repo)
+    fn review_grant(
+        &self,
+        repo: &str,
+        job: Option<&str>,
+    ) -> Result<Result<(), String>, StoreError> {
+        self.store()?.review_grant(repo, job)
     }
 
     fn commitment_role(&self, id: i64) -> Result<String, StoreError> {
