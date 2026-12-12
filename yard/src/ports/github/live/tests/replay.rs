@@ -206,6 +206,7 @@ fn an_open_pr_whose_mergeable_is_still_null_reads_open_not_conflicting() {
             conflicting: false,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     );
     r.done();

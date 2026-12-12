@@ -1649,6 +1649,11 @@ pub struct Repo {
     /// merges. Absent: no release run holds anything, and none is read.
     #[serde(default)]
     pub release_hold: Option<ReleaseHold>,
+    /// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9):
+    /// whether yard opens the repo's PRs as drafts, with which labels, and
+    /// the checks a draft's head is judged against. Absent: PRs open ready.
+    #[serde(default)]
+    pub pull_requests: PullRequests,
     /// `[repos.<repo>.second_review]` (move.md, "A second review for named
     /// paths"): the path prefixes whose change waits at merge for a review
     /// from a third model family or the approval of `role`. Absent: no head
@@ -1718,6 +1723,59 @@ pub struct ReleaseHold {
     /// Empty: every run of a listed event counts.
     #[serde(default)]
     pub jobs: Vec<String>,
+}
+
+/// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequests {
+    /// Open each PR as a draft, and mark it ready once the last review round
+    /// ends with no open finding.
+    #[serde(default)]
+    pub draft: bool,
+    /// Labels a PR is opened with, so a workflow that reads one sees it from
+    /// the first run.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// The checks a draft's head is judged against, in place of
+    /// `required_checks`, until yard marks the PR ready.
+    #[serde(default)]
+    pub draft_checks: Vec<String>,
+}
+
+impl PullRequests {
+    /// Why the setting cannot be used: `draft` with no `draft_checks`
+    /// (D-631-1), or an empty name in a list.
+    fn check(&self) -> Result<(), String> {
+        if self.draft && self.draft_checks.is_empty() {
+            return Err(
+                "draft = true needs draft_checks: the checks a draft's head is judged \
+                        against"
+                    .into(),
+            );
+        }
+        if self.labels.iter().any(|label| label.trim().is_empty()) {
+            return Err("labels holds an empty name".into());
+        }
+        if self
+            .draft_checks
+            .iter()
+            .any(|check| check.trim().is_empty())
+        {
+            return Err("draft_checks holds an empty name".into());
+        }
+        Ok(())
+    }
+
+    /// The checks a head is judged against: `draft_checks` while GitHub shows
+    /// the PR as a draft, else `required`. A PR that is ready is judged on
+    /// `required` however it became ready.
+    pub fn expected<'a>(&'a self, required: &'a [String], is_draft: bool) -> &'a [String] {
+        match self.draft && is_draft {
+            true => &self.draft_checks,
+            false => required,
+        }
+    }
 }
 
 fn default_release_events() -> Vec<String> {
@@ -3371,6 +3429,9 @@ impl Config {
                     serde::de::Error::custom(format!("[repos.{name:?}.release_hold] {error}"))
                 })?;
             }
+            repo.pull_requests.check().map_err(|error| {
+                serde::de::Error::custom(format!("[repos.{name:?}.pull_requests] {error}"))
+            })?;
             if let Some(second) = &repo.second_review {
                 second.check().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
@@ -4251,6 +4312,62 @@ mod tests {
         assert_eq!(config.milestones()["example/widgets"], ["v1", "v2", "v1"]);
     }
 
+    /// F9: `pull_requests` loads with its defaults, a full table loads, and
+    /// `draft` with no `draft_checks` is refused naming the table (D-631-1).
+    #[test]
+    fn pull_requests_load_and_a_draft_with_no_draft_checks_is_refused() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].pull_requests,
+            PullRequests::default()
+        );
+        let with =
+            |table: &str| format!("{text}\n[repos.\"example/widgets\".pull_requests]\n{table}");
+        let config = Config::parse(
+            &with("draft = true\nlabels = [\"mutants\"]\ndraft_checks = [\"CI (draft)\"]\n"),
+            Path::new(""),
+        )
+        .unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].pull_requests,
+            PullRequests {
+                draft: true,
+                labels: vec!["mutants".to_string()],
+                draft_checks: vec!["CI (draft)".to_string()],
+            }
+        );
+        for (table, names) in [
+            ("draft = true\n", "draft_checks"),
+            ("draft = true\ndraft_checks = []\n", "draft_checks"),
+            ("labels = [\"\"]\n", "labels"),
+            ("draft = true\ndraft_checks = [\" \"]\n", "draft_checks"),
+            ("ready = true\n", "ready"),
+        ] {
+            let error = Config::parse(&with(table), Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(names), "{table}: {error}");
+        }
+        // Labels and draft checks alone, with no draft, load: nothing reads
+        // the checks, and the labels go on a PR opened ready.
+        let config = Config::parse(&with("labels = [\"mutants\"]\n"), Path::new("")).unwrap();
+        assert!(!config.repos["example/widgets"].pull_requests.draft);
+    }
+
+    #[test]
+    fn a_head_is_judged_against_draft_checks_only_while_an_unmarked_draft() {
+        let required = vec!["CI".to_string()];
+        let draft = PullRequests {
+            draft: true,
+            labels: Vec::new(),
+            draft_checks: vec!["CI (draft)".to_string()],
+        };
+        assert_eq!(draft.expected(&required, true), ["CI (draft)"]);
+        assert_eq!(draft.expected(&required, false), ["CI"]);
+        assert_eq!(PullRequests::default().expected(&required, true), ["CI"]);
+    }
+
     /// F5: `second_review` loads with `paths` and `role`; the gate adds the
     /// files the repo's commands name; a bad form names its key.
     #[test]
@@ -4741,6 +4858,7 @@ mod tests {
             import: Import::default(),
             export: Export::default(),
             release_hold: None,
+            pull_requests: PullRequests::default(),
             second_review: None,
             lanes: None,
             builds: None,

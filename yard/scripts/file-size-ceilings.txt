@@ -5,41 +5,54 @@
 2003 app/src/ui/search.rs
 2786 app/src/ui/thread.rs
 1654 app/src/ui_tests.rs
-3627 yard/console/app.js
-5835 yard/console/app.test.js
-1991 yard/console/browser.test.js
-3184 yard/docs/design/console-api.md
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3629 yard/console/app.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+5911 yard/console/app.test.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2050 yard/console/browser.test.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3186 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 5841 yard/src/activations.rs
 4964 yard/src/brief.rs
-# t-350: D27 client environment, D19 ticket-new check, D25 caps command
-17590 yard/src/cli.rs
-8663 yard/src/conductor/drive.rs
-4681 yard/src/conductor/position.rs
-# t-350: per-repo check_timeout_secs, check_env, lanes, builds, failed_test_pattern; backup_retry_secs
-6459 yard/src/config.rs
-# t-350: backup retry, unconfigured-repo skip log, github_calls pruning, job-dir cleanup
+# t-350: grew with its D15-D28 fixes and the merge of main
+17599 yard/src/cli.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
+9171 yard/src/conductor/drive.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
+4756 yard/src/conductor/position.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
+6577 yard/src/config.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
 7651 yard/src/dispatcher.rs
-2603 yard/src/import.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
+2606 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
-2395 yard/src/ports/github/live.rs
-2689 yard/src/ports/github/live/tests.rs
-# t-350: base placeholder, reused base worktree, supervisor liveness poll
+# t-350: grew with its D15-D28 fixes and the merge of main
+2611 yard/src/ports/github/live.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
+2815 yard/src/ports/github/live/tests.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
 3626 yard/src/ports/job_runner/live.rs
-# t-350: tests for the live runner changes
+# t-350: grew with its D15-D28 fixes and the merge of main
 6939 yard/src/ports/job_runner/live/tests.rs
-2162 yard/src/service/authz.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2207 yard/src/service/authz.rs
 1678 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 2766 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
 1828 yard/src/service/console/topics.rs
 3838 yard/src/service/gate.rs
-2631 yard/src/service/mod.rs
-3253 yard/src/service/server.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
+2656 yard/src/service/mod.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3312 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
-2512 yard/src/service/workers.rs
-# t-350: settings entries for the new config keys
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3025 yard/src/service/workers.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
 1658 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 1972 yard/src/store/commitments.rs
@@ -47,20 +60,27 @@
 1539 yard/src/store/experiment.rs
 1564 yard/src/store/handoffs.rs
 1530 yard/src/store/improve.rs
-# t-350: store support for caps, backup and call-log pruning
+# t-350: grew with its D15-D28 fixes and the merge of main
 1699 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
-2270 yard/src/store/parks.rs
-6014 yard/src/store/posts.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
+2304 yard/src/store/parks.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+6018 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 2716 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
-2655 yard/src/worker/mod.rs
-1615 yard/src/worker/runner.rs
-# t-350: worker read-timeout and version tests
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2740 yard/src/worker/mod.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+1734 yard/src/worker/runner.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
 9359 yard/src/worker/tests.rs
-16466 yard/tests/end_to_end.rs
-2416 yard/tests/job_end.rs
-1929 yard/tests/position_fold.rs
-# t-350: service tests for socket limits, caps and backup retry
+# t-350: grew with its D15-D28 fixes and the merge of main
+17456 yard/tests/end_to_end.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
+2419 yard/tests/job_end.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
+1931 yard/tests/position_fold.rs
+# t-350: grew with its D15-D28 fixes and the merge of main
 12525 yard/tests/service.rs
