@@ -1284,9 +1284,10 @@ impl Conductor<'_> {
     }
 
     /// With review trust on, whether `head`'s newest `yard/review` was
-    /// posted under a lower counter than this pass read, or the record shows
-    /// a merge tried on it with no post recorded (one posted before posts
-    /// were recorded): then the reviews and verifies on it are asked for
+    /// posted under a lower counter than this pass read, or has none recorded
+    /// (`recorded`: it was posted by this pass, which records before it
+    /// posts; or the record held the head before `trust-on` and shows a
+    /// merge tried on it or no review of it since): then the reviews and verifies on it are asked for
     /// again ([`crate::store::REVIEW_ASKED_AGAIN`]), once per counter, and
     /// the head is not merged on that status.
     fn asked_again(
@@ -1294,6 +1295,7 @@ impl Conductor<'_> {
         ticket: TicketId,
         head: &CommitSha,
         facts: &Facts,
+        recorded: bool,
     ) -> Result<bool, ConductorError> {
         if facts.review_epoch == 0 {
             return Ok(false);
@@ -1309,12 +1311,22 @@ impl Conductor<'_> {
         }
         let stale = match self.store.review_post_epoch(ticket, head)? {
             Some(posted) => posted < facts.review_epoch,
-            None => rows.iter().any(|row| {
-                matches!(
-                    Event::from_row(row),
-                    Ok(Event::MergeRefused { commit, .. }) if commit == *head
-                )
-            }),
+            // No counter recorded: the status may be one posted before the
+            // upgrade, which wrote none. A head the record held before
+            // `trust-on` (an event on it, or a merge refused on it) may carry
+            // such a status; a head first seen after it cannot.
+            None => {
+                // `recorded`: the post was recorded before it went out, so
+                // none now means the record of its counter was lost.
+                recorded
+                    || self.store.head_older_than_trust(ticket, head)?
+                    || rows.iter().any(|row| {
+                        matches!(
+                            Event::from_row(row),
+                            Ok(Event::MergeRefused { commit, .. }) if commit == *head
+                        )
+                    })
+            }
         };
         if stale {
             let payload = json!({"commit": head.0, "epoch": facts.review_epoch});
@@ -2257,7 +2269,7 @@ impl Conductor<'_> {
                     let Some(_act) = self.gated(&gate, Act::Post, ticket.id, facts)? else {
                         return Err(Halt::Wait(Step::Merge, Wait::Fenced));
                     };
-                    if self.asked_again(ticket.id, head, facts)? {
+                    if self.asked_again(ticket.id, head, facts, false)? {
                         return Ok(());
                     }
                     self.store.record_review_post(
@@ -2292,7 +2304,7 @@ impl Conductor<'_> {
                 // The status on the head must be the one posted under this
                 // counter; one posted under a lower one, or with none recorded,
                 // is not merged on.
-                if self.asked_again(ticket.id, head, facts)? {
+                if self.asked_again(ticket.id, head, facts, true)? {
                     return Ok(());
                 }
                 // A lock whose lease ran out may be another's by now: this

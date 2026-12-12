@@ -632,6 +632,11 @@ impl Listener {
                 let (Some(nonce), Some(head)) = (field("nonce"), field("head")) else {
                     return;
                 };
+                // A `find` that reports no job (a null handle) is not the
+                // positive answer a receipt needs.
+                if *how == ReceiptAnswer::Find && ok.get("handle").is_none_or(|h| h.is_null()) {
+                    return;
+                }
                 let answer = ReviewAnswer {
                     key: key.clone(),
                     nonce: nonce.to_string(),
@@ -2820,6 +2825,29 @@ mod tests {
             (stream, reader) = review_worker(&addr, &token, &shared);
         }
         let nonce_of = |key: &str| store.review_order_of(key).unwrap().unwrap().0;
+        let kept = nonce_of(&dropped.key);
+        // A `find` with the right nonce and head but no job (a null handle)
+        // is no positive answer: it writes no receipt.
+        std::thread::scope(|scope| {
+            let start = scope.spawn(|| runner.start(&dropped.key, &spec(JobKind::Review)));
+            let Message::Find { id, .. } = call_of(&mut reader) else {
+                panic!("no find");
+            };
+            let no_job = serde_json::json!({"handle": null, "nonce": kept, "head": head});
+            answer(&mut stream, &Message::Reply { id, ok: no_job });
+            let Message::Launch { .. } = call_of(&mut reader) else {
+                panic!("no launch");
+            };
+            stream.shutdown(std::net::Shutdown::Both).unwrap();
+            assert!(start.join().unwrap().is_err());
+        });
+        assert!(receipt(&dropped.key).is_none());
+        assert!(!granted(&dropped.key));
+        wait_until("the dropped connection to go", || {
+            shared.workers.get(REVIEW_WORKER).is_none()
+        });
+        (stream, reader) = review_worker(&addr, &token, &shared);
+        // The launch above gave the order a new nonce.
         let kept = nonce_of(&dropped.key);
         std::thread::scope(|scope| {
             let start = scope.spawn(|| runner.start(&dropped.key, &spec(JobKind::Review)));

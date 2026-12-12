@@ -38,7 +38,10 @@ END;
 -- A store whose trust is on already starts at 1.
 CREATE TABLE review_trust_epoch (
     id    INTEGER PRIMARY KEY CHECK (id = 1),
-    epoch INTEGER NOT NULL
+    epoch INTEGER NOT NULL,
+    -- The newest event in the record when the counter last rose: an event
+    -- up to it is from before `trust-on`.
+    event_seq INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 INSERT INTO review_trust_epoch (id, epoch)
     SELECT 1, (SELECT COUNT(*) FROM review_trust);

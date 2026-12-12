@@ -37,10 +37,19 @@ use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timest
 /// on `main` requires it, pinned to the reviewer App.
 pub const REVIEW_CONTEXT: &str = "yard/review";
 
-/// The longest one call to GitHub takes before the adapter gives up on it:
-/// what `yard review trust-on` waits for, at most, for a post or merge under
-/// the review gate.
+/// The longest a post or merge under the review gate takes, token and
+/// installation lookups, rate-limit sleeps and retries included: what `yard
+/// review trust-on` waits for, at most. A gated call starts no request after
+/// [`GATED_START_BEFORE`] and each of its requests ends within
+/// [`GATED_REQUEST_TIMEOUT`], so the whole call ends within this.
 pub const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long one request of a gated call may take.
+const GATED_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// A gated call sends no request, and sleeps no wait, that begins after this
+/// much of its time is spent.
+const GATED_START_BEFORE: Duration =
+    Duration::from_secs(GITHUB_TIMEOUT.as_secs() - GATED_REQUEST_TIMEOUT.as_secs());
 
 /// How long one request may take. A merge request is sent only with more than
 /// this left on the merge lock's lease (`GitHub::merge_unless_lost`).
@@ -204,6 +213,11 @@ struct Shared {
 pub struct LiveGitHub {
     config: LiveConfig,
     http: ureq::Agent,
+    /// The agent of a gated call: its requests time out sooner.
+    gated_http: ureq::Agent,
+    /// While a post or merge under the review gate is made: when it began,
+    /// and the rate-limit time slept so far. See [`GITHUB_TIMEOUT`].
+    gated: Cell<Option<(Timestamp, Duration)>>,
     clock: Arc<dyn Clock>,
     log: CallLog,
     /// Whether a failure to write the call log has been reported yet.
@@ -302,9 +316,17 @@ impl LiveGitHub {
             .user_agent("yard")
             .build()
             .into();
+        let gated_http = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(GATED_REQUEST_TIMEOUT))
+            .user_agent("yard")
+            .build()
+            .into();
         LiveGitHub {
             config,
             http,
+            gated_http,
+            gated: Cell::new(None),
             clock,
             log,
             log_failed: Cell::new(false),
@@ -1047,6 +1069,11 @@ impl LiveGitHub {
             {
                 return Err(PortError::LockLost { port: "github" });
             }
+            if self.gated_spent() >= GATED_START_BEFORE {
+                return Err(unavailable(format!(
+                    "{method} {route}: the call under the review gate used its time"
+                )));
+            }
             let sent = self.send_once(bearer, method, &url, body);
             self.log_call(GithubCall {
                 app: app.name().to_string(),
@@ -1067,9 +1094,16 @@ impl LiveGitHub {
                 )));
             }
             match wait {
-                Some(wait) if attempt < RETRIES && slept + wait <= LONGEST_WAIT => {
+                Some(wait)
+                    if attempt < RETRIES
+                        && slept + wait <= LONGEST_WAIT
+                        && self.gated_spent() + wait < GATED_START_BEFORE =>
+                {
                     (self.sleep)(wait);
                     slept += wait;
+                    if let Some((began, tally)) = self.gated.get() {
+                        self.gated.set(Some((began, tally + wait)));
+                    }
                     attempt += 1;
                 }
                 Some(wait) => {
@@ -1110,7 +1144,30 @@ impl LiveGitHub {
     /// no other merge lands before it. The request ends at the timeout, and
     /// `send` sent it only with more than the timeout left on the lease.
     fn send_once(&self, bearer: &str, method: &str, url: &str, body: Option<&Value>) -> Attempt {
-        attempt(&self.http, &*self.clock, bearer, method, url, body)
+        let http = match self.gated.get() {
+            Some(_) => &self.gated_http,
+            None => &self.http,
+        };
+        attempt(http, &*self.clock, bearer, method, url, body)
+    }
+
+    /// Time a call under the review gate has used so far; zero for any other.
+    fn gated_spent(&self) -> Duration {
+        let Some((began, slept)) = self.gated.get() else {
+            return Duration::ZERO;
+        };
+        let now = self.clock.now();
+        let passed = u64::try_from(now.0.saturating_sub(began.0)).unwrap_or(0);
+        Duration::from_millis(passed) + slept
+    }
+
+    /// Run `call` as a call under the review gate: bounded by
+    /// [`GITHUB_TIMEOUT`] as a whole.
+    fn gated<T>(&self, call: impl FnOnce() -> T) -> T {
+        self.gated.set(Some((self.clock.now(), Duration::ZERO)));
+        let result = call();
+        self.gated.set(None);
+        result
     }
 }
 
@@ -1615,18 +1672,20 @@ impl GitHub for LiveGitHub {
         let (state, description) = match status {
             ReviewStatus::Approved => ("success", "Approved by the yard review"),
         };
-        self.call(
-            App::Reviewer,
-            repo,
-            "POST",
-            "/repos/{owner}/{repo}/statuses/{sha}",
-            &format!("/repos/{repo}/statuses/{commit}"),
-            Some(&json!({
-                "state": state,
-                "context": REVIEW_CONTEXT,
-                "description": description,
-            })),
-        )?
+        self.gated(|| {
+            self.call(
+                App::Reviewer,
+                repo,
+                "POST",
+                "/repos/{owner}/{repo}/statuses/{sha}",
+                &format!("/repos/{repo}/statuses/{commit}"),
+                Some(&json!({
+                    "state": state,
+                    "context": REVIEW_CONTEXT,
+                    "description": description,
+                })),
+            )
+        })?
         .expect_ok(&format!("post the review status on {commit}"))?;
         Ok(())
     }
@@ -1638,14 +1697,16 @@ impl GitHub for LiveGitHub {
         struct Merged {
             sha: String,
         }
-        let answer = self.call(
-            App::Agents,
-            repo,
-            "PUT",
-            "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
-            &format!("/repos/{repo}/pulls/{pr}/merge"),
-            Some(&json!({ "merge_method": "squash", "sha": head.0 })),
-        )?;
+        let answer = self.gated(|| {
+            self.call(
+                App::Agents,
+                repo,
+                "PUT",
+                "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
+                &format!("/repos/{repo}/pulls/{pr}/merge"),
+                Some(&json!({ "merge_method": "squash", "sha": head.0 })),
+            )
+        })?;
         let message = || format!("#{pr} at {head}: {}", answer.message());
         match answer.status {
             409 => Err(PortError::HeadMoved {

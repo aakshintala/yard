@@ -3,6 +3,7 @@
 //! checks those and the rest: the App keys, each repo's clone, and the
 //! programs jobs run.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -263,32 +264,51 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     checks
 }
 
-/// The auto-merge check of each configured repo, read with the agents App's
-/// key when this process can read it; with the key only in `yardd`'s
-/// credentials, or no store yet, each repo's line says it cannot check.
+/// The auto-merge check of each configured repo, read through `yardd`,
+/// which holds the agents App's key (the CLI need not); with `yardd` not
+/// answering, each repo's line says it cannot check.
 fn auto_merge_live(config: &Config) -> Vec<Check> {
-    let readable = config.github.agents.key_path.is_some() && config.database.exists();
-    let tokens = crate::ports::github::live::TokenCache::default();
-    let mut adapters = Vec::new();
-    for (name, repo) in &config.repos {
-        let github = match readable {
-            true => crate::cli::live_github(config, &repo.base_branch, &tokens)
-                .map_err(|error| error.to_string()),
-            false => Err("the agents App's key is yardd's to read".to_string()),
-        };
-        adapters.push((name.clone(), github));
-    }
-    let mut checks = Vec::new();
-    for (name, github) in &adapters {
-        match github {
-            Ok(github) => checks.extend(auto_merge_checks(&[(name.clone(), github)])),
-            Err(why) => checks.push(Check {
-                note: Some(format!("cannot check: {why}")),
-                ..Check::new(auto_merge_name(name), Ok(()))
-            }),
-        }
-    }
-    checks
+    let asked = ask_auto_merge(config);
+    config
+        .repos
+        .keys()
+        .map(|name| {
+            let answer = match &asked {
+                Ok(answers) => answers
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| Err("yardd gave no answer for it".to_string())),
+                Err(why) => Err(why.clone()),
+            };
+            auto_merge_check(name, answer)
+        })
+        .collect()
+}
+
+/// `yardd`'s answer, per configured repo, to whether it allows auto-merge.
+fn ask_auto_merge(config: &Config) -> Result<BTreeMap<String, Result<bool, String>>, String> {
+    let request = crate::service::server::Request {
+        command: crate::cli::Command::Review {
+            command: crate::cli::ReviewCommand::AutoMerge,
+        },
+        stdin: String::new(),
+        token: None,
+    };
+    let output = crate::service::server::ask(&config.service.socket, &request)
+        .map_err(|_| "yardd is not answering".to_string())?;
+    let repos = output.value["repos"]
+        .as_object()
+        .ok_or_else(|| "yardd's answer names no repos".to_string())?;
+    Ok(repos
+        .iter()
+        .map(|(name, answer)| {
+            let answer = match answer["allows"].as_bool() {
+                Some(allows) => Ok(allows),
+                None => Err(answer["error"].as_str().unwrap_or("no answer").to_string()),
+            };
+            (name.clone(), answer)
+        })
+        .collect())
 }
 
 fn auto_merge_name(repo: &str) -> String {
@@ -302,22 +322,32 @@ fn auto_merge_name(repo: &str) -> String {
 pub fn auto_merge_checks(repos: &[(String, &dyn crate::ports::github::GitHub)]) -> Vec<Check> {
     repos
         .iter()
-        .map(|(repo, github)| match github.allows_auto_merge(repo) {
-            Ok(false) => Check::new(auto_merge_name(repo), Ok(())),
-            Ok(true) => Check::new(
-                auto_merge_name(repo),
-                Err(format!(
-                    "{repo} allows auto-merge: GitHub could merge on a yard/review status \
-                     yardd did not act on, and `yard review trust-on` is refused; turn it \
-                     off in the repo's settings"
-                )),
-            ),
-            Err(error) => Check {
-                note: Some(format!("cannot check: {error}")),
-                ..Check::new(auto_merge_name(repo), Ok(()))
-            },
+        .map(|(repo, github)| {
+            auto_merge_check(
+                repo,
+                github.allows_auto_merge(repo).map_err(|e| e.to_string()),
+            )
         })
         .collect()
+}
+
+/// The check line for `repo`, given what was read of its setting.
+pub fn auto_merge_check(repo: &str, read: Result<bool, String>) -> Check {
+    match read {
+        Ok(false) => Check::new(auto_merge_name(repo), Ok(())),
+        Ok(true) => Check::new(
+            auto_merge_name(repo),
+            Err(format!(
+                "{repo} allows auto-merge: GitHub could merge on a yard/review status \
+                 yardd did not act on, and `yard review trust-on` is refused; turn it \
+                 off in the repo's settings"
+            )),
+        ),
+        Err(error) => Check {
+            note: Some(format!("cannot check: {error}")),
+            ..Check::new(auto_merge_name(repo), Ok(()))
+        },
+    }
 }
 
 /// `[repos.<repo>] milestones` is set: it is no longer read. The store's

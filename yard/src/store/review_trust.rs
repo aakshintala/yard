@@ -334,6 +334,18 @@ impl Store {
         if let Some(ticket) = ticket {
             let payload = json!({"id": call, "key": key, "why": why});
             self.append_event(ticket, REVIEW_RECEIPT_REFUSED, &payload)?;
+        } else {
+            // A key that names no ticket has no record to write to: the
+            // refusal goes to the audit log.
+            self.conn.execute(
+                "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    REVIEW_WORKER,
+                    REVIEW_RECEIPT_REFUSED,
+                    format!("{key}: {why}"),
+                    self.now().0
+                ],
+            )?;
         }
         Ok(())
     }
@@ -545,6 +557,29 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the record of `ticket` held an event on `head` before the
+    /// counter last rose, and holds no review of it by the review worker
+    /// since: a head that may carry a `yard/review` status posted before any
+    /// post was recorded with a counter, and that has not been reviewed again.
+    pub fn head_older_than_trust(
+        &self,
+        ticket: TicketId,
+        head: &CommitSha,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "WITH mark AS (SELECT event_seq AS seq FROM review_trust_epoch WHERE id = 1)
+             SELECT EXISTS (SELECT 1 FROM events
+                 WHERE ticket_id = ?1 AND json_extract(payload, '$.commit') = ?2
+                   AND seq <= (SELECT seq FROM mark))
+                AND NOT EXISTS (SELECT 1 FROM events
+                 WHERE ticket_id = ?1 AND json_extract(payload, '$.commit') = ?2
+                   AND name = 'review.done' AND json_extract(payload, '$.by') = ?3
+                   AND seq > (SELECT seq FROM mark))",
+            params![ticket.0, head.0, REVIEW_WORKER],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The counter the newest `yard/review` post on `head` of `ticket` was
     /// recorded under; `None` when none was recorded.
     pub fn review_post_epoch(
@@ -593,7 +628,9 @@ impl Store {
         // The counter rises in the transaction that writes the switch: a
         // pass that read it before acts on nothing after (the fence).
         self.conn.execute(
-            "UPDATE review_trust_epoch SET epoch = epoch + 1 WHERE id = 1",
+            "UPDATE review_trust_epoch SET epoch = epoch + 1,
+                    event_seq = (SELECT COALESCE(MAX(seq), 0) FROM events)
+             WHERE id = 1",
             [],
         )?;
         self.conn.execute(
@@ -614,6 +651,20 @@ mod tests {
     use crate::store::NewToken;
     use crate::store::testing::{store, ticket};
     use serde_json::json;
+
+    #[test]
+    fn a_refused_started_for_a_key_naming_no_ticket_is_in_the_audit_log() {
+        let (store, _clock) = store();
+        store.refuse_receipt("no-such-key", 4, "no launch").unwrap();
+        let rows = store.audit_rows().unwrap();
+        assert!(
+            rows.iter()
+                .any(|(actor, action, subject)| actor == REVIEW_WORKER
+                    && action == REVIEW_RECEIPT_REFUSED
+                    && subject.contains("no-such-key")),
+            "{rows:?}"
+        );
+    }
 
     #[test]
     fn trust_turns_on_once_and_is_refused_after() {

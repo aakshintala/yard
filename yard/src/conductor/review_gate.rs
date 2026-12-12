@@ -135,6 +135,12 @@ impl ReviewGate {
         self.lock().shared
     }
 
+    /// How many callers of [`ReviewGate::alone`] are waiting for the acts
+    /// under way to return.
+    pub fn waiting(&self) -> usize {
+        self.lock().waiting
+    }
+
     /// For a test: run `hold` each time a pass is about to take the gate for
     /// an act, after it read its events and before it reads the counter
     /// again. `None` removes it.

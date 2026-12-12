@@ -15366,51 +15366,40 @@ fn a_pass_that_read_before_trust_on_does_not_merge_after_it_and_the_head_is_revi
     assert!(world.record(ticket).contains(&"merge.done".to_string()));
 }
 
-/// A head whose `yard/review` has no recorded counter (posted before posts
-/// were recorded) and whose merge GitHub refused is not merged on that
-/// status: review and verify are asked for again, and no merge is sent
-/// until the head is posted again under the counter.
+/// A head whose `yard/review` was posted with no counter recorded, and on
+/// which no merge was refused, is not merged on that status: review and
+/// verify are asked for again, and no merge is sent until the head is posted
+/// again under the counter. The counter's record is lost between the post
+/// and the merge.
 #[test]
 fn a_head_with_no_recorded_counter_is_reviewed_again_and_not_merged_on() {
     use yard::conductor::review_gate::{Act, ReviewGate};
     let (world, path) = world_on_file();
+    world.store.trust_reviews("admin").unwrap();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let gate = ReviewGate::of(&world.store);
-    let trusted = Arc::new(AtomicBool::new(false));
-    let seen = trusted.clone();
+    let lost = Arc::new(AtomicBool::new(false));
+    let seen = lost.clone();
     gate.hold_before_check(Some(Box::new(move |act| {
         if act == Act::Merge && !seen.swap(true, Ordering::SeqCst) {
-            trust_on_at(&path, Duration::from_secs(5)).unwrap();
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute("DELETE FROM review_posts", []).unwrap();
         }
     })));
     let jobs = review_worker_runs(&world);
     let _ = world.conductor_over("lane-a", &jobs).run(ticket);
-    assert!(trusted.load(Ordering::SeqCst));
-    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
-    // The status on the head is one with no recorded counter, and a merge
-    // was tried on it.
-    let db = world.passes.join("yard.db");
-    let raw = rusqlite::Connection::open(&db).unwrap();
-    raw.execute("DELETE FROM review_posts", []).unwrap();
-    let event = Event::MergeRefused {
-        commit: sha("c1"),
-        message: "Base branch was modified".to_string(),
-        count: 1,
-    };
-    append(&world, ticket, &event);
-    let kinds_before = world.job_kinds().len();
-    let merges_before = world.github.statuses().len();
-
     let _ = world.conductor_over("lane-a", &jobs).run(ticket);
     gate.hold_before_check(None);
+    assert!(lost.load(Ordering::SeqCst));
+    // No merge was refused on the head: only the missing counter says to ask.
+    assert!(!world.record(ticket).contains(&"merge.refused".to_string()));
     let asked = named(&world, ticket, "review.asked_again");
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert_eq!(asked[0]["commit"], "c1");
-    let again = &world.job_kinds()[kinds_before..];
-    assert!(
-        again.starts_with(&[JobKind::Review, JobKind::Behaviour]),
-        "{again:?}"
-    );
+    let kinds = world.job_kinds();
+    let count = |want: JobKind| kinds.iter().filter(|kind| **kind == want).count();
+    assert_eq!(count(JobKind::Review), 2, "{kinds:?}");
+    assert_eq!(count(JobKind::Behaviour), 2, "{kinds:?}");
     // No verify job is ordered: the ticket has no finding to verify, so the
     // verify record is the one the asking again discards, with the review's.
     // The merge came only after the head was reviewed again and posted under
@@ -15430,7 +15419,7 @@ fn a_head_with_no_recorded_counter_is_reviewed_again_and_not_merged_on() {
             .all(|row| row.name != "merge.done"),
         "no merge sent before the head was reviewed again"
     );
-    assert!(world.github.statuses().len() > merges_before);
+    assert_eq!(world.github.statuses().len(), 2);
 }
 
 /// The amendment of 2026-12-06: a pass held after its second read of the
@@ -15444,6 +15433,8 @@ fn trust_on_returns_only_after_a_post_under_way_has_returned() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let gate = ReviewGate::of(&world.store);
     let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let done_rx_held = Arc::new(Mutex::new(done_rx));
+    let done_rx = done_rx_held.clone();
     let thread = Arc::new(Mutex::new(None));
     let spawned = thread.clone();
     let watched = gate.clone();
@@ -15457,12 +15448,19 @@ fn trust_on_returns_only_after_a_post_under_way_has_returned() {
             let trust = trust_on_at(&path, Duration::from_secs(30));
             done_tx.send(trust.is_ok()).unwrap();
         }));
-        // trust-on waits for this post, which is under way.
-        let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_millis(200) {
-            assert_eq!(watched.under_way(), 1);
-            std::thread::sleep(Duration::from_millis(10));
+        // trust-on waits for this post, which is under way: hold the post
+        // until trust-on is waiting on the gate, and check it has not
+        // returned meanwhile.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while watched.waiting() == 0 {
+            assert!(std::time::Instant::now() < until, "trust-on never waited");
+            std::thread::yield_now();
         }
+        assert_eq!(watched.under_way(), 1);
+        assert!(
+            done_rx_held.lock().unwrap().try_recv().is_err(),
+            "trust-on returned while a post was under way"
+        );
     })));
     let jobs = review_worker_runs(&world);
     let _ = world.conductor_over("lane-a", &jobs).run(ticket);
@@ -15472,7 +15470,13 @@ fn trust_on_returns_only_after_a_post_under_way_has_returned() {
         world.github.statuses()[0],
         (sha("c1"), ReviewStatus::Approved)
     );
-    assert!(done_rx.recv_timeout(Duration::from_secs(10)).unwrap());
+    assert!(
+        done_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+    );
     thread.lock().unwrap().take().unwrap().join().unwrap();
     assert!(world.store.review_trusted().unwrap());
 }

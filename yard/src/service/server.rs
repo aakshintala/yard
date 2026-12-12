@@ -610,6 +610,29 @@ impl Server {
                 super::tools::deploy(&store, &self.config.get(), &*self.lanes, sha, named(by)?)
             }
             Command::Review {
+                command: ReviewCommand::AutoMerge,
+            } => {
+                let config = self.config.get();
+                let repos: serde_json::Map<String, serde_json::Value> = config
+                    .repos
+                    .keys()
+                    .map(|repo| {
+                        let answer = match self.lanes.allows_auto_merge(repo) {
+                            Ok(allows) => json!({"allows": allows}),
+                            Err(error) => json!({"error": error.to_string()}),
+                        };
+                        (repo.clone(), answer)
+                    })
+                    .collect();
+                Ok(Output {
+                    value: json!({"repos": repos}),
+                    text: String::new(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Review {
                 command: ReviewCommand::TrustOn,
             } => {
                 if let Some(why) = self.config.get().review_trust_refusal() {

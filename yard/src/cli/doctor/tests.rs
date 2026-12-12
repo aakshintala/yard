@@ -883,3 +883,28 @@ fn a_plain_doctor_reads_the_installed_worker_config() {
         Some(named.as_path())
     );
 }
+
+/// The check of a repo reads yardd's answer, not GitHub with a key of the
+/// CLI's own: a repo yardd says allows auto-merge is a problem, one it could
+/// not read is a "cannot check", and neither needs `key_path`.
+#[test]
+fn doctor_reports_auto_merge_from_yardds_answer() {
+    let open = auto_merge_check("example/open", Ok(true));
+    assert!(open.problem.unwrap().contains("allows auto-merge"));
+    let closed = auto_merge_check("example/closed", Ok(false));
+    assert_eq!((closed.problem, closed.note), (None, None));
+    let unread = auto_merge_check("example/x", Err("yardd is not answering".to_string()));
+    assert!(unread.note.unwrap().contains("cannot check"));
+
+    let dir = temp_dir("auto-merge-live");
+    let mut config = Config::load(&install(&dir)).unwrap();
+    config.github.agents.key_path = None;
+    config.service.socket = dir.join("none.sock");
+    let lines = auto_merge_live(&config);
+    assert!(lines.iter().all(|c| c.name.ends_with("auto-merge off")));
+    assert!(lines.iter().all(|c| {
+        c.note
+            .as_deref()
+            .is_some_and(|n| n.contains("yardd is not answering"))
+    }));
+}
