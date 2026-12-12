@@ -426,8 +426,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
         /// What the verify's form gave that was ignored: a `titles` key that
-        /// names no pre-existing finding and no `elsewhere` string. Absent
-        /// when nothing was.
+        /// names no pre-existing finding and no `elsewhere` string, and a
+        /// pre-existing finding or `elsewhere` string not found on main as
+        /// cited, with the `elsewhere` text, so no ticket was filed (t-506).
+        /// Absent when nothing was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },

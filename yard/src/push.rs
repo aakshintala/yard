@@ -64,8 +64,8 @@ pub const RETRY_AFTER: [Duration; 3] = [
 const RETRY_AFTER_DEFAULT: Duration = Duration::from_secs(60);
 /// How long the signature on a send is good for (RFC 8292 caps it at 24 hours).
 const SIGNATURE_LIFE: Duration = Duration::from_secs(12 * 60 * 60);
-/// The longest label a device may carry, in bytes.
-pub const LABEL_MAX_BYTES: usize = 60;
+/// The longest label a device may carry, in characters (D-288-1).
+pub const LABEL_MAX_CHARS: usize = 40;
 /// The longest endpoint taken, in bytes.
 const ENDPOINT_MAX_BYTES: usize = 2048;
 
@@ -170,11 +170,30 @@ impl PushKey {
         self.pair.public_key().public_key().to_bytes_uncompressed()
     }
 
-    /// The SHA-256 of the public half, its first 16 bytes in hex pairs, so
-    /// a new pair is seen.
+    /// The SHA-256 of the raw public half: its first 16 hex digits in four
+    /// groups of 4, separated by spaces (D-288-1). The one form System
+    /// shows and `yardd` logs, so a new pair is seen.
     pub fn fingerprint(&self) -> String {
-        let digest = ring::digest::digest(&ring::digest::SHA256, &self.public_bytes());
-        digest.as_ref()[..16]
+        let hex: String = self
+            .digest()
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        [&hex[0..4], &hex[4..8], &hex[8..12], &hex[12..16]].join(" ")
+    }
+
+    fn digest(&self) -> Vec<u8> {
+        ring::digest::digest(&ring::digest::SHA256, &self.public_bytes())
+            .as_ref()
+            .to_vec()
+    }
+
+    /// What a subscription is bound to: the first 16 bytes of the same
+    /// digest in hex pairs. It is kept as ticket 36 stored it, so a device
+    /// subscribed before the shown form changed stays subscribed.
+    fn binding_id(&self) -> String {
+        self.digest()[..16]
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<Vec<_>>()
@@ -209,7 +228,7 @@ pub fn binding(config: &Config, key: &PushKey) -> String {
                     .map_or_else(|| origin.clone(), |(origin, _)| origin),
                 None => format!("http://{}", console.listen),
             });
-    format!("{}@{origin}", key.fingerprint())
+    format!("{}@{origin}", key.binding_id())
 }
 
 /// Read the key file and end every subscription not made under it and this
@@ -822,7 +841,9 @@ impl Pusher {
         let (key, ended) = end_stale(&self.config, store, YARDD, "key or origin changed")?;
         if ended > 0 {
             eprintln!(
-                "yardd: notifications: {ended} subscription(s) ended: the key or origin changed"
+                "yardd: notifications: {ended} subscription(s) ended: the key or origin changed \
+                 (key {})",
+                key.fingerprint()
             );
         }
         Ok(key)

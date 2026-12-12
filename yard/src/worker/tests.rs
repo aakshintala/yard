@@ -583,6 +583,7 @@ fn register(dir: &Path, addr: &str) -> (TcpStream, Message) {
         version: protocol::VERSION.to_string(),
         clones: config.clones,
         worktrees: config.worktrees,
+        guards: Some(Vec::new()),
         jobs: Vec::new(),
         pinned: false,
         tools: None,
@@ -4216,6 +4217,73 @@ fn connected_with(
     (worker, listener, yardd, thread)
 }
 
+/// The worker cannot enter the lane user's worktrees (deploy/INSTALL.md,
+/// sections 2 and 9), so the guards its `register` names come from the
+/// runner, which can. The test gives the runner and the worker different
+/// worktrees roots, as a root the worker cannot read is to it: guard files
+/// are under the runner's alone, so a worker that scanned for itself would
+/// name none, or the decoy's.
+#[test]
+fn a_register_names_the_guards_the_runner_finds_running() {
+    let dir = temp_dir("register-guards");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut theirs = worker_config(&dir, &addr, RIGHT);
+    theirs.worktrees = dir.join("runner/worktrees");
+    runner_for(&theirs);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
+    assert_ne!(worker.config.worktrees, theirs.worktrees);
+    let mark = crate::ports::job_runner::slots::mark_guard;
+    mark(&theirs.worktrees, "job.slot.1-1", &[std::process::id()]).unwrap();
+    // A pid past any real one stands for a guard that was killed.
+    mark(&theirs.worktrees, "job.slot.1-2", &[999_999_999]).unwrap();
+    mark(
+        &worker.config.worktrees,
+        "job.slot.1-9",
+        &[std::process::id()],
+    )
+    .unwrap();
+    let serving = worker.clone();
+    std::thread::spawn(move || drop(serving.connect_once()));
+    let (yardd, register) = accept_with(&listener, 7200, Vec::new());
+    let Message::Register { guards, .. } = register else {
+        unreachable!()
+    };
+    // The host's own process list may add a guard that really runs here.
+    let guards = guards.expect("the runner could tell");
+    assert!(guards.contains(&"job.slot.1-1".to_string()), "{guards:?}");
+    assert!(!guards.contains(&"job.slot.1-2".to_string()), "{guards:?}");
+    assert!(!guards.contains(&"job.slot.1-9".to_string()), "{guards:?}");
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A runner that cannot say which guards run (its guard directory cannot be
+/// listed, or the host has no process list) is not a runner with none: the
+/// `register` reports them unknown, so yardd keeps every hold.
+#[test]
+fn a_register_names_no_guards_when_the_runner_cannot_say() {
+    let dir = temp_dir("register-guards-unknown");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut theirs = worker_config(&dir, &addr, RIGHT);
+    theirs.worktrees = dir.join("runner/worktrees");
+    // `.guards` is a file: listing it fails.
+    fs::create_dir_all(&theirs.worktrees).unwrap();
+    fs::write(theirs.worktrees.join(".guards"), "").unwrap();
+    runner_for(&theirs);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
+    let serving = worker.clone();
+    std::thread::spawn(move || drop(serving.connect_once()));
+    let (yardd, register) = accept_with(&listener, 7200, Vec::new());
+    let Message::Register { guards, .. } = register else {
+        unreachable!()
+    };
+    assert_eq!(guards, None);
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A runner that dies while yardd's connection stays up leaves the worker
 /// with a dead link: it hangs up on yardd, so it reconnects and registers
 /// again with a link to the runner that is there.
@@ -4499,6 +4567,7 @@ fn register_raw_with(dir: &Path, addr: &str, token: &str) -> FakeYardd {
         version: protocol::VERSION.to_string(),
         clones: config.clones,
         worktrees: config.worktrees,
+        guards: Some(Vec::new()),
         jobs: Vec::new(),
         pinned: false,
         tools: None,
