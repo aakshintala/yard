@@ -532,7 +532,8 @@ impl BuildSlots {
     /// Give back every claimed slot whose hold is past its end and whose
     /// guard and command's group are gone, as yardd's start does
     /// ([`super::reserve_unfinished`]): a guard killed outright never frees
-    /// its slot. A hold whose guard still runs is extended. Reads the kept
+    /// its slot. A hold whose guard still runs is extended. A hold on a host
+    /// yardd does not run is left alone. Reads the kept
     /// holds at most every [`ENDS_EVERY`]; whether a slot was given back.
     fn reap_ended(&self, taken: &mut Taken) -> bool {
         let Some((host, ledger)) = self.ledger.get() else {
@@ -552,7 +553,12 @@ impl BuildSlots {
             if !run || !ended || !claimed || !taken.keys.contains_key(&hold.key) {
                 continue;
             }
-            if here && super::slot::guard_alive(&hold) {
+            // A worker's guard and group cannot be asked after from here:
+            // its hold is kept, as nothing says its command is gone.
+            if !here {
+                continue;
+            }
+            if super::slot::guard_alive(&hold) {
                 let grace = i64::try_from(HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
                 ledger.extended(&hold.key, now_ms.saturating_add(grace));
             } else {

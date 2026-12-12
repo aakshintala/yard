@@ -410,9 +410,18 @@ mod tests {
 
     /// A ledger that keeps its rows in memory.
     #[derive(Default)]
-    struct Kept(Mutex<Vec<SlotHold>>, std::sync::atomic::AtomicBool);
+    struct Kept(
+        Mutex<Vec<SlotHold>>,
+        std::sync::atomic::AtomicBool,
+        std::sync::atomic::AtomicBool,
+    );
 
     impl Kept {
+        /// Make the host one yardd does not run, as a worker is.
+        fn remote(&self) {
+            self.2.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
         /// Make every write fail, as a full disk does.
         fn refuse(&self, refuse: bool) {
             self.1.store(refuse, std::sync::atomic::Ordering::SeqCst);
@@ -464,7 +473,7 @@ mod tests {
             }
         }
         fn runs_here(&self, _host: &str) -> bool {
-            true
+            !self.2.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
 
@@ -725,6 +734,103 @@ mod tests {
         )
         .unwrap();
         assert_eq!(next.value["slot"], 1, "{:?}", next.value);
+    }
+
+    /// Take the one slot, claim it for `guard`, and let its end pass; the
+    /// ledger, the shared state, and the key.
+    fn expired_claim(
+        guard: i64,
+        remote: bool,
+    ) -> (
+        Arc<Kept>,
+        Arc<Shared>,
+        Config,
+        Store,
+        TicketId,
+        String,
+        String,
+    ) {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Arc::new(Shared::new(1));
+        let ledger = Arc::new(Kept::default());
+        if remote {
+            ledger.remote();
+        }
+        shared.keep_holds(ledger.clone());
+        let host = config.service.host.clone();
+        shared.slots(&host).set_cap(1);
+        let (id, job) = lane(&store, &host);
+        let zero = Duration::ZERO;
+        let first = take(&config, &store, &shared, id, &job, zero, &mut never()).unwrap();
+        let key = first.value["key"].as_str().unwrap().to_string();
+        claim(&config, &store, &shared, id, &key, Some(guard as u32)).unwrap();
+        ledger.0.lock().unwrap()[0].until_ms = Some(1);
+        (ledger, shared, config, store, id, job, key)
+    }
+
+    /// Assert the waiter stays blocked, the slot stays held, and the hold's end
+    /// moved to the future.
+    fn assert_kept_and_extended(
+        (ledger, shared, config, store, id, job, key): (
+            Arc<Kept>,
+            Arc<Shared>,
+            Config,
+            Store,
+            TicketId,
+            String,
+            String,
+        ),
+        extended: bool,
+    ) {
+        let host = config.service.host.clone();
+        let next = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::from_millis(300),
+            &mut never(),
+        )
+        .unwrap();
+        assert!(next.value.get("slot").is_none(), "{:?}", next.value);
+        assert_eq!(shared.slots(&host).in_use(), 1);
+        assert!(shared.slots(&host).number(&key).is_some());
+        let until = ledger.0.lock().unwrap()[0].until_ms.unwrap();
+        let now = crate::ports::job_runner::remote::now_ms();
+        assert_eq!(until > now, extended, "until {until}, now {now}");
+    }
+
+    #[test]
+    fn a_claimed_hold_past_its_end_whose_guard_still_runs_is_extended_and_kept() {
+        // This test process is a running pid.
+        let held = expired_claim(i64::from(std::process::id()), false);
+        assert_kept_and_extended(held, true);
+    }
+
+    #[test]
+    fn a_claimed_hold_past_its_end_whose_command_group_survives_is_extended_and_kept() {
+        use std::os::unix::process::CommandExt;
+        // A group leader that exits at once leaves a member running in its group.
+        let mut leader = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 &"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = i64::from(leader.id());
+        leader.wait().unwrap();
+        let held = expired_claim(group, false);
+        assert_kept_and_extended(held, true);
+        // SAFETY: ends the group this test started.
+        unsafe { libc::kill(-(group as libc::pid_t), libc::SIGKILL) };
+    }
+
+    #[test]
+    fn a_claimed_hold_past_its_end_on_a_worker_host_is_kept_as_it_was() {
+        // The guard is not running, but yardd cannot ask a worker after it.
+        let held = expired_claim(i64::from(i32::MAX), true);
+        assert_kept_and_extended(held, false);
     }
 
     #[test]
