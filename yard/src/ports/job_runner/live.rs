@@ -3434,6 +3434,7 @@ impl JobRunner for LiveJobRunner {
             usage: Usage::default(),
             output: JobOutput::None,
             errors: None,
+            cut: false,
         };
         if kind == JobKind::Check {
             let (failed, flaky) = self.after_rerun(key)?;
@@ -3466,6 +3467,7 @@ impl JobRunner for LiveJobRunner {
                 tokens: None,
                 usage: Usage::default(),
                 errors: None,
+                cut: false,
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
@@ -3494,6 +3496,8 @@ impl JobRunner for LiveJobRunner {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");
+                result.cut =
+                    read(&dir.join("exit"))?.is_some_and(|exit| exit.trim() == supervise::LOST);
                 // A stopped, timed out or lease-lost job still has the turns
                 // it ran: its supervisor kept them in the record. One whose
                 // supervisor died before writing the record has them in its
@@ -3552,6 +3556,7 @@ impl JobRunner for LiveJobRunner {
                 .join("stderr")
                 .is_file()
                 .then(|| dir.join("stderr").display().to_string()),
+            cut: record.is_some_and(builtin::cut_in),
         })
     }
 }
