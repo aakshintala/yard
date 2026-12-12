@@ -68,14 +68,21 @@ fn a_clean_end() {
         .filter_map(|e| match e {
             Event::Tool {
                 name,
+                input,
                 result,
                 failed,
-                ..
-            } => Some((name.as_str(), result.contains("echo hi"), *failed)),
+            } => Some((
+                name.as_str(),
+                input.as_str(),
+                result.contains("echo hi"),
+                *failed,
+            )),
             _ => None,
         })
         .collect();
-    assert_eq!(tools, [("bash", true, false)]);
+    // The input is the command, read from the result: a session reader
+    // sees what Muse ran without the result.
+    assert_eq!(tools, [("bash", r#"{"command":"echo hi"}"#, true, false)]);
     assert_eq!(
         events.last(),
         Some(&Event::Said("hello-yard\nSTATUS: DONE".into()))
@@ -172,12 +179,14 @@ fn a_stream_cut_short() {
 /// H2's mid-run channel against the real program: a message sent while a
 /// tool call runs is answered `held`, because `muse exec` takes no session
 /// message, and the model reads it in the one more turn the run gives it.
+/// The tool call writes `started` when it begins and waits for `sent`, which
+/// the test writes after the send, so the send is always inside the call.
 /// Needs `muse` on PATH and its subscription; it starts a model.
 #[test]
 #[ignore = "starts the real muse CLI"]
 fn a_message_sent_during_a_tool_call_is_held_and_read() {
     use harness::{Driver, Handle, Sent, Spec};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     let cwd = hermetic::temp_path("muse-live");
     std::fs::create_dir_all(&cwd).unwrap();
     let spec = Spec {
@@ -186,7 +195,9 @@ fn a_message_sent_during_a_tool_call_is_held_and_read() {
         cwd: cwd.clone(),
         model: "muse/muse-spark-1.3".into(),
         effort: None,
-        prompt: "Run the shell command 'sleep 30' and then reply with the single word first."
+        prompt: "Run exactly this shell command: \
+                 touch started; i=0; while [ ! -f sent ] && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done\n\
+                 When it returns, reply with the single word first."
             .into(),
         env: Vec::new(),
         resume: None,
@@ -199,22 +210,24 @@ fn a_message_sent_during_a_tool_call_is_held_and_read() {
     };
     let handle = Handle::default();
     let sender = handle.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut sent = false;
-    let finished = harness::run(&spec, &handle, &mut |ev| {
-        if !sent && matches!(ev, Event::Session(_)) {
-            // Into the 30 second tool call, which starts within seconds.
-            sent = true;
-            let sender = sender.clone();
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(15));
-                let _ = tx.send(sender.send("Also reply with the word mango on its own line."));
-            });
+    let dir = cwd.clone();
+    // Wait for the tool call's own marker, send, then let the call return.
+    let poster = std::thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(180);
+        while !dir.join("started").exists() {
+            if Instant::now() > end {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
         }
+        let sent = sender.send("Also reply with the word mango on its own line.");
+        std::fs::write(dir.join("sent"), "").unwrap();
+        Some(sent)
     });
+    let finished = harness::run(&spec, &handle, &mut |_| {});
+    let sent = poster.join().unwrap();
     let _ = std::fs::remove_dir_all(&cwd);
-    assert_eq!(rx.recv().unwrap(), Sent::Held);
+    assert_eq!(sent, Some(Sent::Held), "the model never started the tool");
     assert!(
         finished.last.text.to_lowercase().contains("mango"),
         "{}",

@@ -146,11 +146,11 @@ impl Parser {
             "tool.result" => {
                 events.extend(self.flush());
                 let facts = &p["correlation_facts"];
+                let result = p["text"].as_str().unwrap_or("").to_string();
                 events.push(Event::Tool {
                     name: facts["tool_name"].as_str().unwrap_or("tool").to_string(),
-                    // The stream gives a call's input only inside its result.
-                    input: String::new(),
-                    result: p["text"].as_str().unwrap_or("").to_string(),
+                    input: input_of(&result),
+                    result,
                     failed: facts["outcome"].as_str() != Some("success"),
                 });
             }
@@ -228,6 +228,17 @@ impl process::Stream for Parser {
     fn flush(&mut self) -> Vec<Event> {
         Parser::flush(self)
     }
+}
+
+/// A tool call's input. The stream gives none of its own: a shell call's
+/// result carries its `command`, which is the input a session reader needs.
+/// Any other result gives an empty input.
+fn input_of(result: &str) -> String {
+    serde_json::from_str::<Value>(result)
+        .ok()
+        .and_then(|v| v["command"].as_str().map(String::from))
+        .map(|command| serde_json::json!({ "command": command }).to_string())
+        .unwrap_or_default()
 }
 
 /// A `run.usage` record's counts, summed over its models. Muse's input
@@ -436,6 +447,24 @@ mod tests {
             Path::new("/p"),
         );
         assert!(!plain.contains(&"--reasoning-effort".to_string()));
+    }
+
+    #[test]
+    fn a_shell_result_gives_its_command_as_the_input() {
+        let line = serde_json::json!({
+            "payload_type": "tool.result",
+            "payload": {
+                "correlation_facts": {"tool_name": "bash", "outcome": "success"},
+                "text": "{\"command\": \"echo hi\", \"exit_code\": 0}",
+            }
+        })
+        .to_string();
+        let events = Parser::new().line(&line);
+        let [Event::Tool { input, .. }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(input, r#"{"command":"echo hi"}"#);
+        assert_eq!(input_of("plain text"), "");
     }
 
     #[test]
