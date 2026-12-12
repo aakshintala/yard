@@ -2162,6 +2162,7 @@ fn a_failed_check_resumes_the_authors_session() {
         running: Vec::new(),
         base_timed_out: false,
         flaky: Vec::new(),
+        token_lost: false,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     world.ends_with(JobKind::Build, ticket, "done", done_form("- The repair's."));
