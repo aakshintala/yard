@@ -221,6 +221,7 @@ A `continue` node starts a new session, which then becomes the lane's author ses
 - The lane's host or the worktree's path changed (`worktree.rerooted`). The session's file is on the host that ran it, and a harness finds a session by the directory it ran in.
 - The harness refuses the resume.
 - A role ran `yard session reset` on it (roles.md section 10).
+- The job is the retry of one that was cut short (`job.retried` rule `cut`, parks.md section 1): the retry is a fresh job with the full brief, so it starts new, `why` `cut`.
 
 The new session's prompt is the node's brief in full, with the newest handoff of each earlier author node. `job.model_picked` gains `session` (`resumed`, `new`, `fresh`) and, when a `continue` node started new, `why`.
 
