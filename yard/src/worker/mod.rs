@@ -1708,11 +1708,22 @@ impl Worker {
             return;
         };
         let mut due = Vec::new();
+        let mut removable = Vec::new();
         {
             let mut logs = self.lock_logs();
             logs.retain(|key, _| jobs.iter().any(|job| &job.key == key));
             for job in &jobs {
                 let model = key_kind(&job.key).is_some_and(|kind| kind != JobKind::Check);
+                // A job of a closed ticket that has ended goes once its log
+                // is stored whole: yardd named no event past the end, or
+                // the job has no log (D21). The runner checks it again.
+                if job.closed
+                    && job.state == JobDirState::Ended
+                    && (!model || logs.get(&job.key).is_some_and(|cursor| cursor.done))
+                {
+                    removable.push(job.key.clone());
+                    continue;
+                }
                 if !model || job.state == JobDirState::Pending {
                     continue;
                 }
@@ -1723,6 +1734,14 @@ impl Worker {
                 }
                 let ended = matches!(job.state, JobDirState::Ended | JobDirState::Lost);
                 due.push((job.key.clone(), cursor.next, ended));
+            }
+        }
+        for key in removable {
+            if let Err(error) = link.value(Message::RemoveJob {
+                id: 0,
+                key: key.clone(),
+            }) {
+                eprintln!("yard worker: removing the job directory {key}: {error}");
             }
         }
         for (key, next, ended) in due {

@@ -12,8 +12,10 @@ use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
 
-/// The version both sides must run: a skewed worker is refused.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version both sides must run: a skewed worker is refused. The package
+/// version and the commit built, or a hash of the sources when there is no
+/// git checkout (`build.rs`), so it differs between builds of different code.
+pub const VERSION: &str = env!("YARD_VERSION");
 
 /// A job dir under the worker's state root, as `register` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +25,11 @@ pub struct JobEntry {
     /// The tools version the job's link names; none for an unpinned job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<String>,
+    /// The job's ticket is closed on this host: the runner holds its
+    /// `closed/<ticket>` tombstone, so the job dir goes once the job has
+    /// ended and its log is stored (`docs/design/harness.md`, section 3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 /// The most bytes of job entries a `register` carries: well under yardd's
@@ -718,6 +725,11 @@ pub enum Message {
         from: u64,
         max: u64,
     },
+    /// Worker to its runner: remove the dir of the job under `key`, which has
+    /// ended, whose ticket is closed here and whose session log yardd has
+    /// stored. The reply carries whether it was removed: the runner refuses a
+    /// job that has not ended or whose ticket is not closed.
+    RemoveJob { id: u64, key: String },
     /// yardd: re-exec yourself, with your own binary and argv, once every
     /// call in flight has written what it writes. Carries nothing the worker
     /// executes. Not answered: the connection drops and the new process
@@ -747,7 +759,8 @@ impl Message {
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
-            | Message::Events { id, .. } => Some(*id),
+            | Message::Events { id, .. }
+            | Message::RemoveJob { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -773,7 +786,8 @@ impl Message {
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
-            | Message::Events { id, .. } => *id = to,
+            | Message::Events { id, .. }
+            | Message::RemoveJob { id, .. } => *id = to,
             _ => {}
         }
         self
@@ -797,6 +811,7 @@ mod tests {
             key: format!("job-directory-key-{n:08}"),
             state,
             tools: None,
+            closed: false,
         };
         let mut jobs: Vec<JobEntry> = (0..5000).map(|n| entry(n, JobDirState::Ended)).collect();
         jobs.push(entry(0, JobDirState::Running));
@@ -814,6 +829,18 @@ mod tests {
     use super::*;
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;
+
+    /// The version names the commit built, or the sources when there is no git
+    /// checkout: 12 hex digits either way, so two builds of different code are
+    /// refused to each other (D24).
+    #[test]
+    fn the_version_names_the_commit_built() {
+        let commit = VERSION
+            .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+"))
+            .unwrap_or_else(|| panic!("{VERSION} names no commit"));
+        assert_eq!(commit.len(), 12, "{VERSION}");
+        assert!(commit.bytes().all(|b| b.is_ascii_hexdigit()), "{VERSION}");
+    }
 
     fn round_trip(message: Message, kind: &str) {
         let line = message.line();
@@ -851,6 +878,7 @@ mod tests {
             key: "t-1-build-1-1".to_string(),
             state: JobDirState::Running,
             tools: Some("abc-def".to_string()),
+            closed: false,
         }];
         let message = Message::Register {
             host: "box".to_string(),
@@ -1047,6 +1075,13 @@ mod tests {
                 max: 10,
             },
             "events",
+        );
+        round_trip(
+            Message::RemoveJob {
+                id: 3,
+                key: "t-1-build-1-1".to_string(),
+            },
+            "remove_job",
         );
     }
 

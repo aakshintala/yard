@@ -753,18 +753,24 @@ pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
 /// The whole lines of the `events.jsonl` in `dir` from line `from` on: at
 /// least one, and no more once `max` bytes are read, and whether none
 /// follow them. A line still being written, with no newline yet, is left
-/// for the next read; one that is not JSON keeps its number as an
-/// `unreadable` event. No file is no lines.
+/// for the next read, unless the job has ended (its `exit` is there, read
+/// before the file): nothing more is written, so what the last line has is
+/// the line. One that is not JSON keeps its number as an `unreadable`
+/// event. No file is no lines.
 pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
+    let ended = dir.join("exit").is_file();
     let text = match fs::read(dir.join(EVENTS)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
-    let whole = text
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map_or(0, |at| at + 1);
+    let whole = match ended {
+        true => text.len(),
+        false => text
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |at| at + 1),
+    };
     let mut lines = Vec::new();
     let mut bytes = 0u64;
     let complete = text[..whole].split_inclusive(|b| *b == b'\n');
@@ -773,7 +779,7 @@ pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, b
             return Ok((lines, false));
         }
         bytes += line.len() as u64;
-        let line = &line[..line.len() - 1];
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
         lines.push(
             serde_json::from_slice(line)
                 .unwrap_or_else(|_| json!({"kind": "unreadable", "text": ""})),
@@ -798,6 +804,24 @@ pub fn session(dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line with no newline is left for the next read while the job runs,
+    /// and is a line, `unreadable` when it is not JSON, once the job has
+    /// ended: nothing more will be written to complete it (D21).
+    #[test]
+    fn an_unterminated_last_line_is_read_once_the_job_has_ended() {
+        let dir = crate::testing::TempDir::new("builtin", "torn-line");
+        std::fs::write(dir.join(EVENTS), "{\"kind\":\"said\"}\n{\"kind\":\"sa").unwrap();
+        let (lines, eof) = read_events(&dir, 0, 1 << 20).unwrap();
+        assert_eq!((lines.len(), eof), (1, true), "while it runs");
+        std::fs::write(dir.join("exit"), "lost").unwrap();
+        let (lines, eof) = read_events(&dir, 0, 1 << 20).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1]["kind"], "unreadable");
+        assert!(eof);
+        let (lines, _) = read_events(&dir, 2, 1 << 20).unwrap();
+        assert!(lines.is_empty());
+    }
 
     /// A token write that fails part way leaves no part of the token on
     /// disk.

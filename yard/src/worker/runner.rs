@@ -344,6 +344,7 @@ impl Runner {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))
             }
             Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
+            Message::RemoveJob { id, key } => (id, self.remove_job(&key)),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
                 return;
@@ -396,38 +397,69 @@ impl Runner {
                 if key_ticket(&key).is_none() || !entry.path().is_dir() {
                     return None;
                 }
-                let dir = entry.path();
-                let mut state = dir_state(&dir);
-                // A check that has ended is still the runner's to finish
-                // until the wait on it ends: that wait is what starts its
-                // base run, which runs through the check's link. Between the
-                // check's shell ending and the base run's dir existing,
-                // neither entry would keep the version for the GC. The
-                // check's `base-wait` file says so on disk, so a runner
-                // restarted in that window keeps the version and waits on
-                // the check again; a thread waiting on it says so too, for
-                // a check launched before that file was written.
-                if state == JobDirState::Ended
-                    && key_kind(&key) == Some(JobKind::Check)
-                    && (dir.join(BASE_WAIT).exists() || watching.contains(&key))
-                {
-                    state = JobDirState::Running;
-                }
-                // A check's base run and rerun have no link of their own:
-                // each runs through its check's, which ended when the check's
-                // shell did, so the version is the check's for as long as
-                // either goes on.
-                let tools = link_version(&dir).or_else(|| {
-                    let parent = key
-                        .strip_suffix(BASE_SUFFIX)
-                        .or_else(|| key.strip_suffix(RERUN_SUFFIX))?;
-                    link_version(&self.config.state.join(parent))
-                });
-                Some(JobEntry { key, state, tools })
+                Some(self.entry(key, &entry.path(), &watching))
             })
             .collect();
         jobs.sort_by(|a, b| a.key.cmp(&b.key));
         jobs
+    }
+
+    /// The job dir `dir` of `key`, as [`Runner::jobs`] lists it. `watching`
+    /// is the keys a thread waits on.
+    fn entry(&self, key: String, dir: &Path, watching: &HashSet<String>) -> JobEntry {
+        let mut state = dir_state(dir);
+        // A check that has ended is still the runner's to finish
+        // until the wait on it ends: that wait is what starts its
+        // base run, which runs through the check's link. Between the
+        // check's shell ending and the base run's dir existing,
+        // neither entry would keep the version for the GC. The
+        // check's `base-wait` file says so on disk, so a runner
+        // restarted in that window keeps the version and waits on
+        // the check again; a thread waiting on it says so too, for
+        // a check launched before that file was written.
+        if state == JobDirState::Ended
+            && key_kind(&key) == Some(JobKind::Check)
+            && (dir.join(BASE_WAIT).exists() || watching.contains(&key))
+        {
+            state = JobDirState::Running;
+        }
+        // A check's base run and rerun have no link of their own:
+        // each runs through its check's, which ended when the check's
+        // shell did, so the version is the check's for as long as
+        // either goes on.
+        let tools = link_version(dir).or_else(|| {
+            let parent = key
+                .strip_suffix(BASE_SUFFIX)
+                .or_else(|| key.strip_suffix(RERUN_SUFFIX))?;
+            link_version(&self.config.state.join(parent))
+        });
+        let closed = key_ticket(&key).is_some_and(|ticket| self.closed(ticket).exists());
+        JobEntry {
+            key,
+            state,
+            tools,
+            closed,
+        }
+    }
+
+    /// Under the ticket's lock: remove the dir of the job under `key` when it
+    /// has ended and its ticket is closed here. The worker asks once yardd
+    /// has stored the job's session log. Answers whether it was removed.
+    pub(crate) fn remove_job(&self, key: &str) -> Result<Answer, PortError> {
+        crate::ports::job_runner::live::check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        let dir = self.config.state.join(key);
+        let removed = self.locked(ticket, || {
+            let watching = self.lock_watching().clone();
+            let entry = self.entry(key.to_string(), &dir, &watching);
+            if !entry.closed || entry.state != JobDirState::Ended {
+                return Ok(false);
+            }
+            fs::remove_dir_all(&dir)
+                .map(|()| true)
+                .map_err(|error| failed(format!("removing job {key}: {error}")))
+        })??;
+        Ok(Answer::Value(serde_json::Value::Bool(removed)))
     }
 
     /// A live job runner for the job under `key`, with the check settings

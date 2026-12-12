@@ -328,6 +328,9 @@ wait_secs = 60
 backup_dir = "backups"
 # Optional: how often, in seconds. Default 3600.
 backup_secs = 3600
+# Optional: how long after a failed backup the next is tried, in seconds.
+# Default 300.
+backup_retry_secs = 300
 # Optional: how many backups to keep. Default 24.
 backup_keep = 24
 # Optional: the address yardd listens on for workers, the box's tailnet
@@ -505,9 +508,12 @@ ci_minutes = 60
 
 # How long the store keeps what it records (docs/design/settings.md). A
 # closed row of why a ticket waited (docs/design/worker.md, section 6b) or of
-# a wait condition is deleted once it is wait_days old: from 1 to 90.
+# a wait condition is deleted once it is wait_days old: from 1 to 90. A row of
+# the log of GitHub requests is deleted once it is github_call_days old: at
+# least 1.
 [store]
 wait_days = 90
+github_call_days = 30
 
 # How a job that fails on a provider's limit is seen (docs/design/models.md,
 # sections 2 to 4). A failed job whose output matches one of limit_patterns,

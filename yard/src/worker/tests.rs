@@ -2192,18 +2192,22 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     assert!(!worktree.exists(), "{worktree:?}");
     assert!(lane.state.join("closed/t-1").exists());
     // The jobs ran in the worker's state dir; yardd holds only copies of
-    // their files.
-    let ran: Vec<String> = fs::read_dir(&lane.state)
+    // their files. The ticket is closed, so the worker removes the job dir
+    // (D21) and the copy is what is left: the files, and `exit` as the mark
+    // that the job ended, but no `lock`.
+    let copies: Vec<String> = fs::read_dir(&lane.config.jobs.state)
         .unwrap()
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| !name.starts_with('.'))
         .collect();
-    let check = ran.iter().find(|key| key.contains("-check-"));
-    let check = check.unwrap_or_else(|| panic!("{ran:?}"));
-    assert!(lane.state.join(check).join("lock").exists());
+    let check = copies.iter().find(|key| key.contains("-check-"));
+    let check = check.unwrap_or_else(|| panic!("{copies:?}"));
+    wait_until("the worker to remove the closed ticket's check dir", || {
+        !lane.state.join(check).exists()
+    });
     let copy = lane.config.jobs.state.join(check);
     assert!(copy.join("stdout").exists());
+    assert!(copy.join("exit").exists());
     assert!(!copy.join("lock").exists());
 }
 
@@ -2553,6 +2557,20 @@ fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_on
     assert!(!kept.windows(10).any(|w| w == b"DROPPED-01"));
     let base = fs::read_to_string(copy.join("base/stdout")).unwrap();
     assert_eq!(base, "base said no\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The copy of a result in yardd's job dir carries `exit`, written after the
+/// files: the tick reads it to know the copy is of a job that ended, and so
+/// removes it with the rest of a closed ticket's job dirs (D21).
+#[test]
+fn a_result_copy_ends_with_the_exit_file() {
+    let files = vec![("stdout".to_string(), b"ok\n".to_vec())];
+    let (runner, dir) = runner_with_files("copy-exit", files, 0);
+    let key = "t-1-check-1000-1";
+    runner.result(&JobHandle(key.to_string())).unwrap();
+    let copy = dir.join("yardd-jobs").join(key);
+    assert_eq!(fs::read_to_string(copy.join("exit")).unwrap(), "exit 1");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -8651,6 +8669,98 @@ fn said(n: u64) -> String {
         "{}\n",
         serde_json::json!({"kind": "said", "at": n, "text": format!("event {n}")})
     )
+}
+
+/// D21 on a worker host: the job dirs of a closed ticket go once the jobs
+/// have ended and yardd has stored their logs: a model job's after its last
+/// event is stored, a check's at once. A job of a ticket that is not closed
+/// stays, and so does one of a closed ticket whose log yardd has not stored.
+#[test]
+fn a_worker_host_removes_the_job_dirs_of_a_closed_ticket_once_their_logs_are_stored() {
+    let dir = temp_dir("job-dirs-closed");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut worker = Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap();
+    worker.log_every = Duration::from_millis(20);
+    let worker = Arc::new(worker);
+    let serving = worker.clone();
+    let _thread = std::thread::spawn(move || {
+        let _ = serving.connect_once();
+    });
+    let store = Store::open(&dir.join("yard.db"), Arc::new(SystemClock)).unwrap();
+    let mut yardd = FakeYardd::accept(&listener);
+
+    let state = worker.config.state.clone();
+    let ended = |key: &str, kind: &str, log: bool| {
+        let job = state.join(key);
+        fs::create_dir_all(&job).unwrap();
+        fs::write(job.join("kind"), kind).unwrap();
+        fs::write(job.join("lock"), held_lock()).unwrap();
+        if log {
+            let end = serde_json::json!({"kind": "end", "at": 2, "status": "DONE"});
+            fs::write(
+                job.join("events.jsonl"),
+                said(0) + &said(1) + &format!("{end}\n"),
+            )
+            .unwrap();
+        }
+        fs::write(job.join("exit"), "0").unwrap();
+        job
+    };
+    let model = ended("t-1-build-1000-1", "build", true);
+    let check = ended("t-1-check-1000-2", "check", false);
+    let base = ended("t-1-check-1000-2-base", "check", false);
+    let open = ended("t-2-build-1000-1", "build", true);
+    fs::create_dir_all(state.join("closed")).unwrap();
+    fs::write(state.join("closed/t-1"), "").unwrap();
+
+    // Nothing is removed before yardd has stored the model job's log: the
+    // check's dirs have no log, so they go at once.
+    wait_until("the check's dirs to go", || {
+        !check.exists() && !base.exists()
+    });
+    assert!(model.exists(), "its log is not stored yet");
+    serve_logs(&mut yardd, &store, |store| {
+        store.log_next("t-1-build-1000-1").unwrap() == 3
+    });
+    wait_until("the model job's dir to go", || !model.exists());
+    assert!(open.exists(), "t-2 is not closed");
+    yardd.drop_connection();
+}
+
+/// The runner removes a job dir only for a job that has ended whose ticket
+/// is closed there, whoever asks (D21).
+#[test]
+fn the_runner_refuses_to_remove_a_job_dir_that_is_running_or_of_an_open_ticket() {
+    let dir = temp_dir("remove-refused");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let runner = runner::Runner::new(config.clone());
+    let job = |key: &str, exit: bool| {
+        let job = config.state.join(key);
+        fs::create_dir_all(&job).unwrap();
+        fs::write(job.join("kind"), "check").unwrap();
+        fs::write(job.join("lock"), held_lock()).unwrap();
+        if exit {
+            fs::write(job.join("exit"), "0").unwrap();
+        }
+        job
+    };
+    let running = job("t-1-check-1000-1", false);
+    let ended = job("t-1-check-1000-2", true);
+    let open = job("t-2-check-1000-1", true);
+    fs::create_dir_all(config.state.join("closed")).unwrap();
+    fs::write(config.state.join("closed/t-1"), "").unwrap();
+    let removed = |key: &str| {
+        matches!(
+            runner.remove_job(key).unwrap(),
+            runner::Answer::Value(serde_json::Value::Bool(true))
+        )
+    };
+    assert!(!removed("t-1-check-1000-1"), "it is still running");
+    assert!(!removed("t-2-check-1000-1"), "t-2 is open");
+    assert!(running.exists() && open.exists());
+    assert!(removed("t-1-check-1000-2"));
+    assert!(!ended.exists());
 }
 
 /// The worker sends a job's session log to yardd with the numbering rule: a
