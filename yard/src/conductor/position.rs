@@ -372,18 +372,25 @@ pub struct SecondReviewDue {
     pub head: CommitSha,
     pub paths: Vec<String>,
     pub check: Vec<String>,
+    /// The repo's `second_review.role` when it was found: only its approval
+    /// of the head counts.
+    pub role: String,
 }
 
 impl Facts {
     /// Whether the `second_review` node runs: the merge found the head due a
     /// second review, not for a check change (which only `role`'s approval
-    /// takes), and no approval of the head is recorded. The `yard approve`
-    /// command takes only the repo's role.
+    /// takes), and no approval of the head by the role the due head names is
+    /// recorded: an approval by a role the repo no longer names does not
+    /// count, so the review runs.
     pub fn second_review_runs(&self) -> bool {
         self.second_review.as_ref().is_some_and(|due| {
             Some(&due.head) == self.head.as_ref()
                 && due.check.is_empty()
-                && !self.approvals.iter().any(|(_, head)| *head == due.head)
+                && !self
+                    .approvals
+                    .iter()
+                    .any(|(role, head)| *role == due.role && *head == due.head)
         })
     }
 
@@ -573,11 +580,17 @@ impl Facts {
                     })
                 }
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
-                Event::SecondReviewDue { head, paths, check } => {
+                Event::SecondReviewDue {
+                    head,
+                    paths,
+                    check,
+                    role,
+                } => {
                     facts.second_review = Some(SecondReviewDue {
                         head: head.clone(),
                         paths: paths.clone(),
                         check: check.clone(),
+                        role: role.clone(),
                     });
                 }
                 Event::SecondReviewApproved { role, head } => {

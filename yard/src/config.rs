@@ -1771,6 +1771,9 @@ impl SecondReview {
     }
 }
 
+/// The prefix every repo's check-change gate holds: GitHub Actions workflows.
+pub const WORKFLOW_PATH: &str = ".github/workflows";
+
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the
 /// key's `check_paths` and the files the repo's commands name), and the
@@ -2215,7 +2218,14 @@ impl Repo {
     /// further into a command (D-630-1, item 2).
     pub fn second_review_gate(&self) -> Option<SecondReviewGate> {
         let second = self.second_review.as_ref()?;
-        let mut check_paths = second.check_paths.clone();
+        // A workflow file defines the required checks: a change under it is
+        // always a check change, listed or not (D-630-1, item 2 (a)).
+        let mut check_paths = vec![WORKFLOW_PATH.to_string()];
+        for path in &second.check_paths {
+            if !check_paths.contains(path) {
+                check_paths.push(path.clone());
+            }
+        }
         let commands = [
             Some(&self.check),
             self.check_tests.as_ref(),
@@ -4248,7 +4258,7 @@ mod tests {
         // `check_paths`.
         assert_eq!(
             repo.second_review_gate().unwrap().check_paths,
-            Vec::<String>::new()
+            [".github/workflows"]
         );
         repo.check = "scripts/check --all".to_string();
         repo.merge_check = Some("./scripts/merge-check".to_string());
@@ -4258,10 +4268,16 @@ mod tests {
         assert_eq!(
             gate.check_paths,
             [
+                ".github/workflows",
                 ".config/nextest.toml",
                 "scripts/check",
                 "scripts/merge-check"
             ]
+        );
+        // A workflow file is a check change whether or not the config lists it.
+        assert_eq!(
+            paths_under(&gate.check_paths, &[".github/workflows/ci.yml".to_string()]),
+            [".github/workflows/ci.yml"]
         );
         assert_eq!(gate.role, "surveyor");
 

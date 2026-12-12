@@ -473,6 +473,10 @@ pub enum Event {
         paths: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         check: Vec<String>,
+        /// The repo's `second_review.role` when the head was found due. An
+        /// approval by another role does not stand in for the review.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        role: String,
     },
     /// `role` approved the head `head` for merge (`yard approve`). It counts
     /// only while `head` is the head being merged and `role` is the repo's

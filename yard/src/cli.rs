@@ -5342,7 +5342,7 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
 
 /// `yard approve`: record `second_review.approved` by `by` for `head`, when
 /// `by` is the ticket's repo's `second_review.role` and `head` the ticket's
-/// pushed head, read in the transaction that writes.
+/// current head, pushed, read in the transaction that writes.
 fn approve(
     store: &Store,
     config: &Config,
@@ -5372,12 +5372,14 @@ fn approve(
             .iter()
             .filter_map(|row| Event::from_row(row).ok())
             .collect();
-        match conductor::Facts::fold(&events).pushed {
-            Some(pushed) if pushed == head => Ok(()),
-            Some(pushed) => Err(format!(
-                "{head} is not {ticket}'s head: its pushed head is {pushed}"
+        let facts = conductor::Facts::fold(&events);
+        match (facts.head, facts.pushed) {
+            (Some(current), _) if current != head => Err(format!(
+                "{head} is not {ticket}'s head: its current head is {current}"
             )),
-            None => Err(format!("{ticket} has no pushed head to approve")),
+            (Some(_), Some(pushed)) if pushed == head => Ok(()),
+            (Some(_), _) => Err(format!("{head} is not pushed yet: push it, then approve")),
+            (None, _) => Err(format!("{ticket} has no head to approve")),
         }
     };
     let event = Event::SecondReviewApproved {
@@ -12164,6 +12166,14 @@ mod tests {
         world.new_ticket("Work", &[]);
         world
             .store
+            .append_event(
+                TicketId(1),
+                "build.done",
+                &json!({"job": 1, "commit": "c1"}),
+            )
+            .unwrap();
+        world
+            .store
             .append_event(TicketId(1), "push.done", &json!({"commit": "c1"}))
             .unwrap();
         let refused = world.yard(&["approve", "t-1", "--head", "c1", "--by", "surveyor"]);
@@ -12188,7 +12198,7 @@ mod tests {
         );
         let refused = world.yard(&["approve", "t-1", "--head", "c0", "--by", "surveyor"]);
         assert!(
-            format!("{refused:?}").contains("its pushed head is c1"),
+            format!("{refused:?}").contains("its current head is c1"),
             "{refused:?}"
         );
         let approved = world
@@ -12196,8 +12206,23 @@ mod tests {
             .unwrap();
         assert_eq!(
             approved.text,
-            "2\t1000\tsecond_review.approved\t{\"head\":\"c1\",\"role\":\"surveyor\"}"
+            "3\t1000\tsecond_review.approved\t{\"head\":\"c1\",\"role\":\"surveyor\"}"
         );
+
+        // A new local head, not pushed: the old pushed head is no longer the
+        // ticket's head, and the new one is not pushed.
+        world
+            .store
+            .append_event(
+                TicketId(1),
+                "fix.done",
+                &json!({"job": 2, "commit": "c2", "round": 1}),
+            )
+            .unwrap();
+        for head in ["c1", "c2"] {
+            let refused = world.yard(&["approve", "t-1", "--head", head, "--by", "surveyor"]);
+            assert!(refused.is_err(), "{head}: {refused:?}");
+        }
 
         world.store.start_yardd_run().unwrap();
         world.store.yardd_ticked().unwrap();

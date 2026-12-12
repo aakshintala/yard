@@ -2886,27 +2886,34 @@ impl Conductor<'_> {
              second review: {paths}. Read the whole change, those paths most closely.\n\n{}",
             self.author_claims(ticket)?
         );
-        // The first reviews' families, besides the authors'.
-        let first: Vec<JobId> = self
-            .events(ticket.id)?
-            .iter()
-            .filter_map(|event| match event {
+        // The first reviews' families, besides the authors': every review
+        // job started up to the last first review the record names, a
+        // failed attempt on a family included. Jobs after it are this
+        // round's second review's own attempts.
+        let events = self.events(ticket.id)?;
+        let reviews = |second: bool| {
+            events.iter().filter_map(move |event| match event {
                 Event::Reviewed {
                     job, node, kind, ..
-                } if node
+                } if (node
                     .as_deref()
                     .unwrap_or(crate::conductor::event::default_review_node(*kind))
-                    != SECOND_REVIEW =>
+                    == SECOND_REVIEW)
+                    == second =>
                 {
                     Some(*job)
                 }
                 _ => None,
             })
-            .collect();
+        };
+        let last_first = reviews(false).max();
+        let earlier_seconds: Vec<JobId> = reviews(true).collect();
         let mut families = authors.to_vec();
         for job in self.store.jobs(ticket.id)? {
             if let Some(family) = job.family
-                && first.contains(&job.id)
+                && matches!(job.kind, JobKind::Review | JobKind::Behaviour)
+                && Some(job.id) <= last_first
+                && !earlier_seconds.contains(&job.id)
                 && !families.contains(&family)
             {
                 families.push(family);
@@ -3364,6 +3371,7 @@ impl Conductor<'_> {
             head: head.clone(),
             paths,
             check,
+            role: gate.role.clone(),
         };
         if facts.second_review.as_ref() != Some(&due) {
             self.append(
@@ -3372,6 +3380,7 @@ impl Conductor<'_> {
                     head: due.head,
                     paths: due.paths,
                     check: due.check,
+                    role: due.role,
                 },
             )?;
             return Ok(true);
@@ -3391,6 +3400,41 @@ impl Conductor<'_> {
             .iter()
             .any(|node| node == SECOND_REVIEW)
         {
+            // A fix after the second review's findings may have run on the
+            // reviewer's own family: the review then no longer stands.
+            let events = self.events(ticket)?;
+            let reviewer = events.iter().rev().find_map(|event| match event {
+                Event::Reviewed {
+                    job, node, kind, ..
+                } if node
+                    .as_deref()
+                    .unwrap_or(crate::conductor::event::default_review_node(*kind))
+                    == SECOND_REVIEW =>
+                {
+                    Some(*job)
+                }
+                _ => None,
+            });
+            let family = match reviewer {
+                Some(job) => self
+                    .store
+                    .jobs(ticket)?
+                    .into_iter()
+                    .find(|j| j.id == job)
+                    .and_then(|j| j.family),
+                None => None,
+            };
+            if let Some(family) = family
+                && self.store.author_families(ticket)?.contains(&family)
+            {
+                return Err(Halt::Wait(
+                    Step::Merge,
+                    Wait::SecondReview(format!(
+                        "{approve}: the second review ran on {family}, which also wrote a fix \
+                         of this ticket"
+                    )),
+                ));
+            }
             return Ok(false);
         }
         Err(Halt::Wait(
