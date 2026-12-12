@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# On a PR a new push cancels the old run. On main a run is never cancelled, so
+# main's runs always finish and save the Rust cache.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Builds the app (app/, its own workspace) and runs its tests with no window.
   app:
@@ -49,6 +55,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
+          # Only main saves the cache: PR caches evicted main's under the 10 GB limit.
+          save-if: ${{ github.event_name == 'push' }}
       - if: steps.scope.outputs.skip != 'true'
         run: cargo fmt --check
       # Timed, with the size of the build directory after: on a cache miss these are the cold numbers.
@@ -61,3 +69,41 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - if: steps.scope.outputs.skip != 'true'
         run: cargo test --locked
+
+  # The app's Apple platform code (macOS and iOS) compiles only on a Mac:
+  # `cargo check` for the host and for iOS. Runs when app/ changes; not a
+  # required check, so a skipped or failed run blocks no merge.
+  platform:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit (or main's new commit) and its first parent.
+          fetch-depth: 2
+      - id: scope
+        working-directory: .
+        run: |
+          skip=false
+          if files=$(git diff --name-only HEAD^1 HEAD) \
+            && ! printf '%s\n' "$files" | grep -qE '^(app/|\.github/workflows/app\.yml$)'; then
+            skip=true
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          printf 'changed:\n%s\nskip: %s\n' "$files" "$skip"
+      # Installs the toolchain pinned in app/rust-toolchain.toml, and its iOS target.
+      - if: steps.scope.outputs.skip != 'true'
+        run: rustup toolchain install && rustup target add aarch64-apple-ios && cargo --version
+      - if: steps.scope.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app
+          save-if: ${{ github.event_name == 'push' }}
+      - if: steps.scope.outputs.skip != 'true'
+        run: cargo check --locked
+      - if: steps.scope.outputs.skip != 'true'
+        run: cargo check --locked --target aarch64-apple-ios
