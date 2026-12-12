@@ -2,6 +2,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod migrations;
 pub mod remote;
 
 use std::path::PathBuf;
@@ -31,6 +32,52 @@ pub enum MergeMain {
         main: CommitSha,
         paths: Vec<String>,
     },
+}
+
+/// A repo's migrations, as yard renumbers them (`[repos."<owner>/<name>"]
+/// migrations`): each entry of `dir` is one migration, named
+/// `<version>_<rest>`, applied in name order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Migrations {
+    /// The directory, relative to the repo's root.
+    pub dir: String,
+    /// How a version is written.
+    pub version: VersionFormat,
+}
+
+/// How a migration's version is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VersionFormat {
+    /// A UTC date and minute, `YYYYMMDDHHMM`.
+    #[serde(rename = "YYYYMMDDHHMM")]
+    Minute,
+    /// A UTC date and second, `YYYYMMDDHHMMSS`.
+    #[serde(rename = "YYYYMMDDHHMMSS")]
+    Second,
+    /// A decimal number, zero-padded to one width.
+    #[serde(rename = "number")]
+    Number,
+}
+
+/// One migration of the branch renamed to sort after main's newest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renumber {
+    /// The entry's name before, in the migrations directory.
+    pub from: String,
+    /// Its name after.
+    pub to: String,
+    /// The files, by path from the repo's root, whose references to it were
+    /// updated.
+    pub files: Vec<String>,
+}
+
+/// The merge commit at the head amended with the branch's migrations
+/// renumbered: `commit` is the new head, with the same parents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renumbered {
+    pub commit: CommitSha,
+    pub renumbers: Vec<Renumber>,
 }
 
 /// Two commits merged in memory (`git merge-tree --write-tree`): the tree
@@ -279,6 +326,22 @@ pub trait Git {
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
+    /// When the head is a merge of main and a migration the branch adds
+    /// under `migrations` takes a version main's newest has or sorts after,
+    /// rename every migration the branch adds, in order, to versions after
+    /// the newest at the head, update each reference to their names (the
+    /// name without its extension, not inside a longer name) in tracked
+    /// files, and amend the merge commit with it. A migration main has is
+    /// never renamed. `None`, with nothing changed, when no renumber is
+    /// needed or one cannot be done mechanically: the worktree has
+    /// uncommitted changes, a version does not read as the format, or a
+    /// reference is in a file that is not text.
+    fn renumber_migrations(
+        &self,
+        worktree: &Worktree,
+        migrations: &Migrations,
+    ) -> Result<Option<Renumbered>, PortError>;
+
     /// Drop a merge left in progress, if any: the worktree is back at its head.
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError>;
 
@@ -348,6 +411,11 @@ pub trait Git {
     /// the branch left main to the files as they stand, then the text of each
     /// untracked file. Cut at 60 KiB.
     fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError>;
+
+    /// The worktree's files against its head, as a patch: `git diff HEAD`
+    /// after marking each untracked file with `git add -N`, so a new file
+    /// shows whole. Empty when nothing changed (review-rounds.md, 2e).
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError>;
 
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.

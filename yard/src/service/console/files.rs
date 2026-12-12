@@ -8,13 +8,17 @@ use serde_json::{Value, json};
 
 use super::{
     Answer, Console, FILES, FILES_ONE, Request, SEALED_CSP, VIEWER, VIEWER_CSP, VIEWER_SIGN_IN_CSP,
-    passkey, topics, writes,
+    passkey, writes,
 };
-use crate::store::{FileKind, FileRow, Store, StoreError};
+use crate::store::{FileKind, FileRow, OWNER, Store, StoreError};
 
 impl Console {
     /// Whether the request carries a live session.
-    fn signed_in(&self, store: &Store, request: &Request<'_>) -> Result<bool, StoreError> {
+    pub(super) fn signed_in(
+        &self,
+        store: &Store,
+        request: &Request<'_>,
+    ) -> Result<bool, StoreError> {
         let hash = request
             .session
             .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
@@ -61,7 +65,7 @@ impl Console {
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
-                    let row = store.add_file(&name, request.body, topics::OWNER, &limits)?;
+                    let row = store.add_file(&name, request.body, OWNER, &limits)?;
                     let value = json!({
                         "id": row.id,
                         "name": row.name,
@@ -86,7 +90,7 @@ impl Console {
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
-                    let row = store.remove_file(id, topics::OWNER)?;
+                    let row = store.remove_file(id, OWNER)?;
                     let text = format!("{} was removed", row.name);
                     Ok((json!({ "ok": true, "text": text }), None))
                 })
@@ -108,7 +112,7 @@ impl Console {
             false => Ok(Err(Box::new(
                 passkey::sign_in("sign in with your passkey").answer(),
             ))),
-            true => match store.readable_file(id, topics::OWNER) {
+            true => match store.readable_file(id, OWNER) {
                 Ok(row) => Ok(Ok(row)),
                 Err(StoreError::File { .. }) => Ok(Err(Box::new(Answer::error(404, true)))),
                 Err(error) => Err(error),

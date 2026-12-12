@@ -1,6 +1,7 @@
 {
   "after": null,
   "decisions": [],
+  "threads": [],
   "done_when": [
     "An hourly copy lands on the second disk",
     "A torn copy is impossible: the copy uses VACUUM INTO",
@@ -12,6 +13,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "fixing 2 review findings",
@@ -108,5 +110,6 @@
   "findings": [],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
   "waiting": null
 }

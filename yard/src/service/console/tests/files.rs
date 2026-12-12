@@ -182,6 +182,29 @@ fn an_upload_is_stored_by_hash_and_a_bad_one_is_refused() {
 }
 
 #[test]
+fn settings_reads_the_space_used_as_the_upload_check_counts_it() {
+    let (world, phone) = enrolled_with("files-used", false);
+    let s = &phone.session;
+    let read = |world: &World| {
+        let (head, body) = call(world, Some(s), "GET", "/api/settings", "", &[]);
+        assert_eq!(status(&head), "200", "{head}");
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    assert_eq!(read(&world)["files"]["used_bytes"], 0);
+    uploaded(&world, s, "page.html", HTML);
+    uploaded(&world, s, "shot.png", &png(320, 240));
+    // The same bytes again are held once.
+    uploaded(&world, s, "again.html", HTML);
+    let used = world.store.files_used_bytes().unwrap();
+    assert_eq!(used as usize, HTML.len() + png(320, 240).len());
+    let value = read(&world);
+    assert_eq!(value["files"]["used_bytes"], used);
+    let limit = &value["kept"][0];
+    assert_eq!(limit["key"], "console.files_max_total_bytes");
+    assert_eq!(limit["value"], world.config.file_limits().max_total);
+}
+
+#[test]
 fn a_post_takes_up_to_ten_files_and_a_bad_list_refuses_the_whole_post() {
     let (world, phone) = enrolled_with("files-post", false);
     let s = &phone.session;
@@ -560,6 +583,57 @@ fn a_blocked_load_is_taken_without_origin_or_session_once_a_minute_for_a_file() 
     assert_eq!(blocked().len(), 2);
 }
 
+/// A page's blocked loads are reported together, each on its own
+/// connection, so the console stores them in no fixed order: whichever comes
+/// first is the file's one row for the minute, and it names a host the page
+/// posted (t-479).
+#[test]
+fn reports_for_one_file_at_once_keep_one_row_naming_a_reported_host() {
+    let (world, phone) = enrolled_with("files-blocked-race", false);
+    let file = uploaded(&world, &phone.session, "a.html", HTML);
+    thread(&world, &phone.session, &[file]);
+    let hosts = [
+        "far.example",
+        "far.example",
+        "far.example",
+        "127.0.0.1",
+        "127.0.0.1",
+    ];
+    let document = format!("http://localhost:{}/api/files/{file}", world.addr.port());
+    let addr = world.addr;
+    let posts: Vec<_> = hosts
+        .iter()
+        .map(|host| {
+            let body = json!({ "csp-report": {
+                "document-uri": document,
+                "blocked-uri": format!("http://{host}/x"),
+                "violated-directive": "connect-src",
+            } })
+            .to_string();
+            std::thread::spawn(move || {
+                let request = format!(
+                    "POST /api/files/blocked HTTP/1.1\r\nContent-Type: application/csp-report\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                send(addr, request.as_bytes())
+            })
+        })
+        .collect();
+    for post in posts {
+        let answer = post.join().unwrap();
+        assert_eq!(status(&answer), "200", "{answer}");
+    }
+    let blocked = audited(&world, crate::store::FILE_BLOCKED);
+    assert_eq!(blocked.len(), 1, "one row a minute for a file: {blocked:?}");
+    let row: Value = serde_json::from_str(&blocked[0]).unwrap();
+    assert_eq!(row["file"], json!(file));
+    assert!(
+        hosts.contains(&row["host"].as_str().unwrap_or_default()),
+        "{row}"
+    );
+}
+
 /// An HTML file that probes what it may do, then leaves by `leave`.
 fn probe(leave: &str) -> Vec<u8> {
     format!(
@@ -573,8 +647,6 @@ fn probe(leave: &str) -> Vec<u8> {
 <script>
 const r = {{ ran: true, listed: typeof listedLoaded !== "undefined" }};
 try {{ r.cookie = document.cookie; }} catch (e) {{ r.cookie = "refused " + e.name; }}
-// The unlisted host first: a file's blocked loads are reported once a minute,
-// so the console address its reads try must not be the one that is reported.
 fetch("http://far.example/fetch").then(() => "reached", () => "refused").then(far => Promise.all([
   fetch("/api/topics").then(x => x.text()).then(t => "read " + t.length, () => "refused"),
   fetch("/api/topics", {{ method: "POST", headers: {{ "content-type": "application/json" }},
@@ -612,7 +684,7 @@ type Found = Result<PathBuf, String>;
 /// then in the usual install places. An error names what is missing and
 /// where it was looked for.
 fn browser_tools() -> ([(&'static str, Found); 2], Found) {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::testing::opt_in("HOME").map(PathBuf::from);
     let chrome = find_tool(
         "CHROME",
         &[
@@ -687,10 +759,10 @@ fn find_tool(
     places: &[&str],
     home: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let named = std::env::var_os(var)
+    let named = crate::testing::opt_in(var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = crate::testing::opt_in("PATH").unwrap_or_default();
     let on_path =
         std::env::split_paths(&path).flat_map(|dir| names.iter().map(move |name| dir.join(name)));
     let usual = places
@@ -730,7 +802,7 @@ fn find_tool(
 fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     use std::io::Write;
     let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
-    let required = std::env::var("YARD_REQUIRE_BROWSERS").is_ok_and(|v| v == "1");
+    let required = crate::testing::opt_in("YARD_REQUIRE_BROWSERS").is_some_and(|v| v == "1");
     let (browsers, node) = browser_tools();
     for (browser, chrome) in browsers {
         match (chrome, &node) {
@@ -791,13 +863,42 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
     )
     .unwrap();
     let base = format!("http://{}", world.addr);
-    let out = std::process::Command::new(node)
+    let child = crate::testing::command(node)
         .arg(&script)
         .arg(chrome)
         .args([&base, &session, &files.join(",")])
         .arg(&work)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let output = std::thread::spawn(move || child.wait_with_output());
+    // Each file's blocked loads are reported, and the one row a file keeps
+    // a minute names a host it was blocked from. That is far.example or the
+    // console's own address (its read and write), whichever report the
+    // console stores first: they arrive together on their own connections,
+    // in no fixed order (t-479). Wait for every file's row while Chrome still
+    // runs, not a fixed time: the script holds the browser open until the
+    // `release` file appears, because killing it drops reports not yet sent.
+    let console = world.addr.ip().to_string();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let blocked = loop {
+        let blocked = audited(&world, crate::store::FILE_BLOCKED);
+        let rows: Vec<Value> = blocked
+            .iter()
+            .map(|subject| serde_json::from_str(subject).unwrap())
+            .collect();
+        let all = ids
+            .iter()
+            .all(|id| rows.iter().any(|row| row["file"] == json!(id)));
+        if all || output.is_finished() || std::time::Instant::now() > deadline {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::fs::write(work.join("release"), "").unwrap();
+    let out = output.join().unwrap().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{browser}: {stderr}");
     let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -851,13 +952,22 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
         before,
         "no form or fetch wrote a post"
     );
-    let blocked = audited(&world, crate::store::FILE_BLOCKED);
-    assert!(
-        blocked
+    for id in &ids {
+        let row: Vec<&Value> = blocked
             .iter()
-            .any(|subject| subject.contains("far.example")),
-        "a blocked load is reported with its host: {blocked:?}"
-    );
+            .filter(|row| row["file"] == json!(id))
+            .collect();
+        assert_eq!(
+            row.len(),
+            1,
+            "{browser}: file {id}'s blocked loads are reported once: {blocked:?}"
+        );
+        let host = row[0]["host"].as_str().unwrap_or_default();
+        assert!(
+            host == "far.example" || host == console,
+            "{browser}: file {id}'s report names a host it was blocked from: {blocked:?}"
+        );
+    }
 }
 
 #[test]
@@ -897,7 +1007,7 @@ fn an_answer_with_a_refused_file_is_refused_whole_and_leaves_the_question_open()
 #[test]
 fn tool_discovery_skips_a_file_that_is_not_executable() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("yard-find-tool-{}", std::process::id()));
+    let dir = crate::testing::temp_path("find-tool");
     std::fs::create_dir_all(&dir).unwrap();
     let plain = dir.join("plain");
     let runs = dir.join("runs");
@@ -916,7 +1026,7 @@ fn tool_discovery_skips_a_file_that_is_not_executable() {
 fn a_tool_path_that_is_not_utf8_is_passed_over() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("yard-find-tool-{}", std::process::id()));
+    let dir = crate::testing::temp_path("find-tool");
     std::fs::create_dir_all(&dir).unwrap();
     // Never created: macOS refuses a non-UTF-8 file name, and find_tool
     // must pass the candidate over before it asks the filesystem anything.
@@ -937,7 +1047,7 @@ fn a_tool_path_that_is_not_utf8_is_passed_over() {
 fn a_chrome_path_that_is_not_utf8_is_passed_over() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("yard-find-chrome-{}", std::process::id()));
+    let dir = crate::testing::temp_path("find-chrome");
     std::fs::create_dir_all(&dir).unwrap();
     // Never created, as above.
     let bad = dir.join(std::ffi::OsStr::from_bytes(b"chrome\xff"));

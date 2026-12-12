@@ -1,12 +1,13 @@
 //! Claims: who is working a ticket, and until when.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError, TicketState};
-use crate::types::{TicketId, Timestamp};
+use crate::types::{LockWatch, TicketId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claim {
@@ -149,6 +150,9 @@ impl Store {
                 expires_at,
             });
         }
+        // A lapsed lease does not say a merge call has ended, so the claim
+        // leaves its record (`merge_attempts`) alone: the pass clears it when
+        // it ends, and a new run of yardd clears every one.
         let generation = tx.query_row(
             "UPDATE counters SET value = value + 1 WHERE name = 'claim_gen' RETURNING value",
             [],
@@ -275,7 +279,10 @@ impl Store {
         draining: bool,
     ) -> Result<(), StoreError> {
         let ticket = row.id;
+        // A ticket roles work by hand is claimed by no pass, on any host
+        // (parks.md, "Tickets no lane works").
         let bar = match holder.strip_prefix("run@") {
+            _ if row.run_mark => super::run_bar(row),
             Some(host) => super::mark_bar(row, host, self.only_marked.contains(host), draining),
             None => row.host_mark.as_ref().map(|marked| {
                 format!("{ticket} is marked for host {marked}: it is claimed only as run@{marked}")
@@ -366,6 +373,210 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Take `repo`'s merge lock for `ticket`'s pass under `holder`, for
+    /// `lease` (contracts.md, the merge step; t-473). Atomic, as a claim is:
+    /// of two callers, one takes it. `None` when it is now this pass's;
+    /// otherwise the ticket that holds it live. A lock whose lease ran out
+    /// is dead and is replaced. A live lock is this pass's own only when the
+    /// ticket and the holder both match: one host runs one pass per ticket,
+    /// so a pass of the same holder finds the earlier one dead. The same
+    /// ticket under another holder (its claim lapsed, and a pass on another
+    /// host took over) may have its first pass inside a merge call still, so
+    /// that lock stays held until its lease ends.
+    pub fn take_merge_lock(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Result<Option<TicketId>, StoreError> {
+        let now = self.now();
+        let tx = self.transaction()?;
+        let live: Option<i64> = tx
+            .query_row(
+                "SELECT ticket_id FROM merge_locks
+                 WHERE repo = ?1 AND expires_at > ?2
+                   AND NOT (ticket_id = ?3 AND holder = ?4)",
+                params![repo, now.0, ticket.0, holder],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(other) = live {
+            return Ok(Some(TicketId(other)));
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO merge_locks (repo, ticket_id, holder, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![repo, ticket.0, holder, now.plus(lease).0],
+        )?;
+        tx.commit()?;
+        Ok(None)
+    }
+
+    /// Extend `ticket`'s live merge lock on `repo` to `lease` from now, as
+    /// [`Store::renew_claim`] does a claim. False, and nothing changed, when
+    /// its lease ran out or another ticket's lock replaced it.
+    pub fn renew_merge_lock(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Result<bool, StoreError> {
+        Ok(renew_merge_lock_on(
+            &self.conn,
+            repo,
+            ticket,
+            holder,
+            self.now(),
+            lease,
+        )?)
+    }
+
+    /// Keep `ticket`'s merge lock on `repo` renewed from now until the
+    /// returned keeper drops, at a third of `lease`, whatever the calling
+    /// thread is doing meanwhile: a synchronous GitHub call or a long wait
+    /// does not let the lease run out under a live holder (contracts.md, the
+    /// merge step; t-473). The keeper writes through a connection of its
+    /// own, so it needs a database file: `None` for a store in memory,
+    /// whose holder renews by [`Store::renew_merge_lock`] alone. A keeper
+    /// that finds the lock gone, cannot open its connection, or fails to
+    /// write a renewal, stops at once and reports it by
+    /// [`MergeLockKeeper::lost`], while most of the lease is still left: the
+    /// holder aborts its merge call on it (D-473-3).
+    pub fn keep_merge_lock(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Option<MergeLockKeeper> {
+        let path = self
+            .conn
+            .path()
+            .filter(|path| !path.is_empty())?
+            .to_string();
+        let clock = self.clock.clone();
+        let (repo, holder) = (repo.to_string(), holder.to_string());
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let watch = LockWatch::new(clock.now().plus(lease));
+        let keeping = watch.clone();
+        let thread = std::thread::spawn(move || {
+            let mut conn: Option<Connection> = None;
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(lease / 3)
+            {
+                let now = clock.now();
+                // A connection that will not open, or a write that fails or
+                // is blocked, ends the keeping now, not at the end of the
+                // lease: the merge call in flight can be told to stop while
+                // the lock is still the holder's.
+                if conn.is_none() {
+                    conn = Connection::open(&path)
+                        .inspect(|conn| {
+                            let _ = conn.busy_timeout(Duration::from_secs(5));
+                        })
+                        .inspect_err(|error| {
+                            eprintln!("yardd: keeping {ticket}'s merge lock on {repo}: {error}")
+                        })
+                        .ok();
+                }
+                let renewed = conn
+                    .as_ref()
+                    .map(|conn| renew_merge_lock_on(conn, &repo, ticket, &holder, now, lease));
+                if let Some(Err(error)) = &renewed {
+                    eprintln!("yardd: renewing {ticket}'s merge lock on {repo}: {error}");
+                }
+                if !matches!(renewed, Some(Ok(true))) {
+                    keeping.lose();
+                    break;
+                }
+                keeping.extend(now.plus(lease));
+            }
+        });
+        Some(MergeLockKeeper {
+            watch,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+
+    /// The ticket holding `repo`'s merge lock live, when one does.
+    pub fn merge_lock_holder(&self, repo: &str) -> Result<Option<TicketId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT ticket_id FROM merge_locks WHERE repo = ?1 AND expires_at > ?2",
+                params![repo, self.now().0],
+                |row| row.get(0).map(TicketId),
+            )
+            .optional()?)
+    }
+
+    /// Give up `ticket`'s merge lock on `repo`. Does nothing when another
+    /// ticket's lock replaced it.
+    pub fn release_merge_lock(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        holder: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM merge_locks WHERE repo = ?1 AND ticket_id = ?2 AND holder = ?3",
+            params![repo, ticket.0, holder],
+        )?;
+        Ok(())
+    }
+}
+
+/// The renewal [`Store::renew_merge_lock`] and a keeper both write.
+fn renew_merge_lock_on(
+    conn: &Connection,
+    repo: &str,
+    ticket: TicketId,
+    holder: &str,
+    now: Timestamp,
+    lease: Duration,
+) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE merge_locks SET expires_at = ?5
+         WHERE repo = ?1 AND ticket_id = ?2 AND holder = ?3 AND expires_at > ?4",
+        params![repo, ticket.0, holder, now.0, now.plus(lease).0],
+    )?;
+    Ok(changed == 1)
+}
+
+/// A thread that renews one merge lock until it drops
+/// ([`Store::keep_merge_lock`]).
+pub struct MergeLockKeeper {
+    watch: Arc<LockWatch>,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MergeLockKeeper {
+    /// True once the keeper has stopped for want of a renewal: the lock is
+    /// gone, or the lease may run out under the holder.
+    pub fn lost(&self) -> bool {
+        self.watch.lost()
+    }
+
+    /// The watch [`MergeLockKeeper::lost`] reads, with the end of the lease
+    /// the keeper last wrote, for a call that checks them before it sends
+    /// (`GitHub::merge_unless_lost`).
+    pub fn watch(&self) -> Arc<LockWatch> {
+        self.watch.clone()
+    }
+}
+
+impl Drop for MergeLockKeeper {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -374,6 +585,196 @@ mod tests {
     use crate::store::testing::{store, ticket};
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    /// t-473: a keeper renews the lock from its own thread while the
+    /// holder's thread is busy (a synchronous call), so the lease outlasts
+    /// the clock passing it many times over; once it drops, the lease ends
+    /// the lock as before.
+    #[test]
+    fn a_merge_lock_keeper_renews_the_lease_while_the_holder_is_busy() {
+        let dir = crate::testing::temp_path("yard-keeper");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock =
+            std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        let repo = "example/widgets";
+        // A short lease, so the keeper ticks at once; the clock is the fake's.
+        let lease = Duration::from_millis(300);
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@a", lease).unwrap(),
+            None
+        );
+        let keeper = store.keep_merge_lock(repo, first, "run@a", lease).unwrap();
+
+        let expires = || -> i64 {
+            store
+                .conn
+                .query_row(
+                    "SELECT expires_at FROM merge_locks WHERE repo = ?1",
+                    [repo],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        for _ in 0..5 {
+            // 200ms is inside the lease the keeper last wrote; wait for its
+            // next write, which puts the end 300ms past the new time.
+            clock.advance(Duration::from_millis(200));
+            let want = store.now().0 + 250;
+            let start = std::time::Instant::now();
+            while expires() < want {
+                assert!(start.elapsed() < Duration::from_secs(10), "no renewal");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        // A full second of fake time has passed, over three leases.
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", lease).unwrap(),
+            Some(first)
+        );
+
+        drop(keeper);
+        clock.advance(lease + Duration::from_millis(1));
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", lease).unwrap(),
+            None
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// t-473 (D-473-3): a keeper that cannot open its connection says so on
+    /// its first tick, with the lease still whole, so a merge call in flight
+    /// is told to stop before the lock can run out.
+    #[test]
+    fn a_merge_lock_keeper_that_cannot_renew_reports_the_lock_lost_at_once() {
+        let dir = crate::testing::temp_path("yard-keeper-lost");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock =
+            std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
+        let first = ticket(&store, "first", &[]).id;
+        let repo = "example/widgets";
+        let lease = Duration::from_millis(300);
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@a", lease).unwrap(),
+            None
+        );
+        // The directory goes: the store's open connection still works, a new
+        // one cannot open. The fake clock never moves: the lease is whole.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let keeper = store.keep_merge_lock(repo, first, "run@a", lease).unwrap();
+        let start = std::time::Instant::now();
+        while !keeper.lost() {
+            assert!(start.elapsed() < Duration::from_secs(10), "never lost");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(keeper.watch().lost());
+    }
+
+    /// t-473: a ticket's second take under another holder (its claim lapsed
+    /// and a pass elsewhere took over) does not displace the first pass's
+    /// live lock, which may be inside a merge call.
+    #[test]
+    fn a_live_merge_lock_is_not_retaken_by_another_holder_of_the_same_ticket() {
+        let (store, clock) = store();
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        let repo = "example/widgets";
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@a", LEASE).unwrap(),
+            None
+        );
+        // The same holder (a pass on that host finds the earlier one dead)
+        // takes it again; another holder of the same ticket waits.
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@a", LEASE).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@b", LEASE).unwrap(),
+            Some(first)
+        );
+        // Its release by the second does nothing; a different ticket still waits.
+        store.release_merge_lock(repo, first, "run@b").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@c", LEASE).unwrap(),
+            Some(first)
+        );
+        // When the lease ends, the other holder takes it.
+        clock.advance(LEASE + Duration::from_secs(1));
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@b", LEASE).unwrap(),
+            None
+        );
+    }
+
+    /// t-473: one ticket at a time holds a repo's merge lock; the lease
+    /// frees a dead holder's, and two repos' locks are apart.
+    #[test]
+    fn a_merge_lock_is_one_tickets_per_repo_until_released_or_its_lease_ends() {
+        let (store, clock) = store();
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        let (repo, other) = ("example/widgets", "example/gadgets");
+
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@a", LEASE).unwrap(),
+            None
+        );
+        // The second ticket waits on the first, in this repo only.
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", LEASE).unwrap(),
+            Some(first)
+        );
+        assert_eq!(
+            store
+                .take_merge_lock(other, second, "run@b", LEASE)
+                .unwrap(),
+            None
+        );
+        // Renewed, the lock outlives its first lease.
+        clock.advance(LEASE / 2);
+        assert!(store.renew_merge_lock(repo, first, "run@a", LEASE).unwrap());
+        assert!(
+            !store
+                .renew_merge_lock(repo, second, "run@b", LEASE)
+                .unwrap()
+        );
+        clock.advance(LEASE / 2 + Duration::from_secs(1));
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", LEASE).unwrap(),
+            Some(first)
+        );
+        // Released, the next ticket takes it.
+        store.release_merge_lock(repo, first, "run@a").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", LEASE).unwrap(),
+            None
+        );
+        // A holder that dies frees the lock when its lease ends, and finds
+        // it gone when it comes back.
+        clock.advance(LEASE + Duration::from_secs(1));
+        assert!(
+            !store
+                .renew_merge_lock(repo, second, "run@b", LEASE)
+                .unwrap()
+        );
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@a", LEASE).unwrap(),
+            None
+        );
+        // A late release by the dead holder leaves the new lock alone.
+        store.release_merge_lock(repo, second, "run@b").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", LEASE).unwrap(),
+            Some(first)
+        );
+    }
 
     /// identities.md section 3, D-162-1: the claim itself holds the host
     /// marks, in its own transaction, so a mark cleared or changed after

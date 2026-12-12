@@ -8,8 +8,8 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Resolution, Start, WorkflowFiles,
-    Worktree, WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Migrations, Renumbered, Resolution, Start,
+    WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -149,6 +149,18 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::MergeMain { worktree })
     }
 
+    fn renumber_migrations(
+        &self,
+        worktree: &Worktree,
+        migrations: &Migrations,
+    ) -> Result<Option<Renumbered>, PortError> {
+        let migrations = migrations.clone();
+        self.in_worktree(worktree, |worktree| GitCall::RenumberMigrations {
+            worktree,
+            migrations,
+        })
+    }
+
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
     }
@@ -258,6 +270,10 @@ impl Git for RemoteGit {
 
     fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::Uncommitted { worktree })
+    }
+
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::WorktreeDiff { worktree })
     }
 
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {

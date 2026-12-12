@@ -13,8 +13,8 @@ use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
-    Cause, EventRow, FindingState, PostFilter, PostKind, Spent, Store, StoreError, Ticket,
-    TicketState,
+    Cause, DecisionKind, EventRow, FindingState, OWNER, PostFilter, PostKind, Spent, Store,
+    StoreError, Ticket, TicketState,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -24,35 +24,16 @@ const CLOSES: [&str; 2] = ["after_merge.done", "close.requested"];
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Midnight on yardd's own clock (its local time zone) of the day `now` is
-/// in: "today" starts here.
-pub fn start_of_day(now: Timestamp) -> Timestamp {
-    start_of_day_at(now, local_offset_ms(now))
+/// Midnight, in the time zone of the store's clock (yardd's local zone), of
+/// the day the store's `now` is in: "today" starts here.
+pub fn start_of_day(store: &Store) -> Timestamp {
+    let now = store.now();
+    start_of_day_at(now, store.utc_offset_ms(now))
 }
 
 /// Midnight of the day `now` is in, in a zone `offset_ms` east of UTC.
 fn start_of_day_at(now: Timestamp, offset_ms: i64) -> Timestamp {
     Timestamp(now.0 - (now.0 + offset_ms).rem_euclid(DAY_MS))
-}
-
-/// Milliseconds the host's local time is ahead of UTC at `now`; 0 if the
-/// host cannot say.
-fn local_offset_ms(now: Timestamp) -> i64 {
-    // The seeded stores and kept fixtures of the console tests are laid out
-    // in UTC; `start_of_day_at` is tested with explicit offsets.
-    if cfg!(test) {
-        return 0;
-    }
-    let secs: libc::time_t = now.0.div_euclid(1000);
-    // SAFETY: `tm` is plain data that localtime_r fills; both pointers are
-    // valid for the call.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&raw const secs, &raw mut tm).is_null() {
-            return 0;
-        }
-        tm.tm_gmtoff * 1000
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -162,7 +143,7 @@ fn read(
 /// The reads for every ticket the list shows, newest first within each
 /// group: flight, parked, ready, then done by close time.
 fn read_all(store: &Store) -> Result<Vec<Read>, StoreError> {
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     let mut reads = Vec::new();
     for ticket in store.list_tickets()? {
@@ -218,20 +199,28 @@ fn running_step(position: Position) -> Option<Step> {
 }
 
 /// `waiting` on `GET /api/system`: each parked ticket with its taker, then
-/// each open ticket that is not parked and has an open blocker; the owner's
-/// first, then a role's, then the blocked, oldest first in each.
+/// each open ticket that is not parked and has an open blocker, then each
+/// ready ticket with no lane (kind `ready`, `on` the host its wait names);
+/// the owner's first, then a role's, then the blocked, then the ready,
+/// oldest first in each. Each carries `why`, its open row of `ticket_waits`
+/// as the ticket read's `waiting` gives it, null with none (console-api.md
+/// Amendment 23, D-489-1).
 pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let mut rows: Vec<(u8, Timestamp, TicketId, &str, String)> = Vec::new();
+    let mut rows: Vec<(u8, Timestamp, TicketId, &str, Option<String>)> = Vec::new();
     let mut parked = std::collections::BTreeSet::new();
+    // The kind of a wait on the owner is the decision kind's word, not the
+    // owner's name: the console compares it with its own constant for it.
+    let owner_kind = serde_json::to_value(DecisionKind::Owner)?;
+    let owner_kind = owner_kind.as_str().unwrap_or_default();
     for park in store.parks()? {
         if !parked.insert(park.ticket) {
             continue;
         }
         let (rank, kind) = match park.taker.as_str() {
-            "owner" => (0, "owner"),
+            OWNER => (0, owner_kind),
             _ => (1, "role"),
         };
-        rows.push((rank, park.since, park.ticket, kind, park.taker));
+        rows.push((rank, park.since, park.ticket, kind, Some(park.taker)));
     }
     for ticket in store.list_tickets()? {
         if ticket.state != TicketState::Open || parked.contains(&ticket.id) {
@@ -240,8 +229,28 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
         let blockers = store.open_blockers(ticket.id)?;
         if !blockers.is_empty() {
             let on: Vec<String> = blockers.iter().map(ToString::to_string).collect();
-            rows.push((2, ticket.created_at, ticket.id, "blocker", on.join(", ")));
+            rows.push((
+                2,
+                ticket.created_at,
+                ticket.id,
+                "blocker",
+                Some(on.join(", ")),
+            ));
         }
+    }
+    let waits: std::collections::BTreeMap<TicketId, crate::store::OpenWait> = store
+        .open_waits()?
+        .into_iter()
+        .map(|wait| (wait.ticket, wait))
+        .collect();
+    for ticket in store.ready_list()? {
+        if parked.contains(&ticket.id) {
+            continue;
+        }
+        let wait = waits.get(&ticket.id);
+        let since = wait.map_or(ticket.created_at, |wait| wait.since);
+        let on = wait.and_then(|wait| wait.host.clone());
+        rows.push((3, since, ticket.id, "ready", on));
     }
     rows.sort_by_key(|(rank, since, ticket, ..)| (*rank, *since, *ticket));
     rows.into_iter()
@@ -252,6 +261,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
                 "kind": kind,
                 "on": on,
                 "since": since.0,
+                "why": waits.get(&ticket).map_or(Value::Null, |wait| wait.json()),
             }))
         })
         .collect()
@@ -287,7 +297,7 @@ fn title_group(title: &str) -> Option<&str> {
 /// `since` is when its newest job still running started, else its newest
 /// run, else its last record.
 pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, StoreError> {
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let read = read(store, store.ticket(ticket)?, &[], today)?;
     let since = match store.unfinished_jobs(ticket)?.last() {
         Some(job) => job.started_at,
@@ -309,25 +319,6 @@ pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, Sto
     }))
 }
 
-/// `merged_today` on `GET /api/system`: how many tickets merged since 00:00,
-/// and the latest of them.
-pub fn merged_today(store: &Store) -> Result<Value, StoreError> {
-    let merged: Vec<EventRow> = store
-        .events_since(start_of_day(store.now()))?
-        .into_iter()
-        .filter(|row| row.name == "merge.done")
-        .collect();
-    let latest = match merged.iter().max_by_key(|row| (row.at, row.seq)) {
-        Some(row) => json!({
-            "ticket": row.ticket.to_string(),
-            "title": store.ticket(row.ticket)?.title,
-            "at": row.at.0,
-        }),
-        None => Value::Null,
-    };
-    Ok(json!({ "count": merged.len(), "latest": latest }))
-}
-
 /// `GET /api/tickets/{id}`; `None` for a ticket the store does not have. Any
 /// ticket it has is shown, listed or not.
 pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>, StoreError> {
@@ -336,7 +327,7 @@ pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>
         Err(StoreError::NoTicket(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     detail(store, models, &read(store, ticket, &ready, today)?).map(Some)
 }
@@ -352,6 +343,7 @@ fn summary(read: &Read) -> Value {
         "tone": tone,
         // A ticket a self-improvement run filed carries `improve`.
         "labels": read.ticket.labels,
+        "milestone": read.ticket.milestone,
     })
 }
 
@@ -366,7 +358,7 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
     };
     let question = store
         .read_posts(&PostFilter {
-            addressee: "owner",
+            addressee: OWNER,
             after: 0,
             kind: Some(PostKind::Question),
             open_questions: true,
@@ -412,7 +404,10 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "park": park(read),
         "question": question,
         "decisions": decisions,
+        "threads": threads(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
+        // Its merge hold (move.md, section 3), or null.
+        "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
         "waiting": store
             .open_wait(ticket.id)?
@@ -421,7 +416,28 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
     }
+    // Roles work it by hand, no lane (parks.md, "Tickets no lane works");
+    // absent when unmarked.
+    if ticket.run_mark {
+        value["run"] = json!(true);
+    }
     Ok(value)
+}
+
+/// The threads with a post naming the ticket (console-api.md, Amendment
+/// 22, "Channels are not tied to tickets"), oldest first: each one's root,
+/// title and place, which is `#<slug>` for a channel, the role's name for a
+/// Direct thread, else `General` (the topic endpoints' rule, `Thread::place`).
+fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
+    store
+        .topics_naming(ticket)?
+        .into_iter()
+        .map(|root| {
+            let topic = store.topic(root)?;
+            let place = super::topics::place_of(store, root)?;
+            Ok(json!({ "topic": root, "title": topic.title(), "place": place }))
+        })
+        .collect()
 }
 
 /// `owner/name` → `name`.
@@ -673,6 +689,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Environment => "the machine or a tool failed",
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",
+        ParkReason::HostFit => "its host can run no model entry of its step",
         ParkReason::WorkflowEdit => "the change edits a workflow file",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
         ParkReason::CauseNotFound => "the diagnosis found no cause",
@@ -901,6 +918,9 @@ fn step_text(event: &Event) -> Option<String> {
         }
         Event::Fixed { round, .. } => format!("Fixed, round {round}"),
         Event::FindingEvidence { finding, .. } => format!("Evidence given for finding {finding}"),
+        Event::PipelineSmell { finding, .. } => {
+            format!("Fix answered finding {finding} without quoting the verify's reason")
+        }
         Event::Verified { open, .. } => match open.len() {
             0 => "Verified".to_string(),
             n => format!("Verified: {} open", plural(n, "finding")),
@@ -909,6 +929,9 @@ fn step_text(event: &Event) -> Option<String> {
         Event::Merged { .. } => "Merged".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
+        Event::MigrationRenumbered { from, to, .. } => {
+            format!("Migration {from} renumbered to {to}")
+        }
         Event::CloseRequested { reason, by } => format!("Close asked by {by}: {reason}"),
         Event::AfterMerge { .. } => "Closed".to_string(),
         Event::CloseSaved { reference, .. } => format!("Work saved to {reference}"),
@@ -935,6 +958,7 @@ fn step_text(event: &Event) -> Option<String> {
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
+        | Event::CheckStarted { .. }
         | Event::Unknown => return None,
     })
 }
@@ -1025,6 +1049,23 @@ mod tests {
         ] {
             assert_eq!(title_group(title), None, "{title}");
         }
+    }
+
+    #[test]
+    fn a_wait_on_the_owner_has_the_owner_decision_kind_as_its_kind() {
+        let (store, _) = crate::store::testing::store();
+        let id = crate::store::testing::ticket(&store, "Fix the socket path", &[]).id;
+        let payload = json!({"step": "build", "reason": "ci_failed", "seen": "", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        store
+            .move_park(id, OWNER, "flywheel", "only you can merge past it", || {
+                Ok(())
+            })
+            .unwrap();
+        let waits = waiting(&store).unwrap();
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert_eq!(waits[0]["kind"], json!(DecisionKind::Owner));
+        assert_eq!(waits[0]["on"], OWNER);
     }
 
     #[test]

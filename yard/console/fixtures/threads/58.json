@@ -21,6 +21,8 @@
   "members": [
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": 2,
   "last_id": 58,
   "last_from": "coordinator",
@@ -38,6 +40,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -47,8 +50,15 @@
       "reactions": []
     }
   ],
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "Fixed by pinning the time zone.",

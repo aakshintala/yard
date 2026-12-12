@@ -7,7 +7,8 @@
 
 use crate::brief::{Brief, Part, whole};
 use crate::cli::{
-    ActivationCommand, Command, JournalCommand, LedgerCommand, LessonCommand, TicketCommand,
+    ActivationCommand, Command, JournalCommand, LedgerCommand, LessonCommand, PostArgs,
+    TicketCommand,
 };
 use crate::store::{OWNER, PostKind, Store, standup_name};
 
@@ -67,14 +68,16 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
     let reads = matches!(
         command,
         Command::Events { .. }
-            | Command::Read { .. }
+            | Command::Read(_)
             | Command::Status { .. }
             | Command::Wait { .. }
-            | Command::Search { .. }
+            | Command::Search(crate::cli::SearchArgs { .. })
             | Command::Query { .. }
             | Command::Improve { .. }
             | Command::Ticket {
-                command: TicketCommand::Show { .. } | TicketCommand::List { .. },
+                command: TicketCommand::Show { .. }
+                    | TicketCommand::Template { .. }
+                    | TicketCommand::List { .. },
             }
             | Command::Lesson {
                 command: LessonCommand::List { .. },
@@ -86,7 +89,12 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
                 command: ActivationCommand::List { .. }
                     | ActivationCommand::Show { .. }
                     | ActivationCommand::Brief { .. }
-                    | ActivationCommand::Cost { .. },
+                    | ActivationCommand::Cost { .. }
+                    // The hooks yardd writes run these at a compaction of
+                    // the activation's own session (section 10).
+                    | ActivationCommand::CompactNote
+                    | ActivationCommand::Restore
+                    | ActivationCommand::Restored { .. },
             }
             | Command::Ledger {
                 command: LedgerCommand::List { .. },
@@ -96,13 +104,13 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
         return None;
     }
     let allowed = match command {
-        Command::Post {
+        Command::Post(PostArgs {
             kind: PostKind::Reply,
             reply_to: Some(id),
             reach: None,
             ..
-        } => in_topic(*id),
-        Command::Post {
+        }) => in_topic(*id),
+        Command::Post(PostArgs {
             kind: PostKind::Report,
             to,
             reply_to: None,
@@ -110,7 +118,7 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             tags,
             cc,
             ..
-        } => chair && to.as_deref() == Some(OWNER) && tags.is_empty() && cc.is_empty(),
+        }) => chair && to.as_deref() == Some(OWNER) && tags.is_empty() && cc.is_empty(),
         Command::Close { id, .. } => chair && in_topic(*id),
         Command::Ledger { .. } => chair,
         _ => false,

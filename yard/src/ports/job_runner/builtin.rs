@@ -43,8 +43,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,7 @@ use harness::{Ended, Event, Finished, Handle};
 use serde_json::{Value, json};
 
 use super::live::{ORDER, Order};
+use super::permission;
 use super::supervise::{self, LEASE_CHECK, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -132,6 +133,7 @@ pub fn run(
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
+        prompt_tool: None,
     };
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
@@ -143,6 +145,24 @@ pub fn run(
     let mut log = writer(&order, picked)?;
 
     let handle = Handle::default();
+    // An activation on Claude Code puts its permission prompts to the owner
+    // (harness.md, H12); a lane job gets no prompt tool.
+    let reason = Arc::new(Mutex::new(String::new()));
+    if let Some(permission) = &order.permission
+        && driver == harness::Driver::Claude
+    {
+        let asker = permission::Asker {
+            dir: dir.to_path_buf(),
+            order: (**permission).clone(),
+            redactor: redactor(&order, picked)?,
+            handle: handle.clone(),
+            reason: Arc::clone(&reason),
+            cutoff: permission::CUTOFF,
+        };
+        let socket = permission::listen(asker)?;
+        let exe = std::env::current_exe()?;
+        spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
+    }
     let lost = Arc::new(AtomicBool::new(false));
     if let Some(lease) = lease {
         let (lease, handle, lost) = (lease.to_path_buf(), handle.clone(), Arc::clone(&lost));
@@ -171,6 +191,15 @@ pub fn run(
     // so its usage is kept, but it does not end as a success, since a
     // resume would find no session or an account short of turns.
     let mut unwritten: Option<io::Error> = None;
+    // The compactions the stream showed, and the context the newest turn
+    // read: `yardd` stops a compaction `restore` did not record, and does
+    // not resume a session past half its window when no hooks run
+    // (`docs/design/roles.md`, section 10). The event of a repeated message
+    // carries only what grew, so the context is the last turn's whole count
+    // from the finished run; one a compaction followed is the context
+    // after it.
+    let mut compactions = 0u32;
+    let mut after_compaction: Option<u64> = None;
     // A session that does not get the job's environment is told in its
     // prompt how to end the job; the token stays in a file it is pointed at.
     let token = dir.join(TOKEN_FILE);
@@ -183,11 +212,26 @@ pub fn run(
             spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
         }
     }
+    // Where the worktree was before the session: a head that moved is a
+    // commit the job made, which the format run amends.
+    let started = order
+        .format
+        .as_ref()
+        .and_then(|_| super::format::head(&order.worktree));
     let finished = harness::run(&spec, &handle, &mut |event| {
-        if let Event::Session(id) = event
-            && let Err(error) = supervise::write_atomic(&session, id)
-        {
-            unwritten.get_or_insert(error);
+        match event {
+            Event::Said(text) => *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone(),
+            Event::Session(id) => {
+                if let Err(error) = supervise::write_atomic(&session, id) {
+                    unwritten.get_or_insert(error);
+                }
+            }
+            Event::Usage(_) => after_compaction = None,
+            Event::Compacted { after, .. } => {
+                compactions += 1;
+                after_compaction = Some(*after);
+            }
+            _ => {}
         }
         if let Some(line) = log.line(event, now_ms())
             && let Err(error) = writeln!(events, "{line}")
@@ -195,9 +239,15 @@ pub fn run(
             unwritten.get_or_insert(error);
         }
     });
+    let turn = &finished.last.last_turn;
+    let turn = turn.input + turn.cache_read + turn.cache_write;
+    let last_context = after_compaction.or((turn > 0).then_some(turn));
     let _ = fs::remove_file(dir.join(CTL));
-    // A token left on disk is noted in stderr; the runner removes it before
-    // it takes the job as ended, and holds the job until it can.
+    let _ = fs::remove_file(dir.join(permission::ASK));
+    // A token left on disk is noted in stderr. A job dir with an `exit` and
+    // a token file has not ended: the runner's wait, the worker's listing,
+    // its `fail` and its restart each retry the removal before taking the
+    // job as ended.
     let kept = remove_token(dir).err();
     if let Some(path) = send_socket {
         let _ = fs::remove_file(path);
@@ -228,6 +278,21 @@ pub fn run(
     if let Some(note) = &note {
         errors.push_str(note);
     }
+    // A session that ran to its end has its change formatted before yard
+    // commits it; a failed run leaves one line in the job's log.
+    if let (Some(command), Ended::Exited) = (&order.format, finished.last.ended)
+        && let Some(line) = super::format::run(
+            command,
+            &order.worktree,
+            started.as_deref(),
+            super::format::FORMAT_TIMEOUT,
+        )
+    {
+        errors.push_str(&format!("\n{line}\n"));
+        if let Err(error) = super::format::keep_note(dir, &line) {
+            unwritten.get_or_insert(error);
+        }
+    }
     if let Some(error) = &kept {
         errors.push_str(&format!(
             "\nyard: could not remove {}: {error}\n",
@@ -237,7 +302,14 @@ pub fn run(
     supervise::append(&dir.join("stderr"), &errors)?;
     supervise::write_atomic(
         &dir.join(RECORD),
-        &record(&finished, &picked.name, refused.load(Ordering::SeqCst)).to_string(),
+        &record(
+            &finished,
+            &picked.name,
+            refused.load(Ordering::SeqCst),
+            compactions,
+            last_context,
+        )
+        .to_string(),
     )?;
     let outcome = json!({"status": finished.status, "ended": ended_name(finished.last.ended),
         "limit": finished.last.limit, "retries": finished.retries});
@@ -319,10 +391,40 @@ fn ending(
 /// error.
 pub fn remove_token(dir: &Path) -> io::Result<()> {
     match fs::remove_file(dir.join(TOKEN_FILE)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            #[cfg(test)]
+            note_failed_removal(dir);
+            Err(error)
+        }
         _ => Ok(()),
     }
 }
+
+/// How many removals of the token file in `dir` have failed, for a test to
+/// wait on a retry it cannot see otherwise.
+#[cfg(test)]
+pub(crate) fn failed_removals(dir: &Path) -> u64 {
+    FAILED_REMOVALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(dir)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+fn note_failed_removal(dir: &Path) {
+    *FAILED_REMOVALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(dir.to_path_buf())
+        .or_default() += 1;
+}
+
+#[cfg(test)]
+static FAILED_REMOVALS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, u64>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// `text` quoted for a POSIX shell.
 fn quote(text: &str) -> String {
@@ -367,6 +469,18 @@ fn write_private_with(
 /// it, every secret value of the environment the harness runs with, and the
 /// home directory of the job's user.
 fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<session_log::Writer> {
+    Ok(session_log::Writer::new(
+        redactor(order, picked)?,
+        picked.session_log.clone(),
+    ))
+}
+
+/// What [`writer`] removes secrets with; a permission request's input is
+/// shown to the owner through it too.
+fn redactor(
+    order: &Order,
+    picked: &super::live::HarnessOrder,
+) -> io::Result<session_log::Redactor> {
     // `vars` would panic on a value that is not UTF-8: such a one is skipped.
     let own: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
@@ -380,12 +494,8 @@ fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<sessi
         secrets.push(token.0.clone());
     }
     let home = std::env::var("HOME").ok();
-    let redactor = session_log::Redactor::new(&picked.session_log, secrets, home)
-        .map_err(|e| invalid(format!("[session_log] remove: {e}")))?;
-    Ok(session_log::Writer::new(
-        redactor,
-        picked.session_log.clone(),
-    ))
+    session_log::Redactor::new(&picked.session_log, secrets, home)
+        .map_err(|e| invalid(format!("[session_log] remove: {e}")))
 }
 
 fn now_ms() -> i64 {
@@ -406,7 +516,13 @@ fn ended_name(ended: Ended) -> &'static str {
 
 /// The result as `record.json` keeps it. Its text is the final text
 /// alone: the harness's error message is never in it.
-fn record(finished: &Finished, harness: &str, sends_refused: u32) -> Value {
+fn record(
+    finished: &Finished,
+    harness: &str,
+    sends_refused: u32,
+    compactions: u32,
+    last_context: Option<u64>,
+) -> Value {
     let usage = &finished.usage;
     json!({
         "status": finished.status,
@@ -429,6 +545,8 @@ fn record(finished: &Finished, harness: &str, sends_refused: u32) -> Value {
             "modelReported": finished.last.model,
             "retries": finished.retries,
             "sendsRefused": sends_refused,
+            "compactions": compactions,
+            "lastContext": last_context,
         },
     })
 }
@@ -604,6 +722,29 @@ pub fn tokens_so_far(dir: &Path) -> Option<u64> {
         if event["kind"] == "usage" {
             let count = |field: &str| event[field].as_u64().unwrap_or(0);
             total = Some(total.unwrap_or(0) + count("input") + count("output"));
+        }
+    }
+    total
+}
+
+/// Every count over the turns the job has reported so far, from its
+/// `usage` events; `None` when it reported none. What a job whose
+/// supervisor died before writing `record.json` used.
+pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
+    let text = fs::read_to_string(dir.join(EVENTS)).ok()?;
+    let mut total: Option<harness::Usage> = None;
+    for line in text.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if event["kind"] == "usage" {
+            let count = |field: &str| event[field].as_u64().unwrap_or(0);
+            total.get_or_insert_default().add(&harness::Usage {
+                input: count("input"),
+                output: count("output"),
+                cache_read: count("cache_read"),
+                cache_write: count("cache_write"),
+            });
         }
     }
     total

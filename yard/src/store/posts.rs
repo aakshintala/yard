@@ -6,6 +6,8 @@
 //! id in `topic`. A topic is open until an `answer` or a `closed` post is in
 //! it, and open again once a reopen `event` answers that post.
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +37,11 @@ pub enum PostKind {
     /// The owner pressed a console button: written by the console only, to
     /// `all`, one plain line. It opens no topic and makes no one owe.
     Action,
+    /// A role's session asks the owner for a tool call (harness.md,
+    /// Amendment 2026-12-05): written by `yardd` only, from the role to the
+    /// owner. It opens a topic the owner owes until the request is answered
+    /// or expires, which closes it.
+    Permission,
 }
 
 impl PostKind {
@@ -54,12 +61,17 @@ impl PostKind {
             PostKind::Park => "park",
             PostKind::Event => "event",
             PostKind::Action => "action",
+            PostKind::Permission => "permission",
         }
     }
 
-    /// A question, a note or a park: the kinds that open a topic.
+    /// A question, a note, a park or a permission: the kinds that open a
+    /// topic.
     pub(super) fn opens_topic(self) -> bool {
-        matches!(self, PostKind::Question | PostKind::Note | PostKind::Park)
+        matches!(
+            self,
+            PostKind::Question | PostKind::Note | PostKind::Park | PostKind::Permission
+        )
     }
 }
 
@@ -376,6 +388,29 @@ impl Topic {
         })
     }
 
+    /// Whether post `id` made `name` owe the next post: `name` owed it just
+    /// after `id`, as the topic stood then, and did not just before. False
+    /// when `id` is not in the topic, or when `name` already owed an earlier
+    /// post, which `id` leaves owed.
+    pub fn entered_owing_at(&self, id: i64, name: &str) -> bool {
+        let upto = match id == self.root.id {
+            true => 0,
+            false => match self.replies.iter().position(|post| post.id == id) {
+                Some(index) => index + 1,
+                None => return false,
+            },
+        };
+        let owed_upto = |upto: usize| {
+            Topic::new(
+                self.root.clone(),
+                self.replies[..upto].to_vec(),
+                self.members.clone(),
+            )
+            .owed_by(name)
+        };
+        owed_upto(upto) && (upto == 0 || !owed_upto(upto - 1))
+    }
+
     /// The roles that owed the next post once the post `id` was written: who
     /// [`owing`] names for the topic as it stood at that post, by the same
     /// rule as `owes`, with `all` read as the members in a topic of two
@@ -518,7 +553,7 @@ pub(super) const CLOSES: &str = "((c.kind = 'closed' OR (c.kind = 'answer' AND N
 
 /// Whether being the addressee of `post` makes its addressee owe. The owner
 /// owes only for what asks it something: a question or a tag (counted
-/// elsewhere), a park it takes, and an alert that is the topic's root
+/// elsewhere), a park it takes, and an alert or a permission request that is the topic's root
 /// (console-api.md, "Who owes"; D-193-1). A plain post addressed to the owner
 /// is read when the owner reads it. Every other name owes for any post.
 ///
@@ -540,7 +575,8 @@ fn owed_by_address(post: &Post, root: &Post) -> bool {
             return false;
         }
     }
-    post.addressee != OWNER || (post.id == root.id && post.kind == PostKind::Alert)
+    post.addressee != OWNER
+        || (post.id == root.id && matches!(post.kind, PostKind::Alert | PostKind::Permission))
 }
 
 /// Who owes in an open topic, by the two rules, in join order with names
@@ -834,6 +870,14 @@ pub fn closed_headline(by: &str, text: Option<&str>) -> String {
     }
 }
 
+/// A role's name as a sentence starts it: "surveyor" is "Surveyor".
+fn role_name(role: &str) -> String {
+    let mut chars = role.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
@@ -883,7 +927,7 @@ impl Store {
         key: &str,
         body: &str,
     ) -> Result<bool, StoreError> {
-        self.alert_once("owner", ticket, key, body)
+        self.alert_once(OWNER, ticket, key, body)
     }
 
     /// Write `body` as an alert from `yardd` to `addressee` unless an
@@ -1023,14 +1067,24 @@ impl Store {
         asked: Option<&super::reach::NewReach>,
         quiet: bool,
     ) -> Result<Post, StoreError> {
-        self.write_post_files(new, tags, cc, headline, (work, key), asked, quiet, &[])
+        self.write_post_seen(
+            new,
+            tags,
+            cc,
+            headline,
+            (work, key),
+            asked,
+            quiet,
+            None,
+            &[],
+        )
     }
 
     /// [`Store::new_post_tagged`] with the uploads `files` put on the post
-    /// in the same transaction (console-api.md, Amendment 2026-12-06 (12)).
-    /// A post that carries files may have a blank body, as a reply of a
-    /// screenshot alone does (D-319-1, 1); without files a blank body is
-    /// refused as ever.
+    /// in the same transaction (console-api.md, Amendment 2026-12-06 (12)),
+    /// and `seen` checked as [`Store::write_post_seen`] does. A post that
+    /// carries files may have a blank body, as a reply of a screenshot alone
+    /// does (D-319-1, 1); without files a blank body is refused as ever.
     pub fn new_post_files(
         &self,
         new: &NewPost,
@@ -1038,19 +1092,26 @@ impl Store {
         cc: &[String],
         files: &[i64],
         by: &str,
+        seen: Option<i64>,
     ) -> Result<Post, StoreError> {
         self.joined(|| {
             let post =
-                self.write_post_files(new, tags, cc, None, (None, None), None, false, files)?;
+                self.write_post_seen(new, tags, cc, None, (None, None), None, false, seen, files)?;
             self.attach_files(post.id, files, by)?;
             Ok(post)
         })
     }
 
-    /// [`Store::write_post`]; a blank body is taken when `files` is not
-    /// empty, as the caller puts them on the post.
+    /// [`Store::write_post`], refused with [`StoreError::Stale`] when the
+    /// post goes into a topic that holds a post after `seen` that is not an
+    /// `event` and not the writer's own (`yard post --seen`, contracts.md,
+    /// Board). With no `seen`, a post from an activation is checked against
+    /// what its session was shown ([`Store::activation_seen`]). A root post
+    /// is never refused as stale, and `seen` on one is refused. A blank body
+    /// is taken when `files` is not empty, as the caller puts them on the
+    /// post.
     #[allow(clippy::too_many_arguments)]
-    fn write_post_files(
+    pub fn write_post_seen(
         &self,
         new: &NewPost,
         tags: &[String],
@@ -1059,6 +1120,7 @@ impl Store {
         (work, key): (Option<&str>, Option<&str>),
         asked: Option<&super::reach::NewReach>,
         quiet: bool,
+        seen: Option<i64>,
         files: &[i64],
     ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
@@ -1125,6 +1187,7 @@ impl Store {
                 ));
             }
             (PostKind::Action, _) => return Err(StoreError::ActionByPost),
+            (PostKind::Permission, _) => return Err(StoreError::PermissionByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
             (PostKind::Reply, None) if quiet => {
                 return Err(StoreError::Board(
@@ -1133,12 +1196,12 @@ impl Store {
             }
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer, Some(id)) => {
-                let (addressee, root) = self.answer_rules(new, id)?;
+                let (addressee, root) = self.answer_rules(new, id, seen)?;
                 (addressee, Some(root))
             }
             (PostKind::Reply, Some(id)) if let Some(standup) = standup => {
                 let root = self.topic_root(id)?;
-                self.refuse_closed(root.id)?;
+                self.refuse_closed_seen(root.id, seen)?;
                 self.may_write(&root, &new.sender)?;
                 if let Some(said) = &standup_word {
                     let said = said.clone().map_err(StoreError::Board)?;
@@ -1161,13 +1224,16 @@ impl Store {
                 let root = self.topic_root(id)?;
                 let derived = self.verdict_addressee(new, &root, said, quiet)?;
                 check_given(new.addressee.as_deref(), &derived, root.id)?;
+                // Before the reopening event: a refusal rolls it back, and
+                // its id must not be offered as the retry's `--seen`.
+                self.check_seen(&new.sender, Some(root.id), seen)?;
                 self.reopen_for_verdict(&root, &new.sender, said.0)?;
                 verdict = Some(said.0);
                 (derived, Some(root.id))
             }
             (PostKind::Reply, Some(id)) => {
                 let root = self.topic_root(id)?;
-                self.refuse_closed(root.id)?;
+                self.refuse_closed_seen(root.id, seen)?;
                 self.may_write(&root, &new.sender)?;
                 let derived = match quiet {
                     true => {
@@ -1191,7 +1257,7 @@ impl Store {
             }
             (PostKind::Question, Some(id)) if self.topic_root(id).is_ok() => {
                 let root = self.topic_root(id)?;
-                self.refuse_closed(root.id)?;
+                self.refuse_closed_seen(root.id, seen)?;
                 self.may_write(&root, &new.sender)?;
                 let addressee = new.addressee.clone().ok_or(StoreError::NoAddressee)?;
                 if addressee == "all" {
@@ -1226,6 +1292,7 @@ impl Store {
                 .flatten();
             self.guard_decision(&new.sender, new.ticket, repo)?;
         }
+        self.check_seen(&new.sender, topic, seen)?;
 
         let at = match new.kind {
             PostKind::Decision => self.decision_at()?,
@@ -1350,13 +1417,18 @@ impl Store {
     /// it is refused. An answer naming a question inside a topic answers
     /// that question: its addressee or the owner answers it, once. Any
     /// other answer answers the root's question, and closes the topic.
-    fn answer_rules(&self, new: &NewPost, id: i64) -> Result<(String, i64), StoreError> {
+    fn answer_rules(
+        &self,
+        new: &NewPost,
+        id: i64,
+        seen: Option<i64>,
+    ) -> Result<(String, i64), StoreError> {
         let target = self.post(id)?;
         let root = match self.topic_root(id) {
             Err(StoreError::NotInTopic(_)) => return Err(StoreError::NotAQuestion(id)),
             root => root?,
         };
-        self.refuse_closed(root.id)?;
+        self.refuse_closed_seen(root.id, seen)?;
         let inner = target.kind == PostKind::Question && target.topic.is_some();
         let question = match (inner, root.kind) {
             (true, _) => target,
@@ -1578,7 +1650,9 @@ impl Store {
     /// Whether `by` may close the topic of `root`, by a `closed` post or by
     /// answering its root question: the root's author, and in a topic of two
     /// names its recipient; the owner, any topic; `yardd`, by its own rules.
-    /// A topic the owner started is closed only by the owner or `yardd`.
+    /// Here a topic the owner started is closed only by the owner or
+    /// `yardd`; `close_topic` lets a member role finish one too
+    /// ([`Self::check_role_may_finish`]), but not by answering its root.
     fn check_may_close(&self, root: &Post, by: &str) -> Result<(), StoreError> {
         let two_names = root.addressee != "all" && self.members(root.id)?.len() <= 2;
         let may = by == OWNER
@@ -1590,6 +1664,32 @@ impl Store {
                 name: by.to_string(),
                 topic: root.id,
             }),
+        }
+    }
+
+    /// A member role closes a thread, the owner's or a role's, once it owes
+    /// nothing in it, no question to the owner in it is unanswered, and its ticket,
+    /// if any, is merged or closed. Refused naming the first that fails.
+    fn check_role_may_finish(&self, root: &Post, by: &str) -> Result<(), StoreError> {
+        let topic = self.read_topic(root.clone())?;
+        let reason = if topic.owed_by(by) || topic.owed_by("all") {
+            Some("you owe a reply in it".to_string())
+        } else if unanswered(&topic).any(|question| question.addressee == OWNER) {
+            Some("a question to the owner is open".to_string())
+        } else {
+            match root.ticket {
+                Some(ticket) if self.ticket(ticket)?.state != super::TicketState::Closed => {
+                    Some(format!("{ticket} is not merged or closed"))
+                }
+                _ => None,
+            }
+        };
+        match reason {
+            None => Ok(()),
+            Some(reason) => Err(StoreError::Board(format!(
+                "{by} may not mark thread {} done yet: {reason}",
+                root.id
+            ))),
         }
     }
 
@@ -1752,14 +1852,29 @@ impl Store {
     /// (empty when none) that replies to `id` and carries the root's ticket.
     /// The root's author closes a topic; in a topic of two names its
     /// recipient may too. The owner may close any topic, and `yardd` closes
-    /// by its own rules. A topic the owner started is closed only by the
-    /// owner or `yardd`. Fails, writing nothing, on a closed topic and on a
+    /// by its own rules. A member role closes a topic once its work there is
+    /// finished ([`Self::check_role_may_finish`]), which
+    /// appends the event "<Role> marked this thread done". Fails, writing nothing, on a closed topic and on a
     /// post in no topic.
     pub fn close_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
+        self.close_topic_seen(id, by, text, None)
+    }
+
+    /// [`Store::close_topic`], refused with [`StoreError::Stale`] when the
+    /// topic holds a post after `seen` that is not an `event` and not
+    /// `by`'s own. With no `seen`, an activation's close is checked against
+    /// what its session has read ([`Store::activation_seen`]).
+    pub fn close_topic_seen(
+        &self,
+        id: i64,
+        by: &str,
+        text: Option<&str>,
+        seen: Option<i64>,
+    ) -> Result<Post, StoreError> {
         check_sender(by)?;
         let tx = self.join()?;
         let root = self.topic_root(id)?;
-        self.refuse_closed(root.id)?;
+        self.refuse_closed_seen(root.id, seen)?;
         let yardd = by == super::commitments::YARDD;
         // A park's topic lives as long as the park: only `yardd` closes it.
         if root.kind == PostKind::Park && !yardd {
@@ -1767,11 +1882,21 @@ impl Store {
         }
         // A stand-up is closed by its chair (roles.md section 4).
         let standup = self.standup_of_topic(root.id)?;
+        // A member role finishes a thread the owner started (console-api.md,
+        // Amendment 2026-12-08 (22), "Who closes").
+        // `yardd`'s own roots (alerts) keep their close rules.
+        let finishes = standup.is_none()
+            && root.sender != "yardd"
+            && self.routing.roles.iter().any(|role| role == by)
+            && self.is_member(root.id, by)?;
         match standup {
             Some(_) => self.check_standup_close(by)?,
+            None if finishes => self.check_role_may_finish(&root, by)?,
             None => self.check_may_close(&root, by)?,
         }
         self.check_alert_close(&root, by)?;
+        // An activation closes only what it has read, as it replies.
+        self.check_seen(by, Some(root.id), seen)?;
         let addressee = self
             .addressee_in(&root, by, &[])
             .unwrap_or_else(|_| root.sender.clone());
@@ -1792,6 +1917,10 @@ impl Store {
             quiet: false,
             detail: None,
         })?;
+        if finishes {
+            let body = format!("{} marked this thread done", role_name(by));
+            self.topic_event(&root, Some(post.id), body)?;
+        }
         self.detach_closed(root.id)?;
         // The close applies the unobjected changes and drops the rest, in
         // this transaction.
@@ -1918,6 +2047,35 @@ impl Store {
         Ok(event)
     }
 
+    /// The roots of the topics holding a post whose text names `ticket` as
+    /// `t-<n>` (console-api.md, Amendment 22, "Channels are not tied to
+    /// tickets"), oldest first. `t-45` in a post does not name `t-451`.
+    pub fn topics_naming(&self, ticket: TicketId) -> Result<Vec<i64>, StoreError> {
+        let name = ticket.to_string();
+        let rows: Vec<(i64, String)> = self
+            .conn
+            .prepare("SELECT id, body FROM posts WHERE instr(body, ?1) > 0 ORDER BY id")?
+            .query_map([&name], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut roots: Vec<i64> = Vec::new();
+        for (id, body) in rows {
+            if !names_ticket(&body, &name) {
+                continue;
+            }
+            // An action and a standalone report are in no thread.
+            let root = match self.topic_root(id) {
+                Ok(root) => root.id,
+                Err(StoreError::NotInTopic(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots.sort_unstable();
+        Ok(roots)
+    }
+
     /// The topic any of its posts is in.
     pub fn topic(&self, id: i64) -> Result<Topic, StoreError> {
         let root = self.topic_root(id)?;
@@ -1994,6 +2152,177 @@ impl Store {
             "SELECT {COLUMNS} FROM posts WHERE topic = ?1 ORDER BY id"
         ))?;
         let rows = statement.query_map([root], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The `--seen` given for a post into the topic of root `root`, or why it
+    /// is refused: it names no post, or a post of another topic.
+    fn given_seen(&self, root: i64, seen: Option<i64>) -> Result<Option<i64>, StoreError> {
+        let Some(id) = seen else {
+            return Ok(None);
+        };
+        let post = self.post(id).map_err(|error| match error {
+            StoreError::NoPost(_) => StoreError::BadSeen(format!("--seen {id} names no post")),
+            error => error,
+        })?;
+        if post.id != root && post.topic != Some(root) {
+            return Err(StoreError::BadSeen(format!(
+                "--seen {id} is not a post in topic {root}"
+            )));
+        }
+        Ok(Some(id))
+    }
+
+    /// [`Store::refuse_closed`], after a bad `seen` is refused: a usage
+    /// error is the same on a closed topic as on an open one.
+    fn refuse_closed_seen(&self, root: i64, seen: Option<i64>) -> Result<(), StoreError> {
+        self.given_seen(root, seen)?;
+        self.refuse_closed(root)
+    }
+
+    /// Refuse a post by `sender` into the topic of root `topic` when the
+    /// topic holds a post after `seen` that is not an `event` and not
+    /// `sender`'s own. With no `seen`, an activation's post is checked
+    /// against [`Store::activation_seen`], and any other is not checked. A
+    /// `seen` on a root post, or naming no post of the topic, is refused.
+    fn check_seen(
+        &self,
+        sender: &str,
+        topic: Option<i64>,
+        seen: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let Some(root) = topic else {
+            return match seen {
+                Some(_) => Err(StoreError::BadSeen(
+                    "--seen is for a post into a thread: a reply, an answer or a question \
+                     in one; a new topic is never stale"
+                        .into(),
+                )),
+                None => Ok(()),
+            };
+        };
+        let seen = match self.given_seen(root, seen)? {
+            Some(id) => id,
+            None => match self.activation_seen(sender, root)? {
+                Some(id) => id,
+                None => return Ok(()),
+            },
+        };
+        // The root counts when the session was not shown it.
+        let mut newer = self.topic_replies(root)?;
+        newer.insert(0, self.post(root)?);
+        newer.retain(|post| post.id > seen);
+        if newer
+            .iter()
+            .any(|post| post.kind != PostKind::Event && post.sender != sender)
+        {
+            let newest = newer.last().map_or(seen, |post| post.id);
+            return Err(StoreError::Stale {
+                seen,
+                newest,
+                newer,
+            });
+        }
+        Ok(())
+    }
+
+    /// The newest post of topic `root` that the session of `role`'s
+    /// activation, when this store writes for one, has read: the larger of
+    /// the newest written at or before the session's `shown_seq`
+    /// (roles.md section 10) and the newest with a `message.delivered` for
+    /// the session (harness.md section 2), or 0 when it has neither: a topic
+    /// the session was never shown counts its root and every reply as unread.
+    /// `None` outside an activation: only then is nothing checked.
+    pub(super) fn activation_seen(&self, role: &str, root: i64) -> Result<Option<i64>, StoreError> {
+        let Some(activation) = self.activation_of(role) else {
+            return Ok(None);
+        };
+        let shown: Option<i64> = self.conn.query_row(
+            "SELECT MAX(p.id) FROM posts AS p
+             JOIN writes AS w ON w.kind = 'post' AND w.ref = p.id
+             WHERE (p.id = ?2 OR p.topic = ?2)
+               AND w.seq <= (SELECT s.shown_seq FROM sessions AS s
+                             JOIN activations AS a ON a.session_id = s.id
+                             WHERE a.id = ?1)",
+            params![activation, root],
+            |row| row.get(0),
+        )?;
+        // A delivery names the job it went to: the key of any activation of
+        // this session.
+        let delivered: Option<i64> = self.conn.query_row(
+            "SELECT MAX(p.id) FROM events AS e
+             JOIN posts AS p ON p.id = json_extract(e.payload, '$.post')
+             WHERE e.name = 'message.delivered'
+               AND (p.id = ?2 OR p.topic = ?2)
+               AND json_extract(e.payload, '$.job') IN (
+                   SELECT 't-0-activation-' || b.queued_at || '-' || b.id
+                   FROM activations AS a
+                   JOIN activations AS b ON b.session_id = a.session_id
+                   WHERE a.id = ?1)",
+            params![activation, root],
+            |row| row.get(0),
+        )?;
+        // An activation without a ticket has no event: its delivery is the
+        // `sent` or `held` row of `sends` (answer_send), for any activation
+        // of the session.
+        let sent: Option<i64> = self.conn.query_row(
+            "SELECT MAX(p.id) FROM sends AS s
+             JOIN posts AS p ON s.item = 'P-' || p.id
+             WHERE s.kind = 'post' AND s.state IN ('sent', 'held')
+               AND (p.id = ?2 OR p.topic = ?2)
+               AND s.activation IN (
+                   SELECT b.id FROM activations AS a
+                   JOIN activations AS b ON b.session_id = a.session_id
+                   WHERE a.id = ?1)",
+            params![activation, root],
+            |row| row.get(0),
+        )?;
+        Ok(Some(
+            shown
+                .unwrap_or(0)
+                .max(delivered.unwrap_or(0))
+                .max(sent.unwrap_or(0)),
+        ))
+    }
+
+    /// Record that `post` quotes `quoted` (console-cards.md, A quoted post):
+    /// the writer chose it, with `yard post --quote` or the owner's Reply
+    /// control. Refused, writing nothing, when `post` is in no thread, or
+    /// `quoted` is `post` itself or no earlier post of its thread. Call it in
+    /// the transaction that wrote `post`, so a refusal leaves no post either.
+    pub fn quote_post(&self, post: &Post, quoted: i64) -> Result<(), StoreError> {
+        let Some(root) = post.topic else {
+            return Err(StoreError::Board(format!(
+                "--quote names a post of the reply's thread; post {} opens a thread, so it \
+                 quotes nothing",
+                post.id
+            )));
+        };
+        let same = match self.topic_root(quoted) {
+            Ok(found) => found.id == root && quoted < post.id,
+            Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => false,
+            Err(error) => return Err(error),
+        };
+        if !same {
+            return Err(StoreError::Board(format!(
+                "--quote {quoted} is not an earlier post of thread {root}: a post quotes only \
+                 one of its own thread"
+            )));
+        }
+        self.conn.execute(
+            "UPDATE posts SET quote = ?2 WHERE id = ?1",
+            params![post.id, quoted],
+        )?;
+        Ok(())
+    }
+
+    /// The posts of the thread of root `root` that quote one, each with the
+    /// post it quotes.
+    pub fn quotes_in(&self, root: i64) -> Result<HashMap<i64, i64>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, quote FROM posts WHERE (id = ?1 OR topic = ?1) AND quote IS NOT NULL",
+        )?;
+        let rows = statement.query_map([root], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -2093,6 +2422,15 @@ pub struct Unstarted {
     pub since: Timestamp,
 }
 
+/// A role that owes a post longer than `[console] silent_minutes`:
+/// `silent[]` on `GET /api/system`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Silent {
+    pub role: String,
+    /// When the oldest post it owes on was written.
+    pub since: Timestamp,
+}
+
 /// The first line of `yardd`'s alert to the owner that `repo`'s main is
 /// red: how the thread is found to close when main turns green.
 pub fn red_main_title(repo: &str) -> String {
@@ -2135,8 +2473,8 @@ impl Store {
             .prepare(&format!(
                 "SELECT r.id FROM posts r
                  WHERE r.topic IS NULL
-                   AND (r.sender = 'owner'
-                        OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = 'owner'))
+                   AND (r.sender = ?3
+                        OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = ?3))
                    AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                    AND NOT EXISTS (SELECT 1 FROM role_alerts a
@@ -2152,7 +2490,7 @@ impl Store {
                    AND (?2 IS NULL OR r.id = ?2)
                  ORDER BY r.id"
             ))?
-            .query_map(params![cutoff, only], |row| row.get(0))?
+            .query_map(params![cutoff, only, OWNER], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
     }
 
@@ -2186,13 +2524,13 @@ impl Store {
             .prepare(&format!(
                 "SELECT r.id FROM posts r
                  WHERE r.topic IS NULL AND r.kind = 'alert' AND r.sender = 'yardd'
-                   AND r.addressee = 'owner'
+                   AND r.addressee = ?2
                    AND (r.body = ?1 OR substr(r.body, 1, length(?1) + 1) = ?1 || char(10))
                    AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.id LIMIT 1"
             ))?
-            .query_map([&title], |row| row.get(0))?
+            .query_map([title.as_str(), OWNER], |row| row.get(0))?
             .next()
             .transpose()?;
         let Some(root) = root else {
@@ -2308,6 +2646,11 @@ impl Store {
         self
     }
 
+    /// The activation whose token this request carries, when one does.
+    pub fn caller_activation(&self) -> Option<i64> {
+        self.activation.as_ref().map(|(id, _)| *id)
+    }
+
     /// The store with no activation's token behind its writes.
     #[cfg(test)]
     pub(crate) fn without_activation(mut self) -> Store {
@@ -2349,12 +2692,17 @@ impl Store {
                     .as_ref()
                     .map(|tokens| tokens.held(self.now()))
                     .unwrap_or_default();
-                redactor.redact(text, &held, &|word| {
-                    matches!(
-                        self.token_by_hash(&crate::service::actor::hash(word)),
-                        Ok(Some(_))
-                    )
-                })
+                redactor.redact_hosts(
+                    text,
+                    &held,
+                    &|word| {
+                        matches!(
+                            self.token_by_hash(&crate::service::actor::hash(word)),
+                            Ok(Some(_))
+                        )
+                    },
+                    !self.keep_hosts.get(),
+                )
             }
             None => text.to_string(),
         }
@@ -2513,7 +2861,10 @@ impl Store {
     }
 
     /// The posts a filter selects, oldest first. A question is open while
-    /// its topic is.
+    /// its topic is. A post to `all` inside a topic is for the topic's
+    /// members: a name other than `all` gets it only as a member or when the
+    /// post tags or copies it. A root, and a post in no topic, to `all` is
+    /// for every name.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
@@ -2530,7 +2881,14 @@ impl Store {
                     p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
                     p.quiet, p.detail, p.major
              FROM posts p
-             WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
+             WHERE (p.addressee = ?1
+                    OR (p.addressee = 'all'
+                        AND (?1 = 'all' OR p.topic IS NULL
+                             OR EXISTS (SELECT 1 FROM topic_members m
+                                        WHERE m.topic = p.topic AND m.name = ?1)
+                             OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = ?1)
+                             OR EXISTS (SELECT 1 FROM json_each(p.cc) WHERE value = ?1))))
+               AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
                AND (?4 = 0 OR (CASE WHEN p.topic IS NULL
                     THEN NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {CLOSES})
@@ -2587,6 +2945,70 @@ impl Store {
         Ok(unstarted)
     }
 
+    /// The roles of `roles` that are silent (console-api.md Amendment 23,
+    /// "A silent role"): a post a role owes on, in an open topic, has waited
+    /// longer than `minutes`. `since` is the oldest such post's time. Oldest
+    /// first, then by name; a role owing nothing so old is left out.
+    pub fn silent(&self, roles: &[&str], minutes: u32) -> Result<Vec<Silent>, StoreError> {
+        let cut = self.now().0 - i64::from(minutes) * 60_000;
+        let mut silent = Vec::new();
+        for role in roles {
+            let oldest = self
+                .open_topics(role)?
+                .iter()
+                .filter_map(|topic| topic.owed_since(role).map(|post| post.at))
+                .min();
+            if let Some(since) = oldest.filter(|since| since.0 < cut) {
+                silent.push(Silent {
+                    role: role.to_string(),
+                    since,
+                });
+            }
+        }
+        silent.sort_by(|a, b| (a.since, &a.role).cmp(&(b.since, &b.role)));
+        Ok(silent)
+    }
+
+    /// The posts of a subject, newest first (`docs/design/roles.md`,
+    /// section 10, After a compaction): each post on `ticket` or in a topic
+    /// opened on it, and each post of the topic rooted at `topic`.
+    pub fn subject_posts(
+        &self,
+        ticket: Option<TicketId>,
+        topic: Option<i64>,
+    ) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
+                    p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
+                    p.quiet, p.detail
+             FROM posts p
+             WHERE (?1 IS NOT NULL AND (p.ticket = ?1
+                    OR p.topic IN (SELECT id FROM posts WHERE ticket = ?1)))
+                OR (?2 IS NOT NULL AND COALESCE(p.topic, p.id) = ?2)
+             ORDER BY p.id DESC",
+        )?;
+        let rows = statement.query_map(params![ticket.map(|t| t.0), topic], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every post with an id above `id`, oldest first.
+    pub fn posts_after(&self, id: i64) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts WHERE id > ?1 ORDER BY id"
+        ))?;
+        let rows = statement.query_map([id], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The newest post's id; 0 on an empty board.
+    pub fn last_post_id(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM posts", [], |row| {
+                row.get(0)
+            })?)
+    }
+
     /// Every post from `since` on, whoever it is for, oldest first.
     pub fn posts_since(&self, since: Timestamp) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
@@ -2595,6 +3017,17 @@ impl Store {
         let rows = statement.query_map([since.0], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+/// Whether `body` names the ticket `name` (`t-<n>`) as a word: not as
+/// the start of a longer number, nor inside another word.
+fn names_ticket(body: &str, name: &str) -> bool {
+    body.match_indices(name).any(|(at, _)| {
+        let before = body[..at].chars().next_back();
+        let after = body[at + name.len()..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_')
+            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
 }
 
 #[cfg(test)]
@@ -2646,7 +3079,7 @@ mod tests {
     fn passes_racing_for_one_key_write_one_owner_alert() {
         use crate::ports::clock::SystemClock;
         use std::sync::Arc;
-        let path = std::env::temp_dir().join(format!("yard-alert-race-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("alert-race.db");
         let _ = std::fs::remove_file(&path);
         let ticket = {
             let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -3049,6 +3482,59 @@ mod tests {
         assert!(matches!(store.post(42), Err(StoreError::NoPost(42))));
     }
 
+    /// A role is silent while a post it owes on has waited longer than the
+    /// minutes given; `since` is the oldest such post (console-api.md
+    /// Amendment 23, "A silent role").
+    #[test]
+    fn a_role_is_silent_once_a_post_it_owes_on_waits_longer_than_the_minutes() {
+        let (store, clock) = store();
+        let minute = std::time::Duration::from_secs(60);
+        let roles = ["surveyor", "flywheel"];
+        let first = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "look at t-3"))
+            .unwrap();
+        clock.advance(minute * 30);
+        let later = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "and t-4"))
+            .unwrap();
+        // flywheel was asked and answered: it owes nothing.
+        let asked = store
+            .new_post(&post("owner", "flywheel", PostKind::Note, "t-5?"))
+            .unwrap();
+        store
+            .new_post(&reply("flywheel", asked.id, "on it"))
+            .unwrap();
+        clock.advance(minute * 89);
+        // 119 minutes on the oldest: not yet silent at 120.
+        assert_eq!(store.silent(&roles, 120).unwrap(), []);
+        clock.advance(minute * 2);
+        let silent = Silent {
+            role: "surveyor".to_string(),
+            since: first.at,
+        };
+        assert_eq!(
+            store.silent(&roles, 120).unwrap(),
+            std::slice::from_ref(&silent)
+        );
+        // The bound is the one given: at 10 minutes, already silent.
+        assert_eq!(store.silent(&roles, 10).unwrap(), [silent]);
+        // Answering the oldest leaves the later one, 91 minutes old.
+        store
+            .new_post(&reply("surveyor", first.id, "looked"))
+            .unwrap();
+        assert_eq!(store.silent(&roles, 120).unwrap(), []);
+        assert_eq!(
+            store.silent(&roles, 90).unwrap(),
+            [Silent {
+                role: "surveyor".to_string(),
+                since: later.at,
+            }]
+        );
+        // A closed thread owes nothing.
+        store.close_topic(later.id, "owner", None).unwrap();
+        assert_eq!(store.silent(&roles, 10).unwrap(), []);
+    }
+
     #[test]
     fn a_reply_goes_to_the_other_party_and_the_one_that_did_not_write_last_owes() {
         let (store, _) = store();
@@ -3356,8 +3842,7 @@ mod tests {
 
         use crate::ports::clock::SystemClock;
 
-        let path =
-            std::env::temp_dir().join(format!("yard-topics-snapshot-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("topics-snapshot.db");
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
@@ -3490,7 +3975,7 @@ mod tests {
         };
         store.new_post(&reply("owner", question.id, "hm")).unwrap();
         assert_eq!(store.read_posts(&open).unwrap(), vec![question.clone()]);
-        store.close_topic(question.id, "surveyor", None).unwrap();
+        store.close_topic(question.id, "owner", None).unwrap();
         assert!(store.read_posts(&open).unwrap().is_empty());
     }
 
@@ -3504,6 +3989,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -3511,6 +3997,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -3558,6 +4045,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -3565,6 +4053,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -3974,28 +4463,141 @@ mod thread_tests {
     #[test]
     fn closing_follows_the_table() {
         let (store, _) = store();
-        // The owner started it: no role closes it, the recipient included.
+        // The owner started it: a role not in it may not close it, and its
+        // recipient not while it owes a reply.
         let owners = store.new_post(&note("owner", "surveyor")).unwrap().id;
         assert!(matches!(
-            store.close_topic(owners, "surveyor", None),
+            store.close_topic(owners, "flywheel", None),
             Err(StoreError::MayNotClose { .. })
         ));
+        board(
+            store.close_topic(owners, "surveyor", None),
+            "you owe a reply in it",
+        );
         store.close_topic(owners, "owner", None).unwrap();
         // Two names: the author or the recipient.
         let two = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
+        store.new_post(&reply("surveyor", two)).unwrap();
         store.close_topic(two, "surveyor", None).unwrap();
-        // Three or more: the author, or the owner.
+        // Three or more: the author, or the owner, or a member owing nothing.
         let many = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
         store
             .new_post_tagged(&reply("flywheel", many), &names(&["switchyard"]), &[])
             .unwrap();
-        assert!(matches!(
+        board(
             store.close_topic(many, "surveyor", None),
+            "you owe a reply in it",
+        );
+        assert!(matches!(
+            store.close_topic(many, "reviewer", None),
             Err(StoreError::MayNotClose { .. })
         ));
         store.close_topic(many, "flywheel", None).unwrap();
         let other = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
         store.close_topic(other, "owner", None).unwrap();
+    }
+
+    #[test]
+    fn a_member_role_finishes_a_thread_the_owner_started_once_nothing_is_owed() {
+        let (store, _) = store();
+        // It owes a reply: refused.
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        board(
+            store.close_topic(root, "surveyor", None),
+            "you owe a reply in it",
+        );
+        // It replied, but its question to the owner is open: refused.
+        store.new_post(&reply("surveyor", root)).unwrap();
+        let asked = store
+            .new_post(&question("surveyor", "owner", Some(root)))
+            .unwrap()
+            .id;
+        board(
+            store.close_topic(root, "surveyor", None),
+            "a question to the owner is open",
+        );
+        // Answered, it owes a word back; once it writes, it owes nothing
+        // and the close is taken, with the event.
+        store.new_post(&answer("owner", asked)).unwrap();
+        board(
+            store.close_topic(root, "surveyor", None),
+            "you owe a reply in it",
+        );
+        store.new_post(&reply("surveyor", root)).unwrap();
+        assert!(!store.topic(root).unwrap().owed_by("surveyor"));
+        let closed = store.close_topic(root, "surveyor", None).unwrap();
+        let topic = store.topic(root).unwrap();
+        assert!(!topic.open);
+        let last = topic.replies.last().unwrap();
+        assert_eq!(last.kind, PostKind::Event);
+        assert_eq!(last.reply_to, Some(closed.id));
+        assert_eq!(last.body, "Surveyor marked this thread done");
+        // The event is no reopen: the owner may still reopen it.
+        store.reopen_topic(root, "owner", None).unwrap();
+        assert!(store.topic(root).unwrap().open);
+    }
+
+    #[test]
+    fn a_member_role_may_not_finish_a_thread_whose_ticket_is_open() {
+        let (store, _) = store();
+        let ticket = crate::store::testing::ticket(&store, "Widget", &[]).id;
+        let root = store
+            .new_post(&NewPost {
+                ticket: Some(ticket),
+                ..note("owner", "surveyor")
+            })
+            .unwrap()
+            .id;
+        store.new_post(&reply("surveyor", root)).unwrap();
+        assert_eq!(store.topic(root).unwrap().owes, None);
+        board(
+            store.close_topic(root, "surveyor", None),
+            &format!("{ticket} is not merged or closed"),
+        );
+        assert!(store.topic(root).unwrap().open);
+        store.close_ticket(ticket).unwrap();
+        store.close_topic(root, "surveyor", None).unwrap();
+        assert_eq!(
+            events(&store, root).last().map(String::as_str),
+            Some("yardd: Surveyor marked this thread done")
+        );
+    }
+
+    #[test]
+    fn a_role_started_thread_closes_by_the_same_conditions() {
+        let (store, _) = store();
+        // Flywheel started it, to surveyor; surveyor owes a reply.
+        let root = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
+        board(
+            store.close_topic(root, "surveyor", None),
+            "you owe a reply in it",
+        );
+        store.new_post(&reply("surveyor", root)).unwrap();
+        // The author owes the reply now.
+        board(
+            store.close_topic(root, "flywheel", None),
+            "you owe a reply in it",
+        );
+        store.new_post(&reply("flywheel", root)).unwrap();
+        store.new_post(&reply("surveyor", root)).unwrap();
+        store.new_post(&reply("flywheel", root)).unwrap();
+        store.close_topic(root, "flywheel", None).unwrap();
+        assert_eq!(
+            events(&store, root).last().map(String::as_str),
+            Some("yardd: Flywheel marked this thread done")
+        );
+    }
+
+    #[test]
+    fn a_role_that_is_not_a_member_may_not_finish_the_owners_thread() {
+        let (store, _) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        store.new_post(&reply("surveyor", root)).unwrap();
+        assert!(matches!(
+            store.close_topic(root, "flywheel", None),
+            Err(StoreError::MayNotClose { name, topic }) if name == "flywheel" && topic == root
+        ));
+        assert!(store.topic(root).unwrap().open);
     }
 
     #[test]
@@ -4375,6 +4977,7 @@ mod thread_tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4382,6 +4985,7 @@ mod thread_tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -4423,6 +5027,7 @@ mod thread_tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4430,6 +5035,7 @@ mod thread_tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -4582,6 +5188,168 @@ mod thread_tests {
             store.new_post_tagged(&reply("surveyor", other), &names(&["flywheel"]), &[]),
             "max_tokens_per_day",
         );
+    }
+
+    /// The ids `read_posts` gives `name`, as `yard read --for` and
+    /// `yard wait --for` read them, recording the pick-ups those commands do.
+    fn read_for(store: &Store, name: &str) -> Vec<i64> {
+        let ids: Vec<i64> = store
+            .read_posts(&PostFilter {
+                addressee: name,
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap()
+            .iter()
+            .map(|post| post.id)
+            .collect();
+        store.pick_up_for(name, &ids).unwrap();
+        ids
+    }
+
+    fn picked_up(store: &Store, name: &str) -> Vec<i64> {
+        store
+            .pickups_by(name)
+            .unwrap()
+            .into_iter()
+            .map(|(post, _)| post)
+            .collect()
+    }
+
+    #[test]
+    fn a_reply_to_all_in_a_topic_reaches_only_its_members() {
+        let (store, clock) = store();
+        // owner, surveyor and flywheel: the tagging reply goes to `all`.
+        let (root, tagged) = three(&store, &clock);
+        assert_eq!(tagged.addressee, "all");
+        clock.advance(Duration::from_millis(1));
+        let later = store.new_post(&reply("flywheel", root)).unwrap();
+        assert_eq!(later.addressee, "all");
+        // switchyard is no member: neither reply reaches it, nor any event,
+        // and nothing is picked up for it.
+        assert!(read_for(&store, "switchyard").is_empty());
+        assert!(picked_up(&store, "switchyard").is_empty());
+        // Each member gets both.
+        for member in ["owner", "surveyor", "flywheel"] {
+            let ids = read_for(&store, member);
+            assert!(ids.contains(&tagged.id), "{member}: {ids:?}");
+            assert!(ids.contains(&later.id), "{member}: {ids:?}");
+        }
+        // A pick-up is a role's, of a post it did not write.
+        assert!(picked_up(&store, "surveyor").contains(&later.id));
+        assert!(picked_up(&store, "flywheel").contains(&tagged.id));
+        // `--for all` is unchanged: it lists every post to `all`.
+        let all = read_for(&store, "all");
+        assert!(all.contains(&tagged.id) && all.contains(&later.id));
+        // A reply that tags switchyard reaches it from then on.
+        clock.advance(Duration::from_millis(1));
+        let tagging = store
+            .new_post_tagged(&reply("owner", root), &names(&["switchyard"]), &[])
+            .unwrap();
+        assert_eq!(tagging.addressee, "all");
+        let ids = read_for(&store, "switchyard");
+        assert!(ids.contains(&tagging.id), "{ids:?}");
+        // switchyard is a role that picks up: its earlier none was the filter.
+        assert!(picked_up(&store, "switchyard").contains(&tagging.id));
+    }
+
+    #[test]
+    fn a_tagged_or_copied_name_gets_the_post_to_all_that_names_it() {
+        let (store, clock) = store();
+        let (root, _) = three(&store, &clock);
+        clock.advance(Duration::from_millis(1));
+        let copied = store
+            .new_post_tagged(&reply("owner", root), &[], &names(&["switchyard"]))
+            .unwrap();
+        assert_eq!(copied.addressee, "all");
+        assert!(read_for(&store, "switchyard").contains(&copied.id));
+        // Even were it no member, the post that tags it is for it.
+        store
+            .conn
+            .execute(
+                "DELETE FROM topic_members WHERE topic = ?1 AND name = 'switchyard'",
+                [root],
+            )
+            .unwrap();
+        assert_eq!(read_for(&store, "switchyard"), vec![copied.id]);
+    }
+
+    #[test]
+    fn a_tagged_non_member_gets_the_post_independently_of_membership_and_cc() {
+        let (store, clock) = store();
+        let (root, _) = three(&store, &clock);
+        clock.advance(Duration::from_millis(1));
+        let tagged = store
+            .new_post_tagged(&reply("owner", root), &names(&["switchyard"]), &[])
+            .unwrap();
+        assert_eq!(tagged.addressee, "all");
+        store
+            .conn
+            .execute(
+                "DELETE FROM topic_members WHERE topic = ?1 AND name = 'switchyard'",
+                [root],
+            )
+            .unwrap();
+        assert_eq!(read_for(&store, "switchyard"), vec![tagged.id]);
+        assert_eq!(picked_up(&store, "switchyard"), vec![tagged.id]);
+    }
+
+    #[test]
+    fn a_root_to_all_reaches_every_role() {
+        let (store, _) = store();
+        let root = store.new_post(&note("surveyor", "all")).unwrap();
+        for role in ["owner", "flywheel", "switchyard", "lane-t-1"] {
+            assert_eq!(read_for(&store, role), vec![root.id], "{role}");
+        }
+    }
+
+    #[test]
+    fn a_post_to_all_in_no_topic_reaches_every_role() {
+        let (store, _) = store();
+        let report = store
+            .new_post(&NewPost {
+                kind: PostKind::Report,
+                ..note("surveyor", "all")
+            })
+            .unwrap();
+        assert_eq!(report.topic, None);
+        let due = store
+            .insert_post(Post {
+                id: 0,
+                at: store.now(),
+                sender: "yardd".to_string(),
+                addressee: "all".to_string(),
+                kind: PostKind::Due,
+                ticket: None,
+                reply_to: None,
+                body: "C-1: look\ntrigger: t".to_string(),
+                topic: None,
+                tags: Vec::new(),
+                cc: Vec::new(),
+                decision: None,
+                headline: None,
+                quiet: false,
+                detail: None,
+            })
+            .unwrap();
+        for role in ["flywheel", "switchyard"] {
+            assert_eq!(read_for(&store, role), vec![report.id, due.id], "{role}");
+        }
+    }
+
+    #[test]
+    fn a_muted_member_still_gets_a_reply_to_all() {
+        let (store, clock) = store();
+        let (root, _) = three(&store, &clock);
+        store.set_muted(root, "flywheel", true).unwrap();
+        store.set_muted(root, "owner", true).unwrap();
+        clock.advance(Duration::from_millis(1));
+        let later = store.new_post(&reply("surveyor", root)).unwrap();
+        assert_eq!(later.addressee, "all");
+        for member in ["flywheel", "owner"] {
+            assert!(read_for(&store, member).contains(&later.id), "{member}");
+        }
     }
 }
 
@@ -4781,6 +5549,13 @@ mod headline_tests {
         let third = headed(&store, &note("flywheel", "surveyor", "y"), None)
             .unwrap()
             .id;
+        let noted = NewPost {
+            addressee: None,
+            kind: PostKind::Reply,
+            reply_to: Some(third),
+            ..note("surveyor", "all", "noted")
+        };
+        store.new_post(&noted).unwrap();
         let closed = store
             .close_topic(third, "surveyor", Some("Done here"))
             .unwrap();

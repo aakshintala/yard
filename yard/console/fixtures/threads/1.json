@@ -24,6 +24,8 @@
     "coordinator",
     "owner"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 1,
   "last_from": "coordinator",
@@ -85,6 +87,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": {
         "context": [
           "The eval needs one private repo per task, 22 in all.",
@@ -138,8 +141,15 @@
       "reactions": []
     }
   ],
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "Create the 22 eval repos now?",

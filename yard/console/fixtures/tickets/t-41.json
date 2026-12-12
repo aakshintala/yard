@@ -22,6 +22,13 @@
   "intro": "## Problem\n\nThe notice stays up.\n\n## After this\n\nThe notice fades.",
   "issue": 5277,
   "issue_url": "https://github.com/example/fiber/issues/5277",
+  "labels": [],
+  "merge_hold": {
+    "by": "flywheel",
+    "since": 1796216280000,
+    "why": "wait for a measured week"
+  },
+  "milestone": null,
   "note": null,
   "park": null,
   "position": "waiting on CI",
@@ -109,8 +116,8 @@
       "text": "Merge"
     }
   ],
+  "threads": [],
   "title": "Fade the notice",
   "tone": "normal",
-  "labels": [],
   "waiting": null
 }

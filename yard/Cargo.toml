@@ -28,6 +28,8 @@ ureq = { version = "3", features = ["json"] }
 # One reaction is one extended grapheme cluster (console-api.md Amendment 22, D-448-1).
 unicode-segmentation = "1.13"
 webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"] }
+# Web Push (RFC 8291 encryption, RFC 8292 signing): console notifications.
+web-push-native = { version = "0.6", default-features = false, features = ["vapid"] }
 yaml-rust2 = "0.11"
 
 [dev-dependencies]

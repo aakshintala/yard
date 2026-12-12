@@ -9,6 +9,9 @@
   "intro": null,
   "issue": 5290,
   "issue_url": "https://github.com/example/fiber/issues/5290",
+  "labels": [],
+  "merge_hold": null,
+  "milestone": null,
   "note": null,
   "park": {
     "reason": "Waiting on answers to its questions",
@@ -71,8 +74,14 @@
       "text": "Parked: waiting on answers to its questions"
     }
   ],
+  "threads": [
+    {
+      "place": "General",
+      "title": "Renamed panes (t-49) is stopped: The builder has questions before it can go on",
+      "topic": 1
+    }
+  ],
   "title": "Renamed panes",
   "tone": "warn",
-  "labels": [],
   "waiting": null
 }

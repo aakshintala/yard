@@ -1,6 +1,7 @@
 {
   "after": null,
   "decisions": [],
+  "threads": [],
   "done_when": [],
   "group": "ready",
   "host": null,
@@ -8,6 +9,7 @@
   "intro": "Pane titles drift after a rename; the tab bar should match the pane.",
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": "Flywheel holds it until t-38 lands: both touch the dispatcher.",
   "park": null,
   "position": "ready",
@@ -53,5 +55,6 @@
   "findings": [],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
   "waiting": null
 }

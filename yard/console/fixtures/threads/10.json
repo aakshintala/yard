@@ -28,6 +28,8 @@
     "flywheel",
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 18,
   "last_from": "design",
@@ -45,6 +47,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -70,6 +73,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -90,6 +94,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -144,6 +149,11 @@
       ],
       "cc": [],
       "reply_to": 12,
+      "quote": {
+        "id": 12,
+        "sender": "design",
+        "line": "The touch only stops an agent on your Mac from approving its own request, and those agents could write the record directly anyway. I'd drop "
+      },
       "question": null,
       "answered": null,
       "to": null,
@@ -188,6 +198,7 @@
       ],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -208,6 +219,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -228,6 +240,7 @@
       "tags": [],
       "cc": [],
       "reply_to": 12,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -248,6 +261,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -268,6 +282,7 @@
       "tags": [],
       "cc": [],
       "reply_to": 10,
+      "quote": null,
       "question": {
         "context": [
           "An agent that drives a signed-in browser can click approve."
@@ -310,9 +325,11 @@
     "text": "You asked to stop the Touch ID prompt on each answer. Design agreed it protects little today and wrote the change. Switchyard then found one case the prompt does stop: an agent driving a browser you are signed in to. Design now asks you which way to close it.",
     "upto": 17,
     "at": 1796213040000,
-    "pending": false
+    "pending": false,
+    "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",

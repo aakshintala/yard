@@ -6,6 +6,9 @@
     clippy::todo,
     clippy::unimplemented
 )]
+// Debug builds on a Linux test thread overflow on large frames (t-470); the
+// threshold is `stack-size-threshold` in clippy.toml.
+#![warn(clippy::large_stack_frames)]
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -17,12 +20,17 @@ use yard::cli::{Cli, run};
 
 /// Prints the result on stdout, as text or with `--json` as one JSON value,
 /// and exits with the command's code. An error goes to stderr, as
-/// `{"error": ...}` with `--json`, and exits 1.
+/// `{"error": ...}` with `--json`, and exits with its code, 1 for most.
 fn main() -> ExitCode {
     // The job supervisor the live job runner starts; not a user command.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "supervise") {
         let code = yard::ports::job_runner::supervise::main(&args[1..]);
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
+    // The guard `yard slot run` starts around its command.
+    if args.first().is_some_and(|arg| arg == "slot-guard") {
+        let code = yard::cli::slot_run::guard_main(&args[1..]);
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
     // The worker that serves yardd's job calls on a lane host.
@@ -65,8 +73,21 @@ fn main() -> ExitCode {
                 false if output.raw => write!(std::io::stdout(), "{}", output.text),
                 false => writeln!(std::io::stdout(), "{}", output.text),
             };
+            // Out of the buffer too: a write into a closed pipe that stdout
+            // only held is an error here, before anything is recorded.
+            let printed = printed.and_then(|()| std::io::stdout().flush());
             match printed {
-                Ok(()) => ExitCode::from(output.code),
+                // A restore is recorded once its text is out: if this
+                // process dies first, yardd sees a compaction nothing
+                // recorded and stops the activation (roles.md section 10).
+                Ok(()) => match yard::cli::restored_after(&cli, &output).map(|next| run(&next)) {
+                    Some(Err(error)) => {
+                        let _ =
+                            writeln!(std::io::stderr(), "yard: recording the compaction: {error}");
+                        ExitCode::FAILURE
+                    }
+                    _ => ExitCode::from(output.code),
+                },
                 Err(_) => ExitCode::FAILURE,
             }
         }
@@ -76,7 +97,7 @@ fn main() -> ExitCode {
                 false => format!("yard: {error}"),
             };
             let _ = writeln!(std::io::stderr(), "{message}");
-            ExitCode::FAILURE
+            ExitCode::from(error.code())
         }
     }
 }

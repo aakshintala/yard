@@ -492,7 +492,10 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name) || name == crate::store::BUILD_CLEARED => {}
                 Event::JobEnded { .. } => {}
-                Event::Parked(_) | Event::JobModelPicked { .. } | Event::JobStarted { .. } => {
+                Event::Parked(_)
+                | Event::JobModelPicked { .. }
+                | Event::JobStarted { .. }
+                | Event::CheckStarted { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -1018,6 +1021,7 @@ impl Facts {
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
+                | Event::CheckStarted { .. }
                 | Event::JobEnded { .. } => {}
                 Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
@@ -1182,8 +1186,13 @@ impl Facts {
                         }
                         // A ruling on a `surveyor` park releases the held
                         // findings it names from the hold: one fix round
-                        // runs, with the ruling in its brief (D-239-4).
-                        (Some(ruling), false) if last_park == Some(ParkReason::Surveyor) => {
+                        // runs, with the ruling in its brief (D-239-4). The
+                        // `UNDECIDED:` ones it closed with `findings.settled`
+                        // just before are not named, and buy no fix round
+                        // (t-263).
+                        (Some(ruling), false)
+                            if last_park == Some(ParkReason::Surveyor) && !findings.is_empty() =>
+                        {
                             facts.surveyor.retain(|id| !findings.contains(id));
                             facts.fix_owed = Some(ParkReason::Surveyor);
                             facts.answering = Some(ruling.clone());
@@ -1215,11 +1224,15 @@ impl Facts {
                 }
                 // The `check.failed` or park that follows it decides.
                 Event::MergeCheckFailed { .. }
+                // The merge recorded with it moved the head.
+                | Event::MigrationRenumbered { .. }
                 | Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
                 | Event::SightingFiled { .. }
+                // A smell is for a reader: no step reads it.
+                | Event::PipelineSmell { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
@@ -1270,7 +1283,7 @@ pub struct Shape {
 
 impl Shape {
     /// Whether the ticket gets the diagnose step before its build.
-    pub(super) fn diagnoses(self) -> bool {
+    pub(crate) fn diagnoses(self) -> bool {
         self.kind == TicketKind::Bug || self.diagnose_first
     }
 
@@ -1936,6 +1949,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -2102,6 +2116,8 @@ mod tests {
                 command: Some("cargo test a".to_string()),
                 local: false,
                 ci_job: Some("check-macos".to_string()),
+                written: false,
+                test_patch: None,
             },
         );
         let (_, payload) = confirmed.to_row().unwrap();
@@ -2252,6 +2268,8 @@ mod tests {
                 command: None,
                 local: false,
                 ci_job: ci_job.map(str::to_string),
+                written: false,
+                test_patch: None,
             },
         )
     }
@@ -2439,6 +2457,8 @@ mod tests {
                 command: None,
                 local: true,
                 ci_job: None,
+                written: false,
+                test_patch: None,
             },
         );
         events.truncate(7);
@@ -2467,6 +2487,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2709,6 +2730,7 @@ mod tests {
         Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -2852,6 +2874,7 @@ mod tests {
         Event::Verified {
             unquoted: ids(unquoted),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&format!("f{round}")),
@@ -3896,6 +3919,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -4048,6 +4072,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -4088,6 +4113,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -4173,6 +4199,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),

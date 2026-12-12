@@ -18,7 +18,9 @@ pub fn default_min_avail_mem_pct() -> u32 {
 }
 
 /// Free space on the lanes disk under which `yardd` clears idle worktrees'
-/// build output before a launch, in GB (repos.md section 5).
+/// build output before a launch, in GB (repos.md section 5). In effect the
+/// threshold is the higher of this and the lanes disk's `min_free_gb`
+/// (D-438-2).
 pub const CLEAR_BELOW_GB: u64 = 30;
 
 pub fn default_clear_below_gb() -> u64 {
@@ -138,11 +140,15 @@ impl Gauges {
         self.disks.iter().find(|disk| disk.lanes)
     }
 
-    /// Whether the lanes disk was read with less than `clear_below_gb` free:
-    /// idle worktrees' build output is cleared before a launch.
+    /// Whether the lanes disk was read with less than the clearing threshold
+    /// free: idle worktrees' build output is cleared before a launch. The
+    /// threshold is the higher of `clear_below_gb` and the lanes disk's
+    /// `min_free_gb`, so a host its disk guard holds always clears what it
+    /// can before it is held (repos.md section 5; D-438-2).
     pub fn below_clear(&self) -> bool {
-        self.lanes_disk()
-            .is_some_and(|disk| !disk.unreadable && disk.free_gb < self.clear_below_gb)
+        self.lanes_disk().is_some_and(|disk| {
+            !disk.unreadable && disk.free_gb < self.clear_below_gb.max(disk.min_free_gb)
+        })
     }
 
     /// Count `gb` more free on the lanes disk, as after a clear, until the
@@ -459,9 +465,7 @@ mod tests {
             max_mem_pressure: None,
             clear_below_gb: 30,
         };
-        let lanes = std::env::temp_dir()
-            .join("yard-gauges-not-made-yet")
-            .join("worktrees");
+        let lanes = crate::testing::temp_path("gauges-not-made-yet").join("worktrees");
         let read = guards.read(&lanes);
         assert_eq!(read.disks.len(), 2);
         assert!(!read.disks[0].unreadable, "{:?}", read.disks[0]);
@@ -517,6 +521,33 @@ mod tests {
         assert_eq!(read.passed(Limit::Disk), None);
     }
 
+    /// The clearing threshold is the higher of `clear_below_gb` and the
+    /// lanes disk's `min_free_gb`: a host held for disk still clears, and
+    /// `clear_below_gb` above the floor still clears early (D-438-2).
+    #[test]
+    fn clearing_runs_for_every_host_held_for_disk() {
+        let mut read = gauges(20_000);
+        read.disks = vec![DiskGauge {
+            path: "/w".to_string(),
+            free_gb: 40,
+            min_free_gb: 50,
+            lanes: true,
+            unreadable: false,
+        }];
+        read.clear_below_gb = 30;
+        assert!(read.below_clear());
+        read.disks[0].free_gb = 60;
+        assert!(!read.below_clear());
+        read.disks[0].min_free_gb = 20;
+        read.disks[0].free_gb = 25;
+        assert!(read.below_clear());
+        read.disks[0].free_gb = 35;
+        assert!(!read.below_clear());
+        read.disks[0].unreadable = true;
+        read.disks[0].free_gb = 10;
+        assert!(!read.below_clear());
+    }
+
     #[test]
     fn this_host_reads_its_own_disk() {
         let guards = Guards {
@@ -525,7 +556,7 @@ mod tests {
             max_mem_pressure: None,
             clear_below_gb: 30,
         };
-        let read = guards.read(&std::env::temp_dir());
+        let read = guards.read(crate::testing::temp_root());
         assert_eq!(read.disks.len(), 1);
         assert!(read.disks[0].lanes);
     }

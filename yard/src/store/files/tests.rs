@@ -46,7 +46,7 @@ impl Drop for World {
 }
 
 fn world(name: &str) -> World {
-    let dir = std::env::temp_dir().join(format!("yard-files-{}-{name}", std::process::id()));
+    let dir = crate::testing::temp_path(&format!("files-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
@@ -218,6 +218,41 @@ fn a_file_over_the_size_the_total_or_the_disk_floor_is_refused() {
         code(world.store.add_file("d.txt", b"d", "r", &floor)),
         "size"
     );
+}
+
+#[test]
+fn the_space_used_is_the_count_the_upload_check_refuses_at() {
+    let world = world("used");
+    let at = |max_total| FileLimits {
+        max_total,
+        ..limits()
+    };
+    assert_eq!(world.store.files_used_bytes().unwrap(), 0);
+    world
+        .store
+        .add_file("a.txt", &[b'a'; 10], "r", &at(15))
+        .unwrap();
+    world
+        .store
+        .add_file("b.txt", &[b'b'; 5], "r", &at(15))
+        .unwrap();
+    // The same bytes again are held once.
+    world
+        .store
+        .add_file("c.txt", &[b'a'; 10], "r", &at(15))
+        .unwrap();
+    let used = world.store.files_used_bytes().unwrap();
+    assert_eq!(used, 15);
+    // The check refuses at the figure it reads: one more byte over it, none under.
+    assert_eq!(
+        code(world.store.add_file("d.txt", b"d", "r", &at(used))),
+        "size"
+    );
+    world
+        .store
+        .add_file("d.txt", b"d", "r", &at(used + 1))
+        .unwrap();
+    assert_eq!(world.store.files_used_bytes().unwrap(), used + 1);
 }
 
 #[test]

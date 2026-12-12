@@ -5,10 +5,12 @@ pub mod fake;
 pub mod live;
 pub mod redact;
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
+use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timestamp};
 
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +32,10 @@ pub enum BaseCi {
     Red,
     Pending,
 }
+
+/// The most runs of a release workflow [`GitHub::workflow_runs`] lists, and
+/// so the most the release hold goes back through.
+pub const WORKFLOW_RUNS: usize = 20;
 
 /// The checks that decide whether main is red (`docs/design/repos.md`,
 /// section 4): the repo's `main_checks`, or its `required_checks` when that
@@ -67,6 +73,37 @@ impl CheckState {
 pub struct RunAttempt {
     pub run: i64,
     pub attempt: u32,
+}
+
+/// One run of a named workflow, at its newest attempt, as
+/// [`GitHub::workflow_runs`] lists it (order.md, Amendment 2026-12-09).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRun {
+    pub id: i64,
+    /// Its newest attempt: a rerun makes the next one.
+    pub attempt: u32,
+    /// What started it: `schedule`, `workflow_dispatch`, `push`...
+    pub event: String,
+    /// The branch it ran on.
+    pub branch: String,
+    /// `completed` once it has ended; `queued`, `in_progress`... before.
+    pub status: String,
+    /// How its newest attempt ended: `success`, `failure`, `cancelled`...
+    /// `None` while it runs.
+    pub conclusion: Option<String>,
+    /// When it was created: runs are ordered by this, never by when they
+    /// completed.
+    pub created_at: Timestamp,
+    /// Its page on GitHub, which an alert links.
+    pub url: String,
+}
+
+/// One job of one attempt of a run, as [`GitHub::run_jobs`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunJob {
+    pub name: String,
+    /// How it ended: `success`, `failure`, `skipped`... `None` while it runs.
+    pub conclusion: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,6 +431,27 @@ pub trait GitHub {
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
 
+    /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
+    /// `watch` is that keeper's. A request is not sent, nor is a retry after
+    /// a wait, once the keeper has given up on the lock or the lease has no
+    /// more than the request's timeout left: the answer is
+    /// [`PortError::LockLost`]. A request already in flight when the flag is
+    /// set is waited for and its answer returned: it cannot be taken back,
+    /// and the lease outlasts it, as it had more than the timeout left when
+    /// the request went. The default checks the flag once, before the call.
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        watch: &Arc<LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        if watch.lost() {
+            return Err(PortError::LockLost { port: "github" });
+        }
+        self.merge(repo, pr, head)
+    }
+
     /// Comment `body` on the issue, after `marker` on the first line, unless
     /// the agents App has already commented with `marker` as its first line.
     /// Only the App's own comment counts: anyone can write a marker, so a
@@ -424,7 +482,9 @@ pub trait GitHub {
     /// so a caller that crashed after asking can ask again and nothing is
     /// rerun twice. Asks for nothing while a failed run has not completed.
     /// The tests named are those [`failed_tests`] reads in the first
-    /// attempt's failed jobs' logs; empty when no log names one.
+    /// attempt's failed jobs' logs (with the repo's `failed_test_pattern`
+    /// when it has one), and `job:<workflow>/<job>` for a failed job whose
+    /// log names none or could not be had.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError>;
 
     /// The reruns already made on `commit`, whoever asked for them. Asks for
@@ -589,6 +649,31 @@ pub trait GitHub {
         Ok(Vec::new())
     }
 
+    /// The newest runs of `workflow` (its file name) on `branch`, at most
+    /// [`WORKFLOW_RUNS`], newest created first, each at its newest attempt
+    /// (order.md, Amendment 2026-12-09). An adapter that cannot read them
+    /// fails.
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        _workflow: &str,
+        _branch: &str,
+    ) -> Result<Vec<WorkflowRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_runs",
+        })
+    }
+
+    /// The jobs of one attempt of a run, with their conclusions. An adapter
+    /// that cannot read them fails.
+    fn run_jobs(&self, _repo: &str, _run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "run_jobs",
+        })
+    }
+
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
     /// adapter with no call log keeps the default.
@@ -658,6 +743,16 @@ impl GitHub for ForTicket<'_> {
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.scoped(|github| github.merge(repo, pr, head))
+    }
+
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        watch: &Arc<LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        self.scoped(|github| github.merge_unless_lost(repo, pr, head, watch))
     }
 
     fn post_resolution(
@@ -796,6 +891,19 @@ impl GitHub for ForTicket<'_> {
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         self.scoped(|github| github.pending_runs(repo, reference))
     }
+
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<WorkflowRun>, PortError> {
+        self.scoped(|github| github.workflow_runs(repo, workflow, branch))
+    }
+
+    fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
+        self.scoped(|github| github.run_jobs(repo, run))
+    }
 }
 
 /// The tests a test log says failed, in the order it names them, each once.
@@ -825,10 +933,37 @@ fn push_name(names: &mut Vec<String>, name: &str) {
     }
 }
 
-/// A repo's `failed_test_pattern` or `running_test_pattern`: a regex whose
-/// first group is a test's name, matched against each line of a check's log.
+/// A repo's `failed_test_pattern`: one regex, or a list of them, whose
+/// first group is a failed test's name, as the config gives it. One is kept
+/// as a string on the wire, so a worker that predates lists still reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TestPatterns {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl TestPatterns {
+    /// The regexes, in the order given.
+    pub fn list(&self) -> &[String] {
+        match self {
+            TestPatterns::One(one) => std::slice::from_ref(one),
+            TestPatterns::Many(many) => many,
+        }
+    }
+
+    /// The patterns compiled, refused as [`FailedTestPattern::new`] refuses
+    /// one, and refused when the list is empty.
+    pub fn compile(&self) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::all(self.list())
+    }
+}
+
+/// A repo's `failed_test_pattern` or `running_test_pattern`: regexes whose
+/// first group is a test's name, each matched against each line of a check's
+/// log.
 #[derive(Debug, Clone)]
-pub struct FailedTestPattern(regex::Regex);
+pub struct FailedTestPattern(Vec<regex::Regex>);
 
 /// The default `running_test_pattern`: libtest's line for a test still
 /// running after 60 seconds.
@@ -843,18 +978,40 @@ impl FailedTestPattern {
     /// The pattern of config key `key`, refused as [`FailedTestPattern::new`]
     /// refuses one, with `key` named in the error.
     pub fn for_key(key: &str, pattern: &str) -> Result<FailedTestPattern, String> {
-        let regex = regex::Regex::new(pattern).map_err(|error| format!("{key}: {error}"))?;
-        if regex.captures_len() < 2 {
-            return Err(format!("{key} {pattern:?} has no group"));
-        }
-        Ok(FailedTestPattern(regex))
+        FailedTestPattern::keyed(key, std::slice::from_ref(&pattern.to_string()))
     }
 
-    /// The tests `log` names as failed, in order, each once.
+    /// Every pattern of `patterns`, each refused as [`FailedTestPattern::new`]
+    /// refuses one; an empty list is refused too.
+    pub fn all(patterns: &[String]) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::keyed("failed_test_pattern", patterns)
+    }
+
+    fn keyed(key: &str, patterns: &[String]) -> Result<FailedTestPattern, String> {
+        if patterns.is_empty() {
+            return Err(format!("{key} is an empty list"));
+        }
+        let mut compiled = Vec::new();
+        for pattern in patterns {
+            let regex = regex::Regex::new(pattern).map_err(|error| format!("{key}: {error}"))?;
+            if regex.captures_len() < 2 {
+                return Err(format!("{key} {pattern:?} has no group"));
+            }
+            compiled.push(regex);
+        }
+        Ok(FailedTestPattern(compiled))
+    }
+
+    /// The tests `log` names as failed, in order, each once. A line is read
+    /// by the first pattern that matches it.
     pub fn failed_tests(&self, log: &str) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for line in log.lines() {
-            if let Some(name) = self.0.captures(line).and_then(|found| found.get(1)) {
+            let found = self
+                .0
+                .iter()
+                .find_map(|regex| regex.captures(line).and_then(|found| found.get(1)));
+            if let Some(name) = found {
                 push_name(&mut names, name.as_str());
             }
         }
@@ -920,6 +1077,32 @@ mod tests {
                 "adds two numbers"
             ]
         );
+    }
+
+    /// One repo can read several runners: each line is read by the first
+    /// pattern that matches it. Yard's own console check is one.
+    #[test]
+    fn a_list_of_patterns_reads_each_runner() {
+        let patterns: TestPatterns = serde_json::from_value(serde_json::json!([
+            r"^test (\S+) \.\.\. FAILED$",
+            r"^app\.test\.js: FAIL (.+)$",
+            r"^FAIL (headless Chrome):",
+        ]))
+        .unwrap();
+        let log = "test store::a ... FAILED\n\
+                   app.test.js: FAIL the role sheet shows a day\n\
+                   \x20 expected 1\n\
+                   FAIL headless Chrome: timed out waiting for the bar\n";
+        assert_eq!(
+            patterns.compile().unwrap().failed_tests(log),
+            ["store::a", "the role sheet shows a day", "headless Chrome"]
+        );
+        let one: TestPatterns = serde_json::from_value(serde_json::json!("^FAIL (.+)$")).unwrap();
+        assert_eq!(serde_json::to_value(&one).unwrap(), "^FAIL (.+)$");
+        let empty = TestPatterns::Many(Vec::new());
+        assert!(empty.compile().is_err());
+        let bad = TestPatterns::Many(vec!["^ok (.+)$".to_string(), "FAIL .*".to_string()]);
+        assert!(bad.compile().unwrap_err().contains("no group"));
     }
 
     #[test]

@@ -20,6 +20,7 @@
       "replaced_by": null
     }
   ],
+  "threads": [],
   "done_when": [
     "A Mac conductor buffers events while yardd is unreachable",
     "Buffered events replay oldest first when it returns",
@@ -31,6 +32,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "review round 2",
@@ -182,5 +184,6 @@
   "labels": [
     "improve"
   ],
+  "milestone": null,
   "waiting": null
 }

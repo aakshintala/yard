@@ -22,6 +22,8 @@
     "switchyard",
     "flywheel"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": 2,
   "last_id": 52,
   "last_from": "switchyard",
@@ -39,6 +41,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -61,6 +64,7 @@
       ],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -81,6 +85,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -90,8 +95,15 @@
       "reactions": []
     }
   ],
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",

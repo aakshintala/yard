@@ -2,9 +2,9 @@
 
 You are fixing review findings in this worktree. Do not delegate further.
 
-For each finding below, either fix it with a test that fails without the fix, or refute it with evidence (a test, a command and its output, or the line of a doc that settles it). For a finding that starts with `UNDECIDED:` or shows the cause `spec_gap`, propose the answer as a doc line in this branch, in the doc that owns the topic, and make the code match it. Change nothing the findings do not ask for. Leave your changes uncommitted: yard commits them.
+For each finding below, either fix it with a test that fails without the fix, or refute it with evidence (a test, a command and its output, or the line of a doc that settles it). For a finding that starts with `UNDECIDED:` or shows the cause `spec_gap`, propose the answer as a doc line in this branch, in the doc that owns the topic, and make the code match it. Under a finding a verify kept open is that verify's file, line and reason (`why`): the finding stands for that reason, whatever the code looks like now. If you answer that it is already fixed or not a defect, quote the part of the verify's reason you answer, word for word, and say why it no longer holds, in that finding's claim `line`; an answer that quotes none of it is recorded as a smell. Change nothing the findings do not ask for. Run every build and test command through `yard slot run -- <command>`: it waits for one of the host's build slots and runs the command with the repo's build settings. Leave your changes uncommitted: yard commits them.
 
-Run only the tests for the code you changed, as evidence it works: for example `cargo test <module>`, `cargo test --test <file>`, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. The repo's local check and CI run after you finish, so do not run the whole suite.
+Run only the tests for the code you changed, as evidence it works: for example `cargo test <module>`, `cargo test --test <file>`, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite. New behaviour gets a new or changed test. If a test for your change also fails on main, say so in `check` and do not try to fix it.
 
 The ticket ends with its amendments, which override its text.
 
@@ -21,10 +21,10 @@ The ticket ends with its amendments, which override its text.
 
 End by running `yard job end <outcome> --form <file>` once, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
-`done`, when every finding is fixed, refuted or proposed and the tests pass. Each text field is plain words a reader who has not seen the code follows, for the branch as it now stands (they replace the build's):
+`done`, when every finding is fixed, refuted or proposed and the tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows, for the branch as it now stands (they replace the build's):
 
 - `changed`: at most 5 lines, one change per line: what a user of it sees or can do now.
-- `check`: at most 5 lines, each a command with the result to expect (`cargo test widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one.
+- `check`: at most 5 lines, each a command with the result to expect (`cargo test widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour; a test that also fails on main is named with that said.
 - `left_out`: what the ticket asks for that the branch does not do, and why; `""` when nothing.
 - `weakened`: each test the branch deleted, skipped or made assert less, and why; `"none"` when none.
 - `claims`: one entry per finding, keyed `F-<id>`, each `{"claim": ..., "line": ...}` with `claim` one of:

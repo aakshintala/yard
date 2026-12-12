@@ -41,6 +41,10 @@ pub struct FakeJobRunner {
     resumed: RefCell<Vec<(JobHandle, String)>>,
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
+    /// What the jobs report once a stop is confirmed, when set.
+    tokens_after_stop: std::cell::Cell<Option<Option<u64>>>,
+    confirmed: std::cell::Cell<Option<u32>>,
+    pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
     tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
     on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
@@ -48,6 +52,9 @@ pub struct FakeJobRunner {
     through_tool: std::cell::Cell<bool>,
     /// The kinds that end through the tool, when not every author's.
     tool_kinds: RefCell<Option<Vec<JobKind>>>,
+    /// The kinds whose result this runner cannot give, as a `--direct`
+    /// run's live runner cannot.
+    unread: RefCell<Vec<JobKind>>,
     /// The files this runner wrote under the temp dir, removed when it drops.
     written: RefCell<Vec<std::path::PathBuf>>,
 }
@@ -67,10 +74,17 @@ impl FakeJobRunner {
         *self.tool_kinds.borrow_mut() = Some(kinds.to_vec());
     }
 
+    /// Say that this runner cannot give the result of jobs of `kinds`, as
+    /// a `--direct` run's runner cannot for a review, verify or diagnose.
+    pub fn unread(&self, kinds: &[JobKind]) {
+        *self.unread.borrow_mut() = kinds.to_vec();
+    }
+
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
             through_tool: std::cell::Cell::new(false),
             tool_kinds: RefCell::new(None),
+            unread: RefCell::new(Vec::new()),
             written: RefCell::new(Vec::new()),
             scripted: RefCell::new(HashMap::new()),
             errors: RefCell::new(HashMap::new()),
@@ -88,6 +102,9 @@ impl FakeJobRunner {
             resumed: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
+            tokens_after_stop: std::cell::Cell::new(None),
+            confirmed: std::cell::Cell::new(None),
+            pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
             tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
@@ -99,6 +116,12 @@ impl FakeJobRunner {
     /// for a job that reports no usage. 100 until set.
     pub fn use_tokens(&self, tokens: Option<u64>) {
         self.tokens.set(tokens);
+    }
+
+    /// Say what every job reports once a stop of it succeeds, as a job
+    /// that took one more turn before its supervisor wrote its record does.
+    pub fn use_tokens_after_stop(&self, tokens: Option<u64>) {
+        self.tokens_after_stop.set(Some(tokens));
     }
 
     /// Say what the job `handle` runs with, as its host would read it.
@@ -117,6 +140,19 @@ impl FakeJobRunner {
     /// until `hold(false)`.
     pub fn hold(&self, held: bool) {
         self.held.set(held);
+    }
+
+    /// Say how many compactions every job's transcript shows a later turn
+    /// after, running or ended, from now on; `None`, the default, for a
+    /// runner that cannot tell.
+    pub fn use_compactions_confirmed(&self, count: Option<u32>) {
+        self.confirmed.set(count);
+    }
+
+    /// Say how many compactions every job's transcript shows that no turn
+    /// followed: counted once the job has ended, not while it runs.
+    pub fn use_compactions_pending(&self, count: u32) {
+        self.pending.set(count);
     }
 
     /// Say what every job's record gives for its usage from now on.
@@ -387,6 +423,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
@@ -400,12 +437,18 @@ fn default_output(kind: JobKind) -> JobOutput {
             command: None,
             local: true,
             ci_job: None,
+            written: false,
+            test_patch: None,
         }),
         _ => JobOutput::None,
     }
 }
 
 impl JobRunner for FakeJobRunner {
+    fn reads_result(&self, kind: JobKind) -> bool {
+        !self.unread.borrow().contains(&kind)
+    }
+
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.through_tool.get()
             && self
@@ -493,6 +536,9 @@ impl JobRunner for FakeJobRunner {
             });
         }
         self.stopped.borrow_mut().push(key.to_string());
+        if let Some(tokens) = self.tokens_after_stop.get() {
+            self.tokens.set(tokens);
+        }
         Ok(())
     }
 
@@ -516,6 +562,22 @@ impl JobRunner for FakeJobRunner {
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
         Ok(self.tokens.get())
+    }
+
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let _ = job;
+        Ok(match ended {
+            true => self
+                .confirmed
+                .get()
+                .or((self.pending.get() > 0).then_some(0))
+                .map(|seen| seen + self.pending.get()),
+            false => self.confirmed.get(),
+        })
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

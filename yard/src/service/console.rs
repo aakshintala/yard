@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use super::{Lanes, Shared};
 use crate::config::Config;
-use crate::dispatcher::{held_and_running, lanes_in_use};
+use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
 use crate::store::Store;
 use crate::types::{TicketId, Timestamp};
@@ -114,6 +114,10 @@ const MARKDOWN_JS: &str = include_str!("../../console/vendor/markdown-it.min.js"
 /// The typeface, served from here so the page loads nothing from another origin.
 const FONT_REGULAR: &[u8] =
     include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
+const FONT_MEDIUM: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Medium.woff2");
+const FONT_SEMIBOLD: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2");
 const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
@@ -177,6 +181,9 @@ struct Request<'a> {
     fetch: (Option<&'a str>, Option<&'a str>),
     /// `X-Yard-File-Name`: an upload's name, percent-encoded UTF-8.
     file_name: Option<&'a str>,
+    /// `X-Yard-Visible`: the push subscription whose console polls while
+    /// in view (console-api.md, Amendment 2026-12-05 (9)).
+    visible: Option<&'a str>,
     /// Whether the session came as a bearer token. Its request was not
     /// held to the `Origin` rule, and no answer to it sets a cookie.
     bearer: bool,
@@ -233,6 +240,7 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         403 => "Forbidden",
         409 => "Conflict",
+        429 => "Too Many Requests",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         421 => "Misdirected Request",
@@ -258,8 +266,14 @@ enum Incoming {
         session: Option<String>,
         /// The `Authorization` header.
         authorization: Option<String>,
-        /// `Sec-Fetch-Dest`, `Sec-Fetch-Site` and `X-Yard-File-Name`.
-        fetch: (Option<String>, Option<String>, Option<String>),
+        /// `Sec-Fetch-Dest`, `Sec-Fetch-Site`, `X-Yard-File-Name` and
+        /// `X-Yard-Visible`.
+        fetch: (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
         /// The body's bytes that came with the head.
         start: Vec<u8>,
         /// The body's bytes still to read.
@@ -294,7 +308,8 @@ impl Console {
             }
         };
         let origin = self.config.console.as_ref().and_then(|c| c.origin.clone());
-        let names = Arc::new(Names::new(listen, origin.as_deref()));
+        let rp_id = self.config.console.as_ref().and_then(|c| c.rp_id.clone());
+        let names = Arc::new(Names::new(listen, origin.as_deref(), rp_id.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
         let waits = Arc::new(AtomicUsize::new(0));
@@ -336,7 +351,7 @@ impl Console {
             rest,
             host,
             origin,
-            (fetch_dest, fetch_site, file_name),
+            (fetch_dest, fetch_site, file_name, visible),
         ) = match read_request(&mut request, self.config.file_limits().max_bytes) {
             Incoming::Request {
                 method,
@@ -435,7 +450,15 @@ impl Console {
         // which guards a browser's cookie: a page on another site cannot
         // add this header without a preflight, which yardd never grants.
         let bearer = bearer(authorization.as_deref());
-        let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
+        // The app association file is public and read-only, and a device
+        // fetches it from the `rp_id` host on port 443, where the owner may
+        // forward it from (app.md, Server): that host is also taken for it.
+        let association = path == APP_SITE_ASSOCIATION
+            && (method == "GET" || method == "HEAD")
+            && host
+                .as_ref()
+                .is_some_and(|host| names.association.contains(host));
+        let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
         } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
         {
@@ -472,6 +495,7 @@ impl Console {
                 bearer: bearer.is_some(),
                 fetch: (fetch_dest.as_deref(), fetch_site.as_deref()),
                 file_name: file_name.as_deref(),
+                visible: visible.as_deref(),
                 body: &body,
             })
         };
@@ -490,6 +514,9 @@ impl Console {
         } = *request;
         let api = path.starts_with("/api/");
         let read = method == "GET" || method == "HEAD";
+        if api && read {
+            self.in_view(request);
+        }
         // A report needs no session: the sealed page that sends it has none.
         if path == FILES_BLOCKED {
             return self.file_blocked(method, body);
@@ -547,9 +574,13 @@ impl Console {
         if path == FILES || path.starts_with(FILES_ONE) {
             return self.files(request, by.as_ref());
         }
-        // `GET /api/topics` reads; `POST` to the same path starts a thread.
+        if push::routed(path) {
+            return self.push(request, by.as_ref());
+        }
+        // `GET /api/topics` reads; `POST` to the same path starts a thread. `GET
+        // /api/permissions/{id}` reads the request `POST` to it answers.
         if let Some(write) = writes::Target::of(path)
-            && !(read && write == writes::Target::Open)
+            && !(read && matches!(write, writes::Target::Open | writes::Target::Permission(_)))
         {
             // `by` is there only for a write past the tiers. A reaction is
             // taken back by a `DELETE` of the path that adds it.
@@ -592,6 +623,12 @@ impl Console {
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
                 Answer::asset("font/woff2", FONT_REGULAR)
             }
+            "/fonts/AtkinsonHyperlegibleNext-Medium.woff2" => {
+                Answer::asset("font/woff2", FONT_MEDIUM)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2" => {
+                Answer::asset("font/woff2", FONT_SEMIBOLD)
+            }
             "/fonts/AtkinsonHyperlegibleNext-Bold.woff2" => Answer::asset("font/woff2", FONT_BOLD),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
@@ -601,6 +638,18 @@ impl Console {
                 }
             },
             "/api/status" => self.status(request),
+            "/api/settings" => self.read("/api/settings", |store| {
+                // `operating[]` waits for settings.md's ticket 1, the store
+                // behind `yard set`; `files` is live now (D-326-2, D-326-6).
+                Ok(Some(json!({
+                    "operating": [],
+                    "kept": [{
+                        "key": "console.files_max_total_bytes",
+                        "value": self.config.file_limits().max_total,
+                    }],
+                    "files": { "used_bytes": store.files_used_bytes()? },
+                })))
+            }),
             "/api/activity" => {
                 let query = target.split('#').next().unwrap_or("");
                 let query = query.split_once('?').map_or("", |(_, query)| query);
@@ -684,6 +733,13 @@ impl Console {
                     self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix(VIEWER) {
                     self.viewer(request, id)
+                } else if let Some(id) = path.strip_prefix("/api/permissions/") {
+                    match id.parse::<i64>() {
+                        Ok(id) => self.read("/api/permissions/{id}", |store| {
+                            topics::permission_input(store, id)
+                        }),
+                        Err(_) => Answer::error(404, true),
+                    }
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let roles = self.config.role_names();
                     match id.parse::<i64>() {
@@ -818,7 +874,10 @@ impl Console {
                 .and_then(|store| {
                     let roles = self.config.role_names();
                     let triage = self.config.triage();
-                    by.run(&store, || writes::run(&store, &roles, triage, target, body))
+                    let limits = self.config.summary_limits();
+                    by.run(&store, || {
+                        writes::run(&store, &roles, triage, target, body, limits)
+                    })
                 }),
         };
         match done {
@@ -851,7 +910,7 @@ impl Console {
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
-                    let owner = topics::OWNER;
+                    let owner = crate::store::OWNER;
                     let value = match method {
                         "POST" => {
                             let set = store.set_picture(owner, body, owner)?;
@@ -955,15 +1014,69 @@ impl Console {
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
+        let run = store.yardd_run_now()?;
+        let up_since = run.as_ref().map(|run| run.started_at.0);
+        // Tickets waiting on each host, by what refused them: each ticket
+        // has at most one open row, so a row is a ticket.
+        let mut waits_on: std::collections::BTreeMap<(String, &str), usize> =
+            std::collections::BTreeMap::new();
+        for wait in store.open_waits()? {
+            let resource = match wait.reason.as_str() {
+                "lane_cap" => "lanes",
+                "build_slot" => "builds",
+                "job_cap" => "jobs",
+                _ => continue,
+            };
+            if let Some(host) = wait.host {
+                *waits_on.entry((host, resource)).or_default() += 1;
+            }
+        }
+        let held_on = |host: &str, resource: &str| {
+            waits_on
+                .get(&(host.to_string(), resource))
+                .copied()
+                .unwrap_or(0)
+        };
+        let workers = &self.shared.workers;
         let mut hosts = Vec::new();
         let mut running = Vec::new();
         for name in self.config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
+            let jobs =
+                crate::dispatcher::job_caps(&store, &self.config, &self.shared, name, caps.lanes)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
-            let (held, running_here) = held_and_running(&store, &self.config, &self.shared, name)?;
-            let lanes = lanes_in_use(&store, &held, &running_here, None)?;
+            let connected = crate::dispatcher::connected(&self.config, &self.shared, name);
+            // A host inside yardd is connected while yardd runs and runs
+            // yardd's own version; a worker's is what it last sent.
+            let (since, worker) = match self.config.remote(name) {
+                false => (
+                    up_since,
+                    json!({
+                        "version": crate::worker::protocol::VERSION,
+                        "threads": crate::config::Host::test_threads_of(&self.config, name),
+                    }),
+                ),
+                true => (
+                    match connected {
+                        true => workers.connected_since(name),
+                        // After a restart of yardd the store has the last.
+                        false => match workers.down_since(name) {
+                            Some(at) => Some(at),
+                            None => store.host_worker(name)?.and_then(|kept| kept.down_at),
+                        },
+                    },
+                    match workers.sent(name) {
+                        Some(sent) => json!({"version": sent.version, "threads": sent.threads}),
+                        None => store.host_worker(name)?.map_or(
+                            Value::Null,
+                            |kept| json!({"version": kept.version, "threads": kept.threads}),
+                        ),
+                    },
+                ),
+            };
+            let lanes = host_lanes(&store, &self.config, &self.shared, name)?;
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
                 running.push(tickets::running(&store, *ticket, name)?);
@@ -977,17 +1090,44 @@ impl Console {
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
                 "past": guards["past"],
+                "connected": connected,
+                "since": since,
+                "jobs": jobs.cap,
+                "jobs_busy": slots.jobs_in_use(),
+                "waiting": {
+                    "lanes": held_on(name, "lanes"),
+                    "builds": held_on(name, "builds"),
+                    "jobs": held_on(name, "jobs"),
+                },
+                "worker": worker,
+                "worker_token": match self.config.remote(name) {
+                    true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
+                    false => Value::Null,
+                },
             }));
         }
+        let roles = self.config.role_names();
+        let silent: Vec<Value> = store
+            .silent(&roles, self.config.silent_minutes())?
+            .into_iter()
+            .map(|silent| json!({"role": silent.role, "since": silent.since.0}))
+            .collect();
         let mains: Vec<Value> = self
             .config
             .repos
             .keys()
             .map(|repo| {
-                // A red main holds merges only: work goes on.
-                let (state, note) = match state.red.contains(repo) {
-                    true => ("red", Some("main is red, so merges are held")),
-                    false => ("green", None),
+                // A red main holds merges only: work goes on. A red release
+                // run holds them too (order.md, Amendment 2026-12-09).
+                let release = state.release_red(repo).is_some();
+                let (state, note) = match (state.red.contains(repo), release) {
+                    (true, false) => ("red", Some("main is red, so merges are held")),
+                    (true, true) => (
+                        "red",
+                        Some("main is red and the release run is red, so merges are held"),
+                    ),
+                    (false, true) => ("green", Some("the release run is red, so merges are held")),
+                    (false, false) => ("green", None),
                 };
                 let name = repo.rsplit('/').next().unwrap_or(repo);
                 json!({ "repo": name, "state": state, "note": note })
@@ -1000,6 +1140,7 @@ impl Console {
             .iter()
             .map(|credential| {
                 json!({
+                    "id": credential.id,
                     "label": credential.label,
                     "kind": passkey::kind(&credential.passkey),
                     "created_at": credential.created_at.0,
@@ -1072,6 +1213,22 @@ impl Console {
                 "topic": untriaged.topic,
             })
         }));
+        // Devices whose notifications are failing: one line while any is
+        // (console-api.md, Amendment 2026-12-05 (9)).
+        let failing: Vec<_> = store
+            .push_devices()?
+            .into_iter()
+            .filter_map(|device| device.failing_since)
+            .collect();
+        if let Some(since) = failing.iter().min() {
+            trouble.push(json!({
+                "kind": "push",
+                "role": null,
+                "count": failing.len(),
+                "since": since.0,
+                "topic": null,
+            }));
+        }
         Ok(json!({
             "hosts": hosts,
             "launching": {
@@ -1097,9 +1254,12 @@ impl Console {
             "trouble": trouble,
             "running": running,
             "roles_running": topics::roles_running(&store)?,
-            "merged_today": tickets::merged_today(&store)?,
-            "quota_warn_pct": self.config.quota_warn_pct(),
             "version": crate::worker::protocol::VERSION,
+            "up_since": up_since,
+            "deployed": run.map_or(Value::Null, |run| json!({"at": run.deployed_at.0})),
+            "db_bytes": store.db_bytes()?,
+            "silent": silent,
+            "start_command": self.config.start_command(),
         }))
     }
 }
@@ -1117,8 +1277,9 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 9] = [
+    const READS: [&str; 10] = [
         "/api/system",
+        "/api/settings",
         "/api/status",
         "/api/activity",
         "/api/tickets",
@@ -1135,6 +1296,7 @@ fn routed(path: &str) -> bool {
     writes::Target::of(path).is_some()
         || sessions::Route::of(path).is_some()
         || path == PICTURE
+        || push::routed(path)
         || READS.contains(&path)
         || path
             .strip_prefix("/api/actions/")
@@ -1181,21 +1343,32 @@ fn newest_backup(dir: &Path) -> Option<Timestamp> {
 }
 
 /// The names a request may give the console: `host[:port]` for `Host`, and
-/// `scheme://host[:port]` for `Origin`, all lower case.
+/// `scheme://host[:port]` for `Origin`, all lower case. `association` are
+/// the further `Host` values taken for the app association file alone: the
+/// `rp_id` host bare and on port 443.
 struct Names {
     hosts: Vec<String>,
     origins: Vec<String>,
+    association: Vec<String>,
 }
 
 impl Names {
-    fn new(listen: SocketAddr, origin: Option<&str>) -> Names {
+    fn new(listen: SocketAddr, origin: Option<&str>, rp_id: Option<&str>) -> Names {
         let mut hosts = vec![listen.to_string(), format!("localhost:{}", listen.port())];
         let mut origins: Vec<String> = hosts.iter().map(|host| format!("http://{host}")).collect();
         if let Some((origin, host)) = origin.and_then(crate::config::canonical_origin) {
             hosts.push(host);
             origins.push(origin);
         }
-        Names { hosts, origins }
+        let association = rp_id
+            .map(str::to_ascii_lowercase)
+            .map(|rp_id| vec![format!("{rp_id}:443"), rp_id])
+            .unwrap_or_default();
+        Names {
+            hosts,
+            origins,
+            association,
+        }
     }
 }
 
@@ -1305,6 +1478,7 @@ fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
     let mut session = None;
     let mut authorization = None;
     let (mut fetch_dest, mut fetch_site, mut file_name) = (None, None, None);
+    let mut visible = None;
     let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -1338,6 +1512,8 @@ fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
             fetch_site = Some(value.to_ascii_lowercase());
         } else if name.eq_ignore_ascii_case("x-yard-file-name") {
             file_name = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case(push::VISIBLE_HEADER) {
+            visible = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
@@ -1401,7 +1577,7 @@ fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
         challenge,
         session,
         authorization,
-        fetch: (fetch_dest, fetch_site, file_name),
+        fetch: (fetch_dest, fetch_site, file_name, visible),
         start,
         rest: body.saturating_sub(already),
         host,
@@ -1469,6 +1645,7 @@ mod actions;
 mod activity;
 mod files;
 mod passkey;
+mod push;
 mod roles;
 mod rounds;
 mod sessions;

@@ -25,6 +25,31 @@ pub struct JobEntry {
     pub tools: Option<String>,
 }
 
+/// The most bytes of job entries a `register` carries: well under yardd's
+/// 16 MiB line limit, so the line fits however many job dirs the worker holds.
+pub const REGISTER_JOBS_BUDGET: usize = 8 << 20;
+
+/// `jobs` cut to [`REGISTER_JOBS_BUDGET`] bytes. Every pending, running or
+/// lost entry stays; ended ones stay newest key first while they fit. An
+/// ended dir left out is one yardd has long had a result for.
+pub fn bounded_jobs(jobs: Vec<JobEntry>, budget: usize) -> Vec<JobEntry> {
+    let size = |job: &JobEntry| serde_json::to_string(job).map_or(0, |text| text.len() + 1);
+    let (mut kept, mut ended): (Vec<_>, Vec<_>) = jobs
+        .into_iter()
+        .partition(|job| job.state != JobDirState::Ended);
+    let mut used: usize = kept.iter().map(size).sum();
+    ended.sort_by(|a, b| b.key.cmp(&a.key));
+    for job in ended {
+        used += size(&job);
+        if used > budget {
+            break;
+        }
+        kept.push(job);
+    }
+    kept.sort_by(|a, b| a.key.cmp(&b.key));
+    kept
+}
+
 /// A tools version a host holds: its name and the deploy number `n` it was
 /// installed for (`docs/design/worker.md`, section 9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,9 +111,9 @@ impl CallError {
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
-            PortError::NotImplemented { .. } | PortError::HostDown { .. } => {
-                ("failed", error.to_string(), None)
-            }
+            PortError::NotImplemented { .. }
+            | PortError::HostDown { .. }
+            | PortError::LockLost { .. } => ("failed", error.to_string(), None),
         };
         CallError {
             kind: kind.to_string(),
@@ -114,6 +139,18 @@ impl CallError {
             _ => PortError::Failed { port, message },
         }
     }
+}
+
+/// One call on a lane host's repo caches (repos.md section 3), answered by
+/// the runner, which owns them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum CacheCall {
+    /// Remove `repo`'s whole `{cache}`; the reply is whether there was one.
+    Clear { repo: String },
+    /// Each slot directory and its size; the reply is a
+    /// `[SlotDirSize]`.
+    SlotDirs,
 }
 
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
@@ -172,6 +209,10 @@ pub enum GitCall {
     AbortMerge {
         worktree: Worktree,
     },
+    RenumberMigrations {
+        worktree: Worktree,
+        migrations: crate::ports::git::Migrations,
+    },
     Reset {
         worktree: Worktree,
         to: CommitSha,
@@ -223,6 +264,9 @@ pub enum GitCall {
         worktree: Worktree,
     },
     Uncommitted {
+        worktree: Worktree,
+    },
+    WorktreeDiff {
         worktree: Worktree,
     },
     OnMain {
@@ -294,6 +338,7 @@ impl GitCall {
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
+            | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::Reset { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
@@ -308,6 +353,7 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::Uncommitted { worktree }
+            | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }
@@ -433,7 +479,6 @@ pub enum Message {
         /// The worker's roots, which may differ from `yard.toml`'s.
         clones: PathBuf,
         worktrees: PathBuf,
-        jobs: Vec<JobEntry>,
         /// Whether the host keeps tools versions (`tools` in worker.toml),
         /// and the one its `current` names, if any.
         #[serde(default)]
@@ -444,11 +489,21 @@ pub enum Message {
         /// runs review, behaviour and verify jobs and no lane's work.
         #[serde(default)]
         scope: Scope,
+        /// Every job dir under the worker's jobs root. Last, so that a line
+        /// too long for yardd to read before the token is proven still
+        /// carries everything else in its first `MAX_REGISTER` bytes
+        /// (`service::workers`).
+        jobs: Vec<JobEntry>,
     },
     /// yardd: the worker is accepted.
     Registered {
         lease_secs: u64,
         stop: Vec<String>,
+        /// When the worker's issued token ends, in Unix ms: set for a
+        /// connection accepted on an issued token, absent for one accepted
+        /// on the file (identities.md, the link takes the issued token).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_expires_at: Option<i64>,
     },
     /// worker: this host's own ceiling, after `registered` and again after
     /// the worker rereads its config (`SIGHUP`). `None` is no ceiling;
@@ -478,14 +533,12 @@ pub enum Message {
         test_threads: Option<u32>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
-    Refused {
-        reason: String,
-    },
+    Refused { reason: String },
     /// yardd: start the job `order` describes under `key`.
     Launch {
         id: u64,
         key: String,
-        order: Order,
+        order: Box<Order>,
         /// The lane's token, which the job gets as `YARD_TOKEN` and the
         /// worker never writes to disk. Absent until yardd issues lane
         /// tokens (identities.md, ticket 3).
@@ -502,29 +555,17 @@ pub enum Message {
         tools: Option<JobTools>,
     },
     /// yardd: the job started under `key`, if there is one.
-    Find {
-        id: u64,
-        key: String,
-    },
+    Find { id: u64, key: String },
     /// yardd: the tools the job under `key` runs with, as its link names
     /// them. The reply carries a [`JobTools`], or null for an unpinned job
     /// or none. What `yardd` asks for a job it finds but never recorded the
     /// version of, since it stopped between the start and the record.
-    ToolsOf {
-        id: u64,
-        key: String,
-    },
+    ToolsOf { id: u64, key: String },
     /// yardd: the result of the job under `key`; null while it runs.
-    Result {
-        id: u64,
-        key: String,
-    },
+    Result { id: u64, key: String },
     /// yardd: the token total the job under `key` has reported so far.
     /// The reply is a number, or null when it has reported none.
-    Tokens {
-        id: u64,
-        key: String,
-    },
+    Tokens { id: u64, key: String },
     /// yardd: give the running session of the job under `key` the message
     /// `text` (`docs/design/harness.md` section 2). The worker writes it to
     /// the job's supervisor itself, on its `ctl` socket, and never through
@@ -532,11 +573,7 @@ pub enum Message {
     /// than the jobs'. The reply is `"sent"`, `"held"` or `"ended"`, once
     /// the supervisor answers; a job with no supervisor listening has
     /// ended.
-    Send {
-        id: u64,
-        key: String,
-        text: String,
-    },
+    Send { id: u64, key: String, text: String },
     /// yardd: up to `max` bytes of the job file `file`, one of [`FILES`],
     /// from `offset`. The reply carries a [`Fetched`].
     Fetch {
@@ -547,11 +584,7 @@ pub enum Message {
         max: u64,
     },
     /// yardd: stop the job under `key`, or tombstone the key.
-    Cancel {
-        id: u64,
-        key: String,
-        kind: JobKind,
-    },
+    Cancel { id: u64, key: String, kind: JobKind },
     /// yardd: one `Git` port call for `ticket`, under its lock, with
     /// `base_branch` as the repo's main.
     Git {
@@ -565,6 +598,12 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
+    /// yardd: one call on the host's repo caches.
+    Cache {
+        id: u64,
+        #[serde(flatten)]
+        call: CacheCall,
+    },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
     /// runs, `tokens` a number or null, `fetch` a [`Fetched`], `cancel` null.
@@ -574,10 +613,7 @@ pub enum Message {
         ok: serde_json::Value,
     },
     /// Worker: the reply to a call that failed.
-    Error {
-        id: u64,
-        error: CallError,
-    },
+    Error { id: u64, error: CallError },
     /// Worker: a job ended. Sent once; not acknowledged.
     Finished {
         key: String,
@@ -594,20 +630,20 @@ pub enum Message {
     },
     HeartbeatAck {
         seq: u64,
+        /// As `registered`'s: when the token the connection was accepted on
+        /// ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_expires_at: Option<i64>,
     },
     /// Worker to its runner: every job dir under the state root and how it
     /// stands, what `register.jobs` lists. The reply carries a
     /// `[JobEntry]`.
-    Jobs {
-        id: u64,
-    },
+    Jobs { id: u64 },
     /// Worker to its runner: the `owner/name` of each clone under the
     /// runner's `clones` root, what `capacity.repos` lists. The reply
     /// carries a `[String]`. The worker cannot read the clones itself: they
     /// belong to the runner's user.
-    Repos {
-        id: u64,
-    },
+    Repos { id: u64 },
     /// Runner to the worker: a job ended. The worker sends yardd a
     /// `finished` built from it. Sent once to each worker connected then.
     Ended {
@@ -626,16 +662,9 @@ pub enum Message {
         forbid: Vec<String>,
     },
     /// Worker: deploy `n` is installed as `version`.
-    ToolsOk {
-        n: u64,
-        version: String,
-    },
+    ToolsOk { n: u64, version: String },
     /// Worker: deploy `n` of `sha` could not be installed.
-    ToolsFailed {
-        n: u64,
-        sha: String,
-        reason: String,
-    },
+    ToolsFailed { n: u64, sha: String, reason: String },
     /// Worker to its runner, where the runner is another user: the tree of
     /// `repo` at `sha`, read from the runner's clone. The reply carries a
     /// `[TreeEntry]`. A commit the clone lacks is fetched by the runner's
@@ -655,11 +684,7 @@ pub enum Message {
     /// in its log. The worker sends it for a job whose tools version is gone
     /// and cannot be installed again, so the ticket parks `job_failed` with
     /// the version named, not a job that runs on a dangling link.
-    Fail {
-        id: u64,
-        key: String,
-        note: String,
-    },
+    Fail { id: u64, key: String, note: String },
     /// yardd: move the job under `key` to the tools version `to`, or to the
     /// host's `current` when none. The reply carries `{from, to}`.
     Retool {
@@ -683,10 +708,7 @@ pub enum Message {
     /// yardd: the number the next event of `job`'s log must have. The
     /// worker sends again from it.
     #[serde(rename = "log.next")]
-    LogNext {
-        job: String,
-        next: u64,
-    },
+    LogNext { job: String, next: u64 },
     /// Worker to its runner: the whole lines of the job's `events.jsonl`
     /// from line `from` on, at most about `max` bytes of them and at least
     /// one. The reply carries an [`EventLines`].
@@ -717,6 +739,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
             | Message::Jobs { id }
@@ -742,6 +765,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
             | Message::Jobs { id }
@@ -765,6 +789,28 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
+    /// A register over any number of ended dirs stays under the budget and
+    /// keeps every unfinished one.
+    #[test]
+    fn bounded_jobs_keeps_unfinished_and_newest_ended() {
+        let entry = |n: usize, state| JobEntry {
+            key: format!("job-directory-key-{n:08}"),
+            state,
+            tools: None,
+        };
+        let mut jobs: Vec<JobEntry> = (0..5000).map(|n| entry(n, JobDirState::Ended)).collect();
+        jobs.push(entry(0, JobDirState::Running));
+        let bounded = bounded_jobs(jobs, 64 * 1024);
+        let bytes: usize = bounded
+            .iter()
+            .map(|job| serde_json::to_string(job).unwrap().len() + 1)
+            .sum();
+        assert!(bytes <= 64 * 1024, "{bytes}");
+        assert!(bounded.iter().any(|j| j.state == JobDirState::Running));
+        assert!(bounded.iter().any(|j| j.key.ends_with("00004999")));
+        assert!(bounded.len() < 5000);
+    }
+
     use super::*;
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;
@@ -788,6 +834,7 @@ mod tests {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
                 exit: "exit 1".to_string(),
+                flaky: Vec::new(),
                 running: Vec::new(),
                 base_timed_out: false,
             },
@@ -882,7 +929,16 @@ mod tests {
         round_trip(
             Message::Registered {
                 lease_secs: 7200,
+                stop: stop.clone(),
+                token_expires_at: None,
+            },
+            "registered",
+        );
+        round_trip(
+            Message::Registered {
+                lease_secs: 7200,
                 stop,
+                token_expires_at: Some(1_700_000_000_000),
             },
             "registered",
         );
@@ -912,6 +968,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                cache_max_gb: None,
                 running_test_pattern: None,
             }),
             job_timeout_ms: None,
@@ -919,6 +976,8 @@ mod tests {
             env: Vec::new(),
             start_within_secs: Some(60),
             harness: None,
+            permission: None,
+            format: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
@@ -928,6 +987,8 @@ mod tests {
             }),
             pin_tools: true,
             review: None,
+            slot: None,
+            head: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());
@@ -935,7 +996,7 @@ mod tests {
             Message::Launch {
                 id: 1,
                 key,
-                order,
+                order: Box::new(order),
                 token,
             },
             "launch",
@@ -1070,6 +1131,22 @@ mod tests {
     fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
         round_trip(Message::Jobs { id: 3 }, "jobs");
         round_trip(Message::Repos { id: 4 }, "repos");
+        round_trip(
+            Message::Cache {
+                id: 5,
+                call: CacheCall::Clear {
+                    repo: "o/r".to_string(),
+                },
+            },
+            "cache",
+        );
+        round_trip(
+            Message::Cache {
+                id: 6,
+                call: CacheCall::SlotDirs,
+            },
+            "cache",
+        );
         let key = "t-1-check-1-1".to_string();
         let message = Message::Ended {
             key,
@@ -1164,7 +1241,20 @@ mod tests {
 
     #[test]
     fn heartbeat_ack_round_trips() {
-        round_trip(Message::HeartbeatAck { seq: 7 }, "heartbeat_ack");
+        round_trip(
+            Message::HeartbeatAck {
+                seq: 7,
+                token_expires_at: None,
+            },
+            "heartbeat_ack",
+        );
+        round_trip(
+            Message::HeartbeatAck {
+                seq: 8,
+                token_expires_at: Some(1_700_000_000_000),
+            },
+            "heartbeat_ack",
+        );
     }
 
     #[test]

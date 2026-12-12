@@ -1,6 +1,6 @@
 # Diagnose {{ticket}}
 
-You are diagnosing a bug in this worktree. Do not edit any file and do not commit. Do not delegate further.
+You are diagnosing a bug in this worktree. Do not commit. Edit no file, with one exception: when you found the cause and no existing test or command fails because of it, you may add one test that does, and change nothing else. Run it and see it fail before you report it. Name it in `reproduce.test`, and set `reproduce.written` to `true`. Do not delegate further.
 
 Find the cause of the bug below. Report the cause and the evidence for it: the code path, a failing command or test and its output. Leave the fix to the build job. If the cause is already fixed on this branch, say so and show the evidence.
 
@@ -17,7 +17,7 @@ End by running `yard job end <outcome> --form <file>` once, where the file holds
 
 - `verdict`: `confirmed` or `not_found`.
 - `symptoms`: what goes wrong, as a user of it sees it.
-- With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `local` (`true` when it fails where the repo's local check runs) and `ci_job` (when it does not, the CI job in this repo's workflow files that runs where it fails, or `null` when none does).
+- With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `written` (`true` when you wrote the test; then `command` is `null`; leave it out otherwise), `local` (`true` when the failure reproduces on the host you ran on) and `ci_job` (when `local` is `false`, the CI job in this repo's workflow files whose environment it fails in, or `null` when none does).
 - With `not_found`: `ruled_out`, a list: each thing you ruled out, and how.
 - Optional: `rejected` (causes you weighed and dropped, and why), `traps` (what misled you, for the build), `state`.
 
