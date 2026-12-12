@@ -689,6 +689,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Environment => "the machine or a tool failed",
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",
+        ParkReason::ReadyFailed => "GitHub would not mark its draft pull request ready",
         ParkReason::HostFit => "its host can run no model entry of its step",
         ParkReason::WorkflowEdit => "the change edits a workflow file",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
@@ -880,6 +881,10 @@ fn step_text(event: &Event) -> Option<String> {
         Event::Pushed { .. } => "Pushed".to_string(),
         Event::HeadAdopted { by, .. } => format!("Head pushed by hand adopted by {by}"),
         Event::PrOpened { pr } => format!("PR #{} opened", pr.0),
+        Event::PrMarkedReady { pr } => format!("PR #{} marked ready", pr.0),
+        Event::PrReadyRetry { pr, .. } => {
+            format!("Marking PR #{} ready failed: trying once more", pr.0)
+        }
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
