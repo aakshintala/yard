@@ -376,6 +376,7 @@ impl WorkerConfig {
             failed_test_pattern: None,
             running_test_pattern: None,
             job_timeout: None,
+            session_keep_days: crate::config::DEFAULT_SESSION_KEEP_DAYS,
             harness: Harnesses {
                 refuse: self.refuse_harness.clone(),
                 ..Harnesses::default()
@@ -680,6 +681,10 @@ pub struct Worker {
     connections: AtomicU64,
     /// The live connection's writer, by its number.
     writer: Mutex<Option<(u64, TcpStream)>>,
+    /// Each `finished` for a job that ended while the connection was still
+    /// registering: its `register` may have listed the job running, so it
+    /// goes once the writer is in. Taken under `writer`'s lock, after it.
+    unsent: Mutex<Vec<Message>>,
     /// The connection being registered, by its number, until it is the live
     /// one: a rotate that starts meanwhile hangs up on it.
     registering: Mutex<Option<(u64, TcpStream)>>,
@@ -925,6 +930,7 @@ impl Worker {
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
             writer: Mutex::new(None),
+            unsent: Mutex::new(Vec::new()),
             registering: Mutex::new(None),
             current_link: Mutex::new(None),
             unsynced: AtomicBool::new(false),
@@ -1009,7 +1015,7 @@ impl Worker {
                 finished.count += 1;
                 let number = finished.count;
                 finished.keys.insert(key.clone(), number);
-                worker.send(&Message::Finished {
+                worker.send_finished(Message::Finished {
                     key: key.clone(),
                     ended,
                 });
@@ -1095,6 +1101,9 @@ impl Worker {
             .set_read_timeout(Some(self.silence))
             .map_err(protocol)?;
         let mut writer = stream.try_clone().map_err(protocol)?;
+        // What an earlier connection held back is this one's `register`'s
+        // to report, from the runner's jobs.
+        self.lock_unsent().clear();
         *self
             .registering
             .lock()
@@ -1103,6 +1112,9 @@ impl Worker {
         let jobs = self
             .jobs(link)
             .map_err(|e| WorkerError::Protocol(format!("listing the runner's jobs: {e}")))?;
+        let guards = self
+            .guards(link)
+            .map_err(|e| WorkerError::Protocol(format!("listing the runner's guards: {e}")))?;
         let sent = SystemTime::now();
         let (token, from_next) = self.presented();
         // A rotate's new token: no push uses the old one from here until the
@@ -1123,6 +1135,7 @@ impl Worker {
                 .tools
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
+            guards,
             jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
@@ -1189,7 +1202,13 @@ impl Worker {
             }
         }
         self.lock_beats().clear();
-        *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
+        let mut live = writer.try_clone().map_err(protocol)?;
+        let mut held = self.lock_writer();
+        for message in self.lock_unsent().drain(..) {
+            let _ = live.write_all(message.line().as_bytes());
+        }
+        *held = Some((number, live));
+        drop(held);
         self.live.store(number, Ordering::SeqCst);
         // A `SIGHUP` while no connection was live is still owed its reread:
         // the first `capacity` of this connection must carry the new ceiling.
@@ -1527,6 +1546,22 @@ impl Worker {
         }
     }
 
+    fn lock_unsent(&self) -> MutexGuard<'_, Vec<Message>> {
+        self.unsent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Send a job's `finished` on the live connection, or hold it for the
+    /// connection being registered to send once it is live.
+    fn send_finished(&self, message: Message) {
+        let mut writer = self.lock_writer();
+        match writer.as_mut() {
+            Some((_, live)) => {
+                let _ = live.write_all(message.line().as_bytes());
+            }
+            None => self.lock_unsent().push(message),
+        }
+    }
+
     /// Send on the live connection; dropped when there is none.
     fn send(&self, message: &Message) {
         if let Some((_, writer)) = self.lock_writer().as_mut() {
@@ -1777,6 +1812,17 @@ impl Worker {
         serde_json::from_value(listed).map_err(|e| failed(format!("the runner's jobs: {e}")))
     }
 
+    /// The keys of the slot guards the runner finds running, or `None` when
+    /// it could not tell. Only the runner can enter the lane user's
+    /// worktrees, where their files are.
+    fn guards(&self, link: &Link) -> Result<Option<Vec<String>>, PortError> {
+        let listed = link.value(Message::Cache {
+            id: 0,
+            call: protocol::CacheCall::Guards,
+        })?;
+        serde_json::from_value(listed).map_err(|e| failed(format!("the runner's guards: {e}")))
+    }
+
     /// Forward one of yardd's calls to the runner and send its reply back
     /// on the connection that carried it. A `launch` goes with what is left
     /// of its `start_within_secs`, rounded down, so the runner's count never
@@ -1793,10 +1839,13 @@ impl Worker {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
                 }
-                if let Err(error) = self.fetch_token(&mut order) {
+                if let Err(error) = self.review_order(&order) {
                     let error = CallError::from_port(&error);
                     self.answer(number, Message::Error { id, error });
                     return;
+                }
+                if self.config.review {
+                    return self.launch_review(number, link, id, key, *order, token);
                 }
                 self.launch(link, id, key, *order, token)
             }
@@ -2168,30 +2217,77 @@ impl Worker {
         }
     }
 
-    /// For the review worker, the order with the fetch token its runner
-    /// fetches the head with: a 1-hour `contents` read token for the repo,
-    /// asked of `yardd` with this worker's own token, which `yardd` gives
-    /// only for a repo it sent a review or verify job of (identities.md
-    /// ticket 6). The review worker takes only review orders, and a lane
-    /// host's worker none.
-    fn fetch_token(&self, order: &mut job_runner::live::Order) -> Result<(), PortError> {
-        let review = match (self.config.review, order.review.as_mut()) {
-            (false, None) => return Ok(()),
-            (true, Some(review)) => review,
-            (true, None) => {
-                return Err(failed(
-                    "the review worker takes only an order with a head to fetch".to_string(),
-                ));
-            }
-            (false, Some(_)) => {
-                return Err(failed(
-                    "a lane host's worker takes no review order".to_string(),
-                ));
-            }
+    /// Whether `order` is one this worker takes: the review worker takes
+    /// only an order with a head to fetch, and a lane host's worker none.
+    fn review_order(&self, order: &job_runner::live::Order) -> Result<(), PortError> {
+        match (self.config.review, order.review.is_some()) {
+            (false, false) | (true, true) => Ok(()),
+            (true, false) => Err(failed(
+                "the review worker takes only an order with a head to fetch".to_string(),
+            )),
+            (false, true) => Err(failed(
+                "a lane host's worker takes no review order".to_string(),
+            )),
+        }
+    }
+
+    /// The review worker's launch (identities.md, the amendment of
+    /// 2026-12-06). The runner first keeps the order, with no fetch token,
+    /// and the worker answers `started` with the order's nonce and head, from
+    /// which `yardd` writes the job's receipt. Only then does the worker ask
+    /// `yardd` for the fetch token, naming the job, and send the launch again
+    /// with it, which fetches the head and starts the job. A token refused,
+    /// or a launch that fails after `started` went out, ends the job: it is
+    /// stopped under its key, so it ends failed and the pass takes the
+    /// normal retry.
+    fn launch_review(
+        &self,
+        number: u64,
+        link: &Link,
+        id: u64,
+        key: String,
+        order: job_runner::live::Order,
+        token: Option<String>,
+    ) {
+        let mut kept = order.clone();
+        if let Some(review) = kept.review.as_mut() {
+            review.fetch_token = None;
+        }
+        let reply = self.launch(link, id, key.clone(), kept, token.clone());
+        let started = matches!(reply, Message::Started { .. });
+        self.answer(number, reply);
+        if !started {
+            return;
+        }
+        // A job that runs already (a launch sent again) needs no second one.
+        let found = link.value(Message::Find {
+            id: 0,
+            key: key.clone(),
+        });
+        if found.is_ok_and(|found| !found.is_null()) {
+            return;
+        }
+        let Some(repo) = order.review.as_ref().map(|review| review.repo.clone()) else {
+            return;
         };
-        let issued = fetch_token_from(&self.config, &self.token(), &review.repo)?;
-        review.fetch_token = Some(job_runner::LaneToken(issued));
-        Ok(())
+        let issued = fetch_token_from(&self.config, &self.token(), &repo, &key);
+        let launched = issued.and_then(|issued| {
+            let mut order = order;
+            if let Some(review) = order.review.as_mut() {
+                review.fetch_token = Some(job_runner::LaneToken(issued));
+            }
+            match self.launch(link, id, key.clone(), order, token) {
+                Message::Started { .. } => Ok(()),
+                Message::Error { error, .. } => Err(failed(error.message)),
+                other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
+            }
+        });
+        if let Err(error) = launched {
+            eprintln!("yard worker: launching {key} after its start was answered: {error}");
+            if let Err(error) = stop_named(link, &key) {
+                eprintln!("yard worker: stopping {key}, which could not launch: {error}");
+            }
+        }
     }
 
     /// Where the branch yardd imported `ticket` on is kept: the worker's own
@@ -2424,18 +2520,53 @@ impl Worker {
     }
 }
 
-/// A 1-hour `contents` read token for `repo`, asked of `yardd` with the
-/// review worker's own `token`: by the network API at `config.url` when it is
-/// set, else on the socket `config.socket` names, which a review worker with
-/// no network API uses (identities.md section 1).
-fn fetch_token_from(config: &WorkerConfig, token: &str, repo: &str) -> Result<String, PortError> {
-    let command = crate::cli::Command::GhToken {
-        repo: repo.to_string(),
-        workflows: false,
-        read_only: false,
-    };
-    ask_yardd(config, token, command)
-        .map_err(|error| failed(format!("the fetch token for {repo}: {error}")))
+/// How long the review worker keeps asking for a fetch token its job's
+/// receipt grants: `yardd` writes the receipt as it reads the worker's
+/// `started`, which may come a moment after the request.
+const FETCH_TOKEN_TRIES: [Duration; 6] = [
+    Duration::ZERO,
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1600),
+];
+
+/// A 1-hour `contents` read token for `repo`, for the job under `job`,
+/// asked of `yardd` with the review worker's own `token`: by the network API
+/// at `config.url` when it is set, else on the socket `config.socket` names,
+/// which a review worker with no network API uses (identities.md section 1).
+/// `yardd` gives it only from the job's receipt.
+fn fetch_token_from(
+    config: &WorkerConfig,
+    token: &str,
+    repo: &str,
+    job: &str,
+) -> Result<String, PortError> {
+    if config.url.is_none() && config.socket.is_none() {
+        return Err(failed(
+            "the review worker has neither `socket` nor `url` to ask for its fetch token"
+                .to_string(),
+        ));
+    }
+    let mut last = None;
+    for pause in FETCH_TOKEN_TRIES {
+        std::thread::sleep(pause);
+        let command = crate::cli::Command::GhToken {
+            repo: repo.to_string(),
+            workflows: false,
+            read_only: false,
+            job: Some(job.to_string()),
+        };
+        match ask_yardd(config, token, command) {
+            Ok(issued) => return Ok(issued),
+            Err(error) => last = Some(error),
+        }
+    }
+    let error = last.unwrap_or_default();
+    Err(failed(format!(
+        "the fetch token for {repo}, job {job}: {error}"
+    )))
 }
 
 /// The trimmed text of `command`'s answer, asked of `yardd` with `token`: by

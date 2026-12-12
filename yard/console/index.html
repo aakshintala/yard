@@ -6,6 +6,9 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'">
 <meta name="apple-mobile-web-app-title" content="Yard">
 <meta name="application-name" content="Yard">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
 <title>Yard</title>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -13,7 +16,9 @@
 <p class="note" id="origin-notice" role="status" hidden></p>
 <div class="app" id="app" data-view="threads">
   <nav class="work" id="nav" aria-label="Channels"></nav>
+  <div class="handle" id="h-nav" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="nav" aria-label="Width of the left column" aria-valuenow="216" aria-valuemin="180" aria-valuemax="340"></div>
   <section class="threads" id="list" aria-label="Threads"></section>
+  <div class="handle" id="h-thread" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="thread" aria-label="Width of the thread" aria-valuenow="560" aria-valuemin="460" aria-valuemax="560" hidden></div>
   <main class="thread" id="thread" aria-label="Thread"><p class="placeholder">Pick a thread to read it.</p></main>
 </div>
 

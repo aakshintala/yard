@@ -676,6 +676,34 @@ fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The amendment of 2026-12-06: `yard doctor` reports a configured repo
+/// that allows auto-merge, as GitHub answers, as a problem, since
+/// `yard review trust-on` is refused while one does.
+#[test]
+fn doctor_reports_a_repo_that_allows_auto_merge() {
+    use crate::ports::github::fake::FakeGitHub;
+    let github = FakeGitHub::new();
+    github.set_allows_auto_merge("example/open", true);
+    let repos = [
+        (
+            "example/open".to_string(),
+            &github as &dyn crate::ports::github::GitHub,
+        ),
+        ("example/closed".to_string(), &github),
+    ];
+    let checks = auto_merge_checks(&repos);
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].name, "example/open auto-merge off");
+    let problem = checks[0].problem.as_deref().unwrap();
+    assert!(
+        problem.contains("example/open allows auto-merge"),
+        "{problem}"
+    );
+    assert_eq!(checks[1].name, "example/closed auto-merge off");
+    assert_eq!(checks[1].problem, None);
+    assert_eq!(checks[1].note, None);
+}
+
 #[test]
 fn a_milestones_list_in_the_config_is_named_as_no_longer_read() {
     let dir = temp_dir("milestones");
@@ -854,4 +882,29 @@ fn a_plain_doctor_reads_the_installed_worker_config() {
         worker_config_path(Some(&named), &installed),
         Some(named.as_path())
     );
+}
+
+/// The check of a repo reads yardd's answer, not GitHub with a key of the
+/// CLI's own: a repo yardd says allows auto-merge is a problem, one it could
+/// not read is a "cannot check", and neither needs `key_path`.
+#[test]
+fn doctor_reports_auto_merge_from_yardds_answer() {
+    let open = auto_merge_check("example/open", Ok(true));
+    assert!(open.problem.unwrap().contains("allows auto-merge"));
+    let closed = auto_merge_check("example/closed", Ok(false));
+    assert_eq!((closed.problem, closed.note), (None, None));
+    let unread = auto_merge_check("example/x", Err("yardd is not answering".to_string()));
+    assert!(unread.note.unwrap().contains("cannot check"));
+
+    let dir = temp_dir("auto-merge-live");
+    let mut config = Config::load(&install(&dir)).unwrap();
+    config.github.agents.key_path = None;
+    config.service.socket = dir.join("none.sock");
+    let lines = auto_merge_live(&config);
+    assert!(lines.iter().all(|c| c.name.ends_with("auto-merge off")));
+    assert!(lines.iter().all(|c| {
+        c.note
+            .as_deref()
+            .is_some_and(|n| n.contains("yardd is not answering"))
+    }));
 }
