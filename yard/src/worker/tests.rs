@@ -2473,6 +2473,7 @@ fn runner_with_files(
                             flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
+                            token_lost: false,
                         },
                         files: files
                             .iter()
@@ -3262,6 +3263,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
+                            token_lost: false,
                         },
                         files: Vec::new(),
                     };

@@ -1368,7 +1368,11 @@ fn any_event(rng: &mut Rng) -> Event {
             files: vec!["a".to_string()],
         },
         37 => Event::MainMergedBeforeRerun { commit },
-        39 => Event::CheckLost { job, commit },
+        39 => Event::CheckLost {
+            job,
+            commit,
+            token_lost: false,
+        },
         40 => Event::HeadAdopted {
             from: sha("c0"),
             commit,

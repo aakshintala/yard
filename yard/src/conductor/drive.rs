@@ -3606,19 +3606,53 @@ impl Conductor<'_> {
             self.flakes_seen(ticket, &commit, &flakes, Seen::Local(job), None)?;
         }
         let short = &commit.0[..commit.0.len().min(7)];
+        // The check ran with a lane token its runner lost in yard's own
+        // restart, so it had no base run: it runs again once as a new job
+        // with a fresh token, and a second loss parks (D-497-1).
+        if matches!(
+            &result.output,
+            JobOutput::Check {
+                token_lost: true,
+                ..
+            }
+        ) {
+            if !facts.token_lost.contains(&commit) {
+                let event = Event::CheckLost {
+                    job,
+                    commit,
+                    token_lost: true,
+                };
+                return Ok(self.append(ticket.id, &event)?);
+            }
+            return Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: format!(
+                    "the local check on {short} failed, and lost its lane token in a restart of \
+                     yard twice in a row, so no base run could check its failed tests"
+                ),
+                logs: vec![result.log],
+            }));
+        }
         let mut reason = ParkReason::JobFailed;
         let seen = match CheckEnd::of(exit) {
             CheckEnd::Passed | CheckEnd::Failed | CheckEnd::TimedOut => {
                 return self.check_failed(ticket, facts, job, commit, result);
             }
             CheckEnd::Lost if facts.lost.iter().filter(|c| **c == commit).count() < LOST_CHECKS => {
-                return Ok(self.append(ticket.id, &Event::CheckLost { job, commit })?);
+                let event = Event::CheckLost {
+                    job,
+                    commit,
+                    token_lost: false,
+                };
+                return Ok(self.append(ticket.id, &event)?);
             }
             CheckEnd::Lost => {
                 // Every lost check is on the record, the one that parks too.
                 let event = Event::CheckLost {
                     job,
                     commit: commit.clone(),
+                    token_lost: false,
                 };
                 self.append(ticket.id, &event)?;
                 reason = ParkReason::Environment;
