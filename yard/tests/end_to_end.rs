@@ -7414,6 +7414,62 @@ fn a_finding_whose_cited_code_main_lacks_files_no_ticket() {
     );
 }
 
+/// D-506-1 and review-rounds.md sections 1a-1b: a finding listed as
+/// pre-existing takes the cause `older` whether or not a ticket is filed. A
+/// text is checked on every quoted span (backticks, single or double
+/// quotes) and on every file it cites: a second span, a quoted line or a
+/// second file that main lacks keeps it from being filed.
+#[test]
+fn a_preexisting_finding_not_found_on_main_is_older_and_every_quote_and_file_is_checked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_absent_on_main(&["old_call()", "let n = list[0];"]);
+    world.git.set_not_on_main(&["src/gone.rs"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: `parse()` calls `old_call()` without checking it",
+            "src/widget.rs:4: 'let n = list[0];' panics on an empty list",
+            "src/gone.rs leaks a handle; see src/other.rs",
+            "src/widget.rs:4: `parse()` leaks a handle",
+        ],
+        &[],
+        &[],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let filed = world.store.list_tickets().unwrap();
+    assert_eq!(filed.len(), 2, "{filed:?}");
+    assert!(filed[1].body.contains("`parse()` leaks"), "{}", filed[1].body);
+    let causes: Vec<_> = world
+        .store
+        .findings(ticket)
+        .unwrap()
+        .into_iter()
+        .map(|finding| finding.cause)
+        .collect();
+    assert_eq!(causes, [Cause::Older; 4]);
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    for id in 1..=3 {
+        assert!(
+            warning.contains(&format!("finding {id} not found on main")),
+            "{warning}"
+        );
+    }
+    assert!(!warning.contains("finding 4"), "{warning}");
+    assert_eq!(verified.payload["causes"]["1"], "older", "{verified:?}");
+}
+
 /// A missing, an empty and an over-long title each fall back: to `Review
 /// finding in <path>` for text with a `path:line` prefix, to the text's
 /// words cut at a word otherwise, within `title_max` characters, and the

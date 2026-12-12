@@ -813,7 +813,7 @@ mod tests {
     fn a_claimed_hold_past_its_end_whose_command_group_survives_is_extended_and_kept() {
         use std::os::unix::process::CommandExt;
         // A group leader that exits at once leaves a member running in its group.
-        let mut leader = crate::testing::command("sh")
+        let mut leader = std::process::Command::new("sh")
             .args(["-c", "sleep 30 &"])
             .process_group(0)
             .spawn()

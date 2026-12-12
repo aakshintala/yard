@@ -2994,7 +2994,7 @@ impl Conductor<'_> {
             new,
             surveyor,
             preexisting,
-            causes,
+            mut causes,
             elsewhere,
             reading,
             quotes,
@@ -3065,6 +3065,10 @@ impl Conductor<'_> {
                 filed_preexisting
                     .push((finding.id, preexisting_ticket(ticket, finding, title, max)));
             } else {
+                // Listed as pre-existing, so `older` whether or not a ticket
+                // is filed (review-rounds.md, sections 1a-1b).
+                causes.retain(|(id, _)| *id != finding.id);
+                causes.push((finding.id, crate::store::Cause::Older));
                 warnings.push(format!(
                     "finding {} not found on main as cited; no ticket filed",
                     finding.id.0
@@ -3129,13 +3133,25 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// Whether the code `text` cites is on main as it says: a file it cites
-    /// is at `origin/<main>` as it is now and holds the code it quotes. A
-    /// text that cites no file cannot be shown to hold: it does not.
+    /// Whether the code `text` cites is on main as it says: every file it
+    /// cites is at `origin/<main>` as it is now, and the code it quotes is in
+    /// one of them. A text that cites no file cannot be shown to hold: it
+    /// does not.
     fn holds_on_main(&self, worktree: &Worktree, text: &str) -> Result<bool, ConductorError> {
         let (paths, quotes) = citation(text);
-        for path in paths {
-            if self.git.main_holds(worktree, &path, &quotes)? {
+        if paths.is_empty() {
+            return Ok(false);
+        }
+        for path in &paths {
+            if !self.git.main_holds(worktree, path, &[])? {
+                return Ok(false);
+            }
+        }
+        if quotes.is_empty() {
+            return Ok(true);
+        }
+        for path in &paths {
+            if self.git.main_holds(worktree, path, &quotes)? {
                 return Ok(true);
             }
         }
@@ -7240,10 +7256,11 @@ fn sighting_ticket(from: &Ticket, text: &str, title: Option<&str>, max: usize) -
 /// [`path_line`]): the text's opening one, else the first word that is one,
 /// stripped of quotes and brackets. With none, every word that reads as a
 /// file name (a `/` in it, or a `.` and an extension) is a candidate, for
-/// `` `test_threads` in worker.toml is refused ``. The code is the first
-/// backtick span that does not name a candidate file; later spans are
-/// prose, such as a command the text mentions. No candidate means the
-/// citation cannot be checked.
+/// `` `test_threads` in worker.toml is refused ``. The code is every span
+/// quoted in backticks, single quotes or double quotes that does not name a
+/// candidate file: each must be on main, so one that is gone from main is
+/// caught wherever it stands in the text. No candidate means the citation
+/// cannot be checked.
 fn citation(text: &str) -> (Vec<String>, Vec<String>) {
     let strip = |word: &str| {
         word.trim_matches(|c: char| "`'\"()[]{},;".contains(c))
@@ -7262,20 +7279,53 @@ fn citation(text: &str) -> (Vec<String>, Vec<String>) {
             }
         }
     }
-    let quotes = text
-        .split('`')
-        .skip(1)
-        .step_by(2)
-        .map(str::trim)
-        .find(|span| {
-            !span.is_empty()
-                && !paths.iter().any(|path| path == span)
-                && !cited(span).is_some_and(|path| paths.contains(&path))
-        })
-        .map(str::to_string)
-        .into_iter()
-        .collect();
+    let mut quotes: Vec<String> = Vec::new();
+    for span in quoted_spans(text) {
+        let span = span.trim();
+        let names_file = paths.iter().any(|path| path == span)
+            || cited(span).is_some_and(|path| paths.contains(&path));
+        if !span.is_empty() && !names_file && !quotes.iter().any(|known| known == span) {
+            quotes.push(span.to_string());
+        }
+    }
     (paths, quotes)
+}
+
+/// The spans of `text` between a pair of backticks, single quotes or double
+/// quotes. A single or double quote opens a span only after a character that
+/// is not a letter or digit and before one that is not a space, and closes
+/// it at the next like quote that follows a non-space and precedes a
+/// character that is not a letter or digit, so an apostrophe in a word
+/// ("the user's list") quotes nothing.
+fn quoted_spans(text: &str) -> Vec<&str> {
+    let mut spans: Vec<&str> = text.split('`').skip(1).step_by(2).collect();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for quote in ['\'', '"'] {
+        let mut at = 0;
+        while at < chars.len() {
+            let (start, c) = chars[at];
+            let opens = c == quote
+                && (at == 0 || !chars[at - 1].1.is_alphanumeric())
+                && chars.get(at + 1).is_some_and(|(_, next)| !next.is_whitespace());
+            if !opens {
+                at += 1;
+                continue;
+            }
+            let close = (at + 2..chars.len()).find(|&to| {
+                chars[to].1 == quote
+                    && !chars[to - 1].1.is_whitespace()
+                    && chars.get(to + 1).is_none_or(|(_, next)| !next.is_alphanumeric())
+            });
+            match close {
+                Some(to) => {
+                    spans.push(&text[start + 1..chars[to].0]);
+                    at = to + 1;
+                }
+                None => at += 1,
+            }
+        }
+    }
+    spans
 }
 
 /// Whether `word` reads as a file name: a `/` in it, or a `.` between a
@@ -7750,8 +7800,8 @@ mod tests {
     use super::*;
 
     /// D-506-1: a finding cites the file of its first `<path>:<line>`, else
-    /// any file name in it, and quotes its first backtick span that names no
-    /// file; later spans are prose.
+    /// any file name in it, and quotes every backtick, single-quoted or
+    /// double-quoted span that names no file.
     #[test]
     fn a_citation_is_the_file_cited_and_the_first_code_quoted() {
         let cite = |text: &str| {
@@ -7765,7 +7815,7 @@ mod tests {
         );
         assert_eq!(
             cite("`yard/src/config.rs:88`: `test_threads` is refused, see `deny_unknown`"),
-            pair("yard/src/config.rs", "test_threads")
+            pair("yard/src/config.rs", "test_threads|deny_unknown")
         );
         assert_eq!(
             cite("The check drops `RUST_TEST_THREADS` (src/check.rs:9)."),
@@ -7775,10 +7825,23 @@ mod tests {
             cite("src/list.rs:9: the list loses its last item"),
             pair("src/list.rs", "")
         );
-        // A command mentioned in prose is not the code cited.
+        // Every quoted span is code to find: a later one is checked too.
         assert_eq!(
-            cite("src/widget.rs:9: `parse()` leaks a handle when `cargo test` is run"),
-            pair("src/widget.rs", "parse()")
+            cite("src/widget.rs:4: `parse()` calls `old_call()` without checking it"),
+            pair("src/widget.rs", "parse()|old_call()")
+        );
+        // Single and double quotes quote code too; an apostrophe does not.
+        assert_eq!(
+            cite("src/widget.rs:4: 'let n = list[0];' panics on an empty list"),
+            pair("src/widget.rs", "let n = list[0];")
+        );
+        assert_eq!(
+            cite("src/widget.rs:4: \"let n = list[0];\" panics on the user's list"),
+            pair("src/widget.rs", "let n = list[0];")
+        );
+        assert_eq!(
+            cite("src/widget.rs:4: the users' list isn't checked"),
+            pair("src/widget.rs", "")
         );
         // No line number: the file names in the text, the span that is not one.
         assert_eq!(
@@ -7788,6 +7851,10 @@ mod tests {
         assert_eq!(
             cite("`src/gone.rs` calls `old_call()` without checking its error."),
             pair("src/gone.rs", "old_call()")
+        );
+        assert_eq!(
+            cite("src/gone.rs leaks a handle; see src/other.rs"),
+            pair("src/gone.rs|src/other.rs", "")
         );
         // Nothing that reads as a file: nothing to check.
         assert_eq!(
