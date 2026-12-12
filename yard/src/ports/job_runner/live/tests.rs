@@ -1266,6 +1266,27 @@ fn a_review_for_a_repo_on_develop_names_origin_develop() {
     }
 }
 
+/// A review reads the branch against the base it was built on (the
+/// merge-base diff, `origin/<base>...HEAD`), so what main gained after that
+/// base never reads as something the branch removed (t-506).
+#[test]
+fn a_review_names_the_merge_base_diff_not_the_tip_of_main() {
+    let setup = Setup::new("review-merge-base");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Behaviour, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+    for kind in [JobKind::Review, JobKind::Behaviour] {
+        let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
+        assert!(
+            prompt.contains("origin/main...HEAD"),
+            "{kind}: no merge-base diff named: {prompt}"
+        );
+    }
+}
+
 /// A check's failed tests are read with the repo's `failed_test_pattern`.
 #[test]
 fn a_check_reads_its_failed_tests_with_the_repos_pattern() {
