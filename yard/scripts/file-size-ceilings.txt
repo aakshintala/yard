@@ -5,10 +5,13 @@
 2003 app/src/ui/search.rs
 2786 app/src/ui/thread.rs
 1654 app/src/ui_tests.rs
-3627 yard/console/app.js
-5835 yard/console/app.test.js
+# t-285: the permission card
+3671 yard/console/app.js
+# t-285: tests for the permission card
+6005 yard/console/app.test.js
 1991 yard/console/browser.test.js
-3184 yard/docs/design/console-api.md
+# t-285: the permission card section
+3187 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 5841 yard/src/activations.rs
 4964 yard/src/brief.rs
@@ -26,9 +29,11 @@
 2162 yard/src/service/authz.rs
 1678 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
-2766 yard/src/service/console/tests/threads.rs
+# t-285: permission rows in the threads read
+2767 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
-1828 yard/src/service/console/topics.rs
+# t-285: permission rows in the topic feed
+1851 yard/src/service/console/topics.rs
 3838 yard/src/service/gate.rs
 2631 yard/src/service/mod.rs
 3253 yard/src/service/server.rs
