@@ -2207,8 +2207,14 @@ mod tests {
                     ("c4".to_string(), checkout(1)),
                 ]
             );
-            assert_ne!(checkouts[0].1, checkouts[1].1, "both checks in one checkout");
-            assert_ne!(checkouts[3].1, checkouts[1].1, "the reused slot got slot 2's checkout");
+            assert_ne!(
+                checkouts[0].1, checkouts[1].1,
+                "both checks in one checkout"
+            );
+            assert_ne!(
+                checkouts[3].1, checkouts[1].1,
+                "the reused slot got slot 2's checkout"
+            );
             let given = jobs.slots.lock().unwrap().clone();
             assert_eq!(
                 given,

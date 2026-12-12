@@ -3596,7 +3596,10 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
         pid_in(&first_pid).is_some()
     });
     let group = pid_in(&first_pid).unwrap();
-    let first_key = held().get(&1).cloned().expect("the first build holds slot 1");
+    let first_key = held()
+        .get(&1)
+        .cloned()
+        .expect("the first build holds slot 1");
     assert!(first_key.starts_with(&job), "{first_key}");
 
     // The second waits for the one slot; its command says whether any
@@ -3625,8 +3628,15 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
         "a process of the killed caller's group outlived its slot"
     );
     // SAFETY: signal 0 only asks whether any process of the group is left.
-    assert_ne!(unsafe { libc::kill(-group, 0) }, 0, "the first's group is left");
-    let second_key = held().get(&1).cloned().expect("the second build holds slot 1");
+    assert_ne!(
+        unsafe { libc::kill(-group, 0) },
+        0,
+        "the first's group is left"
+    );
+    let second_key = held()
+        .get(&1)
+        .cloned()
+        .expect("the second build holds slot 1");
     assert_ne!(second_key, first_key, "slot 1 is still the first build's");
     assert_eq!(held().len(), 1);
 
