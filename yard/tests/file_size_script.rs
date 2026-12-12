@@ -58,7 +58,35 @@ impl Repo {
     }
 
     fn run(&self) -> (bool, String) {
-        let output = script(&self.0);
+        self.run_env(&[])
+    }
+
+    fn commit(&self, message: &str) {
+        git(&self.0, &["add", "-A"]);
+        git(
+            &self.0,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        );
+    }
+
+    fn run_env(&self, env: &[(&str, &str)]) -> (bool, String) {
+        let mut command = hermetic::command("bash");
+        command
+            .arg(Path::new(CRATE).join("scripts/file-size.sh"))
+            .arg(&self.0);
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let output = command.output().unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -170,4 +198,53 @@ fn a_malformed_ceiling_line_fails() {
     let (ok, text) = repo.run();
     assert!(!ok, "{text}");
     assert!(text.contains("not `<ceiling> <path>`"), "{text}");
+}
+
+/// A base commit holding an over-ceiling file, then a change to `touch`.
+fn grown_since_base(name: &str, touch: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.file("yard/src/big.rs", 1601, true)
+        .file("yard/src/other.rs", 10, true)
+        .ceilings("1600 yard/src/big.rs\n");
+    repo.commit("base");
+    repo.file(touch, 20, true);
+    repo.commit("change");
+    repo
+}
+
+#[test]
+fn on_a_pr_a_file_the_change_did_not_touch_never_fails() {
+    let repo = grown_since_base("pr-untouched", "yard/src/other.rs");
+    let (ok, text) = repo.run_env(&[("FILE_SIZE_BASE", "HEAD~1")]);
+    assert!(ok, "{text}");
+    assert!(text.contains("warn yard/src/big.rs"), "{text}");
+}
+
+#[test]
+fn on_a_pr_a_touched_file_past_its_ceiling_fails_saying_to_raise_it() {
+    let repo = Repo::new("pr-touched");
+    repo.file("yard/src/big.rs", 1600, true)
+        .ceilings("1600 yard/src/big.rs\n");
+    repo.commit("base");
+    repo.file("yard/src/big.rs", 1601, true);
+    repo.commit("grow");
+    let (ok, text) = repo.run_env(&[("FILE_SIZE_BASE", "HEAD~1")]);
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("FAIL yard/src/big.rs")
+            && text.contains("raise the ceiling with a reason in this PR"),
+        "{text}"
+    );
+}
+
+#[test]
+fn on_main_a_file_past_its_ceiling_only_warns() {
+    let repo = grown_since_base("main-warn", "yard/src/other.rs");
+    let (ok, text) = repo.run_env(&[("GITHUB_EVENT_NAME", "push")]);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("warn yard/src/big.rs: 1601 lines, past its ceiling"),
+        "{text}"
+    );
+    assert!(text.contains("0 failed"), "{text}");
 }

@@ -13,6 +13,20 @@
 #     file shrinks is the author's choice, never forced. A file that drops
 #     under 1,500 may have its line deleted.
 #
+# Who is judged (P-3168, D-549-9). A file that grows past its ceiling is
+# raised in the same PR: edit its line in the ceilings file and put a one-line
+# reason on it (a `# reason` line above the entry). A lane never lowers or
+# deletes another file's entry; splits are their own tickets.
+#   - On a pull request (the default), only files the change touched are
+#     judged: those in `git diff --name-only <base>...HEAD`, plus uncommitted
+#     changes. <base> is $FILE_SIZE_BASE, else origin/main, else HEAD^1 under
+#     GITHUB_EVENT_NAME=pull_request; with none of these every file is judged.
+#     A file the PR did not change never fails it, whatever main grew it to.
+#   - On main (GITHUB_EVENT_NAME=push, or FILE_SIZE_MODE=main) a file over its
+#     ceiling is reported as a warning and the script exits 0, so main is
+#     never red from growth a PR already recorded or that merged before the
+#     ratchet.
+#
 # The ceilings file holds one line per file, `<ceiling> <path>`, path from
 # the repo root; blank lines and lines starting with # are skipped. It was
 # seeded with each file's size when the ratchet began. A ceiling naming a
@@ -34,6 +48,38 @@ root="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
 list="${2:-}"
 ceilings="$root/yard/scripts/file-size-ceilings.txt"
 cd "$root"
+
+mode=pr
+if [ "${FILE_SIZE_MODE:-}" = main ] || { [ -z "${FILE_SIZE_MODE:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; }; then
+  mode=main
+fi
+
+# The files this change touched, one per line; empty with judge_all=1 when no
+# base can be found.
+changed=""
+judge_all=0
+if [ "$mode" = pr ]; then
+  base="${FILE_SIZE_BASE:-}"
+  if [ -z "$base" ]; then
+    if git rev-parse -q --verify origin/main >/dev/null 2>&1; then
+      base=origin/main
+    elif [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && git rev-parse -q --verify 'HEAD^1' >/dev/null 2>&1; then
+      base='HEAD^1'
+    fi
+  fi
+  if [ -n "$base" ] && git rev-parse -q --verify "$base" >/dev/null 2>&1; then
+    if [ "$base" = 'HEAD^1' ]; then
+      changed=$(git diff --name-only HEAD^1 HEAD)
+    else
+      changed=$(git diff --name-only "$base"...HEAD 2>/dev/null || git diff --name-only "$base" HEAD)
+    fi
+    if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+      changed=$(printf '%s\n%s\n' "$changed" "$(git diff --name-only HEAD)")
+    fi
+  else
+    judge_all=1
+  fi
+fi
 
 if [ -z "$list" ]; then
   tracked=$(git ls-files)
@@ -57,7 +103,11 @@ fi
 # wc prints `<lines> <path>` per file, then a total line, which awk skips
 # (xargs may split a long list into several runs, each with its own total).
 printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | awk \
-  -v warn_at="$warn_at" -v fail_at="$fail_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
+  -v mode="$mode" -v judge_all="$judge_all" -v changed="$changed" -v warn_at="$warn_at" -v fail_at="$fail_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
+  BEGIN {
+    m = split(changed, parts, "\n")
+    for (i = 1; i <= m; i++) if (parts[i] != "") touched[parts[i]] = 1
+  }
   FILENAME != "-" {
     if ($0 ~ /^[[:space:]]*(#|$)/) next
     if ($1 !~ /^[0-9]+$/ || NF < 2) {
@@ -82,10 +132,16 @@ printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | awk \
     if (path in ceiling && ceiling[path] > limit) limit = ceiling[path]
     if (n > limit) {
       if (path in ceiling && ceiling[path] > fail_at)
-        printf "FAIL %s: %d lines, past its ceiling of %d in %s\n", path, n, ceiling[path], ceilings_name
+        what = sprintf("%d lines, past its ceiling of %d in %s; raise the ceiling with a reason in this PR", n, ceiling[path], ceilings_name)
       else
-        printf "FAIL %s: %d lines, over %d; split it (no ceiling in %s)\n", path, n, fail_at, ceilings_name
-      failed++
+        what = sprintf("%d lines, over %d; split it, or add a ceiling with a reason in %s", n, fail_at, ceilings_name)
+      if (mode == "pr" && (judge_all || path in touched)) {
+        printf "FAIL %s: %s\n", path, what
+        failed++
+      } else {
+        printf "warn %s: %s\n", path, what
+        warned++
+      }
     } else if (n > warn_at) {
       printf "warn %s: %d lines, over %d\n", path, n, warn_at
       warned++
