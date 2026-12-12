@@ -528,6 +528,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ReviewCommand,
     },
+    /// yardd's config file (`docs/design/settings.md`). yardd only.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// The console's restart buttons, from the CLI: a role's session, or
     /// every connected worker. yardd only.
     Restart {
@@ -996,6 +1001,17 @@ pub enum LaneCommand {
         #[arg(long)]
         why: String,
     },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigCommand {
+    /// Read yard.toml again and put it in force with no restart. A file
+    /// that fails to load changes nothing and prints why; one that changes
+    /// `database`, `[service] socket` or `worker_listen`, or `[console]
+    /// listen` is refused, naming the key: those take a restart. Appends
+    /// `config.reloaded`, naming the keys that changed. Admin only.
+    Reload,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -3613,6 +3629,7 @@ pub fn live_ports(
         cache_max_gb: repo.cache_max_gb,
         running_test_pattern: repo.running_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
+        session_keep_days: config.jobs.session_keep_days,
         lease: None,
         harness: live_jobs::Harnesses {
             table: config.harness.clone(),
@@ -3955,6 +3972,7 @@ pub fn execute_store_on(
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
+        Command::Config { .. } => Err(CliError::NeedsService("config reload")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
         Command::Claim {
@@ -6746,6 +6764,7 @@ fn run_pass(
         redactor: &redactor,
     };
     let conductor = Conductor {
+        fresh: None,
         store: env.store,
         github: &github,
         jobs: env.jobs,
@@ -12314,6 +12333,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             head: None,
             slot: None,
             builds: None,
+            lane: Default::default(),
         };
         let order = |config: &Config| {
             let live = live_ports(

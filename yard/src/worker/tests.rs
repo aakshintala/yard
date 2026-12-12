@@ -288,6 +288,9 @@ fn check_order(lane: &Path) -> Order {
         tools: None,
         pin_tools: false,
         review: None,
+        restore: None,
+        compact_window_tokens: None,
+        session_keep_days: None,
         slot: None,
         head: None,
     }
@@ -469,7 +472,7 @@ fn listen_with(dir: &Path, shared: Arc<Shared>, silence: Duration) -> (Config, S
     let addr = tcp.local_addr().unwrap().to_string();
     let config = yard_config(dir, &addr);
     let listener = Listener {
-        config: config.clone(),
+        config: crate::config::Live::from(config.clone()),
         yard: yard_binary(),
         shared,
 
@@ -866,7 +869,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         )
         .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
     let console = Console {
-        config: Config::parse(&text, &lane.dir).unwrap(),
+        config: crate::config::Live::from(Config::parse(&text, &lane.dir).unwrap()),
         clock: Arc::new(SystemClock),
         shared: lane.shared.clone(),
         lanes: Arc::new(NoLanes),
@@ -912,6 +915,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         docs: String::new(),
         activation: None,
         token: None,
+        lane: Default::default(),
         slot: None,
     };
     lane.jobs.start("t-1-check-1000-1", &spec).unwrap();
@@ -1048,6 +1052,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
         docs: String::new(),
         activation: None,
         token: None,
+        lane: Default::default(),
         slot: None,
     };
     let error = lane.jobs.start("t-1-check-1000-1", &spec).unwrap_err();
@@ -1667,7 +1672,7 @@ impl Lane {
         config.repos.get_mut("example/widgets").unwrap().check = check.to_string();
         let workers = shared.workers.clone();
         let listener = Listener {
-            config: config.clone(),
+            config: crate::config::Live::from(config.clone()),
             yard: yard_binary(),
             shared: shared.clone(),
 
@@ -2473,6 +2478,7 @@ fn runner_with_files(
                             flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
+                            token_lost: false,
                         },
                         files: files
                             .iter()
@@ -3276,6 +3282,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
+                            token_lost: false,
                         },
                         files: Vec::new(),
                     };
@@ -3376,6 +3383,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
@@ -3739,6 +3747,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
             slot: None,
         };
         let case = format!("reconnect: {reconnect}");
@@ -5016,7 +5025,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = tcp.local_addr().unwrap().to_string();
     let listener = Listener {
-        config: lane.config.clone(),
+        config: crate::config::Live::from(lane.config.clone()),
         yard: yard_binary(),
         shared: shared.clone(),
         silence: crate::service::workers::SILENCE,
@@ -5697,7 +5706,7 @@ fn a_host_alert_goes_to_the_role_when_its_only_waiter_is_on_that_host_and_it_can
     let addr = tcp.local_addr().unwrap().to_string();
     let config = config_with_switchyard_activating(&dir, &addr);
     let listener = Listener {
-        config: config.clone(),
+        config: crate::config::Live::from(config.clone()),
         yard: yard_binary(),
         shared: shared.clone(),
         silence: crate::service::workers::SILENCE,
@@ -7342,6 +7351,43 @@ fn a_job_holding_its_token_file_has_no_result_yet_and_finishes_when_another_cons
     yardd.drop_connection();
 }
 
+/// The same end, with the worker not yet the live connection when the runner
+/// reports it (the window `connected_with` leaves on a loaded host, held open
+/// here with `stop_hold`): yardd was told at `register` that the job was
+/// running, so its `finished` must still reach yardd.
+#[test]
+fn a_job_that_ends_while_its_worker_is_still_registering_is_still_finished_to_yardd() {
+    let dir = temp_dir("token-held-registering");
+    let key = "t-1-build-1000-1";
+    let (hold, held) = std::sync::mpsc::channel();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        *worker.stop_hold.lock().unwrap() = Some(held);
+        let _ = ended_with_held_token(&worker.config.state, key);
+    });
+    let at = worker.config.state.join(key);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    wait_until("the runner's retry of the removal", || {
+        crate::ports::job_runner::builtin::failed_removals(&at) >= 3
+    });
+    fs::remove_dir_all(&token).unwrap();
+    assert_eq!(runner::dir_state(&at), JobDirState::Ended);
+    wait_until("the runner's end to reach the worker", || {
+        worker.lock_finished().keys.contains_key(key)
+    });
+    // The worker becomes the live connection; its first `capacity` follows.
+    hold.send(()).unwrap();
+    let finished_first = yardd.until(
+        "the job's end or the worker's capacity",
+        |line| match line {
+            Message::Finished { key: got, .. } if got == key => Some(true),
+            Message::Capacity { .. } => Some(false),
+            _ => None,
+        },
+    );
+    assert!(finished_first, "the worker dropped the job's `finished`");
+    yardd.drop_connection();
+}
+
 /// A runner that starts with a job whose supervisor was killed before it
 /// wrote `exit`, and whose token file cannot be removed, does not give the
 /// job up: its wait tries again, and once the file goes it records the job
@@ -7742,6 +7788,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         activation: None,
         docs: String::new(),
         not_harness: Vec::new(),
+        lane: Default::default(),
         slot: None,
     };
     runner.start("t-1-check-1000-1", &spec).unwrap();
@@ -8287,6 +8334,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         activation: None,
         not_harness: Vec::new(),
         token: None,
+        lane: Default::default(),
         slot: None,
     };
     router.start(&before.key, &spec).unwrap();
@@ -8410,6 +8458,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         token: Some(crate::ports::job_runner::LaneToken(
             "a-lane-token".to_string(),
         )),
+        lane: Default::default(),
         slot: None,
     };
     for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
@@ -8620,6 +8669,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     let pick = runner.pick(&spec).unwrap();

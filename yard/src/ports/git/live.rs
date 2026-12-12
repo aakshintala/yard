@@ -1038,6 +1038,33 @@ impl LiveGit {
             .collect())
     }
 
+    /// The text of file `path` at `rev`, or `None` when the tree lacks it
+    /// or it is a directory or a symlink. `ls-tree` succeeds with no output
+    /// for a path the tree lacks and fails for a rev it cannot read: an
+    /// unreadable rev is an error, not a missing file.
+    fn file_at(
+        &self,
+        worktree: &Worktree,
+        rev: &str,
+        path: &str,
+    ) -> Result<Option<String>, PortError> {
+        let path = git_path(path);
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let listed = self.git(&worktree.path, &["ls-tree", "-z", rev, "--", path.as_str()])?;
+        let object = listed.split('\0').find_map(|entry| {
+            let (meta, name) = entry.split_once('\t')?;
+            let mut meta = meta.split(' ');
+            let (mode, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
+            (name == path && matches!(mode, "100644" | "100755") && kind == "blob")
+                .then(|| object.to_string())
+        });
+        object
+            .map(|object| self.blob(&worktree.path, &object))
+            .transpose()
+    }
+
     /// The text of blob `object`, as stored.
     fn blob(&self, dir: &Path, object: &str) -> Result<String, PortError> {
         let args = ["cat-file", "blob", object];
@@ -2579,30 +2606,31 @@ impl Git for LiveGit {
         path: &str,
         line: &str,
     ) -> Result<bool, PortError> {
-        let path = git_path(path);
-        if path.is_empty() {
-            return Ok(false);
-        }
-        // `ls-tree` succeeds with no output for a path the tree lacks and
-        // fails for a commit it cannot read: an unreadable commit is an
-        // error, not a missing file. A directory or a symlink holds no line.
-        let listed = self.git(
-            &worktree.path,
-            &["ls-tree", "-z", commit.0.as_str(), "--", path.as_str()],
-        )?;
-        let object = listed.split('\0').find_map(|entry| {
-            let (meta, name) = entry.split_once('\t')?;
-            let mut meta = meta.split(' ');
-            let (mode, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
-            (name == path && matches!(mode, "100644" | "100755") && kind == "blob")
-                .then(|| object.to_string())
-        });
-        let Some(object) = object else {
+        let Some(text) = self.file_at(worktree, &commit.0, path)? else {
             return Ok(false);
         };
-        let text = self.blob(&worktree.path, &object)?;
         let line = line.trim();
         Ok(!line.is_empty() && text.lines().any(|held| held.trim() == line))
+    }
+
+    fn main_holds(
+        &self,
+        worktree: &Worktree,
+        path: &str,
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind
+            // other lanes. Main as it is now, not as the lane last fetched
+            // it: a review can run long after that. Nothing is merged.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let Some(text) = self.file_at(worktree, &main, path)? else {
+            return Ok(false);
+        };
+        Ok(quotes.iter().all(|quote| text.contains(quote.trim())))
     }
 
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
@@ -2685,6 +2713,7 @@ impl Git for LiveGit {
             }
         }
         self.git(&clone, &["worktree", "prune"])?;
+        forget_sessions(path, &|name| std::env::var(name).ok())?;
         Ok(worktree)
     }
 
@@ -2878,6 +2907,53 @@ fn git_path(path: &str) -> String {
         }
     }
     names.join("/")
+}
+
+/// Delete the session files every harness keeps on this host for the
+/// sessions run in the worktree at `path`, as this process's user: a lane's
+/// author session is resumed only in its worktree, and after-merge removes
+/// both (`docs/design/pipeline.md`, section 4). The session log in the
+/// store is the record that is kept. None kept is nothing to delete.
+/// `var` reads the environment.
+fn forget_sessions(path: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), PortError> {
+    for name in harness::Driver::NAMES {
+        let Some(dir) = harness::Driver::named(name).and_then(|d| d.sessions_dir(path, var)) else {
+            continue;
+        };
+        match fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(format!(
+                    "cannot remove the sessions at {}: {error}",
+                    dir.display()
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod forget_sessions_tests {
+    use super::*;
+
+    #[test]
+    fn a_removed_worktrees_session_files_go_and_no_others() {
+        let home = crate::testing::TempDir::new("forget-sessions", "home");
+        let var = |name: &str| (name == "HOME").then(|| home.display().to_string());
+        let projects = home.join(".claude/projects");
+        let ours = projects.join("-w-t-7");
+        let other = projects.join("-w-t-8");
+        for dir in [&ours, &other] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("s.jsonl"), "{}").unwrap();
+        }
+        forget_sessions(Path::new("/w/t-7"), &var).unwrap();
+        assert!(!ours.exists());
+        assert!(other.join("s.jsonl").exists());
+        // Nothing kept is nothing to delete.
+        forget_sessions(Path::new("/w/t-9"), &var).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -5830,6 +5906,53 @@ mod tests {
                 .has_line(&worktree, &unknown, "src/a.rs", "x")
                 .is_err()
         );
+    }
+
+    /// D-506-1: main holds a citation when the file is at `origin/<main>`
+    /// and holds every quote anywhere in its text; the branch's own copy
+    /// does not count.
+    #[test]
+    fn main_holds_reads_the_file_at_main_not_the_branch() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("other", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(
+            &worktree.path,
+            "src/a.rs",
+            "fn f() {\n    let n = s.split(',');\n}\n",
+        );
+        sandbox.write(&worktree.path, "src/b.rs", "branch only\n");
+        sandbox.git.commit(&worktree, "t-7: split").unwrap();
+        let holds = |path: &str, quotes: &[&str]| {
+            let quotes: Vec<String> = quotes.iter().map(|q| q.to_string()).collect();
+            sandbox.git.main_holds(&worktree, path, &quotes).unwrap()
+        };
+        assert!(holds("src/a.rs", &[]));
+        assert!(holds("src/a.rs", &[" parse(s) ", "fn f()"]));
+        assert!(!holds("src/a.rs", &["s.split(',')"]));
+        assert!(!holds("src/a.rs", &["parse(s)", "s.split(',')"]));
+        assert!(!holds("src/b.rs", &[]));
+        assert!(!holds("src", &[]));
+    }
+
+    /// D-506-1: main is read as it is when asked, not as the lane last
+    /// fetched it: code main removed since, or a file it added since, is
+    /// judged on what main has now.
+    #[test]
+    fn main_holds_reads_main_as_it_is_now() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("first", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        // Main moves after the lane was made: a line goes, a file arrives.
+        sandbox.push_to_main("second", "src/a.rs", "fn f() {\n    let n = read(s);\n}\n");
+        sandbox.push_to_main("third", "src/new.rs", "fn g() {}\n");
+        let holds = |path: &str, quotes: &[&str]| {
+            let quotes: Vec<String> = quotes.iter().map(|q| q.to_string()).collect();
+            sandbox.git.main_holds(&worktree, path, &quotes).unwrap()
+        };
+        assert!(!holds("src/a.rs", &["parse(s)"]));
+        assert!(holds("src/a.rs", &["read(s)"]));
+        assert!(holds("src/new.rs", &["fn g()"]));
     }
 
     #[test]

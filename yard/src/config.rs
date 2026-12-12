@@ -14,8 +14,10 @@ use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 pub mod glob;
+pub mod live;
 
 pub use glob::Glob;
+pub use live::Live;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2126,6 +2128,24 @@ fn at_least_one_second<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
     }
 }
 
+/// The default `[jobs] session_keep_days`.
+pub const DEFAULT_SESSION_KEEP_DAYS: u64 = 60;
+
+fn default_session_keep_days() -> u64 {
+    DEFAULT_SESSION_KEEP_DAYS
+}
+
+/// Zero days would let a harness delete a session at its next start.
+fn keep_days_at_least_one<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("session_keep_days must be at least 1")),
+        days => Ok(days),
+    }
+}
+
 fn default_ci_start_minutes() -> u32 {
     DEFAULT_CI_START_MINUTES
 }
@@ -2346,6 +2366,14 @@ pub struct Jobs {
         deserialize_with = "at_least_one_second"
     )]
     pub job_timeout_secs: u64,
+    /// How many days a harness keeps the session file of a lane's author
+    /// session, where the harness has a setting for it
+    /// (`docs/design/pipeline.md`, section 4). At least 1.
+    #[serde(
+        default = "default_session_keep_days",
+        deserialize_with = "keep_days_at_least_one"
+    )]
+    pub session_keep_days: u64,
     /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
@@ -3134,6 +3162,12 @@ impl Config {
 
     /// Read and check the config file.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        Ok(Config::load_with_file(path)?.0)
+    }
+
+    /// [`Config::load`], with the file's keys as it read them: a reload
+    /// names the keys that changed from them (`docs/design/settings.md`).
+    pub fn load_with_file(path: &Path) -> Result<(Config, toml::Table), ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
             source,
@@ -3167,7 +3201,9 @@ impl Config {
         for warning in config.warnings() {
             eprintln!("yard: config {}: {warning}", path.display());
         }
-        Ok(config)
+        // It parsed as a config, so it parses as a table.
+        let file = text.parse::<toml::Table>().unwrap_or_default();
+        Ok((config, file))
     }
 
     /// Each repo's `milestones`, for the one read that seeds the store's
@@ -3605,6 +3641,25 @@ impl Config {
             .iter()
             .find(|(_, harness)| harness.serves(model))
             .map(|(name, harness)| (name.as_str(), harness))
+    }
+
+    /// The names of every model the file holds, in `[models]` and in the
+    /// roles' lists: the pool a stored model list may name from
+    /// (`docs/design/settings.md`, "`yard set`").
+    pub fn model_pool(&self) -> std::collections::BTreeSet<String> {
+        let roles = self
+            .roles
+            .iter()
+            .flatten()
+            .filter_map(|(_, role)| role.model.as_ref());
+        self.models
+            .steps()
+            .into_iter()
+            .map(|(_, step)| step)
+            .chain(roles)
+            .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
+            .map(|entry| entry.model.clone())
+            .collect()
     }
 
     /// Every model of every list, `[models]` and the roles', is served by
@@ -4187,6 +4242,26 @@ mod tests {
             error
                 .to_string()
                 .contains("job_timeout_secs must be at least 1"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn session_keep_days_defaults_to_sixty_and_rejects_zero() {
+        let text = testing::text("yard.db");
+        let line = "session_keep_days = 60\n";
+        let unset = text.replacen(line, "", 1);
+        let config = Config::parse(&unset, Path::new("")).unwrap();
+        assert_eq!(config.jobs.session_keep_days, 60);
+        let set = text.replacen(line, "session_keep_days = 90\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.jobs.session_keep_days, 90);
+        let zero = text.replacen(line, "session_keep_days = 0\n", 1);
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("session_keep_days must be at least 1"),
             "{error}"
         );
     }

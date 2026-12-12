@@ -314,7 +314,7 @@ impl World {
 
     fn server(&self) -> Server {
         Server {
-            config: self.config().clone(),
+            config: self.config().clone().into(),
             clock: self.clock.clone(),
             lanes: self.lanes.clone(),
             shared: self.shared.clone(),
@@ -3424,6 +3424,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
         slot: None,
     };
     jobs.start(&build.key, &spec).unwrap();
@@ -3887,6 +3888,7 @@ impl World {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
             slot: None,
         };
         let jobs = self.lanes.jobs.lock().unwrap();
@@ -11101,7 +11103,6 @@ fn after_a_restart_a_pending_job_holds_its_job_slot_until_stopped() {
         key: pending.key.clone(),
         state: yard::worker::protocol::JobDirState::Pending,
         tools: None,
-        closed: false,
     }];
     yard::service::reserve_unfinished(
         &world.store,
@@ -11143,13 +11144,11 @@ fn after_a_restart_a_job_listed_lost_holds_no_slot() {
             key: running_key,
             state: JobDirState::Running,
             tools: None,
-            closed: false,
         },
         JobEntry {
             key: lost_key.clone(),
             state: JobDirState::Lost,
             tools: None,
-            closed: false,
         },
     ];
     yard::service::reserve_unfinished(
@@ -11367,6 +11366,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
             slot: None,
         },
     )
@@ -12067,7 +12067,7 @@ fn a_prompt_goes_from_the_supervisor_through_yardd_to_the_owner_and_back() {
     let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let console = yard::service::console::Console {
-        config: world.config().clone(),
+        config: world.config().clone().into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),

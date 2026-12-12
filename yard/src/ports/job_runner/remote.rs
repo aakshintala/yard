@@ -800,13 +800,13 @@ pub const REROUTED: &str = "review trust changed while the job's slot was taken,
 /// effect at its next launch with no drain: a new review or verify is sent to
 /// the review worker, while a job started before it is found, waited on and
 /// stopped where it runs (identities.md ticket 6, D-63-1).
-pub struct ReviewRouter<'a> {
+pub struct ReviewRouter<'a, R = RemoteJobRunner> {
     pub lanes: &'a dyn JobRunner,
-    pub review: RemoteJobRunner,
+    pub review: R,
     pub store: &'a Store,
 }
 
-impl ReviewRouter<'_> {
+impl<R: JobRunner> ReviewRouter<'_, R> {
     /// Whether review trust is on. A store that cannot be read answers as
     /// on, which never runs a review where a lane could shape it.
     fn trusted(&self) -> bool {
@@ -877,7 +877,7 @@ impl ReviewRouter<'_> {
     }
 }
 
-impl JobRunner for ReviewRouter<'_> {
+impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
     /// Whether a model job ends through `yard job end` is the lane runner's
     /// to say: the conductor's no-result retry for a build depends on it,
     /// and the trait's default would turn it off for every pass.
@@ -950,6 +950,10 @@ impl JobRunner for ReviewRouter<'_> {
 
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.by_key(&job.0).can_resume(job)
+    }
+
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        self.by_key(&job.0).same_harness(job, model)
     }
 
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
@@ -1169,7 +1173,10 @@ impl JobRunner for RemoteJobRunner {
         }
         let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         order.pin_tools = self.workers.pinning();
-        order.prompt = Some(prompt.to_string());
+        // A lane's resume has its prompt from `prepare`.
+        if spec.lane.news.is_none() {
+            order.prompt = Some(prompt.to_string());
+        }
         order.resume = Some(from.0.clone());
         self.for_review(&mut order, spec)?;
         let key = key.to_string();
