@@ -12,7 +12,15 @@
 3200 yard/harness/src/fiber/hub.rs
 5841 yard/src/activations.rs
 4964 yard/src/brief.rs
-17356 yard/src/cli.rs
+2016 yard/src/cli.rs
+# split from cli.rs by t-544
+1828 yard/src/cli/tests/board.rs
+# split from cli.rs by t-544
+1561 yard/src/cli/tests/decisions.rs
+# split from cli.rs by t-544
+2074 yard/src/cli/tests/parks.rs
+# split from cli.rs by t-544
+1866 yard/src/cli/tests/tickets.rs
 8663 yard/src/conductor/drive.rs
 4681 yard/src/conductor/position.rs
 6213 yard/src/config.rs
@@ -22,7 +30,12 @@
 2395 yard/src/ports/github/live.rs
 2689 yard/src/ports/github/live/tests.rs
 3565 yard/src/ports/job_runner/live.rs
-6849 yard/src/ports/job_runner/live/tests.rs
+# split from job_runner/live/tests.rs by t-544
+1882 yard/src/ports/job_runner/live/tests/checks.rs
+# split from job_runner/live/tests.rs by t-544
+1772 yard/src/ports/job_runner/live/tests/jobs.rs
+# split from job_runner/live/tests.rs by t-544
+2320 yard/src/ports/job_runner/live/tests/sessions.rs
 2162 yard/src/service/authz.rs
 1678 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
