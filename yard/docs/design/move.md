@@ -462,10 +462,11 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 | `failed_test_pattern` | cargo-nextest's failure line, measured from a real failing run before the batch starts |
 | `required_checks` | `["CI"]` |
 | `main_checks` | `["CI"]` |
-| Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md, Amendment 2026-12-09). Today the old tools hold this by hand |
+| Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md, Amendment 2026-12-09). Today the old tools hold this by hand. A ticket marked `fixes_main` merges through the hold, as order.md section 4 gives it, which carries Fiber's rule that the nightly's fix merges |
 | `lanes` | 2 for the batch. The old tools keep their lanes on the same host and the same subscriptions |
 | Docs | `always`: `AGENTS.md`, `docs/workflow.md`, `GLOSSARY.md`. `by_step` build: `docs/code-quality.md`, `docs/code-quality/lints.md`, `docs/testing.md`. `by_label` `area:tui`: `docs/testing/screens.md`, `docs/testing/fakes.md`. `rule`: "When code and a doc disagree, the doc wins." |
 | Models | The builder and its reviewer come from different model families, as Fiber's workflow requires. A model the old tools keep out of review stays out |
+| Pull requests | Opened as drafts, with the `mutants` label, and marked ready when the review rounds are done (below) |
 | Round limit | 4. Rounds 2 and 3 need the flywheel role's grant, which on yard is an unpark with a ruling |
 | Parks | Process parks (rounds, CI, the nightly, PR shape) go to flywheel. Spec gaps, builder questions and anything a user sees go to surveyor. Host and tool parks go to switchyard. The workaround that sends yard's own parks to design ends before Fiber is configured |
 
@@ -479,8 +480,9 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 | F4 | `failed_test_pattern` for cargo-nextest, measured, and the local check's time on the box read from the old tools' gate journals | Yard coordinator |
 | F5 | A second review for named paths (below) | Yard ticket |
 | F6 | The charters for flywheel and surveyor on yard: what each decides and which parks it takes | Each role, ratified by the other |
-| F7 | The old tools' figure for hands per merged ticket, for the same kinds of ticket as the batch, counted before the batch starts | Flywheel |
+| F7 | The old tools' figure for hands per merged ticket, for the batch's kind of ticket. Counted on 2026-12-12 over 7 merged `ready-for-agent` tickets: a median of 1 flywheel ruling and a mean of 2.3, or 2 and 3.3 counting the mark-ready step. `needs-plan` tickets take 6 to 15 | Done |
 | F8 | t-350's findings that a second repo needs | Yard tickets |
+| F9 | Draft pull requests (below) | Yard ticket |
 
 ### A second review for named paths
 
@@ -507,6 +509,23 @@ The paths are prefixes, so a test file beside the code matches too: weakening a 
 When a pushed head's diff touches a named path, the merge waits for one more review, from a model family neither the builder nor the first reviewer used, or for an approval by `role` on the PR. The wait is a merge wait with cause `second_review`, not a park. Its findings go through the usual fix rounds. A diff that changes what a required check does needs `role`'s approval whatever the paths, as Fiber's workflow already says.
 
 Until F5 merges, the batch carries no ticket that touches a named path.
+
+### Draft pull requests
+
+Fiber's workflow keeps a pull request a draft until its review loop is done. Its CI runs a smaller selection on a draft and reports it as `CI (draft)`, and marking the PR ready runs the full selection at the same head and reports the required `CI`. A PR opened ready would run the full selection on every fix push. Yard opens every PR ready today.
+
+A repo's config says so:
+
+```toml
+[repos."<owner>/<name>".pull_requests]
+draft = true
+labels = ["mutants"]
+draft_checks = ["CI (draft)"]
+```
+
+With `draft` set, yard opens the PR as a draft carrying `labels`. While it is a draft, CI on a pushed head is judged against `draft_checks` in place of `required_checks`, so the review rounds and their fix pushes go on as today. When the last review round ends with no open finding, yard marks the PR ready and the head waits for `required_checks` as usual. A head pushed after that, by a fix for a failed check, keeps the PR ready. Marking ready is yard's own GitHub call, made with yardd's credentials, so a lane needs no new permission.
+
+Until F9 merges, Fiber's flywheel marks each batch PR ready by hand when its review is done, as it does for the old tools. That counts as a hand in the batch's measures.
 
 ### Not in the batch
 
