@@ -17,6 +17,7 @@ use super::position::{
     REVIEWS, Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen,
     stuck_seen,
 };
+use super::review_gate::{self, Act, ReviewGate};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
@@ -39,6 +40,7 @@ use crate::store::{
     WIP_SAVED, command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, LockWatch, RunId, TicketId, Tier, Timestamp};
+use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -97,6 +99,13 @@ pub struct Config {
     /// host before any model turn, with the same error, before the step
     /// stops dispatching here (models.md, amendment 2026-12-11).
     pub dispatch_stop_after: u32,
+    /// The repo's `failed_test_pattern`, with which main's failed CI logs
+    /// are read for the known failing tests a brief names. `None`: the
+    /// libtest line.
+    pub failed_test_pattern: Option<crate::ports::github::TestPatterns>,
+    /// The repo's `second_review`, as the merge step reads it: `None` when
+    /// it sets none (move.md, "A second review for named paths").
+    pub second_review: Option<crate::config::SecondReviewGate>,
 }
 
 pub struct Conductor<'a> {
@@ -382,6 +391,9 @@ fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
 /// releases it at once whatever copies remain.
 struct PassLock(File);
 
+/// The pipeline node of the second review for named paths.
+const SECOND_REVIEW: &str = "second_review";
+
 /// One call of [`Conductor::step`]: its arguments and the families that
 /// wrote the change, which the arms split out of it, and the jobs they
 /// launch, read. The arms live in their own functions so `step`'s frame
@@ -478,7 +490,11 @@ impl Conductor<'_> {
         // Whether this pass has found the worktree where the record has it.
         let mut located = false;
         loop {
-            let facts = Facts::fold(&self.events(ticket.id)?);
+            // The counter is read before the events, so a `trust-on` between
+            // the two leaves this pass with the older value, and fenced.
+            let epoch = self.store.review_epoch()?;
+            let mut facts = Facts::fold(&self.events(ticket.id)?);
+            facts.review_epoch = epoch;
             // The worktree is read before the PR: a failed or limited read
             // of the old head must not hold back the new one. A requested
             // close reads no PR and holds its own claim below.
@@ -1249,12 +1265,97 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Start `act` under the review gate (identities.md, the amendment of
+    /// 2026-12-06): read the review trust counter again, and when it is not
+    /// the one this pass read with its events, record
+    /// [`crate::store::REVIEW_PASS_FENCED`] and give `None`, so the pass does
+    /// neither the post nor the merge and ends. The gate is held until the
+    /// returned guard drops, at the end of the act's call to GitHub.
+    fn gated<'g>(
+        &self,
+        gate: &'g ReviewGate,
+        act: Act,
+        ticket: TicketId,
+        facts: &Facts,
+    ) -> Result<Option<review_gate::Shared<'g>>, ConductorError> {
+        gate.before_check(act);
+        let held = gate.shared();
+        let now = self.store.review_epoch()?;
+        if now != facts.review_epoch {
+            drop(held);
+            let payload = json!({
+                "ticket": ticket.to_string(),
+                "about": act.word(),
+                "read": facts.review_epoch,
+                "now": now,
+            });
+            self.store
+                .append_event(ticket, crate::store::REVIEW_PASS_FENCED, &payload)?;
+            return Ok(None);
+        }
+        gate.after_check(act);
+        Ok(Some(held))
+    }
+
+    /// With review trust on, whether `head`'s newest `yard/review` was
+    /// posted under a lower counter than this pass read, or has none recorded
+    /// (`recorded`: it was posted by this pass, which records before it
+    /// posts; or the record held the head before `trust-on` and shows a
+    /// merge tried on it or no review of it since): then the reviews and verifies on it are asked for
+    /// again ([`crate::store::REVIEW_ASKED_AGAIN`]), once per counter, and
+    /// the head is not merged on that status.
+    fn asked_again(
+        &self,
+        ticket: TicketId,
+        head: &CommitSha,
+        facts: &Facts,
+        recorded: bool,
+    ) -> Result<bool, ConductorError> {
+        if facts.review_epoch == 0 {
+            return Ok(false);
+        }
+        let rows = self.store.events(ticket)?;
+        let already = rows.iter().any(|row| {
+            row.name == crate::store::REVIEW_ASKED_AGAIN
+                && row.payload["commit"] == head.0
+                && row.payload["epoch"] == facts.review_epoch
+        });
+        if already {
+            return Ok(false);
+        }
+        let stale = match self.store.review_post_epoch(ticket, head)? {
+            Some(posted) => posted < facts.review_epoch,
+            // No counter recorded: the status may be one posted before the
+            // upgrade, which wrote none. A head the record held before
+            // `trust-on` (an event on it, or a merge refused on it) may carry
+            // such a status; a head first seen after it cannot.
+            None => {
+                // `recorded`: the post was recorded before it went out, so
+                // none now means the record of its counter was lost.
+                recorded
+                    || self.store.head_older_than_trust(ticket, head)?
+                    || rows.iter().any(|row| {
+                        matches!(
+                            Event::from_row(row),
+                            Ok(Event::MergeRefused { commit, .. }) if commit == *head
+                        )
+                    })
+            }
+        };
+        if stale {
+            let payload = json!({"commit": head.0, "epoch": facts.review_epoch});
+            self.store
+                .append_event(ticket, crate::store::REVIEW_ASKED_AGAIN, &payload)?;
+        }
+        Ok(stale)
+    }
+
     /// The actor a `kind` job's record carries: the review worker's, for a
     /// job that was sent to it. A job that ran where it ran before trust,
     /// and so is not the review worker's, carries none and does not count.
     fn recorded_by(&self, job: JobId, kind: JobKind) -> Result<Option<String>, StoreError> {
         match self.jobs.recorded_by(kind) {
-            Some(by) if self.store.job_review_sent(job)? => Ok(Some(by)),
+            Some(by) if self.store.job_to_review_worker(job)? => Ok(Some(by)),
             _ => Ok(None),
         }
     }
@@ -1325,7 +1426,7 @@ impl Conductor<'_> {
     }
 
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
-        let rows = crate::store::counting(self.store.events(ticket)?, self.store.review_trusted()?);
+        let rows = self.store.counting(self.store.events(ticket)?)?;
         let read = |row| {
             Event::from_row(&row).map_err(|source| ConductorError::BadEvent {
                 seq: row.seq,
@@ -1884,13 +1985,22 @@ impl Conductor<'_> {
         // Only the jobs that write to the branch are told of the work on it:
         // build, diagnose and fix, the repairs of a failed check and of a
         // conflicting merge of main included, which run as a build or fix job.
-        let existing = match step {
-            Step::Diagnose | Step::Build | Step::Fix => self.existing_work(ticket)?,
-            Step::Check if facts.check_failed.is_some() => self.existing_work(ticket)?,
-            Step::MergeMain if facts.merge_repair.is_some() => self.existing_work(ticket)?,
-            _ => None,
+        // They are also the jobs that run the tests, and are told main's
+        // known failing tests (order.md section 4).
+        let writes = match step {
+            Step::Diagnose | Step::Build | Step::Fix => true,
+            Step::Check => facts.check_failed.is_some(),
+            Step::MergeMain => facts.merge_repair.is_some(),
+            _ => false,
         };
-        let brief = self.brief(ticket, existing.as_deref())?;
+        let existing = match writes {
+            true => self.existing_work(ticket)?,
+            false => None,
+        };
+        let mut brief = self.brief(ticket, existing.as_deref())?;
+        if writes {
+            brief.push_str(&known_failures_note(&self.known_failures(ticket)?));
+        }
         let event = match step {
             Step::Claim => {
                 // The host goes in the record before anything touches its
@@ -2181,6 +2291,12 @@ impl Conductor<'_> {
                 // `fixes_main` pass through a red main included (move.md,
                 // section 3): the ticket keeps its place and waits.
                 self.check_merge_hold(ticket.id)?;
+                // A head that touches the second review's paths waits for
+                // that review or the role's approval; its first sight is
+                // recorded, and the walk then runs the review.
+                if self.check_second_review(ticket.id, facts)? {
+                    return Ok(());
+                }
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
@@ -2206,7 +2322,22 @@ impl Conductor<'_> {
                     }
                     checked_base = Some(before);
                 }
-                github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                let gate = ReviewGate::of(self.store);
+                {
+                    let Some(_act) = self.gated(&gate, Act::Post, ticket.id, facts)? else {
+                        return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                    };
+                    if self.asked_again(ticket.id, head, facts, false)? {
+                        return Ok(());
+                    }
+                    self.store.record_review_post(
+                        ticket.id,
+                        &ticket.repo,
+                        head,
+                        facts.review_epoch,
+                    )?;
+                    github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                }
                 // A 405 clears on its own often enough (a check still due, main
                 // merged at the same moment, a branch behind under a strict
                 // ruleset) that it is a wait, not a pass error (#172).
@@ -2224,6 +2355,15 @@ impl Conductor<'_> {
                         self.append(ticket.id, &event)?;
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
+                }
+                let Some(_act) = self.gated(&gate, Act::Merge, ticket.id, facts)? else {
+                    return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                };
+                // The status on the head must be the one posted under this
+                // counter; one posted under a lower one, or with none recorded,
+                // is not merged on.
+                if self.asked_again(ticket.id, head, facts, true)? {
+                    return Ok(());
                 }
                 // A lock whose lease ran out may be another's by now: this
                 // pass does not merge, and takes its turn again.
@@ -2767,6 +2907,14 @@ impl Conductor<'_> {
         let kind = match REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) {
             Some(kind) => kind,
             None if !facts.resolution.is_empty() => ReviewKind::Merge,
+            None if facts.second_review_runs()
+                && !facts
+                    .reviewed_nodes
+                    .iter()
+                    .any(|node| node == SECOND_REVIEW) =>
+            {
+                return self.second_review_step(at, brief);
+            }
             None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
         };
         let job_kind = match kind {
@@ -2837,6 +2985,131 @@ impl Conductor<'_> {
             .to_record()
         };
         let by = self.recorded_by(job, job_kind)?;
+        let event = |review, findings: &[FindingId]| {
+            event(review, findings).map(|record| recorded_by(record, by.as_deref()))
+        };
+        let held = self.held(ticket.id);
+        self.store
+            .record_review(held, kind, &commit, job, &findings, event)?;
+        Ok(())
+    }
+
+    /// The `second_review` node's review: a code review by a model family
+    /// none of the ticket's build, fix and first review jobs used, of a head
+    /// that touches the repo's `second_review` paths. With no family left
+    /// it waits as a second review does, until `role` approves.
+    fn second_review_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
+        let StepRun {
+            step,
+            ticket,
+            facts,
+            authors,
+            ..
+        } = at;
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let commit = need(&facts.head, "a commit")?.clone();
+        let paths = facts
+            .second_review
+            .as_ref()
+            .map(|due| due.paths.join(", "))
+            .unwrap_or_default();
+        let brief = format!(
+            "{brief}\n\n## Second review\n\nThe diff touches paths this repo names for a \
+             second review: {paths}. Read the whole change, those paths most closely.\n\n{}",
+            self.author_claims(ticket)?
+        );
+        // The first reviews' families, besides the authors': every review
+        // job started up to the last first review the record names, a
+        // failed attempt on a family included. Jobs after it are this
+        // round's second review's own attempts.
+        let events = self.events(ticket.id)?;
+        let reviews = |second: bool| {
+            events.iter().filter_map(move |event| match event {
+                Event::Reviewed {
+                    job, node, kind, ..
+                } if (node
+                    .as_deref()
+                    .unwrap_or(crate::conductor::event::default_review_node(*kind))
+                    == SECOND_REVIEW)
+                    == second =>
+                {
+                    Some(*job)
+                }
+                _ => None,
+            })
+        };
+        let last_first = reviews(false).max();
+        let earlier_seconds: Vec<JobId> = reviews(true).collect();
+        let mut families = authors.to_vec();
+        for job in self.store.jobs(ticket.id)? {
+            if let Some(family) = job.family
+                && matches!(job.kind, JobKind::Review | JobKind::Behaviour)
+                && Some(job.id) <= last_first
+                && !earlier_seconds.contains(&job.id)
+                && !families.contains(&family)
+            {
+                families.push(family);
+            }
+        }
+        let role = self
+            .config()
+            .second_review
+            .as_ref()
+            .map_or_else(String::new, |gate| gate.role.clone());
+        let none_left = |step| {
+            Halt::Wait(
+                step,
+                Wait::SecondReview(format!(
+                    "no third model family is configured in the review list (used: {}): \
+                     the merge waits for {role}'s approval of {commit} (`yard approve`)",
+                    families.join(", ")
+                )),
+            )
+        };
+        let third = StepRun {
+            authors: &families,
+            ..at
+        };
+        let (job, result) = match self.step_job(
+            third,
+            JobKind::Review,
+            worktree,
+            brief,
+            Vec::new(),
+            Some(&commit),
+        ) {
+            Ok(done) => done,
+            Err(Halt::Wait(step, Wait::NoModel(_))) => return Err(none_left(step)),
+            Err(Halt::Wait(step, Wait::Quota(_, out)))
+                if out.iter().all(|why| {
+                    families
+                        .iter()
+                        .any(|family| *why == crate::ports::job_runner::live::family_why(family))
+                }) =>
+            {
+                return Err(none_left(step));
+            }
+            Err(halt) => return Err(halt),
+        };
+        let JobOutput::Review { findings } = result.output else {
+            return Err(unusable(step, JobKind::Review, result));
+        };
+        let kind = ReviewKind::Code;
+        let causes = findings.iter().map(|(_, cause)| *cause).collect();
+        let event = |review, findings: &[FindingId]| {
+            let (commit, findings) = (commit.clone(), findings.to_vec());
+            Event::Reviewed {
+                job,
+                review,
+                commit,
+                findings,
+                kind,
+                causes,
+                node: Some(SECOND_REVIEW.to_string()),
+            }
+            .to_record()
+        };
+        let by = self.recorded_by(job, JobKind::Review)?;
         let event = |review, findings: &[FindingId]| {
             event(review, findings).map(|record| recorded_by(record, by.as_deref()))
         };
@@ -3199,6 +3472,112 @@ impl Conductor<'_> {
         }
     }
 
+    /// The merge's second review rule (move.md, "A second review for named
+    /// paths"). A pushed head whose diff touches the repo's `second_review`
+    /// paths merges once a third model family's review of it ended with no
+    /// open finding, or `role` approved it; one whose diff changes what a
+    /// required check does merges only on `role`'s approval. The first
+    /// sight of what a head touches is recorded as `second_review.due`, and
+    /// `true` says so: the walk runs again and finds the review due.
+    fn check_second_review(&self, ticket: TicketId, facts: &Facts) -> Result<bool, Halt> {
+        let config = self.config();
+        let Some(gate) = &config.second_review else {
+            return Ok(false);
+        };
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let head = need(&facts.pushed, "a pushed commit")?;
+        let changed = self.git.changed_paths(worktree)?;
+        let paths = crate::config::paths_under(&gate.paths, &changed);
+        let check = crate::config::paths_under(&gate.check_paths, &changed);
+        if paths.is_empty() && check.is_empty() {
+            return Ok(false);
+        }
+        if facts
+            .approvals
+            .iter()
+            .any(|(role, approved)| *role == gate.role && approved == head)
+        {
+            return Ok(false);
+        }
+        let due = crate::conductor::position::SecondReviewDue {
+            head: head.clone(),
+            paths,
+            check,
+            role: gate.role.clone(),
+        };
+        if facts.second_review.as_ref() != Some(&due) {
+            self.append(
+                ticket,
+                &Event::SecondReviewDue {
+                    head: due.head,
+                    paths: due.paths,
+                    check: due.check,
+                    role: due.role,
+                },
+            )?;
+            return Ok(true);
+        }
+        let approve = format!("{}'s approval of {head} (`yard approve`)", gate.role);
+        if !due.check.is_empty() {
+            return Err(Halt::Wait(
+                Step::Merge,
+                Wait::SecondReview(format!(
+                    "{approve}: the diff changes what a required check does: {}",
+                    due.check.join(", ")
+                )),
+            ));
+        }
+        if facts
+            .reviewed_nodes
+            .iter()
+            .any(|node| node == SECOND_REVIEW)
+        {
+            // A fix after the second review's findings may have run on the
+            // reviewer's own family: the review then no longer stands.
+            let events = self.events(ticket)?;
+            let reviewer = events.iter().rev().find_map(|event| match event {
+                Event::Reviewed {
+                    job, node, kind, ..
+                } if node
+                    .as_deref()
+                    .unwrap_or(crate::conductor::event::default_review_node(*kind))
+                    == SECOND_REVIEW =>
+                {
+                    Some(*job)
+                }
+                _ => None,
+            });
+            let family = match reviewer {
+                Some(job) => self
+                    .store
+                    .jobs(ticket)?
+                    .into_iter()
+                    .find(|j| j.id == job)
+                    .and_then(|j| j.family),
+                None => None,
+            };
+            if let Some(family) = family
+                && self.store.author_families(ticket)?.contains(&family)
+            {
+                return Err(Halt::Wait(
+                    Step::Merge,
+                    Wait::SecondReview(format!(
+                        "{approve}: the second review ran on {family}, which also wrote a fix \
+                         of this ticket"
+                    )),
+                ));
+            }
+            return Ok(false);
+        }
+        Err(Halt::Wait(
+            Step::Merge,
+            Wait::SecondReview(format!(
+                "a review by a third model family or {approve}: the diff touches {}",
+                due.paths.join(", ")
+            )),
+        ))
+    }
+
     /// The effective review tier of a job the step launches. The first time the
     /// branch's diff touches a deep path, the conductor records a raise to deep,
     /// which holds for the rest of the ticket. Other steps launch no job and
@@ -3256,6 +3635,45 @@ impl Conductor<'_> {
             brief.push_str(&override_section(found));
         }
         Ok(brief)
+    }
+
+    /// Main's known failing tests (order.md section 4, DECISION-trial-1),
+    /// read fresh for each brief, each by exact name once with the ticket
+    /// that owns it: first each test an open host ticket of the repo names
+    /// (the check's base run filed it, `host.filed`), with that ticket;
+    /// then, while main is red, each test main's head's failed CI logs name,
+    /// read with the repo's `failed_test_pattern`, with the ticket marked
+    /// `fixes_main` (`None`: no fix ticket yet). Empty with neither: a test
+    /// whose host ticket closed, or that main's CI no longer fails, is not
+    /// listed.
+    fn known_failures(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Vec<(String, Option<TicketId>)>, ConductorError> {
+        let mut known: Vec<(String, Option<TicketId>)> = self
+            .store
+            .open_host_failures(&ticket.repo)?
+            .into_iter()
+            .map(|(test, host)| (test, Some(host)))
+            .collect();
+        let Some(commit) = self.red_main(ticket)?.and_then(|red| red.commit) else {
+            return Ok(known);
+        };
+        let pattern = self
+            .config()
+            .failed_test_pattern
+            .as_ref()
+            .and_then(|patterns| patterns.compile().ok());
+        let fix = self.store.red_main_fix(&ticket.repo)?;
+        let github = self.github.for_ticket(ticket.id);
+        for FailedLog { log, .. } in github.failed_logs(&ticket.repo, &commit)? {
+            for test in crate::ports::github::log_failed_tests(pattern.as_ref(), &log) {
+                if !known.iter().any(|(listed, _)| *listed == test) {
+                    known.push((test, fix));
+                }
+            }
+        }
+        Ok(known)
     }
 
     /// For a ticket whose work exists on its `branch`, the paragraph that
@@ -5566,7 +5984,7 @@ impl Conductor<'_> {
                 // it runs and another is sent to the review worker.
                 if left_behind
                     && self.jobs.recorded_by(kind).is_some()
-                    && !self.store.job_review_sent(job.id)?
+                    && !self.store.job_to_review_worker(job.id)?
                 {
                     self.jobs.stop(&job.key)?;
                     let log =
@@ -6359,7 +6777,7 @@ impl Conductor<'_> {
     /// With none, one about to start: where the runner routes it now.
     fn exec_host(&self, kind: JobKind, job: Option<JobId>) -> Result<String, StoreError> {
         let routed = match job {
-            Some(job) => is_reviewer(kind) && self.store.job_review_sent(job)?,
+            Some(job) => is_reviewer(kind) && self.store.job_to_review_worker(job)?,
             None => self.jobs.recorded_by(kind).is_some(),
         };
         Ok(match routed {
@@ -6570,6 +6988,29 @@ fn main_red_note(repo: &str, red: &RedMain) -> String {
          and its check runs again once main is green.\n",
         red.what()
     )
+}
+
+/// The section a brief of a job that runs the tests gets listing main's
+/// known failing tests (order.md section 4); nothing when there are none.
+fn known_failures_note(known: &[(String, Option<TicketId>)]) -> String {
+    if known.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from(
+        "\n\n## Main's known failing tests\n\nThese tests fail on main now, each with the \
+         ticket that owns it:\n\n",
+    );
+    for (test, owner) in known {
+        let owner = owner.map_or_else(|| "no fix ticket yet".to_string(), |id| id.to_string());
+        text.push_str(&format!("- `{test}`: {owner}\n"));
+    }
+    text.push_str(
+        "\nWhen your test run fails only on tests named here, by exact name, the failures are \
+         main's, not yours: do not end blocked for them. Finish the ticket and end `done`, with \
+         a line in `check` naming them as main's known failures, each with its ticket. A failure \
+         of any test not named here is yours.\n",
+    );
+    text
 }
 
 /// The job whose `no_block` retry is recorded: its log and runner handle.
@@ -8815,6 +9256,7 @@ mod tests {
             lane_token: no_lane_token(),
             policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
             review: None,
+            order_review: None,
             send_mid_run,
         };
         let job = JobHandle(format!("t-{}-build-1000-1", id.0));

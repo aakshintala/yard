@@ -153,6 +153,8 @@ impl World {
                 pr_template: Default::default(),
                 title_max: 80,
                 dispatch_stop_after: 5,
+                failed_test_pattern: None,
+                second_review: None,
             },
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))

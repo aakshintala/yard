@@ -509,6 +509,7 @@ impl Server {
                 repo,
                 workflows,
                 read_only,
+                ..
             } => gh_token(
                 &self.config.get(),
                 &caller.actor,
@@ -609,13 +610,46 @@ impl Server {
                 super::tools::deploy(&store, &self.config.get(), &*self.lanes, sha, named(by)?)
             }
             Command::Review {
+                command: ReviewCommand::AutoMerge,
+            } => {
+                let config = self.config.get();
+                let repos: serde_json::Map<String, serde_json::Value> = config
+                    .repos
+                    .keys()
+                    .map(|repo| {
+                        let answer = match self.lanes.allows_auto_merge(repo) {
+                            Ok(allows) => json!({"allows": allows}),
+                            Err(error) => json!({"error": error.to_string()}),
+                        };
+                        (repo.clone(), answer)
+                    })
+                    .collect();
+                Ok(Output {
+                    value: json!({"repos": repos}),
+                    text: String::new(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Review {
                 command: ReviewCommand::TrustOn,
             } => {
                 if let Some(why) = self.config.get().review_trust_refusal() {
                     return Err(CliError::Service(format!("review trust-on: {why}")));
                 }
-                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-                let trust = store.trust_reviews("admin")?;
+                let config = self.config.get();
+                let store = Store::open_configured(&config, self.clock.clone())?;
+                let repos: Vec<String> = config.repos.keys().cloned().collect();
+                let lanes = &self.lanes;
+                let trust = crate::conductor::review_gate::trust_on(
+                    &store,
+                    &repos,
+                    &|repo| lanes.allows_auto_merge(repo).map_err(|e| e.to_string()),
+                    crate::ports::github::live::GITHUB_TIMEOUT,
+                    "admin",
+                )
+                .map_err(|why| CliError::Service(format!("review trust-on: {why}")))?;
                 Ok(Output {
                     value: json!({"at": trust.at.0, "by": trust.by}),
                     text: "review trust is on: only worker:review's review and verify \
@@ -1770,6 +1804,13 @@ pub fn status(
     // parked ticket, or one waiting to be admitted, keeps its claim and takes
     // none.
     let merge_held = store.merge_holds()?;
+    // Tickets whose merge waits for a second review or a role's approval
+    // (move.md, "A second review for named paths").
+    let second_review: Vec<_> = store
+        .open_waits()?
+        .into_iter()
+        .filter(|open| open.cause.as_deref() == Some("second_review"))
+        .collect();
     let mut merge_held_lanes = 0;
     for (ticket, _) in &merge_held {
         if held.contains(ticket) && dispatcher::takes_lane(&store, *ticket)? {
@@ -1975,6 +2016,11 @@ pub fn status(
             "since": hold.since,
         })).collect::<Vec<_>>(),
         "merge_held_lanes": merge_held_lanes,
+        "second_review": second_review.iter().map(|open| json!({
+            "ticket": open.ticket,
+            "detail": open.detail,
+            "since": open.since.0,
+        })).collect::<Vec<_>>(),
         "conditions": conditions.iter().map(|open| json!({
             "name": open.name,
             "role": open.role,
@@ -2023,6 +2069,13 @@ pub fn status(
     text += &format!("\nmerge held: {}", list(ids.collect()));
     if !merge_held.is_empty() {
         text += &format!(" ({merge_held_lanes} lanes held by merge holds)");
+    }
+    for open in &second_review {
+        text += &format!(
+            "\nmerge waits on a second review: {}: {}",
+            open.ticket,
+            open.detail.as_deref().unwrap_or("")
+        );
     }
     text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
     text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
@@ -2219,6 +2272,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }
+        | Command::Approve { .. }
         | Command::Adopt { .. }
         | Command::Park { .. }
         | Command::Diagnose { .. }
@@ -2350,6 +2404,7 @@ fn adds_for_a_role(command: &Command) -> bool {
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
+        | Command::Approve { by, .. }
         | Command::Unpark(crate::cli::UnparkArgs { by, .. })
         | Command::Adopt { by, .. }
         | Command::Import {
@@ -2483,8 +2538,12 @@ impl Facts for StoreFacts<'_> {
         Facts::repo(&self.store()?, ticket)
     }
 
-    fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
-        self.store()?.review_launched(repo)
+    fn review_grant(
+        &self,
+        repo: &str,
+        job: Option<&str>,
+    ) -> Result<Result<(), String>, StoreError> {
+        self.store()?.review_grant(repo, job)
     }
 
     fn commitment_role(&self, id: i64) -> Result<String, StoreError> {

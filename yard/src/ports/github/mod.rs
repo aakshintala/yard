@@ -641,6 +641,17 @@ pub trait GitHub {
         Ok(None)
     }
 
+    /// Whether the repo allows GitHub's auto-merge, which would merge on a
+    /// passing `yard/review` that `yardd` did not act on (identities.md, the
+    /// amendment of 2026-12-06). An adapter that cannot say answers an
+    /// error, so nothing is taken as off that was not read.
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        Err(PortError::Failed {
+            port: "github",
+            message: format!("this GitHub adapter cannot read whether {repo} allows auto-merge"),
+        })
+    }
+
     /// The checks on `reference` still to finish, each Actions check with
     /// its run and platform, for the alert a CI wait sends. It costs one call
     /// for each, so it is asked for only when an alert is due. An adapter that
@@ -879,6 +890,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.base_head(repo))
     }
 
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.allows_auto_merge(repo))
+    }
+
     fn merged_pr(
         &self,
         repo: &str,
@@ -904,6 +919,36 @@ impl GitHub for ForTicket<'_> {
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
     }
+}
+
+/// The tests a CI job log names as failed: with the repo's
+/// `failed_test_pattern` when it has one, else the libtest line. GitHub puts
+/// a timestamp before each line; a pattern is matched against the line
+/// without it.
+pub fn log_failed_tests(pattern: Option<&FailedTestPattern>, log: &str) -> Vec<String> {
+    let Some(pattern) = pattern else {
+        return failed_tests(log);
+    };
+    let plain: Vec<&str> = log
+        .lines()
+        .map(|line| match line.split_once(' ') {
+            Some((stamp, rest)) if is_log_timestamp(stamp) => rest,
+            _ => line,
+        })
+        .collect();
+    pattern.failed_tests(&plain.join("\n"))
+}
+
+/// Whether `word` is the timestamp GitHub puts before each line of a job log
+/// (`2026-12-01T10:00:01.1234567Z`).
+fn is_log_timestamp(word: &str) -> bool {
+    let b = word.as_bytes();
+    b.len() >= 20
+        && b.ends_with(b"Z")
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[..4].iter().all(u8::is_ascii_digit)
 }
 
 /// The tests a test log says failed, in the order it names them, each once.
