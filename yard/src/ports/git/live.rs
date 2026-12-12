@@ -1038,6 +1038,33 @@ impl LiveGit {
             .collect())
     }
 
+    /// The text of file `path` at `rev`, or `None` when the tree lacks it
+    /// or it is a directory or a symlink. `ls-tree` succeeds with no output
+    /// for a path the tree lacks and fails for a rev it cannot read: an
+    /// unreadable rev is an error, not a missing file.
+    fn file_at(
+        &self,
+        worktree: &Worktree,
+        rev: &str,
+        path: &str,
+    ) -> Result<Option<String>, PortError> {
+        let path = git_path(path);
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let listed = self.git(&worktree.path, &["ls-tree", "-z", rev, "--", path.as_str()])?;
+        let object = listed.split('\0').find_map(|entry| {
+            let (meta, name) = entry.split_once('\t')?;
+            let mut meta = meta.split(' ');
+            let (mode, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
+            (name == path && matches!(mode, "100644" | "100755") && kind == "blob")
+                .then(|| object.to_string())
+        });
+        object
+            .map(|object| self.blob(&worktree.path, &object))
+            .transpose()
+    }
+
     /// The text of blob `object`, as stored.
     fn blob(&self, dir: &Path, object: &str) -> Result<String, PortError> {
         let args = ["cat-file", "blob", object];
@@ -2579,30 +2606,24 @@ impl Git for LiveGit {
         path: &str,
         line: &str,
     ) -> Result<bool, PortError> {
-        let path = git_path(path);
-        if path.is_empty() {
-            return Ok(false);
-        }
-        // `ls-tree` succeeds with no output for a path the tree lacks and
-        // fails for a commit it cannot read: an unreadable commit is an
-        // error, not a missing file. A directory or a symlink holds no line.
-        let listed = self.git(
-            &worktree.path,
-            &["ls-tree", "-z", commit.0.as_str(), "--", path.as_str()],
-        )?;
-        let object = listed.split('\0').find_map(|entry| {
-            let (meta, name) = entry.split_once('\t')?;
-            let mut meta = meta.split(' ');
-            let (mode, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
-            (name == path && matches!(mode, "100644" | "100755") && kind == "blob")
-                .then(|| object.to_string())
-        });
-        let Some(object) = object else {
+        let Some(text) = self.file_at(worktree, &commit.0, path)? else {
             return Ok(false);
         };
-        let text = self.blob(&worktree.path, &object)?;
         let line = line.trim();
         Ok(!line.is_empty() && text.lines().any(|held| held.trim() == line))
+    }
+
+    fn main_holds(
+        &self,
+        worktree: &Worktree,
+        path: &str,
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let Some(text) = self.file_at(worktree, &main, path)? else {
+            return Ok(false);
+        };
+        Ok(quotes.iter().all(|quote| text.contains(quote.trim())))
     }
 
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
@@ -5830,6 +5851,29 @@ mod tests {
                 .has_line(&worktree, &unknown, "src/a.rs", "x")
                 .is_err()
         );
+    }
+
+    /// D-506-1: main holds a citation when the file is at `origin/<main>`
+    /// and holds every quote anywhere in its text; the branch's own copy
+    /// does not count.
+    #[test]
+    fn main_holds_reads_the_file_at_main_not_the_branch() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("other", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "src/a.rs", "fn f() {\n    let n = s.split(',');\n}\n");
+        sandbox.write(&worktree.path, "src/b.rs", "branch only\n");
+        sandbox.git.commit(&worktree, "t-7: split").unwrap();
+        let holds = |path: &str, quotes: &[&str]| {
+            let quotes: Vec<String> = quotes.iter().map(|q| q.to_string()).collect();
+            sandbox.git.main_holds(&worktree, path, &quotes).unwrap()
+        };
+        assert!(holds("src/a.rs", &[]));
+        assert!(holds("src/a.rs", &[" parse(s) ", "fn f()"]));
+        assert!(!holds("src/a.rs", &["s.split(',')"]));
+        assert!(!holds("src/a.rs", &["parse(s)", "s.split(',')"]));
+        assert!(!holds("src/b.rs", &[]));
+        assert!(!holds("src", &[]));
     }
 
     #[test]

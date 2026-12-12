@@ -1262,6 +1262,13 @@ impl Runner {
                 } => json(serde_json::to_value(
                     git.has_line(&worktree, &commit, &path, &line)?,
                 )),
+                GitCall::MainHolds {
+                    worktree,
+                    path,
+                    quotes,
+                } => json(serde_json::to_value(
+                    git.main_holds(&worktree, &path, &quotes)?,
+                )),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }

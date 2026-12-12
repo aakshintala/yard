@@ -3020,29 +3020,48 @@ impl Conductor<'_> {
             })
             .map(String::as_str)
             .collect();
-        let warning = (!stray.is_empty()).then(|| {
-            format!(
+        let mut warnings: Vec<String> = Vec::new();
+        if !stray.is_empty() {
+            warnings.push(format!(
                 "`titles` names no pre-existing finding or `elsewhere` string: {}; ignored",
                 stray.join(", ")
-            )
-        });
-        let preexisting: Vec<_> = findings
+            ));
+        }
+        // A pre-existing finding or an `elsewhere` string is filed as a
+        // ticket only when the code it cites is on main as it says: a
+        // branch behind main can make main's later changes read as the
+        // branch's (D-506-1). One that fails stays on this ticket, closed,
+        // and the verify's event says it was not found on main.
+        let mut filed_preexisting = Vec::new();
+        for finding in findings
             .iter()
             .filter(|finding| preexisting.contains(&finding.id))
-            .map(|finding| {
+        {
+            if self.holds_on_main(worktree, &finding.body)? {
                 let title = given_title(&titles, TitleKey::Finding(finding.id));
-                (finding.id, preexisting_ticket(ticket, finding, title, max))
-            })
-            .collect();
-        let elsewhere: Vec<_> = elsewhere
-            .into_iter()
-            .enumerate()
-            .map(|(n, text)| {
+                filed_preexisting.push((finding.id, preexisting_ticket(ticket, finding, title, max)));
+            } else {
+                warnings.push(format!(
+                    "finding {} not found on main as cited; no ticket filed",
+                    finding.id.0
+                ));
+            }
+        }
+        let preexisting = filed_preexisting;
+        let mut filed_elsewhere = Vec::new();
+        for (n, text) in elsewhere.into_iter().enumerate() {
+            if self.holds_on_main(worktree, &text)? {
                 let title = given_title(&titles, TitleKey::Elsewhere(n));
                 let new = sighting_ticket(ticket, &text, title, max);
-                (text, new)
-            })
-            .collect();
+                filed_elsewhere.push((text, new));
+            } else {
+                warnings.push(format!(
+                    "elsewhere:{n} not found on main as cited; no ticket filed: {text}"
+                ));
+            }
+        }
+        let elsewhere = filed_elsewhere;
+        let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         // Closing, filing, the new findings and `verify.done` go in
         // together, so the record never shows a verify without what it
         // closed, filed and added.
@@ -3084,6 +3103,16 @@ impl Conductor<'_> {
         self.store
             .record_verify(self.held(ticket.id), verdict, event)?;
         Ok(())
+    }
+
+    /// Whether the code `text` cites is on main as it says: its path is a
+    /// file at `origin/<main>` and holds every code span it quotes. A text
+    /// that cites no path cannot be checked and holds.
+    fn holds_on_main(&self, worktree: &Worktree, text: &str) -> Result<bool, ConductorError> {
+        let Some((path, quotes)) = citation(text) else {
+            return Ok(true);
+        };
+        Ok(self.git.main_holds(worktree, &path, &quotes)?)
     }
 
     /// A wait at merge if the ticket carries a merge hold.
@@ -6748,6 +6777,31 @@ fn sighting_ticket(from: &Ticket, text: &str, title: Option<&str>, max: usize) -
     filed(from, filed_title(title, text, max), body)
 }
 
+/// The file `text` cites and the code spans it quotes, for the on-main
+/// check (D-506-1). The file is the first `<path>:<line>` (as titles read
+/// it, [`path_line`]): the text's opening one, else the first word that is
+/// one, stripped of quotes and brackets. The quotes are its backtick spans,
+/// but for one that only names that `<path>:<line>`. `None` when it cites
+/// no `<path>:<line>`.
+fn citation(text: &str) -> Option<(String, Vec<String>)> {
+    let cited = |word: &str| {
+        let word = word.trim_matches(|c: char| "`'\"()[]{},;".contains(c));
+        path_line(word).map(|(path, _)| path.to_string())
+    };
+    let path = path_line(text.trim())
+        .map(|(path, _)| path.trim_matches('`').to_string())
+        .or_else(|| text.split_whitespace().find_map(cited))?;
+    let quotes = text
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::trim)
+        .filter(|span| !span.is_empty() && cited(span).as_deref() != Some(path.as_str()))
+        .map(str::to_string)
+        .collect();
+    Some((path, quotes))
+}
+
 /// What a `titles` key names, once its spelling is read: ` 14 ` is finding
 /// 14 and `elsewhere:00` is the first `elsewhere` string.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7205,6 +7259,28 @@ fn answered_park(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D-506-1: a finding cites the file of its first `<path>:<line>` and
+    /// quotes its backtick spans, but for the one naming that file.
+    #[test]
+    fn a_citation_is_the_first_path_line_and_the_code_quoted() {
+        let cite = |text: &str| citation(text).map(|(path, quotes)| (path, quotes.join("|")));
+        let pair = |path: &str, quotes: &str| Some((path.to_string(), quotes.to_string()));
+        assert_eq!(
+            cite("src/widget.rs:12-40: `let n = list[0];` panics on an empty list"),
+            pair("src/widget.rs", "let n = list[0];")
+        );
+        assert_eq!(
+            cite("`yard/src/config.rs:88`: `test_threads` is refused, see `deny_unknown`"),
+            pair("yard/src/config.rs", "test_threads|deny_unknown")
+        );
+        assert_eq!(
+            cite("The check drops `RUST_TEST_THREADS` (src/check.rs:9)."),
+            pair("src/check.rs", "RUST_TEST_THREADS")
+        );
+        assert_eq!(cite("src/list.rs:9: the list loses its last item"), pair("src/list.rs", ""));
+        assert_eq!(cite("`test_threads` in worker.toml is refused"), None);
+    }
 
     /// descriptions.md, section 7 and D-444-1: a title yardd files is the
     /// verify's when it fits, else `Review finding in <path>`, else the

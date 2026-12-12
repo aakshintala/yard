@@ -1,6 +1,6 @@
 # Review {{ticket}}
 
-You are reviewing the change on this branch against `origin/{{base}}`. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job: run `yard job end` once, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
+You are reviewing the change on this branch against the base it was built on: read it as `git diff origin/{{base}}...HEAD`, three dots, the merge-base diff. Never diff against the tip of `origin/{{base}}` (two dots or one end): what main gained after the branch's base would read as removed by the branch. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job: run `yard job end` once, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
 Review on two axes, following the `code-review` skill:
 - Standards: does the code follow this repo's documented standards? Tests must be reliable: no sleeps standing in for a condition, no dependence on the network, the clock or test order.

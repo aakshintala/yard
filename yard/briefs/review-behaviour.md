@@ -1,6 +1,6 @@
 # Review {{ticket}}: behaviour
 
-You are reviewing what the change on this branch makes the program do, against `origin/{{base}}`. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job: run `yard job end` once, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
+You are reviewing what the change on this branch makes the program do, against the base it was built on: read it as `git diff origin/{{base}}...HEAD`, three dots, the merge-base diff. Never diff against the tip of `origin/{{base}}` (two dots or one end): what main gained after the branch's base would read as removed by the branch. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job: run `yard job end` once, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
 Read the diff, then the code paths it touches. Find behaviour that is wrong: inputs or states that give a wrong result, a crash, lost data, a hang, a race, or an error that is swallowed. Try the edge cases: empty, one, full, repeated, interrupted halfway, run twice.
 

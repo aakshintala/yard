@@ -81,6 +81,9 @@ pub struct FakeGit {
     /// Lines `has_line` finds in no file: every other non-empty line is
     /// in every file.
     absent_lines: RefCell<Vec<String>>,
+    /// Quotes `main_holds` finds in no file at main: every other quote is
+    /// in every file `on_main` keeps.
+    absent_on_main: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -215,6 +218,7 @@ impl FakeGit {
             refuse_save_workflows: Cell::new(false),
             not_on_main: RefCell::new(Vec::new()),
             absent_lines: RefCell::new(Vec::new()),
+            absent_on_main: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             repair: Cell::new(FakeRepair::Merged),
@@ -437,6 +441,13 @@ impl FakeGit {
     pub fn set_absent_lines(&self, lines: &[&str]) {
         *self.absent_lines.borrow_mut() =
             lines.iter().map(|line| line.trim().to_string()).collect();
+    }
+
+    /// Quotes `main_holds` finds in no file at main from now on, compared
+    /// trimmed.
+    pub fn set_absent_on_main(&self, quotes: &[&str]) {
+        *self.absent_on_main.borrow_mut() =
+            quotes.iter().map(|quote| quote.trim().to_string()).collect();
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -917,6 +928,19 @@ impl Git for FakeGit {
                 .borrow()
                 .iter()
                 .any(|absent| absent == line))
+    }
+
+    fn main_holds(
+        &self,
+        _worktree: &Worktree,
+        path: &str,
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        let absent = self.absent_on_main.borrow();
+        Ok(!self.not_on_main.borrow().iter().any(|gone| gone == path)
+            && quotes
+                .iter()
+                .all(|quote| !absent.iter().any(|gone| gone == quote.trim())))
     }
 
     fn exists_on_base(&self, _repo: &str, path: &str) -> Result<bool, PortError> {
