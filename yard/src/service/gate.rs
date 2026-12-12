@@ -202,7 +202,22 @@ pub trait HoldLedger: Send + Sync {
     fn claimed(&self, key: &str, pid: Option<u32>) -> Result<(), String>;
     /// A slot was freed.
     fn dropped(&self, key: &str);
+    /// The holds kept for `host`, as last written; none when they cannot be
+    /// read.
+    fn holds(&self, _host: &str) -> Vec<crate::store::SlotHold> {
+        Vec::new()
+    }
+    /// The hold of `key` now ends at `until_ms`: its guard still runs.
+    fn extended(&self, _key: &str, _until_ms: i64) {}
+    /// Whether yardd runs `host`, so its processes can be asked after.
+    fn runs_here(&self, _host: &str) -> bool {
+        false
+    }
 }
+
+/// How often a waiting build reads the kept holds for one past its end whose
+/// guard is gone.
+const ENDS_EVERY: Duration = Duration::from_secs(5);
 
 /// Why a build may not start now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,6 +314,9 @@ struct Taken {
     /// them, each with when it is given back if none does. Kept with the hold
     /// (`claim_by_ms`), so a restart restores it with the same end.
     unclaimed: HashMap<String, Instant>,
+    /// When the kept holds were last read for one past its end whose guard
+    /// is gone ([`BuildSlots::reap_ended`]).
+    ends_read: Option<Instant>,
     /// The repos whose build cache is being cleared, each with how many
     /// clears: no build of one takes a slot meanwhile.
     clearing: HashMap<String, usize>,
@@ -365,12 +383,17 @@ impl Taken {
             .map(|(key, _)| key.clone())
             .collect();
         for key in &overdue {
-            self.unclaimed.remove(key);
-            self.keys.remove(key);
-            self.numbers.remove(key);
-            self.handles.retain(|_, held| held != key);
+            self.give_back(key);
         }
         overdue
+    }
+
+    /// Give back the slot `key` holds.
+    fn give_back(&mut self, key: &str) {
+        self.unclaimed.remove(key);
+        self.keys.remove(key);
+        self.numbers.remove(key);
+        self.handles.retain(|_, held| held != key);
     }
 
     /// The lowest slot number, from 1, that no key holds.
@@ -504,6 +527,50 @@ impl BuildSlots {
         if let Some((_, ledger)) = self.ledger.get() {
             ledger.dropped(key);
         }
+    }
+
+    /// Give back every claimed slot whose hold is past its end and whose
+    /// guard and command's group are gone, as yardd's start does
+    /// ([`super::reserve_unfinished`]): a guard killed outright never frees
+    /// its slot. A hold whose guard still runs is extended. A hold on a host
+    /// yardd does not run is left alone. Reads the kept
+    /// holds at most every [`ENDS_EVERY`]; whether a slot was given back.
+    fn reap_ended(&self, taken: &mut Taken) -> bool {
+        let Some((host, ledger)) = self.ledger.get() else {
+            return false;
+        };
+        if taken.ends_read.is_some_and(|at| at.elapsed() < ENDS_EVERY) {
+            return false;
+        }
+        taken.ends_read = Some(Instant::now());
+        let now_ms = crate::ports::job_runner::remote::now_ms();
+        let here = ledger.runs_here(host);
+        let mut gave = false;
+        for hold in ledger.holds(host) {
+            let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+            let claimed = hold.claim_by_ms.is_none() && !taken.unclaimed.contains_key(&hold.key);
+            let run = hold.key.contains(super::slot::MARK);
+            if !run || !ended || !claimed || !taken.keys.contains_key(&hold.key) {
+                continue;
+            }
+            // A worker's guard and group cannot be asked after from here:
+            // its hold is kept, as nothing says its command is gone.
+            if !here {
+                continue;
+            }
+            if super::slot::guard_alive(&hold) {
+                let grace = i64::try_from(HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
+                ledger.extended(&hold.key, now_ms.saturating_add(grace));
+            } else {
+                taken.give_back(&hold.key);
+                ledger.dropped(&hold.key);
+                gave = true;
+            }
+        }
+        if gave {
+            self.changed.notify_all();
+        }
+        gave
     }
 
     /// Change the cap. A job already running keeps its slot; when the cap
@@ -914,6 +981,7 @@ impl BuildSlots {
                 self.forget(&reaped);
             }
             let why = match taken.held(self.cap(), need) {
+                Some(_) if self.reap_ended(&mut taken) => continue,
                 Some(why) => why,
                 None => {
                     // The slot is given only once its hold is kept, so a

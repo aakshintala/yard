@@ -1873,6 +1873,29 @@ impl gate::HoldLedger for StoreHolds {
             eprintln!("yardd: dropping the slot hold {key}: {error}");
         }
     }
+    fn holds(&self, host: &str) -> Vec<crate::store::SlotHold> {
+        match Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.slot_holds(host))
+        {
+            Ok(holds) => holds,
+            Err(error) => {
+                eprintln!("yardd: reading the slot holds of {host}: {error}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn extended(&self, key: &str, until_ms: i64) {
+        let extended = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.extend_slot_hold(key, until_ms));
+        if let Err(error) = extended {
+            eprintln!("yardd: extending the slot hold {key}: {error}");
+        }
+    }
+
+    fn runs_here(&self, host: &str) -> bool {
+        !self.config.remote(host)
+    }
 }
 
 /// The state `yardd` starts with: its keys and, from `store`, a pause given
