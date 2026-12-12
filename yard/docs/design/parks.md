@@ -32,6 +32,15 @@ The rule for the conductor and for every new failure it learns to see:
 | Clears with no change to the ticket, its branch or a decision: a GitHub outage, a rate limit, a host whose worker is not connected, CI still running, a red main | A wait. It holds no build slot, is retried on the dispatcher's tick, and does not count toward `pass_failed` |
 | Needs someone to change the ticket, its branch, a document or a decision | A park |
 
+A job that did not finish is retried once before the ticket parks (DECISION-pipeline-3, D-546-1). Two cases share one retry per job kind and commit:
+
+| Case | Rule |
+|---|---|
+| Ended its turn with no result recorded (`no_result`) | As before: a fresh job with the brief unchanged, plus what the first job left uncommitted |
+| Cut short (`cut`): a model job whose supervisor or host went with no end recorded (the job's `exit` is `lost`: a restart, a lost worker), or whose harness process was killed with no result line while its supervisor lived (the record says `cut`) | The same: a fresh job in a new session, even on a `continue` node, with the same brief and the same note about uncommitted work. The note is added on every runner, with the way to end only where jobs end through `yard job end` |
+
+The retry is logged as `job.retried` with the first job's id and its rule. A second cut or no-result on the same commit, in either order, parks `job_failed` as today. A timeout, a stop, a harness that reported an error or a limit, and a check or command job are not cuts and keep their own rules; `check.lost` is unchanged.
+
 Built or filed: a GitHub 5xx or transport error waits (#189); a refused merge waits up to its cap (#189); a host with no connected worker waits (#175); a main whose CI is still running is not red (#164, #171).
 
 A wait has no end, so one that lasts needs a voice. `yardd` keeps one record per condition, not per ticket: `github`, `host:<name>`, `main:<repo>` and `ci:<repo>`, a host's guards, `host:<name>:disk` and `host:<name>:memory` (repos.md section 5), and `host:<name>:harness`, a ticket marked for the host whose step has no harness entry the host can run (D-164-1). While the host's worker is not connected, the wait ends on the tick its ticket loses the host mark or a `not-harness` mark it waited under, which `yardd` reads from its own state, but sends no harness alert, since entries cannot be read: worker.md's alert that the host is down is the voice (D-164-2, D-341-1). The first three open when the first pass waits on them. `ci:<repo>` opens when a ticket of the repo has waited on one head's checks for `[waits] ci_minutes` (default 60), counted from the step that began the wait, not from the push, since CI running for less than that is the common path; it closes when no ticket of the repo is past that time.
@@ -57,7 +66,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 |---|---|---|
 | `questions` | The role that filed the ticket; surveyor when no role did | The filer knows what was meant |
 | `question` (pipeline.md, P3) | By the question's `kind`: `design` surveyor, `process` flywheel, `tools` switchyard | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
-| `spec_gap` (review-rounds.md) | The role that filed the ticket; surveyor when no role did | The same |
+| `spec_gap` (review-rounds.md) | The role that filed the ticket; when no role did, the repo's `import.triage` role, and surveyor when that is unset | The same |
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |
 | `cause_not_found` (review-rounds.md) | surveyor | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
@@ -72,7 +81,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `round_limit` | flywheel | A brake |
 | `no_progress` | flywheel | A brake |
 | `branch_missing` (move.md section 4) | flywheel | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
-| `spend.stopped` | flywheel | A brake: the ticket's cost passed eight times the upper median cost of its repo's merged tickets. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
+| `spend.stopped` | flywheel | A brake: the ticket's cost passed eight times the upper median cost of its repo's merged tickets of the same effective tier, or of all its repo's merged tickets when fewer than 3 share its tier (`median_of` `tier` or `all`, `median_tier` naming the tier; D-547-1). It catches a ticket costing far more than its peers; a ticket that keeps looping parks through `round_limit` and `no_progress`. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
 | `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who. A role whose `parks` list holds `stopped` takes it, as for any reason; with none, flywheel. The stop's `report` goes to the same role, and none is sent when that role is the stopper |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |
 | `environment` (review-rounds.md) | switchyard | The host or a tool failed, not the change |

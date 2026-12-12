@@ -461,7 +461,7 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 | `check` | `scripts/check`. Its last line is `scripts/check: PASS` or `scripts/check: FAIL (exit N)` |
 | `failed_test_pattern` | cargo-nextest's failure line, measured from a real failing run before the batch starts |
 | `required_checks` | `["CI"]` |
-| `main_checks` | `["CI"]` |
+| `main_checks` | `["CI"]`, with `red_main_holds_merges = false` (order.md, Amendment 2026-12-12). Fiber's workflow says a red post-merge run never holds merges: `main` is fixed forward, and each failure is a red `main` bug that the next ticket choice takes first. So a red `CI` on `main` holds no merge, while a ticket that fails only on main's break waits `main_red` and is not sent to a fix round. Until O10 merges, `main_checks` is `["no-check-holds-merges"]`, which loses that wait |
 | Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md, Amendment 2026-12-09). Today the old tools hold this by hand. A ticket marked `fixes_main` merges through the hold, as order.md section 4 gives it, which carries Fiber's rule that the nightly's fix merges |
 | `lanes` | 2 for the batch. The old tools keep their lanes on the same host and the same subscriptions |
 | Docs | `always`: `AGENTS.md`, `docs/workflow.md`, `GLOSSARY.md`. `by_step` build: `docs/code-quality.md`, `docs/code-quality/lints.md`, `docs/testing.md`. `by_label` `area:tui`: `docs/testing/screens.md`, `docs/testing/fakes.md`. `rule`: "When code and a doc disagree, the doc wins." |

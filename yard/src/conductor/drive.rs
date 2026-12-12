@@ -4945,6 +4945,7 @@ impl Conductor<'_> {
     fn job_failed(&self, step: Step, spec: &JobSpec, result: JobResult) -> Result<Halt, Halt> {
         let kind = spec.kind;
         let facts = Facts::fold(&self.events(spec.ticket)?);
+        let cut = result.cut;
         let mut logs = vec![result.log];
         let retried = facts
             .retried
@@ -4985,6 +4986,21 @@ impl Conductor<'_> {
                      its last {NO_BLOCK_SEEN} bytes:\n\n{tail}"
                 )
             }
+            (_, None, Some(rule)) if rule == CUT => format!(
+                "the {kind} job was cut short with no end recorded (a restart, a kill or \
+                 a lost worker), retried once ({CUT}) with the same input, and the retry \
+                 {}",
+                if cut {
+                    "was cut short too"
+                } else {
+                    "failed too"
+                }
+            ),
+            (_, None, Some(rule)) if rule == NO_RESULT && cut => format!(
+                "the {kind} job ended its turn with no result recorded, retried once \
+                 ({NO_RESULT}) with the same input, and the retry was cut short with no \
+                 end recorded (a restart, a kill or a lost worker)"
+            ),
             (_, None, Some(rule)) if rule == NO_RESULT => format!(
                 "the {kind} job ended its turn twice with no result recorded: \
                  retried once ({NO_RESULT})"
@@ -5134,11 +5150,13 @@ impl Conductor<'_> {
             }
             None => None,
         };
+        let cut_retry = self.last_retried_for(spec, CUT, Some(job.id))?;
         let plan = self.lane_plan(
             spec,
             node,
             session.as_ref(),
             model.as_ref().map(|(model, ..)| model.model.as_str()),
+            cut_retry,
         );
         // A job that an earlier pass started on an entry in `barred`, and
         // left with its inputs written, is discarded as it is for another
@@ -5200,6 +5218,7 @@ impl Conductor<'_> {
         node: Option<&Node>,
         session: Option<&LaneSession>,
         model: Option<&str>,
+        cut_retry: bool,
     ) -> LanePlan {
         if node.is_none_or(|node| node.session == Session::Fresh) {
             return LanePlan::Fresh;
@@ -5207,6 +5226,11 @@ impl Conductor<'_> {
         let Some(session) = session else {
             return LanePlan::New(None);
         };
+        // The retry of a cut job is a fresh job with the full brief, not a
+        // resume that is sent only what is new.
+        if cut_retry {
+            return LanePlan::New(Some("cut"));
+        }
         let Some(from) = &session.job else {
             // A session given up because the harness refused it after the
             // job started has no job and no reset.
@@ -5538,16 +5562,15 @@ impl Conductor<'_> {
         filled.head = on.cloned();
         // The turn after one that recorded no result: a fresh job given
         // the brief, what the first left uncommitted, and the way to end.
-        if is_reviewer(kind)
-            && self.ends_through_tool(spec)
-            && self.last_retried_for(spec, NO_RESULT)?
-        {
+        let unfinished_before = self.last_retried_for(spec, NO_RESULT, None)?
+            || self.last_retried_for(spec, CUT, None)?;
+        if is_reviewer(kind) && self.ends_through_tool(spec) && unfinished_before {
             filled.brief.push_str(
                 "\n\n## The last turn recorded no result\n\nThe last job sent this review \
                  ended its turn without `yard job end`. Do the review, and end with `yard job \
                  end approved` or `yard job end findings` and its form.\n",
             );
-        } else if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
+        } else if author_node(spec).is_some() && unfinished_before {
             let worktree = Facts::fold(&self.events(spec.ticket)?).worktree;
             let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
             let left = match left {
@@ -5555,11 +5578,18 @@ impl Conductor<'_> {
                 Some(left) => format!("```\n{left}\n```"),
                 None => "Run `git status` and `git diff HEAD` to see it.".to_string(),
             };
+            // A runner whose jobs do not end through the tool is told no
+            // way to end: it ends as it always does.
+            let (why, ending) = match self.ends_through_tool(spec) {
+                true => (
+                    "ended its turn without `yard job end`",
+                    ", and end with `yard job end done`, `question` or `blocked` and its form",
+                ),
+                false => ("did not finish: it was cut short", ""),
+            };
             filled.brief.push_str(&format!(
                 "\n\n## The last turn recorded no result\n\nThe last job on this ticket \
-                 ended its turn without `yard job end`. What it left uncommitted:\n\n\
-                 {left}\n\nCarry on from there, and end with `yard job end done`, \
-                 `question` or `blocked` and its form.\n"
+                 {why}. What it left uncommitted:\n\n{left}\n\nCarry on from there{ending}.\n"
             ));
         }
         let spec = &filled;
@@ -5729,6 +5759,15 @@ impl Conductor<'_> {
             true => JobState::Failed,
             false => state,
         };
+        // A model job cut short, its process or host gone with no end
+        // recorded (a restart, a kill, a lost worker), that recorded no
+        // result either. A check, a timeout or a harness that failed is no
+        // cut: each keeps its own rule.
+        let cut = result.cut
+            && kind != JobKind::Check
+            && state == JobState::Failed
+            && handoff_park.is_none()
+            && self.store.handoff(job)?.is_none();
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
@@ -5801,7 +5840,7 @@ impl Conductor<'_> {
         }
         let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
-            true => self.retried(spec, job, state, &result, no_result)?,
+            true => self.retried(spec, job, state, &result, no_result, cut)?,
             false => None,
         };
         match &retried {
@@ -6075,9 +6114,10 @@ impl Conductor<'_> {
     /// The `job.retried` event for a job that ended in `state` with `result`:
     /// `None` unless it failed without reaching a model, or failed only in
     /// delivering its block ([`JobOutput::NoBlock`], rule `no_block`), or
-    /// ended its turn with no result recorded (`no_result`), and its kind has
-    /// had no retry under that rule on this head. Each rule counts
-    /// its own retry.
+    /// ended its turn with no result recorded (`no_result`), or was cut
+    /// short with no end recorded (`cut`), and its kind has had no retry
+    /// under that rule on this head. Each rule counts its own retry, but
+    /// `no_result` and `cut` share one: either spends it.
     fn retried(
         &self,
         spec: &JobSpec,
@@ -6085,6 +6125,7 @@ impl Conductor<'_> {
         state: JobState,
         result: &JobResult,
         no_result: bool,
+        cut: bool,
     ) -> Result<Option<Event>, Halt> {
         if state != JobState::Failed {
             return Ok(None);
@@ -6104,6 +6145,9 @@ impl Conductor<'_> {
             // more turn (`docs/design/pipeline.md`). A harness failure or a
             // timeout is no ended turn: it follows the rules below.
             _ if no_result => NO_RESULT,
+            // A job cut short gets one more turn with the same input
+            // (`docs/design/parks.md`, section 1).
+            _ if cut => CUT,
             _ => {
                 let text = std::fs::read_to_string(&result.log).unwrap_or_default();
                 if session_refused(&text) && self.resumed_lane_job(spec.ticket, job)? {
@@ -6117,10 +6161,11 @@ impl Conductor<'_> {
             }
         };
         let kind = spec.kind;
+        let spent_by = |r: &str| r == rule || (unfinished(rule) && unfinished(r));
         if facts
             .retried
             .iter()
-            .any(|(k, c, r)| *k == kind && *c == facts.head && r == rule)
+            .any(|(k, c, r)| *k == kind && *c == facts.head && spent_by(r))
         {
             return Ok(None);
         }
@@ -6260,14 +6305,20 @@ impl Conductor<'_> {
     }
 
     /// Whether the newest job of `spec`'s kind ended with a `job.retried`
-    /// under `rule`.
-    fn last_retried_for(&self, spec: &JobSpec, rule: &str) -> Result<bool, Halt> {
+    /// under `rule`; with `before`, the newest one older than that job, so a
+    /// job already reserved for the retry is not the one asked about.
+    fn last_retried_for(
+        &self,
+        spec: &JobSpec,
+        rule: &str,
+        before: Option<JobId>,
+    ) -> Result<bool, Halt> {
         let last = self
             .store
             .jobs(spec.ticket)?
             .into_iter()
             .rev()
-            .find(|job| job.kind == spec.kind);
+            .find(|job| job.kind == spec.kind && before.is_none_or(|before| job.id < before));
         let Some(last) = last else {
             return Ok(false);
         };
@@ -6401,6 +6452,16 @@ const QUEUED_GONE: &str = "ci.queued_gone";
 const NO_BLOCK: &str = "no_block";
 /// The retry rule for a build that ended its turn with no `yard job end`.
 const NO_RESULT: &str = "no_result";
+/// The retry rule for a model job cut short: its process or host went with
+/// no end recorded. It shares [`NO_RESULT`]'s one retry per kind and commit.
+const CUT: &str = "cut";
+
+/// Whether `rule` is one of the two that share one retry: a job that did not
+/// finish, by ending its turn early or by being cut short.
+fn unfinished(rule: &str) -> bool {
+    rule == NO_RESULT || rule == CUT
+}
+
 /// The rule of a retry of a lane's resumed job that the harness refused after
 /// it started: the session was deleted or expired, so the retry starts a new
 /// one (`docs/design/pipeline.md`, section 4).
@@ -6617,6 +6678,7 @@ fn why_said(why: &str) -> &'static str {
         "worktree" => "the worktree moved to another path",
         "harness" => "this job runs in another harness",
         "reset" => "a role reset it",
+        "cut" => "its last job was cut short",
         _ => "the harness could not resume it",
     }
 }
