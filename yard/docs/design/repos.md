@@ -273,3 +273,39 @@ Done when:
 - [ ] The worker records each build's peak memory.
 - [ ] `GET /api/system` returns the fields of section 6 per repo and host, and the System tab shows them.
 - [ ] Test: a store with known checks and slot holds gives the expected figures.
+
+## Amendment 2026-12-12: builds start on measured headroom
+
+### Why
+
+Section 5's `builds` cap is a count set by hand from what builds cost when it was set. On 12-11 a shared Linux host's yard builds went from 2 to 3, and another repo's session-timing tests timed out once the load passed 20, with 19 GB still available. The memory rules never fired. A count tracks only the work it was tuned for, and each change in what runs (another repo, a release, a repo moving to yard) means tuning it again.
+
+### The rule
+
+| Part | Rule |
+|---|---|
+| CPU pressure guard | A new guard, Linux only: `max_cpu_pressure` (default none), the ceiling on the 10-second `some` average of `/proc/pressure/cpu`, rounded up. The heartbeat carries `cpu_pressure`. Past the ceiling the host takes no new ticket and starts no build; running work goes on. It is a wait condition, `host:<name>:cpu`, as the memory guards are, and a host that runs in process takes the key from `[hosts.<name>]` |
+| One start at a time | After a build starts on a host, the next build on that host waits 30 seconds, so the reading it is admitted on includes the last start |
+| Caps | `lanes` and `builds` stay as safety limits. With `max_cpu_pressure` set, the role that owns the host sets them above what the guards allow, and the guards set the pace. Repo caps are unchanged |
+| Threads | Section 5 gives a check the host's cores over its `builds` cap, which starves each check once the cap is a high safety limit. A new host key, `build_threads`, when set, is what each check gets as `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`, unless `check_env` names them. Unset, section 5's division stands |
+| Setting the ceiling | The role that owns the host sets `max_cpu_pressure` below the pressure at which its most load-sensitive check starts failing, from a measured failure or a step test: with builds queued, raise the starts one at a time and read `cpu_pressure` when that check first fails. Section 6 gains `cpu_pressure`, median and 90th percentile per host |
+| macOS | There is no pressure file, so a macOS host's `builds` cap still sets its pace |
+
+A configured count then changes only when a host's hardware does, not when the work it runs changes.
+
+### Rejected
+
+Kernel CPU weights between repos (control groups): they decide which work slows down, not whether the host is overloaded, and they stop no build from running the host out of memory. Revisit if one repo's builds need protecting from another's on a shared host. Load average as the Linux signal: it counts tasks waiting on disk and averages over a minute; CPU pressure measures the time runnable work waited for a CPU.
+
+### S7. Builds start on measured headroom
+
+Depends on: S5.
+
+Done when:
+- [ ] `max_cpu_pressure` and `build_threads` load from `worker.toml` and `[hosts.<name>]`, default none, and reload.
+- [ ] On Linux the heartbeat carries `cpu_pressure` from `/proc/pressure/cpu`; on macOS it carries none and the guard never fires.
+- [ ] Past the ceiling the host is offered no ticket and starts no build, as the wait condition `host:<name>:cpu`; back within it, placement and starts resume (tests on a fake reading).
+- [ ] A second build on a host waits until 30 seconds after the first started (test on the fake clock).
+- [ ] With `build_threads` set, a check gets it as `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` unless `check_env` names them; unset, the section 5 division holds (tests).
+- [ ] `GET /api/system` gives `cpu_pressure` median and 90th percentile per host, and `yard status` shows a host held by it.
+- [ ] Section 5's guard table and contracts.md Configuration name the two keys.
