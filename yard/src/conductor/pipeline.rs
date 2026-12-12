@@ -151,12 +151,18 @@ pub struct Command {
     pub receipt: bool,
 }
 
-/// Which session a `job` node's job runs in (pipeline.md section 4).
+/// Which session a `job` node's job runs in (`docs/design/pipeline.md`,
+/// section 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Session {
+    /// The lane's author session, resumed: the default for `job` nodes.
     Continue,
+    /// A new session that ends with the job and is never resumed.
     Fresh,
 }
+
+/// The window a lane's session compacts at, when a node sets none.
+pub const COMPACT_WINDOW_TOKENS: u64 = 150_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
@@ -169,7 +175,7 @@ pub struct Node {
     pub when: Option<When>,
     /// A `command` node's command; `None` on every other type.
     pub command: Option<Command>,
-    /// A `job` node's `session`; `None` takes the type's default.
+    /// A `job` node's session; `None` is `continue`. Reviews are always fresh.
     pub session: Option<Session>,
     /// A `job` node's `form`, when config names one: a shipped form or a
     /// `[forms.<name>]`. `None`: its brief's shipped form.
@@ -178,6 +184,13 @@ pub struct Node {
     pub models: Option<String>,
     /// A `park` node's reason; `None` on every other type.
     pub reason: Option<ParkReason>,
+    /// The context size at which the harness compacts the session of this
+    /// node's job.
+    pub compact_window_tokens: u64,
+    /// A smaller window for the resume that enters the node: a session over
+    /// it is compacted at the start of the node's job. `None`: the node's
+    /// `compact_window_tokens`.
+    pub enter_window_tokens: Option<u64>,
 }
 
 impl Node {
@@ -196,6 +209,8 @@ impl Node {
             form: None,
             models: None,
             reason: None,
+            compact_window_tokens: COMPACT_WINDOW_TOKENS,
+            enter_window_tokens: None,
         }
     }
 
@@ -257,14 +272,18 @@ impl Pipeline {
         });
         let mut fix = Node::new("fix", NodeType::Job(Brief::Fix), &[("done", "check")]);
         fix.limit = Some(Limit::ROUNDS);
+        // The question pass runs before the work has a shape: its session
+        // is its own.
+        let mut questions = Node::new(
+            "questions",
+            NodeType::Job(Brief::Questions),
+            &[("done", "diagnose")],
+        );
+        questions.session = Some(Session::Fresh);
         Pipeline {
             name: "default".to_string(),
             nodes: vec![
-                Node::new(
-                    "questions",
-                    NodeType::Job(Brief::Questions),
-                    &[("done", "diagnose")],
-                ),
+                questions,
                 diagnose,
                 Node::new("build", NodeType::Job(Brief::Build), &[("done", "check")]),
                 Node::new(
@@ -318,6 +337,19 @@ impl Pipeline {
 
     pub fn node(&self, name: &str) -> Option<&Node> {
         self.nodes.iter().find(|node| node.name == name)
+    }
+
+    /// The `job` node an author's job of node `name` runs as: a merge
+    /// repair (`merge`), which runs inside `wait_ci` and is no node, runs as
+    /// the `fix` node does, on the author's session. `None` for a name that
+    /// is no `job` node.
+    pub fn author_node(&self, name: &str) -> Option<&Node> {
+        let name = match name {
+            "merge" => "fix",
+            name => name,
+        };
+        self.node(name)
+            .filter(|node| matches!(node.kind, NodeType::Job(_)))
     }
 
     /// Why `then` cannot be the node a `question` asked at `asked` is sent

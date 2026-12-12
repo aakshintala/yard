@@ -64,6 +64,7 @@ fn spec(dir: &Path) -> Spec {
         deadline: None,
         grace: Duration::from_secs(2),
         prompt_tool: None,
+        keep_days: None,
     }
 }
 

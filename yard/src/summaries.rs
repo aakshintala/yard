@@ -180,6 +180,7 @@ fn start(
         command: None,
         builds: None,
         models: None,
+        lane: Default::default(),
     };
     match jobs.start(&key, &spec) {
         Ok(handle) => store
