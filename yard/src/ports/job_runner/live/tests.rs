@@ -1323,7 +1323,7 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     );
 }
 
-/// Both review briefs compare against the repo's own base branch.
+/// Both review briefs read the diff against the repo's own base branch.
 #[test]
 fn a_review_for_a_repo_on_develop_names_origin_develop() {
     let setup = Setup::new("base-branch");
@@ -1339,11 +1339,76 @@ fn a_review_for_a_repo_on_develop_names_origin_develop() {
     for kind in [JobKind::Review, JobKind::Behaviour] {
         let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
         assert!(
-            prompt.contains("against `origin/develop`"),
+            prompt.contains("`git diff origin/develop...HEAD`"),
             "{kind}: {prompt}"
         );
         assert!(!prompt.contains("{{"), "{kind}: {prompt}");
     }
+}
+
+/// A review of a branch behind main (t-506): the diff its brief names is
+/// run on a branch whose main gained a config key after the branch's base.
+/// The key is not in that diff; the two-end diff against main's tip, which
+/// the brief used to name, shows it as removed.
+#[test]
+fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
+    let setup = Setup::new("review-merge-base");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Behaviour, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+
+    let repo = crate::testing::temp_path("review-behind-main");
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = crate::testing::command("git")
+            .current_dir(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let commit = |file: &str, text: &str, message: &str| {
+        std::fs::write(repo.join(file), text).unwrap();
+        git(&["add", file]);
+        git(&["commit", "--quiet", "-m", message]);
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    commit("worker.toml", "path = \"/bin\"\n", "base");
+    git(&["checkout", "--quiet", "-b", "branch"]);
+    commit("feature.txt", "the branch's change\n", "branch");
+    git(&["checkout", "--quiet", "main"]);
+    commit(
+        "worker.toml",
+        "path = \"/bin\"\ntest_threads = 2\n",
+        "main moves",
+    );
+    git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    git(&["checkout", "--quiet", "branch"]);
+
+    // The tip-of-main diff reads main's key as the branch's removal.
+    assert!(git(&["diff", "origin/main", "HEAD"]).contains("-test_threads = 2"));
+
+    for kind in [JobKind::Review, JobKind::Behaviour] {
+        let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
+        let named: Vec<&str> = prompt
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|span| span.starts_with("git diff "))
+            .collect();
+        assert_eq!(named.len(), 1, "{kind}: the diff the brief names: {prompt}");
+        let args: Vec<&str> = named[0].split_whitespace().skip(1).collect();
+        let diff = git(&args);
+        assert!(diff.contains("+the branch's change"), "{kind}: {diff}");
+        assert!(!diff.contains("test_threads"), "{kind}: {diff}");
+    }
+    let _ = std::fs::remove_dir_all(&repo);
 }
 
 /// A check's failed tests are read with the repo's `failed_test_pattern`.
@@ -5853,6 +5918,73 @@ fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_direc
     assert_eq!(again[1..], [head.as_str(), first[2], "build kept"]);
     // The lane's own worktree is left as it was.
     assert!(!lane.join("left.txt").exists());
+}
+
+/// Two checks that run at once, in slots 1 and 2, run in two different
+/// checkouts, and a check that later reuses slot 1 runs in slot 1's, not slot
+/// 2's. The directories are those the checks' commands saw, read from what
+/// they printed.
+#[test]
+fn two_checks_at_once_run_in_their_slots_own_checkouts() {
+    let setup = Setup::new("slot-concurrent");
+    let lane = setup.repo();
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let up = setup.root.join("up");
+    let go = setup.root.join("go");
+    fs::create_dir_all(&up).unwrap();
+    let mut config = setup.config();
+    // Each check says it runs, then waits to be let go: while one waits the
+    // other is already running.
+    config.check = setup.script(
+        "check.sh",
+        &format!(
+            "pwd\ntouch {up}/$$\nwhile [ ! -e {go} ]; do sleep 0.02; done\n",
+            up = up.display(),
+            go = go.display()
+        ),
+    );
+    let runner = LiveJobRunner::new(config);
+    let start = |key: &str, slot: u32| {
+        let spec = JobSpec {
+            head: Some(CommitSha(head.clone())),
+            worktree: lane.clone(),
+            slot: Some(slot),
+            ..setup.spec(JobKind::Check)
+        };
+        runner.start(key, &spec).unwrap()
+    };
+    let cwd = |job: &JobHandle| {
+        assert_eq!(
+            runner.wait_for(job, MINUTE).unwrap(),
+            Some(JobState::Succeeded)
+        );
+        let log = fs::read_to_string(runner.result(job).unwrap().log).unwrap();
+        PathBuf::from(log.lines().next().expect("the check printed its directory"))
+    };
+    let first = start("t-3-check-1-1", 1);
+    let second = start("t-3-check-2-1", 2);
+    wait_until("both checks run at once", || {
+        fs::read_dir(&up).unwrap().count() == 2
+    });
+    fs::write(&go, "").unwrap();
+    let (first, second) = (cwd(&first), cwd(&second));
+    let again = cwd(&start("t-3-check-3-1", 1));
+
+    let slot = |n: u32| {
+        fs::canonicalize(
+            setup
+                .root
+                .join(format!("worktrees/.slots/example/widgets/{n}")),
+        )
+    };
+    assert_ne!(first, second, "both checks ran in one checkout");
+    assert_eq!(first, slot(1).unwrap());
+    assert_eq!(second, slot(2).unwrap());
+    assert_eq!(
+        again, first,
+        "the reused slot ran in another slot's checkout"
+    );
+    assert_ne!(again, second);
 }
 
 /// A failed check's base run uses the same slot's checkout, at the base
