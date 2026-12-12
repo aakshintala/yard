@@ -1537,13 +1537,32 @@ Rejected: an outside notification service. Thread titles would pass through a th
 | Where | Change |
 |---|---|
 | Writes | `POST /api/push/subscriptions`, `{"endpoint", "keys": {"p256dh", "auth"}, "label"}`: 400 `host` when the endpoint's host is not listed, 409 `contact` when `push_contact` is unset. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"permission", "needs_you", "alerts", "replies"}` |
-| Reads | `GET /api/push`: the public key, the settings and the devices `{id, label, added_at, last_sent_at, failing}` |
+| Reads | `GET /api/push`: the public key, its fingerprint and when it was made, whether the contact is set, the settings and the devices `{id, label, added_at, last_sent_at, failing}`; the fields are in GET /api/push below |
 | Requests | A console with a subscription sends `X-Yard-Visible: <subscription id>` on a poll while its page is in view |
 | Config | `[console] push_hosts`, `[console] push_contact`: kept settings |
 | Store | `push_subscriptions` and the four switches. The key pair is a file, not a row |
 | `yard push` | `rotate` |
 | Events | `push.subscribed`, `push.removed`, `push.failed` (device, status) |
 | `system` | `trouble[].kind` gains `push` |
+
+### GET /api/push
+
+The notification sheet and System's notifications card (ticket 37). Fixture: `fixtures/push.json`. Read by a signed-in session or not, as every read; the private half of the key is never in it.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `public_key` | string | The public half of the key pair, uncompressed and base64url: the console's `applicationServerKey` | the key file |
+| `key_fingerprint` | string | The SHA-256 of the raw public key: its first 16 hex digits in four groups of 4, separated by spaces (`3f9a 0c41 d27e 88b5`), as `yardd` and `yard push rotate` print it (D-288-1). System shows it, so a new pair is seen | the key file |
+| `key_made_at` | string | When the pair was made, RFC 3339 in UTC (`2026-12-11T14:20:05Z`) (D-288-1) | the key file's time |
+| `contact` | boolean | Whether `[console] push_contact` is set; while it is not, "Turn on" is refused 409 `contact` | config |
+| `settings.permission`, `settings.needs_you`, `settings.alerts`, `settings.replies` | boolean | The four switches | `push_switches` |
+| `devices[].id` | integer | The device; `DELETE /api/push/subscriptions/{id}` removes it, and a console it belongs to sends it in `X-Yard-Visible` | `push_subscriptions` |
+| `devices[].label` | string | The name the owner gave it when turning notifications on: 1 to 40 characters, filled in from the browser (`iPhone, Safari`, or `This device`) (D-288-1) | as above |
+| `devices[].added_at` | ms | When it was subscribed | as above |
+| `devices[].last_sent_at` | ms or null | When a notification last reached its push service; null before the first | as above |
+| `devices[].failing` | boolean | Its sends are failing and being retried | as above |
+
+The sheet ("Notifications", on System until Settings is built): in the console added to the Home Screen, a label field and "Turn on", or "Turn off" for the device this browser turned on; in a browser tab, how to add Yard to the Home Screen in its place. Then where the contact goes (to Apple, Google and Mozilla, whose services carry the notifications), the four switches, each device with Remove, and "Send a test". The installed console sets its icon's badge to `nav.needs_you` and clears it at zero. Its service worker (`/sw.js`) shows a notification for every push: the role's name as its title, the thread's title as its body, the thread's id as its tag, and a press opens `#needs/topic/<id>`; a push it cannot read shows "Something new in Yard" and opens Needs you.
 
 ### 36. Notifications are sent
 
@@ -1616,7 +1635,7 @@ The three columns of Amendment (5) and of "Screen" are replaced. A channel is a 
 | Moving about | The rail keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | Narrower windows | From 900px to 1099px the rail covers the main column and the left column stays. Under 900px nothing changes: the thread covers the screen |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
-| System | Fills the window beside the left column as a grid of cards. An open rail is not drawn while System shows; its thread is kept and the rail is back when the owner picks another place |
+| System | Fills the window beside the left column as a grid of cards. An open rail is not drawn while System shows; its thread is kept, in the address too (`#system/topic/10`, with `?solo=1` when it was by itself, so a reload of System keeps it), and the rail is back, in that state, when the owner picks another place |
 
 Rejected: a middle column of threads with the thread beside it. It scans well, and it is the list again; the owner asked for the shape of a chat with a thread that comes and goes.
 
@@ -1683,7 +1702,7 @@ Nothing found an old thread but scrolling, and Amendment (10) leans on search: a
 | Threads | A thread's title and the text of each post in it that is not an `event`. Open and done threads, muted ones, and threads in hidden channels |
 | Tickets | A ticket's id, title and body, open or closed |
 | Words | Every word of the query must be in the thread or the ticket; the last word matches the start of a word, so results follow typing. Case and accents are ignored. Punctuation separates words; nothing in the query is an operator |
-| Bounds | A query is 2 to 200 bytes after trimming. A shorter one returns nothing and is not an error |
+| Bounds | A query is 2 to 200 bytes after trimming. A shorter one returns nothing and is not an error; a longer one is 400 |
 | Order | Results whose title holds every word come first, then the rest; each group by latest activity, newest first. 20 to a page |
 | The index | A full-text index in the store, written in the same transaction as the post, the title or the ticket it covers, and built from the existing rows when the store is upgraded |
 
@@ -2853,6 +2872,8 @@ One set of colour tokens serves all of them, in light and in dark, and each mark
 | Two cards | A channel beside its thread (Amendment 20, whose resizing stands), and Tickets beside one ticket. The second card is 560px wide at first and at least 460px |
 | The thread card | Its header holds, on one line level with the channel's: "Thread" and the place, the members, ⋯, Expand and Close. Expand hides the channel's card and centres the thread at the channel's reading width; the button then reads "Collapse thread" and puts the channel back. Both have accessible names, and the state lasts until the thread is closed |
 | Widths | A chat column and System are at most 860px wide, a report 760px, the Tickets list 1000px, and a ticket 680px with its rail beside it. This replaces the 1000px and 720px of ticket 68 |
+
+A role's row under Direct follows Amendment 22's channel rule, so one rule covers every row in the column: its count is `direct[].needs_you`, and it is bold while `direct[].unread` is above zero (D-279-1). This replaces the count in Amendment 5's Roles row.
 
 Rejected: rounded panels that float over the content at Mac width, as the phone's do. A window has room for a header row, and floating panels cover text the reader is scrolling to. Rejected: a card round the left column. It is the frame the cards sit in, and a second border beside the window's own adds a line with no meaning.
 

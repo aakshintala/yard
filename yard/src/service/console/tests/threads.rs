@@ -359,10 +359,11 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         .map(|id| json_of(&world, &format!("/api/topics/{id}")))
         .collect();
     // `reading[]` is empty until the ticket that builds it lands (D-118-1),
-    // so its inner fields are the fixture's alone.
+    // so its inner fields are the fixture's alone. A permission post's card
+    // is checked against its fixtures where it is built (`tests/topics.rs`).
     let theirs: BTreeSet<String> = paths_of(&fixtures("threads"))
         .into_iter()
-        .filter(|path| !path.starts_with("reading.[]."))
+        .filter(|path| !path.starts_with("reading.[].") && !path.starts_with("posts.[].permission"))
         .collect();
     assert_eq!(paths_of(&threads), theirs, "a thread");
 

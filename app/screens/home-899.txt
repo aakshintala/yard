@@ -39,15 +39,18 @@ needs-recorded "" 12 66 875 36 bg=#e0e0e0 ink=#202020 label="An answer a role re
 - "≈" 16 698 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 698 835 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "⌂" 120 748 9 21 bg=#e0e0e0 ink=#202020
-- "Home" 109 769 31 12 bg=#e0e0e0 ink=#202020
-bar-system "" 233 742 217 44 bg=#e0e0e0 ink=#202020 label="System"
-- "∿" 337 748 9 21 bg=#e0e0e0 ink=#202020
-- "System" 322 769 39 12 bg=#e0e0e0 ink=#606060
-bar-new "" 450 742 217 44 bg=#e0e0e0 ink=#202020 label="New thread"
-- "+" 553 748 9 21 bg=#e0e0e0 ink=#202020
-- "New thread" 528 769 60 12 bg=#e0e0e0 ink=#606060
-bar-settings "" 666 742 217 44 bg=#e0e0e0 ink=#202020 label="Settings"
-- "⚙" 770 748 9 21 bg=#e0e0e0 ink=#202020
-- "Settings" 753 769 42 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 742 173 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 98 748 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 87 769 31 12 bg=#e0e0e0 ink=#202020
+bar-search "" 189 742 173 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 272 748 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 258 769 37 12 bg=#e0e0e0 ink=#606060
+bar-system "" 363 742 173 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 445 748 9 21 bg=#e0e0e0 ink=#202020
+- "System" 430 769 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 536 742 173 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 618 748 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 593 769 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 710 742 173 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 792 748 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 775 769 42 12 bg=#e0e0e0 ink=#606060

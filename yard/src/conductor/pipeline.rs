@@ -90,7 +90,23 @@ impl NodeType {
 pub enum When {
     /// A bug, or a ticket marked `diagnose_first`.
     Diagnoses,
+    /// A head the merge found touching the repo's `second_review` paths,
+    /// with no approval of it (move.md, "A second review for named paths").
+    SecondReview,
 }
+
+/// Which session a `job` node's job runs in (`docs/design/pipeline.md`,
+/// section 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Session {
+    /// The lane's author session, resumed: the default for `job` nodes.
+    Continue,
+    /// A new session that ends with the job and is never resumed.
+    Fresh,
+}
+
+/// The window a lane's session compacts at, when a node sets none.
+pub const COMPACT_WINDOW_TOKENS: u64 = 150_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
@@ -101,6 +117,15 @@ pub struct Node {
     pub edges: Vec<(String, String)>,
     pub limit: Option<Limit>,
     pub when: Option<When>,
+    /// A `job` node's session. Reviews are always fresh and take none.
+    pub session: Session,
+    /// The context size at which the harness compacts the session of this
+    /// node's job.
+    pub compact_window_tokens: u64,
+    /// A smaller window for the resume that enters the node: a session over
+    /// it is compacted at the start of the node's job. `None`: the node's
+    /// `compact_window_tokens`.
+    pub enter_window_tokens: Option<u64>,
 }
 
 impl Node {
@@ -114,6 +139,9 @@ impl Node {
                 .collect(),
             limit: None,
             when: None,
+            session: Session::Continue,
+            compact_window_tokens: COMPACT_WINDOW_TOKENS,
+            enter_window_tokens: None,
         }
     }
 
@@ -153,9 +181,9 @@ impl Pipeline {
     /// Today's order:
     ///
     /// ```text
-    /// questions → diagnose (bugs) → build → check → publish → wait_ci → code_review → behaviour_review → merge
-    ///                                        ↑                                                  │ findings
-    ///                                        └──────────────────── fix ←────────────────────────┘
+    /// questions → diagnose (bugs) → build → check → publish → wait_ci → code_review → behaviour_review → second_review (named paths) → merge
+    ///                                        ↑                                                  │ findings         │ findings
+    ///                                        └──────────────────── fix ←────────────────────────┴──────────────────┘
     /// ```
     fn built_in() -> Pipeline {
         let mut diagnose = Node::new(
@@ -172,14 +200,26 @@ impl Pipeline {
         });
         let mut fix = Node::new("fix", NodeType::Job(Brief::Fix), &[("done", "check")]);
         fix.limit = Some(Limit::ROUNDS);
+        // The question pass runs before the work has a shape: its session
+        // is its own.
+        let mut questions = Node::new(
+            "questions",
+            NodeType::Job(Brief::Questions),
+            &[("done", "diagnose")],
+        );
+        questions.session = Session::Fresh;
+        // A review by a third model family, for a head that touches the
+        // repo's `second_review` paths: the merge step finds the head does.
+        let mut second_review = Node::new(
+            "second_review",
+            NodeType::Review(ReviewKind::Code),
+            &[("approved", "merge"), ("findings", "fix")],
+        );
+        second_review.when = Some(When::SecondReview);
         Pipeline {
             name: "default".to_string(),
             nodes: vec![
-                Node::new(
-                    "questions",
-                    NodeType::Job(Brief::Questions),
-                    &[("done", "diagnose")],
-                ),
+                questions,
                 diagnose,
                 Node::new("build", NodeType::Job(Brief::Build), &[("done", "check")]),
                 Node::new(
@@ -201,8 +241,9 @@ impl Pipeline {
                 Node::new(
                     "behaviour_review",
                     NodeType::Review(ReviewKind::Behaviour),
-                    &[("approved", "merge"), ("findings", "fix")],
+                    &[("approved", "second_review"), ("findings", "fix")],
                 ),
+                second_review,
                 fix,
                 Node::new("merge", NodeType::Merge, &[]),
             ],
@@ -212,6 +253,19 @@ impl Pipeline {
 
     pub fn node(&self, name: &str) -> Option<&Node> {
         self.nodes.iter().find(|node| node.name == name)
+    }
+
+    /// The `job` node an author's job of node `name` runs as: a merge
+    /// repair (`merge`), which runs inside `wait_ci` and is no node, runs as
+    /// the `fix` node does, on the author's session. `None` for a name that
+    /// is no `job` node.
+    pub fn author_node(&self, name: &str) -> Option<&Node> {
+        let name = match name {
+            "merge" => "fix",
+            name => name,
+        };
+        self.node(name)
+            .filter(|node| matches!(node.kind, NodeType::Job(_)))
     }
 
     /// Why `then` cannot be the node a `question` asked at `asked` is sent
@@ -365,6 +419,21 @@ impl Pipeline {
             NodeType::Publish => State::Done("done"),
             NodeType::WaitCi if facts.ci_passed.as_ref() == head => State::Done("pass"),
             NodeType::WaitCi => State::Run(Step::WaitCi),
+            // Not run yet: it runs only for a head the merge found due one,
+            // and after the findings already open are fixed. Once run, its
+            // findings and their verifies follow the rule of every review.
+            NodeType::Review(_)
+                if node.when == Some(When::SecondReview)
+                    && !facts.reviewed_nodes.contains(&node.name) =>
+            {
+                if !facts.second_review_runs() {
+                    State::Done("approved")
+                } else if !facts.open_findings.is_empty() {
+                    State::Done("findings")
+                } else {
+                    State::Run(Step::Review)
+                }
+            }
             NodeType::Review(_)
                 if !facts.reviewed_nodes.contains(&node.name) || !facts.resolution.is_empty() =>
             {
@@ -437,6 +506,7 @@ impl Pipeline {
             .nodes
             .iter()
             .filter(|node| matches!(node.kind, NodeType::Review(_)))
+            .filter(|node| node.when != Some(When::SecondReview) || facts.second_review_runs())
             .map(|node| &node.name);
         if head.is_none() {
             Step::Build
@@ -487,9 +557,10 @@ impl Pipeline {
                 edges.push("merged → after-merge".to_string());
             }
             let mut line = format!("{:width$}  {kind:18}  {}", node.name, edges.join(", "));
-            if let Some(when) = node.when {
-                let When::Diagnoses = when;
-                line.push_str("  [bugs and diagnose_first only]");
+            match node.when {
+                Some(When::Diagnoses) => line.push_str("  [bugs and diagnose_first only]"),
+                Some(When::SecondReview) => line.push_str("  [second_review paths only]"),
+                None => {}
             }
             if let Some(limit) = node.limit {
                 line.push_str("  [limit:");
@@ -540,6 +611,7 @@ mod tests {
                 "wait_ci",
                 "code_review",
                 "behaviour_review",
+                "second_review",
                 "fix",
                 "merge"
             ]
@@ -580,7 +652,8 @@ mod tests {
         for line in [
             "questions         job (questions)     done → diagnose",
             "check             check               pass → publish, fail → repair",
-            "behaviour_review  review (behaviour)  approved → merge, findings → fix",
+            "behaviour_review  review (behaviour)  approved → second_review, findings → fix",
+            "second_review     review (code)       approved → merge, findings → fix  [second_review paths only]",
             "fix               job (fix)           done → check  [limit: alert 4, park 6 round_limit]",
             "merge             merge               merged → after-merge",
         ] {

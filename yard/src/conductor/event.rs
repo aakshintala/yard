@@ -110,9 +110,19 @@ pub enum Event {
     /// exit, as when the service stops. The check runs again on `commit`, up
     /// to [`LOST_CHECKS`] times since the last `unparked`.
     ///
+    /// `token_lost`: the check failed, but ran with a lane token its runner
+    /// lost in a restart, so it had no base run. It runs again once as a new
+    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]
+    /// (D-497-1).
+    ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
-    CheckLost { job: JobId, commit: CommitSha },
+    CheckLost {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_lost: bool,
+    },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]
@@ -381,8 +391,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
         /// What the verify's form gave that was ignored: a `titles` key that
-        /// names no pre-existing finding and no `elsewhere` string. Absent
-        /// when nothing was.
+        /// names no pre-existing finding and no `elsewhere` string, and a
+        /// pre-existing finding or `elsewhere` string not found on main as
+        /// cited, with the `elsewhere` text, so no ticket was filed (t-506).
+        /// Absent when nothing was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
@@ -450,6 +462,27 @@ pub enum Event {
     /// tier and this raise.
     #[serde(rename = "tier.raised")]
     TierRaised { to: Tier, paths: Vec<String> },
+    /// The conductor found the pushed head `head` touches the repo's
+    /// `second_review` prefixes (`paths`) or files that change what a
+    /// required check does (`check`): the merge waits for a review by a
+    /// third model family or for the role's approval, and with `check` for
+    /// the approval alone (move.md, "A second review for named paths").
+    #[serde(rename = "second_review.due")]
+    SecondReviewDue {
+        head: CommitSha,
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check: Vec<String>,
+        /// The repo's `second_review.role` when the head was found due. An
+        /// approval by another role does not stand in for the review.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        role: String,
+    },
+    /// `role` approved the head `head` for merge (`yard approve`). It counts
+    /// only while `head` is the head being merged and `role` is the repo's
+    /// `second_review.role`.
+    #[serde(rename = "second_review.approved")]
+    SecondReviewApproved { role: String, head: CommitSha },
     /// The `kind` job `job` failed without reaching a model, as `rule` shows,
     /// and the conductor starts it once more. `commit` is the head when it
     /// ran, absent before the build: one retry per kind and commit.
@@ -490,6 +523,16 @@ pub enum Event {
         /// a record from before it was kept.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         list: Vec<Listed>,
+        /// The session the job runs in (`docs/design/pipeline.md`, section
+        /// 4): `resumed`, the lane's author session; `new`, a new author
+        /// session; `fresh`, one that ends with the job. Absent from a
+        /// record from before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        /// Why a `continue` node started a new session: `first`, `model`,
+        /// `harness`, `worktree`, `refused` or `reset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `stopped` and no retry

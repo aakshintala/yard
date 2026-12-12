@@ -4,13 +4,20 @@
 //!
 //! The whole thread is read with `GET /api/topics/{id}` and shown in windows (D-299-1): the
 //! newest [`WINDOW`] posts, and the next [`WINDOW`] above each time the top is reached.
+//!
+//! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
+//! that holds them, marks them, and shows the find bar above the reply box.
 
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::markdown::MissingImage;
+use rune::{
+    Align, El, LiveRegion, LocalTime, ScrollPos, ScrollSpec, Span, TextEdit, Tx, col, el, row,
+    text,
+};
+use rune_kit::markdown::{Case, Dialect, Highlight, MissingImage};
+use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
@@ -42,8 +49,13 @@ pub struct Thread {
     pub read: Read,
     /// The marks and pictures, from Home's nav when the thread opened.
     nav: Option<Nav>,
-    /// The oldest post in the window: it runs from here to the newest. Kept across refreshes.
+    /// The oldest post in the window: it runs from here to the newest, or to `last`. Kept
+    /// across refreshes.
     first: Option<u64>,
+    /// The newest post in the window when it stops short of the newest: a thread opened at an
+    /// old match holds [`WINDOW`] posts from it, so it never draws every post since. "Newer
+    /// posts" and "Newest" go on.
+    last: Option<u64>,
     pub draft: TextEdit,
     /// The files attached to the draft.
     pub files: Vec<Attached>,
@@ -71,8 +83,20 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
+    /// Search's words, while the find bar is open.
+    find: Option<Find>,
     /// What the owner has done to the thread's question, form and permission cards.
     pub(super) cards: super::cards::Cards,
+}
+
+/// The words a thread was opened from search with (D-317-1, point 3): the posts that hold them,
+/// oldest first, and the one stepped to. Close drops it, and so does leaving the thread.
+pub struct Find {
+    words: String,
+    matches: Vec<u64>,
+    at: usize,
+    /// Whether the first match has been scrolled to: once, when the first read lands.
+    placed: bool,
 }
 
 pub enum Read {
@@ -81,11 +105,12 @@ pub enum Read {
     Failed,
 }
 
-/// A reply whose send got no answer (console-api.md, Amendment 2026-12-07 (17), "A send that
-/// got no answer").
+/// A reply sent and not yet known to have arrived: on its way, or with no answer
+/// (console-api.md, Amendment 2026-12-07 (17), "A send that got no answer").
 ///
-/// It is kept with the app's settings as well, so leaving the thread or the app does not turn it
-/// into a draft that Send offers again before a read has said whether the reply went through.
+/// It belongs to the thread, not to one screen of it (D-475-1): it is kept with the app's
+/// settings, beside the draft, before the request goes out, so a screen of the thread opened
+/// again, or after a restart, holds Send and reads back before a retry is offered.
 #[derive(Serialize, Deserialize)]
 struct Unsure {
     /// The draft as it stood, and what was sent of it.
@@ -94,8 +119,15 @@ struct Unsure {
     /// The ids of the files it carried (D-319-1).
     #[serde(default)]
     files: Vec<u64>,
+    /// How many files it carried. Their ids are known only once the answer is lost, so until
+    /// then a restarted app matches the post by this count.
+    #[serde(default)]
+    attached: usize,
     /// When the send started, on the device's clock.
     at: i64,
+    /// The number of the send, so its answer settles this one and not a later one.
+    #[serde(default)]
+    send: u64,
     #[serde(skip)]
     check: Check,
     /// The read that checks it.
@@ -138,6 +170,9 @@ impl Thread {
 
     /// The line under the posts: why the last send failed, or that one may not have gone.
     fn said(&self) -> Option<String> {
+        if self.sending {
+            return None;
+        }
         match &self.unsure {
             Some(u) if u.check == Check::Reading => None,
             Some(_) => Some("This may not have sent.".into()),
@@ -208,7 +243,28 @@ pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread>
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
 pub fn open(st: &mut State, origin: String, id: u64, title: String) {
-    if matches!(st.top(), Screen::Thread(t) if t.id == id) {
+    open_with(st, origin, id, title, None);
+}
+
+/// Opens thread `id` from search: at the first post that holds `words`, with them marked.
+pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
+    let find = Find {
+        words: words.trim().to_owned(),
+        matches: Vec::new(),
+        at: 0,
+        placed: false,
+    };
+    open_with(st, origin, id, title, Some(find));
+}
+
+fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>) {
+    if let Screen::Thread(t) = st.top_mut()
+        && t.id == id
+    {
+        if find.is_some() {
+            t.find = find;
+            refresh(st, id);
+        }
         return;
     }
     let draft = TextEdit::new(
@@ -217,6 +273,10 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
             .unwrap_or_default(),
     );
     let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
+    // A send of this thread still on its way from another screen: Send is held until it answers.
+    let sending = unsure
+        .as_ref()
+        .is_some_and(|u| st.going.get(&(origin.clone(), id)) == Some(&u.send));
     let files = attach::restored(st, &draft_key(&origin, id));
     let cards = cards::Cards::restored(
         st.prefs
@@ -232,9 +292,10 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         read: Read::Loading,
         nav: home::nav(st).cloned(),
         first: None,
+        last: None,
         draft,
         files,
-        sending: false,
+        sending,
         error: None,
         unsure,
         seq: 0,
@@ -247,6 +308,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
+        find,
         cards,
     };
     super::open_thread(st, Screen::Thread(thread));
@@ -264,7 +326,11 @@ pub fn refresh(st: &mut State, id: u64) {
         u.read = Some(t.seq);
     }
     let (uid, seq, origin) = (t.uid, t.seq, t.origin.clone());
-    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin, id);
+    let words = t.find.as_ref().map(|f| f.words.clone());
+    let work = move |fetch: &dyn crate::client::Fetch| match words {
+        Some(words) => client::find(fetch, &origin, id, &words),
+        None => client::get(fetch, &origin, id),
+    };
     let started = super::run(st, work, move |st, answer, tx| {
         landed(st, id, (uid, seq), answer.ok(), tx);
     });
@@ -292,14 +358,17 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
             Some(_) => Check::Missing,
         };
     }
-    let answered = match answer {
+    let (first, answered) = match answer {
         Some(thread) => land(t, thread),
-        None if matches!(t.read, Read::Ready(_)) => Vec::new(),
+        None if matches!(t.read, Read::Ready(_)) => (None, Vec::new()),
         None => {
             t.read = Read::Failed;
-            Vec::new()
+            (None, Vec::new())
         }
     };
+    if let Some(post) = first {
+        tx.scroll_into_view(format!("post-{post}"));
+    }
     let origin = t.origin.clone();
     if sent && let Some(u) = t.unsure.take() {
         taken(st, id, &u.draft, &u.files, tx);
@@ -309,7 +378,8 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         taken(st, id, &sent.draft, &sent.files, tx);
     }
     keep_unsure_answers(st, id);
-    if find(st, id).is_some_and(|t| !t.checking()) {
+    // A send still on its way stays kept even when a read did not find it: it may land yet.
+    if find(st, id).is_some_and(|t| t.unsure.is_none() || (!t.checking() && !t.sending)) {
         let _ = st.prefs.remove(&unsure_key(&origin, id));
     }
     mark_seen(st, id);
@@ -322,13 +392,16 @@ impl Unsure {
         let mut mine = self.files.clone();
         files.sort_unstable();
         mine.sort_unstable();
-        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && files == mine
+        // The ids are not kept yet (the app went away before the answer): the count stands in.
+        let same = if mine.is_empty() && self.attached > 0 { files.len() == self.attached } else { files == mine };
+        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && same
     }
 }
 
 /// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
-/// Gives what the option answers it shows taken had sent besides their option.
-fn land(t: &mut Thread, thread: client::Thread) -> Vec<cards::Submitted> {
+/// Returns the first match when the thread opened from search has yet to go to it, and what the
+/// option answers it shows taken had sent besides their option.
+fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Submitted>) {
     let posts = &thread.posts;
     if t.first.is_none() {
         t.first = posts.get(posts.len().saturating_sub(WINDOW)).map(|p| p.id);
@@ -337,11 +410,122 @@ fn land(t: &mut Thread, thread: client::Thread) -> Vec<cards::Submitted> {
     if !t.away || t.seen == 0 {
         t.seen = newest;
     }
+    let mut first = None;
+    if let Some(f) = t.find.as_mut() {
+        f.matches = thread.matches.clone();
+        f.at = f.at.min(f.matches.len().saturating_sub(1));
+        if !f.placed
+            && let Some(&post) = f.matches.first()
+        {
+            f.placed = true;
+            first = Some(post);
+        }
+    }
     t.title = thread.title.clone();
     t.cards.start(&thread);
     let answered = t.cards.settle(&thread);
     t.read = Read::Ready(thread);
-    answered
+    if let Some(post) = first {
+        show(t, post);
+    }
+    (first, answered)
+}
+
+/// Moves the window to hold `post`, which the view then goes to, and opens it whole: a match
+/// past the fold of a long post is drawn and marked. A post outside the window starts a new
+/// one, [`WINDOW`] posts from it, so a match early in a long thread never draws every post
+/// since; the posts after it are read with "Newer posts" and "Newest".
+fn show(t: &mut Thread, post: u64) {
+    t.more.insert(post);
+    let Read::Ready(thread) = &t.read else {
+        return;
+    };
+    let posts = &thread.posts;
+    let Some(at) = posts.iter().position(|p| p.id == post) else {
+        return;
+    };
+    let (from, to) = bounds(t.first, t.last, posts);
+    if at < from || at >= to {
+        let end = at + WINDOW;
+        t.first = Some(post);
+        t.last = (end < posts.len()).then(|| posts[end - 1].id);
+    }
+}
+
+/// The window's first and one past its last post, as places in `posts`.
+fn bounds(first: Option<u64>, last: Option<u64>, posts: &[Post]) -> (usize, usize) {
+    let from = first
+        .and_then(|f| posts.iter().position(|p| p.id >= f))
+        .unwrap_or(0);
+    let to = last
+        .and_then(|l| posts.iter().rposition(|p| p.id <= l))
+        .map_or(posts.len(), |i| i + 1);
+    (from, to.max(from))
+}
+
+/// The byte ranges of the search's words in the thread's title; none unless opened from search
+/// (D-317-3).
+fn title_marks(t: &Thread) -> Vec<std::ops::Range<usize>> {
+    t.find.as_ref().map_or_else(Vec::new, |f| {
+        super::search::matched(&t.title, &words(&f.words))
+    })
+}
+
+/// Whether the title holds every word of the search, as a hit on the title alone does. A title
+/// that holds only some of the words, with the rest in the posts, is not one.
+fn title_hit(t: &Thread) -> bool {
+    t.find.as_ref().is_some_and(|f| {
+        let words = words(&f.words);
+        !words.is_empty()
+            && words
+                .iter()
+                .all(|w| !super::search::matched(&t.title, &[w]).is_empty())
+    })
+}
+
+/// The words of the title the search marked, for the tests.
+#[cfg(test)]
+pub(super) fn title_marked(t: &Thread) -> Vec<String> {
+    title_marks(t)
+        .into_iter()
+        .map(|r| t.title[r].to_owned())
+        .collect()
+}
+
+/// The title drawn with the search's words marked.
+fn titled(t: &Thread, k: &Kit) -> El {
+    let spans: Vec<Span> = title_marks(t)
+        .into_iter()
+        .map(|r| Span {
+            weight: Some(650.0),
+            bg: Some(k.c.warning.bg),
+            bg_pad: 1.0,
+            ..Span::new(r.start, r.end)
+        })
+        .collect();
+    text(t.title.clone()).spans(spans)
+}
+
+/// Steps the find bar by `by` matches, round from the last to the first, and goes to the post.
+fn step(st: &mut State, id: u64, by: isize, tx: &mut Tx) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let Some(f) = t.find.as_mut().filter(|f| !f.matches.is_empty()) else {
+        return;
+    };
+    let n = f.matches.len() as isize;
+    f.at = (f.at as isize + by).rem_euclid(n) as usize;
+    let post = f.matches[f.at];
+    show(t, post);
+    tx.scroll_into_view(format!("post-{post}"));
+}
+
+/// Close on the find bar: the bar and the marks go.
+fn close_find(st: &mut State, id: u64) {
+    if let Some(t) = find(st, id) {
+        t.find = None;
+    }
 }
 
 /// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
@@ -361,18 +545,19 @@ pub(super) fn tick(st: &mut State) -> bool {
 
 /// The posts in the window.
 fn window<'a>(t: &Thread, posts: &'a [Post]) -> &'a [Post] {
-    let from = t
-        .first
-        .and_then(|f| posts.iter().position(|p| p.id >= f))
-        .unwrap_or(0);
-    &posts[from..]
+    let (from, to) = bounds(t.first, t.last, posts);
+    &posts[from..to]
 }
 
 /// What the posts' viewport holds, as a number: it changes with the window and when the read
 /// lands, so a place reported for older content is told from one for this.
 fn drawn(t: &Thread) -> u64 {
     match &t.read {
-        Read::Ready(thread) => window(t, &thread.posts).len() as u64 + 1,
+        Read::Ready(thread) => {
+            let (from, to) = bounds(t.first, t.last, &thread.posts);
+            // The window moving to other posts of the same count is another content.
+            ((from as u64) << 32) | ((to - from) as u64 + 1)
+        }
         _ => 0,
     }
 }
@@ -399,12 +584,11 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     if !t.armed && at.max[1] > 0.0 {
         return false;
     }
-    let shown = window(t, &thread.posts);
-    let from = thread.posts.len() - shown.len();
+    let (from, _) = bounds(t.first, t.last, &thread.posts);
     if from == 0 {
         return false;
     }
-    let top = shown.first().map(|p| p.id);
+    let top = thread.posts.get(from).map(|p| p.id);
     t.first = Some(thread.posts[from.saturating_sub(WINDOW)].id);
     t.armed = false;
     if let Some(top) = top {
@@ -453,6 +637,13 @@ fn mark_seen(st: &mut State, id: u64) {
 }
 
 fn newest(st: &mut State, id: u64, tx: &mut Tx) {
+    if let Some(t) = find(st, id)
+        && t.last.take().is_some()
+        && let Read::Ready(thread) = &t.read
+    {
+        // The window stopped short of the newest: it is the newest posts again.
+        t.first = thread.posts.get(thread.posts.len().saturating_sub(WINDOW)).map(|p| p.id);
+    }
     away(st, id, false);
     tx.scroll_to_bottom("thread-posts");
 }
@@ -461,6 +652,9 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
 /// every upload has gone. The draft stays until the console takes it, and a failed upload
 /// leaves the reply unsent. With an option picked on a question, the write is the answer to it:
 /// the option, the draft as its note, and the files.
+///
+/// The send is kept, by thread, before the request goes out (D-475-1): whichever screen of the
+/// thread is open when the answer comes, or none, the answer settles it.
 pub fn send(st: &mut State, id: u64) {
     send_as(st, id, false);
 }
@@ -490,11 +684,37 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let Some(t) = find(st, id) else { return };
     let (uid, origin) = (t.uid, t.origin.clone());
     let files = t.files.clone();
-    let _ = st.prefs.remove(&unsure_key(&origin, id));
     let kept = origin.clone();
+    let key = unsure_key(&origin, id);
+    let thread = (origin.clone(), id);
+    // A plain reply is kept, by thread, before the request goes out: a screen opened while it is
+    // out, or after a restart, holds Send and reads back. An answer to an option is the cards'.
+    let number = if pick.is_none() {
+        st.sends += 1;
+        let unsure = Unsure {
+            draft: draft.clone(),
+            words: words.clone(),
+            files: Vec::new(),
+            attached: files.len(),
+            at: now,
+            send: st.sends,
+            check: Check::Reading,
+            read: None,
+        };
+        let _ = st.prefs.set(&key, &unsure);
+        st.going.insert(thread.clone(), st.sends);
+        if let Some(t) = find(st, id) {
+            t.unsure = Some(unsure);
+        }
+        st.sends
+    } else {
+        let _ = st.prefs.remove(&key);
+        0
+    };
     let sent = words.clone();
     let picked = pick.clone();
     let passkey = std::sync::Arc::clone(&st.passkey);
+    let (going, mine) = (thread.clone(), thread);
     let work = move |fetch: &dyn crate::client::Fetch| {
         let up = attach::upload(fetch, &origin, dir.as_deref(), &files, now, &wake);
         let wrote = match (&up.failed, &pick) {
@@ -515,7 +735,17 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let started = super::run(st, work, move |st, (up, wrote), tx| {
         let to = Target::Reply(id);
         let open = find_uid(st, id, uid).is_some();
-        if let Some(t) = find_uid(st, id, uid) {
+        // Whether the kept send is still this one: a read-back may have settled it already.
+        let ours = number != 0 && st.prefs.get::<Unsure>(&key).is_some_and(|u| u.send == number);
+        if number != 0 && st.going.get(&going) == Some(&number) {
+            st.going.remove(&going);
+        }
+        if number != 0 {
+            // Whichever screen of the thread is open now, its Send is held no longer.
+            if let Some(t) = find(st, id) {
+                t.sending = false;
+            }
+        } else if let Some(t) = find_uid(st, id, uid) {
             t.sending = false;
         }
         if open {
@@ -524,10 +754,19 @@ fn send_as(st: &mut State, id: u64, again: bool) {
             attach::uploaded_closed(st, &draft_key(&kept, id), &up);
         }
         let ids = up.all();
+        let settle = |st: &mut State| {
+            if ours {
+                let _ = st.prefs.remove(&key);
+                if let Some(t) = find(st, id) {
+                    t.unsure = None;
+                }
+            }
+        };
         match wrote {
             // An upload failed: its chip says why and offers Retry.
-            None => {}
+            None => settle(st),
             Some(Ok(())) => {
+                settle(st);
                 if picked.is_some()
                     && let Some(c) = find(st, id).map(|t| &mut t.cards)
                 {
@@ -555,24 +794,21 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                     }
                 }
             }
-            // Nothing answered: the console may have it. The next read says.
+            // Nothing answered: the console may have it. The kept send stays, with the files it
+            // carried; the screen of the thread open now, if any, reads back, and one opened
+            // later reads back on opening.
             Some(Err(WriteError::NoAnswer)) => {
-                let unsure = Unsure {
-                    draft,
-                    words,
-                    files: ids,
-                    at: now,
-                    check: Check::Reading,
-                    read: None,
-                };
-                // Kept even when the thread has closed: it is opened with Send held.
-                let _ = st.prefs.set(&unsure_key(&kept, id), &unsure);
-                if let Some(t) = find_uid(st, id, uid) {
-                    t.unsure = Some(unsure);
+                if ours && let Some(mut unsure) = st.prefs.get::<Unsure>(&key) {
+                    unsure.files = ids;
+                    let _ = st.prefs.set(&key, &unsure);
+                    if let Some(t) = find(st, id) {
+                        t.unsure = Some(unsure);
+                    }
                     refresh(st, id);
                 }
             }
             Some(Err(WriteError::SignIn)) if !again => {
+                settle(st);
                 let then: super::signin::Again = Box::new(move |st, signed| {
                     if signed {
                         send_as(st, id, true);
@@ -583,20 +819,28 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                 super::signin::refused(st, then);
             }
             Some(Err(e)) => {
+                settle(st);
                 if open {
                     attach::forget_ids(st, to);
                 }
                 if let Some((post, _)) = &picked {
                     cards::refused(st, id, *post, e.line());
-                } else if let Some(t) = find_uid(st, id, uid) {
+                } else if let Some(t) = find(st, id) {
                     t.error = Some(e.line());
                 }
             }
         }
     });
-    if !started && let Some(t) = find(st, id) {
-        t.sending = false;
-        t.error = Some(WriteError::NoAnswer.line());
+    if !started {
+        st.going.remove(&mine);
+        if number != 0 {
+            let _ = st.prefs.remove(&unsure_key(&mine.0, id));
+        }
+        if let Some(t) = find(st, id) {
+            t.sending = false;
+            t.unsure = None;
+            t.error = Some(WriteError::NoAnswer.line());
+        }
     }
 }
 
@@ -724,6 +968,42 @@ fn toggle(set: impl Fn(&mut Thread) -> &mut HashSet<u64> + 'static, id: u64, pos
     }
 }
 
+/// The words of a query, as search splits them: punctuation separates words.
+pub fn words(query: &str) -> Vec<&str> {
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// The marks on a post that holds the find bar's words: each one, the post stepped to drawn as
+/// the current one, keyed `mark-<post>-<n>`.
+fn marks(t: &Thread, p: &Post, shown: &str) -> Vec<(Vec<std::ops::Range<usize>>, Highlight)> {
+    let Some(f) = t.find.as_ref().filter(|f| f.matches.contains(&p.id)) else {
+        return Vec::new();
+    };
+    let current = f.matches.get(f.at) == Some(&p.id);
+    let dialect = Dialect::new().html_as_text(true);
+    let case = Case::Folded(Fold::default());
+    let mut found: Vec<_> = words(&f.words)
+        .into_iter()
+        .flat_map(|w| rune_kit::markdown::find_with(shown, w, case, dialect))
+        .collect();
+    found.sort_by_key(|r| r.first().map(|r| r.start));
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mark = if current {
+                Highlight::current()
+            } else {
+                Highlight::new()
+            };
+            (r, mark.key(format!("mark-{}-{i}", p.id)))
+        })
+        .collect()
+}
+
 fn body(t: &Thread, p: &Post, k: &Kit) -> El {
     let open = t.more.contains(&p.id);
     let shown = match cut(&p.text) {
@@ -731,6 +1011,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         _ => p.text.as_str(),
     };
     let markdown = Markdown::new(shown)
+        .highlights(marks(t, p, shown))
         .scroll_wide(true)
         .html_as_text(true)
         .missing_image(MissingImage::AltText)
@@ -906,10 +1187,52 @@ fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
     out
 }
 
+/// The foot of a window that stops short of the newest post: "Newer posts" adds the next
+/// [`WINDOW`], "Newest" goes to the newest.
+fn newer(t: &Thread, k: &Kit) -> Option<El> {
+    let id = t.id;
+    t.last?;
+    Some(
+        row()
+            .w_full()
+            .gap(8.0)
+            .pt(12.0)
+            .child(
+                Button::new("Newer posts")
+                    .on_press(move |st: &mut State| more_newer(st, id))
+                    .build(k)
+                    .key("newer-posts"),
+            )
+            .child(
+                Button::new("Newest")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press_tx(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
+                    .build(k)
+                    .key("newest-posts"),
+            ),
+    )
+}
+
+/// Adds the next [`WINDOW`] posts to the foot of a window that stops short of the newest.
+fn more_newer(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let Read::Ready(thread) = &t.read else {
+        return;
+    };
+    let Some(last) = t.last else {
+        return;
+    };
+    let posts = &thread.posts;
+    let end = posts.iter().rposition(|p| p.id <= last).map_or(0, |i| i + 1) + WINDOW;
+    t.last = (end < posts.len()).then(|| posts[end - 1].id);
+}
+
 /// The first block of the scroll: the whole title, wrapped, and the members.
 fn top(t: &Thread, thread: Option<&client::Thread>, k: &Kit) -> El {
     let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0).child(
-        text(t.title.clone())
+        titled(t, k)
             .font(k.ty.body_medium)
             .color(k.c.text_base)
             .wrap()
@@ -948,7 +1271,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
     }
     // Pressing the title brings the whole of it, and the members, back into view.
     bar.child(
-        text(t.title.clone())
+        titled(t, k)
             .font(k.ty.body_medium)
             .color(k.c.text_base)
             .grow(1.0)
@@ -1022,6 +1345,60 @@ fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
     )
 }
 
+/// The find bar (D-317-1, point 3): "2 of 4", Previous, Next and Close, pinned above the reply
+/// box. The count is a live region, so a screen reader says it when it changes.
+fn find_bar(t: &Thread, k: &Kit) -> Option<El> {
+    let f = t.find.as_ref()?;
+    let id = t.id;
+    let count = match f.matches.len() {
+        0 if !f.placed && matches!(t.read, Read::Loading) => "Finding".to_owned(),
+        // A hit on the title alone: no post to step to (D-317-3).
+        0 if title_hit(t) => "Matched the title".to_owned(),
+        0 => "No matches".to_owned(),
+        n => format!("{} of {n}", f.at + 1),
+    };
+    let none = f.matches.is_empty();
+    let button = |label: &str, key: &str, by: isize| {
+        Button::new(label)
+            .variant(ButtonVariant::Ghost)
+            .disabled(none)
+            .on_press_tx(move |st: &mut State, tx: &mut Tx| step(st, id, by, tx))
+            .build(k)
+            .key(key.to_owned())
+    };
+    Some(
+        col()
+            .key("find-bar")
+            .w_full()
+            .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+            .child(
+                row()
+                    .w_full()
+                    .px(16.0)
+                    .py(4.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        text(count)
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .live_region(LiveRegion::Polite)
+                            .key("find-count"),
+                    )
+                    .child(button("Previous", "find-previous", -1))
+                    .child(button("Next", "find-next", 1))
+                    .child(
+                        Button::new("Close")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(move |st: &mut State| close_find(st, id))
+                            .build(k)
+                            .key("find-close"),
+                    ),
+            ),
+    )
+}
+
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
@@ -1030,7 +1407,9 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     };
     let mut content = col().w_full().px(16.0).pb(12.0).child(top(t, ready, k));
     content = match &t.read {
-        Read::Ready(thread) => content.child(posts(t, window(t, &thread.posts), k)),
+        Read::Ready(thread) => content
+            .child(posts(t, window(t, &thread.posts), k))
+            .children(newer(t, k)),
         Read::Loading => content.child(
             text("Loading")
                 .font(k.ty.ui)
@@ -1091,6 +1470,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .h_full()
         .child(bar(t, back, k))
         .child(middle)
+        .children(find_bar(t, k))
         .child(reply(t, k, device.phone))
 }
 
@@ -1597,6 +1977,200 @@ mod tests {
         assert_eq!(draft_text(&mut rt), "", "the post is there: the draft is done with");
         assert_eq!(kept_draft(&mut rt, 10), None);
         assert_eq!(writes(&fake, 10, "reply").len(), 1);
+    }
+
+    /// Sends "Yes" from thread 10 and opens the thread again before the send's answer can
+    /// arrive: the answer lands on a later frame than this update.
+    fn send_and_reopen(rt: &mut Runtime<State>) {
+        rt.update(|st, _| {
+            set_draft(st, "Yes");
+            send(st, 10);
+            crate::ui::back(st);
+            open(st, KEPT.into(), 10, "Again".into());
+            let t = find(st, 10).unwrap();
+            assert!(t.sending && t.unsure.is_some(), "the reopened screen starts with Send held");
+            // A press on the reopened screen before the answer posts nothing.
+            send(st, 10);
+        });
+    }
+
+    /// Whether the thread shown holds Send, as its button does.
+    fn send_disabled(rt: &mut Runtime<State>) -> bool {
+        read(rt, |st| shown(st).is_some_and(|t| t.sending || t.checking()))
+    }
+
+    #[test]
+    fn a_screen_reopened_before_a_lost_answer_of_a_reply_yardd_stored_holds_send_and_finds_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        send_and_reopen(&mut rt);
+        rt.frame(1.0 / 60.0);
+        assert!(send_disabled(&mut rt), "Send is held");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
+        assert!(has(&rt, "post-99"), "the read-back found the post");
+        assert_eq!(draft_text(&mut rt), "");
+        assert!(read(&mut rt, |st| st.prefs.get::<Unsure>(&unsure_key(KEPT, 10)).is_none()), "the kept send is settled");
+        rt.click("send");
+        rt.update(|st, _| send(st, 10));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "a second press posts nothing");
+    }
+
+    #[test]
+    fn a_screen_reopened_before_a_lost_answer_of_a_reply_yardd_lost_offers_send_again_with_the_draft() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(false);
+        send_and_reopen(&mut rt);
+        rt.frame(1.0 / 60.0);
+        assert!(send_disabled(&mut rt), "Send is held");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert_eq!(draft_text(&mut rt), "Yes");
+        assert!(!send_disabled(&mut rt), "Send is offered again");
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        rt.click("send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.draft.text.is_empty()));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "the retry posts once");
+    }
+
+    /// Sends "Yes" from thread 10 with the settings in `file`, then drops the app before the
+    /// answer lands and opens thread 10 in a new one loaded from the same settings.
+    fn send_and_relaunch(fake: &Arc<Fake>, file: &std::path::Path) -> Runtime<State> {
+        let mut prefs = rune::prefs::Prefs::at(file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        rt.update(|st, _| {
+            set_draft(st, "Yes");
+            send(st, 10);
+        });
+        drop(rt);
+        // The request the old app made reaches the console, or is lost, after it is gone.
+        for _ in 0..400 {
+            if !writes(fake, 10, "reply").is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut rt = runtime(fake, rune::prefs::Prefs::at(file), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        // The reopened thread's read runs on a worker: held back, it cannot land (and settle the
+        // send) before the hold is looked at.
+        fake.hold_reads("/api/topics/10");
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held after the restart");
+        assert!(send_disabled(&mut rt));
+        fake.release_reads();
+        rt
+    }
+
+    #[test]
+    fn a_reply_sent_before_a_restart_is_held_and_read_back_both_ways() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // yardd holds the post: the read-back finds it.
+        let file = dir.join("held.json");
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        let mut rt = send_and_relaunch(&fake, &file);
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert_eq!(draft_text(&mut rt), "");
+        rt.update(|st, _| send(st, 10));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "nothing is sent again");
+        drop(rt);
+        // yardd does not hold it: Send is offered again with the draft.
+        let file = dir.join("lost.json");
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        let mut rt = send_and_relaunch(&fake, &file);
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(draft_text(&mut rt), "Yes");
+        assert!(!send_disabled(&mut rt), "Send is offered again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The reopened thread's read may land before the first frame is drawn. The read is not held
+    /// here: the test waits until the console has answered it (a condition, not a clock), then
+    /// draws the frame. The hold goes either way.
+    #[test]
+    fn a_read_that_lands_before_the_first_frame_of_a_reopened_thread_drops_the_hold() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("race.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let unsure = Unsure {
+            draft: "Yes".into(),
+            words: "Yes".into(),
+            files: Vec::new(),
+            attached: 0,
+            at: crate::ui_tests::NOW,
+            send: 1,
+            check: Check::Reading,
+            read: None,
+        };
+        prefs.set(&unsure_key(KEPT, 10), &unsure).unwrap();
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        let answered = |fake: &Fake| fake.answered().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+        let before = answered(&fake);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        // The worker has been answered: it queues the result at once, ahead of the frame.
+        while answered(&fake) == before {
+            std::thread::yield_now();
+        }
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert!(!send_disabled(&mut rt), "the read found the post: the hold is dropped");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_reply_with_files_sent_before_a_restart_is_found_by_its_file_count() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-pending-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("files.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        // What a send with one attached file saved when it started: no file ids yet.
+        let unsure = Unsure {
+            draft: "Yes".into(),
+            words: "Yes".into(),
+            files: Vec::new(),
+            attached: 1,
+            at: crate::ui_tests::NOW,
+            send: 1,
+            check: Check::Reading,
+            read: None,
+        };
+        prefs.set(&unsure_key(KEPT, 10), &unsure).unwrap();
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/10", with_owner_files("Yes", Some(101)));
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert!(writes(&fake, 10, "reply").is_empty(), "nothing is sent again");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

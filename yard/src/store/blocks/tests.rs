@@ -54,17 +54,25 @@ fn a_row_ends_at_the_blockers_close_at_unblock_and_at_the_blocked_tickets_close(
 }
 
 #[test]
-fn an_edge_added_with_either_ticket_closed_opens_no_row() {
+fn an_edge_added_with_either_ticket_closed_is_refused_and_opens_no_row() {
     let (store, _) = store();
     let closed = ticket(&store, "closed", &[]).id;
     store.close_ticket(closed).unwrap();
     let open = ticket(&store, "open", &[closed]).id;
     let other = ticket(&store, "other", &[]).id;
-    store.block(other, closed).unwrap();
+    let refused = store.block(other, closed).unwrap_err();
+    assert!(refused.to_string().contains("is closed"), "{refused}");
     let done = ticket(&store, "done", &[]).id;
     store.close_ticket(done).unwrap();
-    store.block(done, open).unwrap();
+    let refused = store.block(done, open).unwrap_err();
+    assert!(refused.to_string().contains("is closed"), "{refused}");
     assert_eq!(rows(&store), []);
+    // The refused blocks left no edge: `deps` holds only the one `ticket` made.
+    let edges: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM deps", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(edges, 1);
 }
 
 #[test]

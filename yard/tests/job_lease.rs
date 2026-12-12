@@ -132,6 +132,7 @@ impl World {
 
     fn run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Result<Outcome, ConductorError> {
         let conductor = Conductor {
+            fresh: None,
             store: &self.store,
             github: &self.github,
             jobs,
@@ -157,6 +158,7 @@ impl World {
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
                 title_max: 80,
+                second_review: None,
             },
         };
         conductor.run(ticket).map(|report| report.outcome)

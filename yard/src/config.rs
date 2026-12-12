@@ -14,8 +14,10 @@ use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 pub mod glob;
+pub mod live;
 
 pub use glob::Glob;
+pub use live::Live;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1632,6 +1634,12 @@ pub struct Repo {
     /// merges. Absent: no release run holds anything, and none is read.
     #[serde(default)]
     pub release_hold: Option<ReleaseHold>,
+    /// `[repos.<repo>.second_review]` (move.md, "A second review for named
+    /// paths"): the path prefixes whose change waits at merge for a review
+    /// from a third model family or the approval of `role`. Absent: no head
+    /// waits for one.
+    #[serde(default)]
+    pub second_review: Option<SecondReview>,
     /// Optional: this repo's most lanes on any one host, under the host's
     /// own cap (repos.md section 5). Unset, it may use the whole host.
     #[serde(default)]
@@ -1719,6 +1727,62 @@ impl ReleaseHold {
         }
         Ok(())
     }
+}
+
+/// `[repos.<repo>.second_review]` (move.md, "A second review for named
+/// paths").
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecondReview {
+    /// Path prefixes, relative to the repo root, matched as `deep_paths`
+    /// are. A head whose diff touches one waits for a review by a model
+    /// family no build, fix or first review of the ticket used, or for
+    /// `role`'s approval (`yard approve`).
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// The role whose approval of the head stands in for the second review,
+    /// and the only approval a change to what a required check does takes.
+    pub role: String,
+    /// Path prefixes, besides the files the repo's `check`, `check_tests`,
+    /// `format` and `merge_check` name, whose change changes what a
+    /// required check does: such a head waits for `role`'s approval.
+    #[serde(default)]
+    pub check_paths: Vec<String>,
+}
+
+impl SecondReview {
+    /// Why the setting cannot be used, naming the key: a blank `role` or
+    /// an empty prefix.
+    fn check(&self) -> Result<(), String> {
+        if self.role.trim().is_empty() {
+            return Err("role is empty: name the role whose approval stands in".into());
+        }
+        let blank = |list: &[String]| {
+            list.iter()
+                .any(|path| path.trim_matches('/').trim().is_empty())
+        };
+        if blank(&self.paths) {
+            return Err("paths holds an empty prefix, which would match every file".into());
+        }
+        if blank(&self.check_paths) {
+            return Err("check_paths holds an empty prefix, which would match every file".into());
+        }
+        Ok(())
+    }
+}
+
+/// The prefix every repo's check-change gate holds: GitHub Actions workflows.
+pub const WORKFLOW_PATH: &str = ".github/workflows";
+
+/// What the conductor's merge step reads of a repo's `second_review`: the
+/// review paths, the paths that change what a required check does (the
+/// key's `check_paths` and the files the repo's commands name), and the
+/// role.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecondReviewGate {
+    pub paths: Vec<String>,
+    pub check_paths: Vec<String>,
+    pub role: String,
 }
 
 /// `[repos.<repo>] quiet_close` (move.md section 4a). `days` is required;
@@ -2111,6 +2175,24 @@ fn at_least_one_second<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
     }
 }
 
+/// The default `[jobs] session_keep_days`.
+pub const DEFAULT_SESSION_KEEP_DAYS: u64 = 60;
+
+fn default_session_keep_days() -> u64 {
+    DEFAULT_SESSION_KEEP_DAYS
+}
+
+/// Zero days would let a harness delete a session at its next start.
+fn keep_days_at_least_one<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("session_keep_days must be at least 1")),
+        days => Ok(days),
+    }
+}
+
 fn default_ci_start_minutes() -> u32 {
     DEFAULT_CI_START_MINUTES
 }
@@ -2128,6 +2210,45 @@ impl Repo {
     /// How long a PR at the pushed head may wait with no check started on it.
     pub fn ci_start(&self) -> Duration {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))
+    }
+
+    /// The repo's second review as the merge step reads it, or `None` when
+    /// it sets none. A command names a file when its first word holds a
+    /// `/`: `scripts/check --all` names `scripts/check`. Yard reads no
+    /// further into a command (D-630-1, item 2).
+    pub fn second_review_gate(&self) -> Option<SecondReviewGate> {
+        let second = self.second_review.as_ref()?;
+        // A workflow file defines the required checks: a change under it is
+        // always a check change, listed or not (D-630-1, item 2 (a)).
+        let mut check_paths = vec![WORKFLOW_PATH.to_string()];
+        for path in &second.check_paths {
+            if !check_paths.contains(path) {
+                check_paths.push(path.clone());
+            }
+        }
+        let commands = [
+            Some(&self.check),
+            self.check_tests.as_ref(),
+            self.format.as_ref(),
+            self.merge_check.as_ref(),
+        ];
+        for command in commands.into_iter().flatten() {
+            let Some(first) = command.split_whitespace().next() else {
+                continue;
+            };
+            let path = first.trim_start_matches("./");
+            if first.contains('/')
+                && !first.starts_with('/')
+                && !check_paths.iter().any(|p| p == path)
+            {
+                check_paths.push(path.to_string());
+            }
+        }
+        Some(SecondReviewGate {
+            paths: second.paths.clone(),
+            check_paths,
+            role: second.role.clone(),
+        })
     }
 
     /// The repo's measure of a merge resolution.
@@ -2159,15 +2280,25 @@ pub fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'
 /// whole path components: `yard/src/store` covers `yard/src/store/mod.rs`,
 /// not `yard/src/storefront.rs`.
 pub fn touches_deep(deep_paths: &[String], paths: &[String]) -> bool {
-    paths.iter().any(|path| {
-        deep_paths.iter().any(|prefix| {
-            let prefix = prefix.trim_end_matches('/');
-            path == prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('/'))
+    !paths_under(deep_paths, paths).is_empty()
+}
+
+/// The paths of `paths` under one of `prefixes`, in their order, matched as
+/// [`touches_deep`] matches.
+pub fn paths_under(prefixes: &[String], paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|path| {
+            prefixes.iter().any(|prefix| {
+                let prefix = prefix.trim_end_matches('/');
+                *path == prefix
+                    || path
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
         })
-    })
+        .cloned()
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2331,6 +2462,14 @@ pub struct Jobs {
         deserialize_with = "at_least_one_second"
     )]
     pub job_timeout_secs: u64,
+    /// How many days a harness keeps the session file of a lane's author
+    /// session, where the harness has a setting for it
+    /// (`docs/design/pipeline.md`, section 4). At least 1.
+    #[serde(
+        default = "default_session_keep_days",
+        deserialize_with = "keep_days_at_least_one"
+    )]
+    pub session_keep_days: u64,
     /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
@@ -3119,6 +3258,12 @@ impl Config {
 
     /// Read and check the config file.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        Ok(Config::load_with_file(path)?.0)
+    }
+
+    /// [`Config::load`], with the file's keys as it read them: a reload
+    /// names the keys that changed from them (`docs/design/settings.md`).
+    pub fn load_with_file(path: &Path) -> Result<(Config, toml::Table), ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
             source,
@@ -3152,7 +3297,9 @@ impl Config {
         for warning in config.warnings() {
             eprintln!("yard: config {}: {warning}", path.display());
         }
-        Ok(config)
+        // It parsed as a config, so it parses as a table.
+        let file = text.parse::<toml::Table>().unwrap_or_default();
+        Ok((config, file))
     }
 
     /// Each repo's `milestones`, for the one read that seeds the store's
@@ -3207,6 +3354,11 @@ impl Config {
             if let Some(hold) = &repo.release_hold {
                 hold.check().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}.release_hold] {error}"))
+                })?;
+            }
+            if let Some(second) = &repo.second_review {
+                second.check().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
                 })?;
             }
             if let Some(patterns) = &repo.failed_test_pattern {
@@ -3585,6 +3737,25 @@ impl Config {
             .iter()
             .find(|(_, harness)| harness.serves(model))
             .map(|(name, harness)| (name.as_str(), harness))
+    }
+
+    /// The names of every model the file holds, in `[models]` and in the
+    /// roles' lists: the pool a stored model list may name from
+    /// (`docs/design/settings.md`, "`yard set`").
+    pub fn model_pool(&self) -> std::collections::BTreeSet<String> {
+        let roles = self
+            .roles
+            .iter()
+            .flatten()
+            .filter_map(|(_, role)| role.model.as_ref());
+        self.models
+            .steps()
+            .into_iter()
+            .map(|(_, step)| step)
+            .chain(roles)
+            .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
+            .map(|entry| entry.model.clone())
+            .collect()
     }
 
     /// Every model of every list, `[models]` and the roles', is served by
@@ -4054,6 +4225,79 @@ mod tests {
         assert_eq!(config.milestones()["example/widgets"], ["v1", "v2", "v1"]);
     }
 
+    /// F5: `second_review` loads with `paths` and `role`; the gate adds the
+    /// files the repo's commands name; a bad form names its key.
+    #[test]
+    fn second_review_loads_and_its_gate_names_the_check_files() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(repo.second_review, None);
+        assert_eq!(repo.second_review_gate(), None);
+
+        let with =
+            |table: &str| format!("{text}\n[repos.\"example/widgets\".second_review]\n{table}");
+        let config = Config::parse(
+            &with("paths = [\"crates/loop/src/reviewer\", \"scripts/release\"]\nrole = \"surveyor\"\n"),
+            Path::new(""),
+        )
+        .unwrap();
+        let mut repo = config.repos["example/widgets"].clone();
+        assert_eq!(
+            repo.second_review,
+            Some(SecondReview {
+                paths: vec![
+                    "crates/loop/src/reviewer".to_string(),
+                    "scripts/release".to_string()
+                ],
+                role: "surveyor".to_string(),
+                check_paths: Vec::new(),
+            })
+        );
+        // `cargo test` names no file; a script path does, and so does
+        // `check_paths`.
+        assert_eq!(
+            repo.second_review_gate().unwrap().check_paths,
+            [".github/workflows"]
+        );
+        repo.check = "scripts/check --all".to_string();
+        repo.merge_check = Some("./scripts/merge-check".to_string());
+        repo.format = Some("cargo fmt".to_string());
+        repo.second_review.as_mut().unwrap().check_paths = vec![".config/nextest.toml".to_string()];
+        let gate = repo.second_review_gate().unwrap();
+        assert_eq!(
+            gate.check_paths,
+            [
+                ".github/workflows",
+                ".config/nextest.toml",
+                "scripts/check",
+                "scripts/merge-check"
+            ]
+        );
+        // A workflow file is a check change whether or not the config lists it.
+        assert_eq!(
+            paths_under(&gate.check_paths, &[".github/workflows/ci.yml".to_string()]),
+            [".github/workflows/ci.yml"]
+        );
+        assert_eq!(gate.role, "surveyor");
+
+        for (table, key) in [
+            ("paths = [\"a\"]\n", "role"),
+            ("paths = [\"a\"]\nrole = \" \"\n", "role"),
+            ("paths = [\"\"]\nrole = \"surveyor\"\n", "paths"),
+            (
+                "role = \"surveyor\"\ncheck_paths = [\"/\"]\n",
+                "check_paths",
+            ),
+            ("role = \"surveyor\"\nreviewers = 2\n", "reviewers"),
+        ] {
+            let error = Config::parse(&with(table), Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(key), "{table}: {error}");
+        }
+    }
+
     /// Order O7: `release_hold` loads with its defaults, and each bad form
     /// fails the load naming the key.
     #[test]
@@ -4167,6 +4411,26 @@ mod tests {
             error
                 .to_string()
                 .contains("job_timeout_secs must be at least 1"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn session_keep_days_defaults_to_sixty_and_rejects_zero() {
+        let text = testing::text("yard.db");
+        let line = "session_keep_days = 60\n";
+        let unset = text.replacen(line, "", 1);
+        let config = Config::parse(&unset, Path::new("")).unwrap();
+        assert_eq!(config.jobs.session_keep_days, 60);
+        let set = text.replacen(line, "session_keep_days = 90\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.jobs.session_keep_days, 90);
+        let zero = text.replacen(line, "session_keep_days = 0\n", 1);
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("session_keep_days must be at least 1"),
             "{error}"
         );
     }
@@ -4451,6 +4715,7 @@ mod tests {
             import: Import::default(),
             export: Export::default(),
             release_hold: None,
+            second_review: None,
             lanes: None,
             builds: None,
             build_mem_gb: 0,

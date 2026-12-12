@@ -134,7 +134,16 @@ pub fn run(
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
         prompt_tool: None,
+        keep_days: order.session_keep_days,
     };
+    // A lane's session compacts at its node's window, where the harness
+    // takes one (`docs/design/pipeline.md`, section 4).
+    if let Some(window) = order
+        .compact_window_tokens
+        .and_then(|tokens| driver.compact_window(tokens))
+    {
+        spec.env.push(window);
+    }
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
     let mut events = OpenOptions::new()
@@ -218,7 +227,14 @@ pub fn run(
         .format
         .as_ref()
         .and_then(|_| super::format::head(&order.worktree));
+    let restore = order.restore.as_deref().map(restored);
     let finished = harness::run(&spec, &handle, &mut |event| {
+        // After a compaction the brief is put back: what a summary may not
+        // paraphrase. It is given as any message sent to the run is, and
+        // nobody waits for its answer here, in the stream's own thread.
+        if let (Event::Compacted { .. }, Some(restore)) = (event, &restore) {
+            drop(handle.post(restore));
+        }
         match event {
             Event::Said(text) => *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone(),
             Event::Session(id) => {
@@ -334,6 +350,16 @@ pub fn run(
         )),
         _ => Ok(ended),
     }
+}
+
+/// The message that puts a lane's brief back into its session after the
+/// harness compacted it.
+pub fn restored(brief: &str) -> String {
+    format!(
+        "Your context was just compacted. What follows is put back word for word, since a \
+         summary may not paraphrase it. Go on with the work where you were.\n\n{}",
+        brief.trim()
+    )
 }
 
 /// What a session that does not get the job's environment is told so it
@@ -547,8 +573,25 @@ fn record(
             "sendsRefused": sends_refused,
             "compactions": compactions,
             "lastContext": last_context,
+            "cut": cut(finished),
         },
     })
+}
+
+/// Whether the harness's process died with no result of its own: it exited
+/// unclean, by itself, and its stream gave no result line (a kill, an
+/// out-of-memory stop). An error the harness reported, a limit, a stop and a
+/// timeout are not this.
+fn cut(finished: &Finished) -> bool {
+    let last = &finished.last;
+    last.ended == Ended::Exited
+        && !last.clean_exit
+        && last.error.as_deref() == Some(harness::claude::NO_RESULT)
+}
+
+/// Whether `record` says its job's harness process was cut short ([`cut`]).
+pub fn cut_in(record: &Value) -> bool {
+    record.pointer("/yard/cut").and_then(Value::as_bool) == Some(true)
 }
 
 /// Make `dir` for the send sockets: mode 0750, so the worker's group

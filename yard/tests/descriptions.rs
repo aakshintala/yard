@@ -86,6 +86,7 @@ impl World {
 
     fn run_with(&self, github: &dyn GitHub, ticket: TicketId) -> Report {
         let conductor = Conductor {
+            fresh: None,
             store: &self.store,
             github,
             jobs: &self.jobs,
@@ -111,6 +112,7 @@ impl World {
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
                 title_max: 80,
+                second_review: None,
             },
         };
         conductor.run(ticket).unwrap()
