@@ -312,6 +312,11 @@ pub struct JobResult {
     /// section 2), never shown as the job's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<String>,
+    /// The job was cut short: its supervisor, or the host it ran on, went
+    /// with no end recorded (`exit` is `lost`: a restart, a kill, a lost
+    /// worker). A timeout, a stop or a harness that failed is not a cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// What a question pass's `DESCRIPTION:` line says of a ticket's two

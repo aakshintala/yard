@@ -301,6 +301,110 @@ fn a_build_that_ends_with_no_result_then_records_done_goes_on() {
     assert_eq!(world.started(JobKind::Build), 2);
 }
 
+/// The `job.retried` events on `ticket`: the job each names and its rule.
+fn retries(world: &World, ticket: TicketId) -> Vec<(i64, String)> {
+    world
+        .store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .filter_map(|row| match Event::from_row(row).ok()? {
+            Event::JobRetried { job, rule, .. } => Some((job.0, rule)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_build_cut_short_is_retried_once_then_a_second_cut_parks() {
+    let world = World::new("cut");
+    let ticket = world.ticket();
+    world.jobs.script_cut(JobKind::Build);
+    world.jobs.script_cut(JobKind::Build);
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert!(park.seen.contains("cut short"), "{}", park.seen);
+    let builds: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Build)
+        .collect();
+    assert_eq!(builds.len(), 2);
+    // The retry is the same input, with what the first left uncommitted.
+    assert!(builds[1].brief.starts_with(&builds[0].brief), "{}", builds[1].brief);
+    assert!(builds[1].brief.contains(" M src/lib.rs"), "{}", builds[1].brief);
+    // One retry, logged with the first job's id.
+    let first = world.store.jobs(ticket).unwrap()[0].id.0;
+    assert_eq!(retries(&world, ticket), vec![(first, "cut".to_string())]);
+}
+
+#[test]
+fn a_build_cut_short_then_done_goes_on() {
+    let world = World::new("cutdone");
+    let ticket = world.ticket();
+    world.reviews_approve(ticket);
+    world.jobs.script_cut(JobKind::Build);
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Done.\n",
+    );
+    world.jobs.on_start(JobKind::Build, |_| {});
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fourth item."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.started(JobKind::Build), 2);
+}
+
+#[test]
+fn a_cut_after_a_no_result_retry_parks_the_retry_is_shared() {
+    let world = World::new("cutshared");
+    let ticket = world.ticket();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "I stopped.\n",
+    );
+    world.jobs.script_cut(JobKind::Build);
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(world.started(JobKind::Build), 2);
+    assert_eq!(retries(&world, ticket).len(), 1);
+}
+
+#[test]
+fn a_failed_build_that_was_not_cut_is_not_retried() {
+    let world = World::new("notcut");
+    let ticket = world.ticket();
+    world
+        .jobs
+        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, "boom\n");
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(world.started(JobKind::Build), 1);
+    assert!(retries(&world, ticket).is_empty());
+}
+
 #[test]
 fn a_build_that_asks_a_question_parks_with_it() {
     let world = World::new("question");
