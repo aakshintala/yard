@@ -3406,6 +3406,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert_eq!(shared.slots("lane-host").in_use(), 1);
@@ -3453,6 +3454,7 @@ fn a_restart_keeps_the_usage_of_a_stopped_tickets_build() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert!(jobs.stopped().contains(&key));
@@ -3494,6 +3496,7 @@ fn a_restart_keeps_a_running_checks_kept_slot_number_with_no_check_started_event
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     let slots = shared.slots("lane-host");
@@ -3888,6 +3891,7 @@ fn a_record_that_cannot_be_read_after_a_stop_leaves_the_job_to_be_read_again() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert!(jobs.stopped().contains(&key));
@@ -3911,6 +3915,7 @@ fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
 
@@ -4108,6 +4113,7 @@ fn a_restart_stops_and_ends_a_parked_ticket_s_build_instead_of_reserving_it() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert_eq!(shared.slots("lane-host").in_use(), 0);
@@ -4130,6 +4136,7 @@ fn a_failed_stop_at_restart_is_tried_again_on_the_next_tick(mut world: World, ti
         &world.shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert!(jobs.stopped().is_empty());
@@ -4182,6 +4189,7 @@ fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
         &world.shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert_eq!(world.shared.slots("lane-host").in_use(), 1);
@@ -4193,6 +4201,7 @@ fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
         &world.shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert!(jobs.stopped().contains(&build.key));
@@ -4224,6 +4233,7 @@ fn a_tick_stops_again_only_the_job_whose_stop_failed() {
             &world.shared,
             &*jobs,
             None,
+            Some(&[]),
         )
         .unwrap();
     }
@@ -10154,6 +10164,7 @@ fn a_build_found_after_a_restart_counts_against_its_repos_build_ceiling() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     let slots = shared.slots("lane-host");
@@ -10252,6 +10263,7 @@ fn a_restart_after_trust_on_recovers_a_lane_hosts_review_and_leaves_the_review_w
         &world.shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     let left: Vec<_> = world
@@ -10546,6 +10558,7 @@ impl World {
             &self.shared,
             &*jobs,
             None,
+            Some(&[]),
         )
         .unwrap();
         keys
@@ -11149,6 +11162,7 @@ fn after_a_restart_a_running_job_fills_the_job_cap_and_none_is_admitted() {
             &world.shared,
             &*jobs,
             None,
+            Some(&[]),
         )
         .unwrap();
     }
@@ -11188,6 +11202,7 @@ fn after_a_restart_a_pending_job_holds_its_job_slot_until_stopped() {
         &shared,
         &*jobs,
         Some(&listed),
+        Some(&[]),
     )
     .unwrap();
     let fresh = shared.slots("lane-host");
@@ -11235,6 +11250,7 @@ fn after_a_restart_a_job_listed_lost_holds_no_slot() {
         &shared,
         &*jobs,
         Some(&listed),
+        Some(&[]),
     )
     .unwrap();
     let slots = shared.slots("lane-host");
@@ -11456,6 +11472,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     let slots = shared.slots("lane-host");
