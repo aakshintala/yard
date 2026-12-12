@@ -351,17 +351,25 @@ fn remove_with(
             super::reload::reload_held(&held, live, store, shared, by),
         )
     };
-    let at_work = match holds(store, name) {
-        Ok(at_work) => at_work,
-        Err(why) => return Err(take_back(why)),
+    // The last check and the revoking share one write transaction: work
+    // another request begins cannot slip between them.
+    let finished = store.atomically(|| {
+        let at_work = holds(store, name)?;
+        if !at_work.is_empty() {
+            return Err(Why(format!(
+                "{name} is still at work: {}",
+                at_work.join("; ")
+            )));
+        }
+        let identity = format!("role:{name}");
+        let revoked = store.revoke_tokens(&Revoke::Identity(&identity), by)?;
+        Ok::<_, Why>(revoked.into_iter().map(|token| token.id).collect::<Vec<i64>>())
+    });
+    let tokens = match finished {
+        Ok(done) => done,
+        Err(Why(why)) => return Err(take_back(why)),
     };
-    if !at_work.is_empty() {
-        return Err(take_back(format!(
-            "{name} is still at work: {}",
-            at_work.join("; ")
-        )));
-    }
-    let (tokens, closed) = match revoke_and_close(store, name, by) {
+    let closed = match close_topics(store, name) {
         Ok(done) => done,
         Err(why) => return Err(take_back(why)),
     };
@@ -387,17 +395,25 @@ fn remove_with(
     })
 }
 
-/// Revoke every live token of `name` and close each open topic addressed to
-/// it, as `yardd`. Returns the ids of the tokens and the roots of the topics.
-fn revoke_and_close(store: &Store, name: &str, by: &str) -> Result<(Vec<i64>, Vec<i64>), String> {
+/// Why a removal's last step failed; also what a store error becomes there.
+struct Why(String);
+
+impl From<String> for Why {
+    fn from(why: String) -> Self {
+        Self(why)
+    }
+}
+
+impl From<crate::store::StoreError> for Why {
+    fn from(error: crate::store::StoreError) -> Self {
+        Self(error.to_string())
+    }
+}
+
+/// Close each open topic addressed to `name`, as `yardd`. Returns the roots
+/// of the topics.
+fn close_topics(store: &Store, name: &str) -> Result<Vec<i64>, String> {
     let error = |error: crate::store::StoreError| error.to_string();
-    let identity = format!("role:{name}");
-    let tokens: Vec<i64> = store
-        .revoke_tokens(&Revoke::Identity(&identity), by)
-        .map_err(error)?
-        .into_iter()
-        .map(|token| token.id)
-        .collect();
     let why = format!("{name} was removed as a role (yard role remove)");
     let mut closed = Vec::new();
     for topic in store.open_topics(name).map_err(error)? {
@@ -409,7 +425,7 @@ fn revoke_and_close(store: &Store, name: &str, by: &str) -> Result<(Vec<i64>, Ve
             .map_err(|failed| format!("topic {} is still open: {failed}", topic.root.id))?;
         closed.push(topic.root.id);
     }
-    Ok((tokens, closed))
+    Ok(closed)
 }
 
 #[cfg(test)]
@@ -1157,5 +1173,28 @@ mod tests {
         assert_eq!(files(&path), ["removed", "scout.md", "scout.toml"]);
         assert!(live.get().role_names().contains(&"scout"));
         assert_eq!(store.role_changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn removal_check_and_writes_hold_the_write_lock_against_other_requests() {
+        let dir = TempDir::new("roles-d", "write-lock");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let store = store(&live);
+        let other = rusqlite::Connection::open(&live.get().database).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let blocked = store
+            .atomically(|| {
+                // Where the final check runs: a commitment insert from another
+                // request cannot land between it and the revoking.
+                Ok::<_, crate::store::StoreError>(
+                    other
+                        .execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+                        .is_err(),
+                )
+            })
+            .unwrap();
+        assert!(blocked);
+        other.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
     }
 }
