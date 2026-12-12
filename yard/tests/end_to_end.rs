@@ -15132,10 +15132,25 @@ fn a_head_with_no_recorded_counter_is_reviewed_again_and_not_merged_on() {
         again.starts_with(&[JobKind::Review, JobKind::Behaviour]),
         "{again:?}"
     );
-    // The merge came only after the head was posted again under the counter.
+    // No verify job is ordered: the ticket has no finding to verify, so the
+    // verify record is the one the asking again discards, with the review's.
+    // The merge came only after the head was reviewed again and posted under
+    // the counter: nothing merged on the unrecorded status.
     let rows = world.store.events(ticket).unwrap();
     let at = |name: &str| rows.iter().rposition(|row| row.name == name).unwrap();
     assert!(at("review.asked_again") < at("review.done"));
+    assert!(at("review.done") < at("merge.done"));
+    let first_ask = rows
+        .iter()
+        .position(|row| row.name == "review.asked_again")
+        .unwrap();
+    assert!(
+        rows[first_ask..]
+            .iter()
+            .take_while(|row| row.name != "review.done")
+            .all(|row| row.name != "merge.done"),
+        "no merge sent before the head was reviewed again"
+    );
     assert!(world.github.statuses().len() > merges_before);
 }
 
