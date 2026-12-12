@@ -1227,7 +1227,7 @@ test("New piece of work opens on the session; a new stream asks to confirm and i
 
 test("keys: g then n, g or s switch view; the removed tabs' keys are gone", async () => {
   const page = await at("#needs/topic/10");
-  for (const [k, h] of [["g", "general"], ["s", "system"], ["n", "needs"]]) { page.key("g"); page.key(k); assert.equal(page.ctx.location.hash, h); page.go(h); }
+  for (const [k, h] of [["g", "general"], ["s", "system"], ["n", "inbox"]]) { page.key("g"); page.key(k); assert.equal(page.ctx.location.hash, h); page.go(h); }
   const act = (key, g) => page.run(`keyAction(${JSON.stringify({ key })}, ${JSON.stringify({ typing: false, composer: false, sheet: false, g, touch: false })})`);
   assert.equal(act("a", true), null, "g then a");
   assert.equal(act("t", true), "ticket", "g then t opens the ticket box");
@@ -1239,7 +1239,7 @@ test("keys: g then n, g or s switch view; the removed tabs' keys are gone", asyn
   assert.match(fs.readFileSync(path.join(__dirname, "app.css"), "utf8"), /\.post\.marked, \.question\.marked \{/, "a folded question card takes the mark too");
   page.go("needs/topic/10"); await settle();
   page.key("Escape");
-  assert.equal(page.ctx.location.hash, "needs");
+  assert.equal(page.ctx.location.hash, "inbox");
 });
 
 test("every control has a name a screen reader announces, and focus is visible", async () => {
@@ -2235,7 +2235,7 @@ test("Escape with the sign-in dialog open leaves the open thread alone", async (
   assert.equal(page.ctx.location.hash, "#needs/topic/10", "the thread is still open");
   page.el("#signin").open = false;
   page.key("Escape");
-  assert.equal(page.ctx.location.hash, "needs");
+  assert.equal(page.ctx.location.hash, "inbox");
 });
 
 /* A live yardd that also takes the picture writes, recording each as [method, Content-Type, body]. */
@@ -2792,7 +2792,7 @@ test("New standing channel is its own control, with or without standing channels
   await settle();
   assert.match(page.el("#nav").innerHTML, /<h2>Standing<\/h2>\s*<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>/);
   await page.click({ dataset: { go: "new-stream" } });
-  assert.equal(page.ctx.location.hash, "needs/new/stream");
+  assert.equal(page.ctx.location.hash, "inbox/new/stream");
   page.go("needs/new/stream");   // the browser's hashchange
   const form = page.el("#thread").innerHTML;
   assert.match(form, /<span id="nw-title">New standing channel<\/span>/);
@@ -2814,7 +2814,7 @@ test("g then t opens a box; an unknown number says so in one line and a known on
   page.el("#gt-num").value = "t-49";
   await page.click({ dataset: { goticket: "" } });
   assert.equal(page.el("#sheet").open, false);
-  assert.equal(page.ctx.location.hash, "needs/t/t-49");
+  assert.equal(page.ctx.location.hash, "inbox/t/t-49");
 });
 
 test("the role sheet lists commitments, a repeating one with its fires and tokens", async () => {
@@ -4046,7 +4046,7 @@ test("under 900px a post has no bar and a long press opens Reply, Copy text and 
   assert.equal(page.el("#sheet").open, false);
   press(onPost); clock.advance(600); page.fire("touchend", { target: onPost });
   await page.click({ dataset: { copylink: "12" } }); await settle();
-  assert.equal(copied[1], "https://yard.example/#needs/topic/10/post/12", "Copy link copies the post's address");
+  assert.equal(copied[1], "https://yard.example/#inbox/topic/10/post/12", "Copy link copies the post's address");
   assert.equal(page.el("#sheet").open, false);
   press(onPost); clock.advance(600); page.fire("touchend", { target: onPost });
   await page.click({ dataset: { replyto: "12" } });
@@ -5474,11 +5474,12 @@ test("from 900px the open thread is kept when another place is picked on the lef
   assert.match(page.el("#thread").innerHTML, /id="post-/, "the thread still shows");
   assert.match(page.el("#nav").innerHTML, /data-go="general" aria-current="true"/);
   await page.click({ dataset: { go: "needs" } });
-  assert.equal(page.ctx.location.hash, "needs/topic/10");
-  page.go("needs/topic/10"); await settle();
+  assert.equal(page.ctx.location.hash, "inbox/topic/10");
+  page.go("inbox/topic/10"); await settle();
   await page.click({ dataset: { go: "system" } });
-  assert.equal(page.ctx.location.hash, "system", "System draws no thread");
-  page.go("system"); await settle();
+  assert.equal(page.ctx.location.hash, "system/topic/10", "System draws no thread, and the address keeps it");
+  page.go("system/topic/10"); await settle();
+  assert.equal(page.run("state.open"), null, "System draws no thread");
   await page.click({ dataset: { go: "w/identities" } });
   assert.equal(page.ctx.location.hash, "w/identities/topic/10", "the thread is back when another place is picked");
   page.go("w/identities/topic/10"); await settle();
@@ -5488,6 +5489,47 @@ test("from 900px the open thread is kept when another place is picked on the lef
   const phone = await at("#w/identities/topic/10", { wide: false });
   await phone.click({ dataset: { go: "general" } });
   assert.equal(phone.ctx.location.hash, "general");
+});
+
+test("System keeps a thread that was by itself, and the address says so: a reload of System, then another place, restores it", async () => {
+  const page = await at("#w/identities/topic/10?solo=1");
+  await page.click({ dataset: { go: "system" } });
+  assert.equal(page.ctx.location.hash, "system/topic/10?solo=1", "System's address keeps the thread and its state");
+  page.go("system/topic/10?solo=1"); await settle();
+  assert.equal(page.run("state.view"), "system");
+  assert.equal(page.run("state.open"), null, "System draws no thread");
+  assert.match(page.el("#thread").innerHTML, /<h2>System<\/h2>/, "System shows");
+  // A reload of that address: System still shows, with the thread kept.
+  const reloaded = await at("#system/topic/10?solo=1");
+  assert.equal(reloaded.run("state.view"), "system");
+  assert.match(reloaded.el("#thread").innerHTML, /<h2>System<\/h2>/, "the address's thread is hidden, not drawn");
+  assert.equal(reloaded.el("#app").dataset.view, "pane");
+  await reloaded.click({ dataset: { go: "general" } });
+  assert.equal(reloaded.ctx.location.hash, "general/topic/10?solo=1", "the thread comes back by itself");
+  reloaded.go("general/topic/10?solo=1"); await settle();
+  assert.equal(layoutOf(reloaded), "solo");
+  // Not by itself: it comes back beside its channel.
+  const two = await at("#system/topic/10");
+  await two.click({ dataset: { go: "w/identities" } });
+  assert.equal(two.ctx.location.hash, "w/identities/topic/10");
+});
+
+test("a link from a thread by itself to another thread's post keeps the post in the address", async () => {
+  const page = await at("#w/identities/topic/10?solo=1");
+  page.go("w/identities/topic/75/post/3"); await settle();
+  assert.equal(page.ctx.location.hash, "w/identities/topic/75/post/3?solo=1", "still by itself, and the post is kept");
+});
+
+test("#inbox opens Inbox and #needs opens it too; the left column and the list's head say Inbox", async () => {
+  for (const h of ["#inbox", "#needs"]) {
+    const page = await at(h);
+    assert.equal(page.run("state.view"), "needs");
+    assert.match(page.el("#nav").innerHTML, /data-go="needs" aria-current="true"[^>]*>[^]*?Inbox/);
+    assert.match(page.el("#list").innerHTML, /<h2 id="list-title">Inbox<\/h2>/);
+    assert.doesNotMatch(page.el("#nav").innerHTML, />Needs you</);
+  }
+  const t = await at("#inbox/topic/10");
+  assert.equal(t.run("state.open.id"), "10");
 });
 
 test("the place and the open thread are restored from the address after a reload", async () => {

@@ -494,7 +494,7 @@ function renderNav() {
   const ws = d.works.filter(w => w.kind === "work" && !w.hidden), ss = d.works.filter(w => w.kind === "stream" && !w.hidden);
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
     ${navButton("search", "Search", "", { cls: "search" })}
-    ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
+    ${navButton("needs", "Inbox", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
     <h2>Channels</h2>
     ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "", unseen: rowUnread(w) })).join("")}
     ${navButton("general", "General", d.general.open, { needs: d.general.needs_you, unseen: rowUnread(d.general) })}
@@ -566,7 +566,7 @@ function listHtml() {
   const v = state.view, name = listSource(), d = data[name];
   const newBtn = `<button type="button" class="new" data-go="${esc(v)}/new/thread">New thread</button>`;
   const w = v.startsWith("w/") ? workOf(v.slice(2)) : null;
-  const title = v === "needs" ? "Needs you" : v === "general" ? "General" : v === "all" ? "All threads" : w ? w.name : v.startsWith("w/") ? v.slice(2) : "Threads";
+  const title = v === "needs" ? "Inbox" : v === "general" ? "General" : v === "all" ? "All threads" : w ? w.name : v.startsWith("w/") ? v.slice(2) : "Threads";
   let h = `<header><h2 id="list-title">${esc(title)}</h2>${newBtn}</header>`;
   if (w && w.kind === "stream") h += `<p class="scope">${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>`;
   else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
@@ -1864,7 +1864,7 @@ function renderOpen(full) {
 /* ---------- routing ----------
    The hash names the view and the open item: #needs, #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
    Every change goes through it, so a reload or a pasted link restores the view and Back works. */
-const VIEWS = ["needs", "general", "system", "all", "search"];
+const VIEWS = ["needs", "inbox", "general", "system", "all", "search"];   // #inbox is the page; #needs opens it too (Amendment 2026-12-09 (23), "Inbox")
 const KINDS = ["topic", "new", "t", "r", "s"];
 function parseRoute(hash) {
   // ?solo=1 after the route: the open thread by itself (Amendment 2026-12-07 (20), "The thread by itself").
@@ -1879,6 +1879,7 @@ function parsePath(path) {
   if ((view === "w" || view === "dm") && parts[1]) { view = `${view}/${parts[1]}`; rest = parts.slice(2); }
   if (!VIEWS.includes(view) && !/^(w|dm)\/[^/]+$/.test(view)) return { view: "needs", open: null };
   try { view = decodeURIComponent(view); } catch { return { view: "needs", open: null }; }
+  if (view === "inbox") view = "needs";
   const [kind, ...id] = rest;
   let open = null;
   if (KINDS.includes(kind) && id.length && id[0]) { try { open = { kind, id: decodeURIComponent(id.join("/")) }; } catch { /* a bad escape: nothing open */ } }
@@ -1889,10 +1890,10 @@ function parsePath(path) {
   if (open && open.kind === "new" && !["thread", "work", "stream"].includes(open.id)) open = null;
   return { view, open };
 }
-const enc = v => v.split("/").map(encodeURIComponent).join("/");
-const routeOf = (view, o, solo = state.solo) => o ? `${enc(view)}/${o.kind}/${encodeURIComponent(o.id)}${o.kind === "s" && o.event != null ? `/event/${o.event}` : ""}${solo && o.kind === "topic" ? "?solo=1" : ""}` : enc(view);
-function navigate(view, open) {
-  const h = routeOf(view, open);
+const enc = v => v === "needs" ? "inbox" : v.split("/").map(encodeURIComponent).join("/");
+const routeOf = (view, o, solo = state.solo, post = false) => o ? `${enc(view)}/${o.kind}/${encodeURIComponent(o.id)}${o.kind === "s" && o.event != null ? `/event/${o.event}` : ""}${post && o.kind === "topic" && o.post != null ? `/post/${o.post}` : ""}${solo && o.kind === "topic" ? "?solo=1" : ""}` : enc(view);
+function navigate(view, open, solo = state.solo) {
+  const h = routeOf(view, open, solo);
   if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
 }
 /* The same address with a change that adds no step to Back: the thread by itself, or not. */
@@ -1903,12 +1904,16 @@ function replaceRoute(h) {
 }
 function applyRoute({ view, open, solo = false }) {
   closeMenu(false);
+  // System draws no thread, but its address keeps one: #system/topic/10 (with ?solo=1 when it was by itself) shows System,
+  // and the thread, in the state it was, opens again when another place is picked.
+  state.kept = view === "system" && open && open.kind === "topic" ? { open, solo } : null;
+  if (state.kept) { open = null; solo = false; }
   // The thread stays by itself until it is closed (Amendment 2026-12-09 (23), "The thread card"): a link to another thread
   // keeps it so, and the address is made to say so; closing it ends it, and so does Collapse on the same thread.
   const was = state.open, other = !was || was.kind !== (open && open.kind) || String(was.id) !== String(open && open.id);
   const wasSolo = state.solo, keepSolo = !!open && open.kind === "topic" && (solo || (state.solo && !!was && other));
   state.solo = keepSolo;
-  if (keepSolo && !solo) { replaceRoute(routeOf(view, open)); return; }
+  if (keepSolo && !solo) { replaceRoute(routeOf(view, open, true, true)); return; }
   state.jump = null;   // set at the end: the first drawing below opens the thread at its newest post
   const viewChanged = view !== state.view;
   if (viewChanged && view === "search") search.from = state.view;   // Escape goes back here
@@ -3293,12 +3298,11 @@ document.addEventListener("click", async e => {
     const m = d.go.match(/^(.*)\/new\/thread$/);
     if (m) { navigate(m[1], { kind: "new", id: "thread" }); return; }
     // From 900px the open thread stays open while another place is picked (Amendment 2026-12-06 (10), "Moving about").
-    // System draws no thread: the thread is kept and opens again when the owner picks another place.
+    // System draws no thread: the thread is kept in the address and opens again, by itself if it was, when the owner picks another place.
     const o = state.open, keep = wide() && o && o.kind === "topic" ? { kind: "topic", id: o.id } : null;
-    if (d.go === "system") { if (keep) state.kept = keep; navigate("system", null); return; }
-    const back = keep || (state.view === "system" ? state.kept : null);
-    state.kept = null;
-    navigate(d.go, back); return;
+    if (d.go === "system") { navigate("system", keep, state.solo); return; }
+    const back = keep || (state.view === "system" && state.kept ? state.kept.open : null);
+    navigate(d.go, back, keep ? state.solo : !!(state.view === "system" && state.kept && state.kept.solo)); return;
   }
   if (d.back !== undefined || d.closethread !== undefined) { navigate(state.view, null); return; }
   if (d.solo !== undefined) { replaceRoute(routeOf(state.view, state.open, !state.solo)); return; }

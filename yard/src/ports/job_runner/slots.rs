@@ -204,6 +204,8 @@ fn guard_files_running(worktrees: &Path) -> io::Result<Vec<String>> {
             }
         }
     }
+    // read_dir has no order; the tests and logs want one.
+    keys.sort();
     Ok(keys)
 }
 
