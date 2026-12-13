@@ -43,6 +43,8 @@
 18306 yard/src/cli.rs
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 18306 yard/src/cli.rs
+# t-606: a refused --seen drops the post's files; its test drives yard post through the cli test World; the stale-id and yardd-upload test adds more
+18079 yard/src/cli.rs
 17908 yard/src/cli.rs
 # t-660 (D7): the shipped PR body holds no decisions; its test, and a repo's own pr.md for the tests of {decisions}, beside the unpark-note tests they share helpers with
 17977 yard/src/cli.rs
@@ -107,6 +109,8 @@
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 2612 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
+# t-640: the Git port's stray_paths and discard_strays (the trait methods; the bodies are in live/strays.rs)
+6642 yard/src/ports/git/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 # t-644: after merging main (D-644-4)
@@ -219,6 +223,9 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 2315 yard/src/store/parks.rs
+2301 yard/src/store/parks.rs
+# t-640: a move needs no save after a review or verify, which saves nothing
+2319 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 6029 yard/src/store/posts.rs
@@ -231,6 +238,8 @@
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
 # t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
 1749 yard/src/worker/runner.rs
+# t-640: the worker runs the new stray_paths and discard_strays git calls
+1755 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: the Order literal gains the order's ending brief field
@@ -273,10 +282,14 @@
 17599 yard/tests/end_to_end.rs
 # t-660 (D7): tests that a closed ticket's decisions, console posts and close reason reach neither the issue nor the PR
 17650 yard/tests/end_to_end.rs
+# t-640: the wip-save-after-every-job test skips reviewers, which save nothing
+17657 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2424 yard/tests/job_end.rs
+# t-640: a reviewer's stray files are discarded and named, on a real worktree; failed reviewers of each kind too
+2564 yard/tests/job_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 1941 yard/tests/position_fold.rs
@@ -284,3 +297,6 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12609 yard/tests/service.rs
+12606 yard/tests/service.rs
+# t-640: a move after a review needs only the save after the build
+12635 yard/tests/service.rs

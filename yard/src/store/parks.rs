@@ -933,10 +933,25 @@ impl Store {
                  get it with `yard park bundle {ticket} --out <file>`"
             )));
         }
-        let last_job = self
-            .jobs(ticket)?
-            .into_iter()
+        // A review or verify saves nothing: what it left is discarded, not
+        // work (pipeline.md, D-640-1). The last job is the last other one,
+        // and a save after a reviewer, in a record from before, is passed
+        // over.
+        let jobs = self.jobs(ticket)?;
+        let reviewers: Vec<i64> = jobs
+            .iter()
+            .filter(|job| crate::conductor::is_reviewer(job.kind))
+            .map(|job| job.id.0)
+            .collect();
+        let after_reviewer = |event: &EventRow| {
+            event.payload["after_job"]
+                .as_i64()
+                .is_some_and(|after| reviewers.contains(&after))
+        };
+        let last_job = jobs
+            .iter()
             .filter(|job| job.state.is_some() && !job.never_started())
+            .filter(|job| !reviewers.contains(&job.id.0))
             .map(|job| job.id.0)
             .max();
         // An earlier move gave the saved work up and no save has followed:
@@ -958,7 +973,7 @@ impl Store {
                 // event, or a move that gave the unsaved work up and named
                 // its own start point (a stale save, or `none`).
                 let last_wip = events.iter().rev().find(|event| {
-                    is_wip(&event.name)
+                    (is_wip(&event.name) && !after_reviewer(event))
                         || (event.name == crate::dispatcher::PLACEMENT_MOVED
                             && event.payload["after_job"].is_i64()
                             && event.payload["saved"] != "branch")
@@ -1010,7 +1025,7 @@ impl Store {
         let saved_after_last = events
             .iter()
             .rev()
-            .find(|event| event.name == WIP_SAVED)
+            .find(|event| event.name == WIP_SAVED && !after_reviewer(event))
             .is_some_and(|event| {
                 event.payload["commit"].as_str() == Some(saved.as_str())
                     && event.payload["after_job"].as_i64() == last_job

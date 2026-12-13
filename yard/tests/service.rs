@@ -7961,6 +7961,35 @@ fn a_move_with_no_save_after_the_last_job_is_refused_unless_from_branch() {
     }
 }
 
+/// pipeline.md, D-640-1: a review or verify saves nothing, so the last job
+/// a move needs a save after is the last other one; a save after a review,
+/// in a record from before, is passed over.
+#[test]
+fn a_move_after_a_review_needs_only_the_save_after_the_build() {
+    let world = two_hosts("move-reviewed", |text| text);
+    for (n, saved_after_review) in [false, true].into_iter().enumerate() {
+        let ticket = placed_far(&world, &format!("reviewed-{n}"));
+        let build = ended_job(&world, ticket);
+        wip(&world, ticket, "wip.saved", build);
+        let run = world.store.start_run(ticket, "far-host").unwrap();
+        let review = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+        let ended = world
+            .store
+            .finish_job(review.id, JobState::Succeeded, "approved", None);
+        ended.unwrap();
+        if saved_after_review {
+            wip(&world, ticket, "wip.saved", review.id.0);
+        }
+
+        world.ask(&["ticket", "mark", &format!("t-{}", n + 1), "host:lane-host"]);
+
+        let moved = last_event(&world, ticket, "placement.moved");
+        assert_eq!(moved["saved"], format!("saved{build}"), "{moved}");
+        assert!(moved.get("after_job").is_none(), "{moved}");
+        assert_eq!(placed_on(&world, ticket).as_deref(), Some("lane-host"));
+    }
+}
+
 /// The push step's success, as the conductor records it.
 fn pushed(world: &World, ticket: TicketId) {
     let payload = json!({"commit": "pushed1"});

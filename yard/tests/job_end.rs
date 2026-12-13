@@ -1401,19 +1401,12 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-/// Section 2e, the case the section calls common: the test is a new
-/// untracked file. A real worktree holds it when the diagnose job ends; the
-/// conductor records its diff as `test_patch`, and the wip ref on the remote
-/// holds the file, so a worktree made on another host starts with it.
-#[test]
-fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
+/// A real checkout of a bare remote with one commit on main, which the fake
+/// git saves and discards strays in: the checkout and the remote.
+fn real_worktree(world: &World) -> (PathBuf, PathBuf) {
     use yard::ports::git::Worktree;
     use yard::ports::git::live::LiveGit;
 
-    let world = World::new("written-untracked");
-    let ticket = world.ticket_of(TicketKind::Bug);
-    world.no_questions(ticket);
-    world.reviews_approve(ticket);
     let root = world.dir.join("real");
     let remote = root.join("remote.git");
     std::fs::create_dir_all(&root).unwrap();
@@ -1445,6 +1438,20 @@ fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
     };
     let git = LiveGit::new(root.join("clones"), root.join("worktrees"));
     world.git.use_real_worktree(git, worktree);
+    (checkout, remote)
+}
+
+/// Section 2e, the case the section calls common: the test is a new
+/// untracked file. A real worktree holds it when the diagnose job ends; the
+/// conductor records its diff as `test_patch`, and the wip ref on the remote
+/// holds the file, so a worktree made on another host starts with it.
+#[test]
+fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
+    let world = World::new("written-untracked");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    let (checkout, remote) = real_worktree(&world);
     let file = checkout.clone();
     world.jobs.on_start(JobKind::Diagnose, move |_| {
         std::fs::create_dir_all(file.join("tests")).unwrap();
@@ -1480,6 +1487,139 @@ fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
         "{}",
         build.brief
     );
+}
+
+/// pipeline.md, the review node (D-640-1): a reviewer that edits a tracked
+/// file and writes a stray one leaves the worktree at the head it judged,
+/// clean for the next step; `worktree.reset` names both paths, and nothing of
+/// the reviewer's is saved to the wip ref.
+#[test]
+fn a_reviewers_stray_files_are_discarded_and_named() {
+    let world = World::new("review-strays");
+    let ticket = world.ticket_of(TicketKind::Task);
+    world.no_questions(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let (checkout, _remote) = real_worktree(&world);
+    let (open, file) = (world.opener(), checkout.clone());
+    world.jobs.on_start(JobKind::Review, move |key| {
+        std::fs::write(file.join("lib.rs"), "fn widget() { todo!() }\n").unwrap();
+        std::fs::write(file.join("review-notes.md"), "stray\n").unwrap();
+        let none = json!({"findings": []}).to_string();
+        open()
+            .end_job_with_form(ticket, Some(key), key, "approved", &none)
+            .unwrap();
+    });
+    let none = json!({"findings": []}).to_string();
+    world.ends_with(JobKind::Behaviour, ticket, "approved", none);
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(git_in(&checkout, &["status", "--porcelain"]), "");
+    assert!(!checkout.join("review-notes.md").exists());
+    let lib = std::fs::read_to_string(checkout.join("lib.rs")).unwrap();
+    assert_eq!(lib, "fn widget() {}\n");
+    let reviews = world.named(ticket, "review.done");
+    let code = reviews.iter().find(|done| done["kind"] == "code").unwrap();
+    let review = code["job"].as_i64().unwrap();
+    let resets = world.named(ticket, "worktree.reset");
+    assert_eq!(resets.len(), 1, "{resets:?}");
+    assert_eq!(resets[0]["job"], review);
+    assert_eq!(resets[0]["count"], 2);
+    let mut paths: Vec<_> = resets[0]["paths"].as_array().unwrap().clone();
+    paths.sort_by_key(|path| path.to_string());
+    assert_eq!(paths, [json!("lib.rs"), json!("review-notes.md")]);
+    let discards = world.git.discards();
+    assert_eq!(discards.len(), 1, "{discards:?}");
+    assert_eq!(resets[0]["head"], discards[0].0.0);
+    let saved = world.named(ticket, "wip.saved");
+    assert!(
+        !saved.iter().any(|wip| wip["after_job"] == review),
+        "{saved:?}"
+    );
+}
+
+/// D-640-1: whatever its end, a review, behaviour review or verify job that
+/// writes a stray file leaves the worktree clean, `worktree.reset` names the
+/// file, and nothing of it is saved to the wip ref. Here the job ends with no
+/// result, so it fails.
+fn a_failed_reviewer_leaves_a_clean_tree(kind: JobKind) {
+    let world = World::new(&format!("failed-{kind}-strays"));
+    let ticket = world.ticket_of(TicketKind::Task);
+    world.no_questions(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let (checkout, _remote) = real_worktree(&world);
+    let one = json!({"findings": [{"text": "a.rs:1: one", "cause": "implementation"}]});
+    let none = json!({"findings": []}).to_string();
+    match kind {
+        JobKind::Review => {}
+        JobKind::Behaviour => world.ends_with(JobKind::Review, ticket, "approved", none),
+        _ => {
+            world.ends_with(JobKind::Review, ticket, "findings", one.to_string());
+            world.ends_with(JobKind::Behaviour, ticket, "approved", none);
+            let claims = json!({"F-1": {"claim": "fixed", "line": "a.rs:1 one_holds"}});
+            let fix = json!({
+                "changed": "- One.", "check": "- `cargo test one`: passes",
+                "left_out": "", "weakened": "none", "claims": claims,
+            });
+            world.ends_with(JobKind::Fix, ticket, "done", fix.to_string());
+        }
+    }
+    let file = checkout.clone();
+    world.jobs.on_start(kind, move |_| {
+        std::fs::write(file.join("lib.rs"), "fn widget() { todo!() }\n").unwrap();
+        std::fs::write(file.join("stray.md"), "stray\n").unwrap();
+    });
+
+    let mut ran = world.try_run(ticket, &world.jobs);
+    for _ in 0..4 {
+        let Ok(Report {
+            outcome:
+                Outcome::Wait {
+                    on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+                    ..
+                },
+            ..
+        }) = &ran
+        else {
+            break;
+        };
+        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PR, green).unwrap();
+        ran = world.try_run(ticket, &world.jobs);
+    }
+    let kinds: Vec<_> = world.jobs.started().iter().map(|s| s.kind).collect();
+
+    assert_eq!(git_in(&checkout, &["status", "--porcelain"]), "");
+    let resets = world.named(ticket, "worktree.reset");
+    assert!(
+        !resets.is_empty(),
+        "no worktree.reset for {kind:?}: {kinds:?} {ran:?}"
+    );
+    let reset = &resets[0];
+    let mut paths: Vec<_> = reset["paths"].as_array().unwrap().clone();
+    paths.sort_by_key(|path| path.to_string());
+    assert_eq!(paths, [json!("lib.rs"), json!("stray.md")]);
+    let saved = world.named(ticket, "wip.saved");
+    assert!(
+        !saved.iter().any(|wip| wip["after_job"] == reset["job"]),
+        "{saved:?}"
+    );
+}
+
+#[test]
+fn a_failed_review_leaves_a_clean_tree() {
+    a_failed_reviewer_leaves_a_clean_tree(JobKind::Review);
+}
+
+#[test]
+fn a_failed_behaviour_review_leaves_a_clean_tree() {
+    a_failed_reviewer_leaves_a_clean_tree(JobKind::Behaviour);
+}
+
+#[test]
+fn a_failed_verify_leaves_a_clean_tree() {
+    a_failed_reviewer_leaves_a_clean_tree(JobKind::Verify);
 }
 
 /// Section 2e: a diff of exactly 200 lines is one test's.
