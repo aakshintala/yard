@@ -324,6 +324,31 @@ fn a_lost_reply_on_a_host_gone_past_its_lease_and_60_s_releases_the_fence() {
 }
 
 #[test]
+fn an_interrupted_launch_on_a_host_gone_past_its_lease_and_60_s_releases_the_fence() {
+    let h = Harness::new();
+    let topic = h.note("A thread");
+    h.press(topic);
+    // yardd marked it running, then was interrupted before any handle or
+    // stopping mark was stored.
+    let job = h.store.live_summary_jobs().unwrap().remove(0);
+    h.store.mark_summary_running(job.id, &job.job_key()).unwrap();
+    let mut config = h.config.clone();
+    let host = config.service.host.clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some("token".into());
+    let shared = crate::service::Shared::new(1);
+    shared.workers.acked_at(&host, 1_000_000);
+    let lease_ends = 1_000_000 + config.service.worker_lease_secs as i64 * 1000;
+    host_down(&h.store, &config, &shared, lease_ends + 59_999);
+    assert!(h.store.topic_summary(topic).unwrap().pending.is_some());
+    host_down(&h.store, &config, &shared, lease_ends + 60_000);
+    let view = h.store.topic_summary(topic).unwrap();
+    assert_eq!(
+        (view.pending, view.error.as_deref()),
+        (None, Some(MACHINE_GONE))
+    );
+}
+
+#[test]
 fn a_launch_that_never_started_is_stopped_on_a_later_tick_and_then_fails() {
     let h = Harness::new();
     let topic = h.note("A thread");

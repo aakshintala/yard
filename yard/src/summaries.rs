@@ -56,14 +56,17 @@ pub fn host_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
     }
 }
 
-/// End each summary job whose stop is not yet confirmed, called once
+/// End each summary job whose stop is not yet confirmed, or whose launch
+/// left no handle, called once
 /// `[service] host`'s worker has been gone past its lease plus 60 s, as
 /// `yard host forget` waits: its supervisor stopped the job when the lease
 /// ended, so it no longer runs. Each fails with [`MACHINE_GONE`], which
 /// releases its topic's fence.
 pub fn machine_gone(store: &Store) -> Result<(), StoreError> {
     for job in store.live_summary_jobs()? {
-        if job.running && job.stopping.is_some() {
+        // A row marked running with no handle and no stopping mark is a
+        // launch yardd was interrupted in: its reply is as lost as an errored one.
+        if job.running && (job.stopping.is_some() || job.handle.is_none()) {
             store.end_summary_job(job.id, &SummaryEnd::Failed(MACHINE_GONE.into()), None)?;
         }
     }
