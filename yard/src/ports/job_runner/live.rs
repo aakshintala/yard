@@ -539,6 +539,11 @@ pub struct Order {
     /// `None` for a job that runs no model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ending: Option<String>,
+    /// The most input plus output tokens a model job may use: a builtin
+    /// job's supervisor stops it once its turns reach this. `None`: no
+    /// limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_limit: Option<u64>,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -1019,7 +1024,11 @@ impl LiveJobRunner {
     /// The pick as on a host that refuses the harnesses `refused`: an entry
     /// whose harness it refuses is passed over, with that reason.
     pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
-        let list = self.config.models.get(&(spec.kind, spec.tier))?;
+        // A pipeline node's `models` names the step whose list the job walks.
+        let list = self
+            .config
+            .models
+            .get(&(spec.models.unwrap_or(spec.kind), spec.tier))?;
         Some(pick_refused(list, spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
@@ -1870,6 +1879,7 @@ impl LiveJobRunner {
             permission: None,
             format: None,
             ending: None,
+            token_limit: spec.token_limit,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -1880,8 +1890,11 @@ impl LiveJobRunner {
             // check's timeout and environment; it names no test, so it has
             // no base run.
             if let Some(command) = &spec.command {
-                check.check = command.clone();
+                check.check = command.run.clone();
                 check.check_tests = None;
+                if let Some(timeout) = command.timeout {
+                    check.check_timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+                }
             }
             order.check = Some(check);
             order.slot = spec.slot;

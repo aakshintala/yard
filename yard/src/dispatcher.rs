@@ -349,6 +349,8 @@ impl Dispatcher {
             }
         }
         if !connected(&self.config, &self.shared, host) {
+            let now = self.clock.now().0;
+            crate::summaries::host_down(&self.store, &self.config, &self.shared, now);
             return;
         }
         let result = self
@@ -2943,7 +2945,7 @@ impl Dispatcher {
             .filter_map(|row| Event::from_row(row).ok())
             .collect();
         let facts = Facts::fold(&events);
-        let step = match place(Shape::from(ticket), &facts, None).position {
+        let step = match place(self.config.shape(ticket), &facts, None).position {
             Position::Run(step) | Position::Wait { step, .. } => step,
             _ => return None,
         };

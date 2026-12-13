@@ -65,6 +65,10 @@ pub struct SummaryJob {
     pub key: Option<String>,
     pub handle: Option<String>,
     pub at: Timestamp,
+    /// The launch error of a job whose launch errored and whose stop is not
+    /// yet confirmed: it stays running, holding the topic's fence, until
+    /// the stop is (console-api.md, Summarise).
+    pub stopping: Option<String>,
 }
 
 impl SummaryJob {
@@ -84,7 +88,7 @@ pub enum SummaryEnd {
     Failed(String),
 }
 
-const JOB_COLUMNS: &str = "id, topic, upto, state, reserve, key, handle, at";
+const JOB_COLUMNS: &str = "id, topic, upto, state, reserve, key, handle, at, stopping";
 
 fn row_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<SummaryJob> {
     let state: String = row.get(3)?;
@@ -98,6 +102,7 @@ fn row_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<SummaryJob> {
         key: row.get(5)?,
         handle: row.get(6)?,
         at: Timestamp(row.get(7)?),
+        stopping: row.get(8)?,
     })
 }
 
@@ -258,6 +263,17 @@ impl Store {
         self.conn.execute(
             "UPDATE summary_jobs SET upto = ?2 WHERE id = ?1",
             params![id, upto],
+        )?;
+        Ok(())
+    }
+
+    /// Record that a running summary job's launch errored with `why`: it
+    /// is to be stopped, and holds its topic's fence until the stop is
+    /// confirmed.
+    pub fn set_summary_stopping(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE summary_jobs SET stopping = ?2 WHERE id = ?1 AND state = 'running'",
+            params![id, why],
         )?;
         Ok(())
     }

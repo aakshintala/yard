@@ -483,6 +483,7 @@ fn start(
         .map_err(|error| format!("{}: {error}", worktree.display()))?;
     hook_settings(&worktree, role.compaction_hooks)?;
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -505,6 +506,7 @@ fn start(
         merge_review: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         // The activation's own token travels in `ActivationJob`; it is not a
         // lane's.
         token: None,
@@ -732,6 +734,7 @@ pub fn run_helper(
             .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
     };
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -755,6 +758,7 @@ pub fn run_helper(
         docs: String::new(),
         token: None,
         lane: Default::default(),
+        token_limit: None,
         activation: Some(ActivationJob {
             id: helper.parent,
             model: model.to_string(),
