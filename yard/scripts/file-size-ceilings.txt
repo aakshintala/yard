@@ -52,9 +52,9 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
-18551 yard/src/cli.rs
+18552 yard/src/cli.rs
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
-18551 yard/src/cli.rs
+18552 yard/src/cli.rs
 # t-645: one `mod form_path;` line; the form-path check itself lives in src/cli/form_path.rs
 17909 yard/src/cli.rs
 # t-606: a refused --seen drops the post's files; its test drives yard post through the cli test World; the stale-id and yardd-upload test adds more
@@ -157,7 +157,7 @@
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-3600 yard/src/ports/job_runner/live.rs
+3606 yard/src/ports/job_runner/live.rs
 # t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
@@ -171,16 +171,16 @@
 7010 yard/src/ports/job_runner/live/tests.rs
 # t-184: a refused entry after the one chosen is no fallback
 # t-232 pipelines load from config: grew again after main moved under the branch
-3600 yard/src/ports/job_runner/live.rs
+3606 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-7059 yard/src/ports/job_runner/live/tests.rs
+7086 yard/src/ports/job_runner/live/tests.rs
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-7059 yard/src/ports/job_runner/live/tests.rs
+7086 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
@@ -190,10 +190,10 @@
 2876 yard/src/ports/github/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-3600 yard/src/ports/job_runner/live.rs
+3606 yard/src/ports/job_runner/live.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-7059 yard/src/ports/job_runner/live/tests.rs
+7086 yard/src/ports/job_runner/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2242 yard/src/service/authz.rs
 1683 yard/src/service/console.rs
