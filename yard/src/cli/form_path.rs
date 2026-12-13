@@ -5,30 +5,41 @@
 //! is reset before yard reads it. A job writes its form under `$TMPDIR`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::CliError;
 
+/// The environment variable yard sets in a model job: the job's worktree.
+const WORKTREE_ENV: &str = "YARD_WORKTREE";
+
 /// `form`, for [`super::request`] to read, once [`refuse_in_worktree`]
-/// passes it from the current directory.
+/// passes it against the job's worktree (`YARD_WORKTREE`). A caller with
+/// none, a job with no worktree, is not checked.
 pub(super) fn checked(
     form: &mut Option<PathBuf>,
 ) -> Result<Option<&mut Option<PathBuf>>, CliError> {
-    if let Some(path) = form.as_deref() {
-        refuse_in_worktree(path, &std::env::current_dir().map_err(CliError::Body)?)?;
+    if let (Some(path), Some(root)) = (form.as_deref(), std::env::var_os(WORKTREE_ENV)) {
+        if !root.is_empty() {
+            let cwd = std::env::current_dir().map_err(CliError::Body)?;
+            refuse_in_worktree(path, &cwd, Path::new(&root))?;
+        }
     }
     Ok(Some(form))
 }
 
-/// Refuse `form` when it resolves inside the git checkout that holds `cwd`,
-/// symlinks and `..` included. A file that does not exist yet is resolved
-/// by its parent. `-` (stdin), a caller outside any checkout and a path
-/// whose parent does not exist pass: the last fails when the file is read.
-pub(super) fn refuse_in_worktree(form: &Path, cwd: &Path) -> Result<(), CliError> {
+/// Refuse `form` (relative to `cwd`) when it resolves inside `worktree`,
+/// the job's worktree, wherever `cwd` is; symlinks and `..` included. A
+/// file that does not exist yet is resolved by its parent. `-` (stdin), a
+/// worktree that cannot be resolved and a path whose parent does not exist
+/// pass: the last fails when the file is read.
+pub(super) fn refuse_in_worktree(
+    form: &Path,
+    cwd: &Path,
+    worktree: &Path,
+) -> Result<(), CliError> {
     if form.as_os_str() == "-" {
         return Ok(());
     }
-    let Some(root) = worktree_root(cwd) else {
+    let Ok(root) = std::fs::canonicalize(worktree) else {
         return Ok(());
     };
     let Some(resolved) = resolve(&cwd.join(form)) else {
@@ -44,21 +55,6 @@ pub(super) fn refuse_in_worktree(form: &Path, cwd: &Path) -> Result<(), CliError
         ))),
         false => Ok(()),
     }
-}
-
-/// The canonical top of the git checkout `cwd` is in, if any.
-fn worktree_root(cwd: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let top = String::from_utf8(out.stdout).ok()?;
-    std::fs::canonicalize(top.trim_end_matches(['\n', '\r'])).ok()
 }
 
 /// `path` with every symlink and `..` resolved; a file not there yet is
@@ -77,6 +73,7 @@ fn resolve(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// A git checkout and a directory beside it, in a fresh temp dir.
     fn checkout(name: &str) -> (PathBuf, PathBuf) {
@@ -97,8 +94,10 @@ mod tests {
         (tree, outside)
     }
 
-    fn refusal(form: &Path, cwd: &Path) -> String {
-        refuse_in_worktree(form, cwd).unwrap_err().to_string()
+    fn refusal(form: &Path, cwd: &Path, tree: &Path) -> String {
+        refuse_in_worktree(form, cwd, tree)
+            .unwrap_err()
+            .to_string()
     }
 
     #[test]
@@ -106,7 +105,7 @@ mod tests {
         let (tree, _) = checkout("inside");
         let root = std::fs::canonicalize(&tree).unwrap();
         let typed = tree.join("x.json");
-        let text = refusal(&typed, &tree);
+        let text = refusal(&typed, &tree, &tree);
         assert!(
             text.contains(&format!("--form {}", typed.display())),
             "{text}"
@@ -118,7 +117,7 @@ mod tests {
         assert!(text.contains("$TMPDIR"), "{text}");
         // Relative, from a subdirectory, and a file that already exists.
         std::fs::write(tree.join("sub/form.json"), "{}").unwrap();
-        let text = refusal(Path::new("form.json"), &tree.join("sub"));
+        let text = refusal(Path::new("form.json"), &tree.join("sub"), &tree);
         assert!(
             text.contains(&format!(
                 "resolves to {}",
@@ -134,14 +133,14 @@ mod tests {
         let root = std::fs::canonicalize(&tree).unwrap();
         // `..` that climbs out and back in.
         let climbed = tree.join("sub/../../tree/x.json");
-        let text = refusal(&climbed, &tree.join("sub"));
+        let text = refusal(&climbed, &tree.join("sub"), &tree);
         assert!(
             text.contains(&format!("resolves to {}", root.join("x.json").display())),
             "{text}"
         );
         // A symlinked directory outside that points into the tree.
         std::os::unix::fs::symlink(&tree, outside.join("link")).unwrap();
-        let text = refusal(&outside.join("link/x.json"), &tree);
+        let text = refusal(&outside.join("link/x.json"), &tree, &tree);
         assert!(
             text.contains(&format!("resolves to {}", root.join("x.json").display())),
             "{text}"
@@ -151,33 +150,40 @@ mod tests {
     #[test]
     fn a_form_outside_the_worktree_or_on_stdin_passes() {
         let (tree, outside) = checkout("outside");
-        assert!(refuse_in_worktree(&outside.join("x.json"), &tree).is_ok());
-        assert!(refuse_in_worktree(Path::new("../tmp/x.json"), &tree).is_ok());
-        assert!(refuse_in_worktree(Path::new("-"), &tree).is_ok());
-        // A caller in no checkout has no worktree to keep clean.
-        assert!(refuse_in_worktree(Path::new("x.json"), &outside).is_ok());
+        assert!(refuse_in_worktree(&outside.join("x.json"), &tree, &tree).is_ok());
+        assert!(refuse_in_worktree(Path::new("../tmp/x.json"), &tree, &tree).is_ok());
+        assert!(refuse_in_worktree(Path::new("-"), &tree, &tree).is_ok());
+        // A caller in another directory than the job's worktree is judged by
+        // the job's worktree, not its own.
+        assert!(refuse_in_worktree(Path::new("x.json"), &outside, &tree).is_ok());
+    }
+
+    /// The job's worktree decides, not the directory the command runs in:
+    /// a job that `cd`s away still cannot hand in a form inside its tree.
+    #[test]
+    fn a_job_run_from_elsewhere_is_still_refused_for_a_form_in_its_worktree() {
+        let (tree, outside) = checkout("elsewhere");
+        let text = refusal(&tree.join("x.json"), &outside, &tree);
+        assert!(text.contains("inside the job's worktree"), "{text}");
+        let text = refusal(Path::new("../tree/x.json"), &outside, &tree);
+        assert!(text.contains("inside the job's worktree"), "{text}");
     }
 
     /// The request `yard job end` sends is refused before yardd is asked,
-    /// for a form in the checkout the command runs in.
+    /// for a form in the worktree `YARD_WORKTREE` names; a job with no `YARD_WORKTREE` is not checked.
     #[test]
     fn job_end_with_a_form_in_the_worktree_is_refused() {
-        let cwd = std::env::current_dir().unwrap();
-        let root = worktree_root(&cwd).expect("the tests run in a git checkout");
-        let form = root.join("x.json");
+        let (tree, _) = checkout("request");
+        let form = tree.join("x.json");
         let form = form.to_str().unwrap();
         let cli = super::super::Cli::try_parse_from([
-            "yard",
-            "job",
-            "end",
-            "done",
-            "--form",
-            form,
-            "--job",
-            "t-1-build",
+            "yard", "job", "end", "done", "--form", form, "--job", "t-1-build",
         ])
         .unwrap();
+        // SAFETY: no other test in this module reads or sets this variable.
+        unsafe { std::env::set_var(WORKTREE_ENV, &tree) };
         let text = super::super::request(&cli.command).unwrap_err().to_string();
+        unsafe { std::env::remove_var(WORKTREE_ENV) };
         assert!(
             text.contains(&format!("--form {form} resolves to")),
             "{text}"

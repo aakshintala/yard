@@ -53,7 +53,8 @@
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 2828 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
-3577 yard/src/ports/job_runner/live.rs
+# t-645: a model job's environment names its worktree, YARD_WORKTREE (4 lines)
+3578 yard/src/ports/job_runner/live.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change

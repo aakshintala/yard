@@ -2088,6 +2088,9 @@ impl LiveJobRunner {
         // A model job names itself to `yard job end` by its key.
         if !matches!(kind, JobKind::Activation | JobKind::Check | JobKind::Helper) {
             command.env("YARD_JOB", key);
+            // Where `yard job end` finds the job's worktree: the caller's
+            // directory is no evidence of it.
+            command.env("YARD_WORKTREE", &order.worktree);
         }
         self.spawn_supervisor(&dir, command)?;
         Ok(JobHandle(key.to_string()))
