@@ -921,6 +921,24 @@ fn a_retry_asks_the_rules_again() {
     assert_eq!(bench.tick().len(), 1, "a permission card passes mute");
 }
 
+/// A key that cannot be read for a tick loses no queued retry: once it is
+/// back, the retry is sent.
+#[test]
+fn a_retry_survives_a_tick_whose_key_cannot_be_read() {
+    let mut bench = bench("retry-key");
+    bench.device(1);
+    bench.fake.answer(500, None);
+    bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert_eq!(bench.tick().len(), 1);
+    let path = key_path(&bench.config);
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"short").unwrap();
+    bench.pass(Duration::from_secs(30));
+    assert!(bench.pusher.tick(&bench.store).is_err(), "the key is corrupt");
+    std::fs::write(&path, good).unwrap();
+    assert_eq!(bench.tick().len(), 1, "the retry is still queued");
+}
+
 /// A device's id is never given to another: a retry for a removed device
 /// reaches nobody, and the replacement is not silenced by the old device's
 /// console being in view.
