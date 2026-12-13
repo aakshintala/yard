@@ -17,6 +17,7 @@ mod position;
 pub mod review_gate;
 mod rounds;
 mod step;
+mod supersede;
 mod workflow_edit;
 
 pub use adopt::adopt;
@@ -25,10 +26,11 @@ pub use drive::{
     ends_only_through_tool, is_reviewer, run_outcome,
 };
 pub(crate) use drive::{amendment_items, decision_amendment};
-pub use event::Event;
+pub use event::{Event, default_review_node};
 pub use measure::{Full, Measured, measure};
 pub use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
+pub use supersede::LastReview;
 pub use workflow_edit::{WorkflowChange, WorkflowEdits, refused_for_workflows, workflow_edits};
