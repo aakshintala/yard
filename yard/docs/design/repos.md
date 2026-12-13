@@ -77,6 +77,7 @@ Every word a job is told lives in a brief file, with its variable parts as `{{pl
 |---|---|---|
 | `repair.md` | A check repair's brief: the failure and the repair's end form | `{{tests}}`, `{{output}}`, `{{log}}` |
 | `resumed.md` | A resumed session's brief, in place of the ticket | `{{news}}` |
+| `ending.md` | What a session without the job's environment is told so it can end its job and run a build in a slot (harness.md, section 1); yardd puts it in the order and the supervisor fills it | `{{facts}}`, `{{command}}`, `{{build}}` |
 | `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
 | `standup-chair.md`, `standup-read.md` | The stand-up activation's ask, for the chair and for every other role | `{{standup}}`, `{{topic}}` |
 

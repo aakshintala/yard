@@ -1034,6 +1034,7 @@ mod tests {
             session_keep_days: None,
             slot: None,
             head: None,
+            ending: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());

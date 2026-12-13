@@ -292,6 +292,7 @@ fn check_order(lane: &Path) -> Order {
         compact_window_tokens: None,
         session_keep_days: None,
         slot: None,
+        ending: None,
         head: None,
     }
 }

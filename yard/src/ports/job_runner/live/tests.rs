@@ -6904,6 +6904,35 @@ fn a_repo_with_its_own_build_brief_gets_it_and_an_edit_reaches_the_next_job() {
     assert!(prompt.starts_with("# OWN-2 t-3"), "{prompt}");
 }
 
+/// repos.md, "A repo's own briefs": the order of a model job carries the
+/// `ending.md` brief unfilled, a repo's own winning, and an edit reaches the
+/// next order with no restart; no brief text for it is written in Rust.
+#[test]
+fn an_order_carries_the_ending_brief_a_repo_may_own() {
+    let setup = Setup::new("own-ending");
+    let own = setup.root.join("own-briefs");
+    fs::create_dir_all(&own).unwrap();
+    let shared = fs::read_to_string(setup.config().briefs.shared.join("ending.md")).unwrap();
+    let mut config = setup.config();
+    let base = config.briefs.shared.clone();
+    config.briefs = crate::briefs::Briefs::new(&base, Some(&own));
+    let repo = LiveJobRunner::new(config);
+    let other = setup.runner();
+    let build = setup.spec(JobKind::Build);
+    assert_eq!(repo.prepare(&build).unwrap().ending, Some(shared.clone()));
+    fs::write(own.join("ending.md"), "OWN-1 {{command}}\n").unwrap();
+    assert_eq!(
+        repo.prepare(&build).unwrap().ending.as_deref(),
+        Some("OWN-1 {{command}}\n")
+    );
+    assert_eq!(other.prepare(&build).unwrap().ending, Some(shared));
+    fs::write(own.join("ending.md"), "OWN-2\n").unwrap();
+    assert_eq!(
+        repo.prepare(&build).unwrap().ending.as_deref(),
+        Some("OWN-2\n")
+    );
+}
+
 /// t-649: the shipped build and fix briefs name no one repo's tools or
 /// paths, and say to run every test in a changed test file; yard's own
 /// copies keep its advice with the same rule.
@@ -6920,6 +6949,7 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         ] {
             assert!(!shipped.contains(one_repo), "{name}: {one_repo}");
         }
+        assert!(!shipped.contains("cargo"), "{name}");
         assert!(shipped.contains(rule), "{name}");
         let yard = fs::read_to_string(root.join("deploy/briefs/yard").join(name)).unwrap();
         assert!(yard.contains("`cargo test <module>`"), "{name}");

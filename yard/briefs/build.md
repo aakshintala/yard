@@ -19,7 +19,7 @@ End the job with `yard job end <outcome> --form <file>`, where the file holds a 
 `done`, when the change is in place and its tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows:
 
 - `changed`: at most 5 lines, one change per line: what a user of it sees or can do now.
-- `check`: at most 5 lines, each a command with the result to expect (`cargo test widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour; a test that also fails on main is named with that said.
+- `check`: at most 5 lines, each a command with the result to expect (`<test command> widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour; a test that also fails on main is named with that said.
 - `left_out`: what the ticket asks for that you did not do, and why; `""` when nothing.
 - `weakened`: each test you deleted, skipped or made assert less, and why; `"none"` when none.
 - Optional: `approach` (how the change works, at most 20 lines), `rejected` (approaches you tried or weighed and dropped, and why), `traps` (what misled you, for the next job), `state` (anything left half done).
@@ -35,5 +35,5 @@ End the job with `yard job end <outcome> --form <file>`, where the file holds a 
 For example:
 
 ```json
-{"changed": "- A full widget refuses a fourth item with an error.", "check": "- `cargo test widget_full`: 1 test passes", "left_out": "", "weakened": "none"}
+{"changed": "- A full widget refuses a fourth item with an error.", "check": "- `<test command> widget_full`: 1 test passes", "left_out": "", "weakened": "none"}
 ```

@@ -537,6 +537,12 @@ pub struct Order {
     /// job, for a merge repair, and for a repo with no `format`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// A model job's `ending.md` brief, unfilled: what a session that does
+    /// not get the job's environment is told so it can end its job, filled
+    /// in by its supervisor with the job's key, token file and address.
+    /// `None` for a job that runs no model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<String>,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -1874,6 +1880,7 @@ impl LiveJobRunner {
             head: None,
             permission: None,
             format: None,
+            ending: None,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -1951,6 +1958,7 @@ impl LiveJobRunner {
         };
         let briefs = &self.config.briefs;
         let template = briefs.read(&name).map_err(failed)?;
+        order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
         if spec.kind == JobKind::Questions && spec.ticket_kind == TicketKind::Task {
             let section = briefs.read(TASK_QUESTIONS_BRIEF).map_err(failed)?;
@@ -2780,6 +2788,11 @@ fn resumed_brief(briefs: &crate::briefs::Briefs, news: &str) -> Result<String, P
         .map_err(failed)?;
     Ok(format!("{}\n", text.trim_end()))
 }
+
+/// What a session that does not get the job's environment is told so it
+/// can end its job, in the briefs dir: `{{facts}}`, `{{command}}` and
+/// `{{build}}` are filled in by the supervisor (`builtin.rs`).
+pub const ENDING_BRIEF: &str = "ending.md";
 
 /// The section a `task` ticket's question brief gets, in the briefs dir.
 pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
