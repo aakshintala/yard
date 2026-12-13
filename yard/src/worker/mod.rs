@@ -973,9 +973,7 @@ impl Worker {
         if let Some(note) = rotate::cannot_rotate(&self.config.token_file) {
             eprintln!("yard worker: {note}");
         }
-        for note in start_notes(&self.config) {
-            eprintln!("yard worker: {note}");
-        }
+        log_start_notes(&self.config, &mut std::io::stderr());
         let mut pause = None;
         loop {
             let before = self.connections.load(Ordering::SeqCst);
@@ -2654,6 +2652,14 @@ pub fn start_notes(config: &WorkerConfig) -> Vec<String> {
         .into_iter()
         .filter_map(|check| check.note)
         .collect()
+}
+
+/// Write each of [`start_notes`] to `out` as a `yard worker: <note>` line;
+/// `Worker::run` calls it with stderr before its first connection.
+pub fn log_start_notes(config: &WorkerConfig, out: &mut impl Write) {
+    for note in start_notes(config) {
+        let _ = writeln!(out, "yard worker: {note}");
+    }
 }
 
 /// The oldest git a worker runs on: `git merge-tree --write-tree` reads
