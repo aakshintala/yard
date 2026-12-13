@@ -38,7 +38,8 @@
 6205 yard/console/app.test.js
 # rendered Settings tests at 390px and 1280px (t-324)
 # t-533: the DevTools launches sit inside the try that removes their profile, two lines each
-2116 yard/console/browser.test.js
+# t-685: the launch count check, the one-task double-write check and the probe on the shared Chrome
+2120 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 3629 yard/console/app.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
