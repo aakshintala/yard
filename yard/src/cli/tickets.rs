@@ -513,6 +513,12 @@ pub(super) fn run_pass(
                 .get(&repo)
                 .and_then(|repo| repo.migrations.clone()),
             merge_lock_lease: env.config.merge_lock_lease(),
+            pull_requests: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.pull_requests.clone())
+                .unwrap_or_default(),
             check_timeout: env.config.repos.get(&repo).map_or_else(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),

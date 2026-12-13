@@ -201,6 +201,8 @@ fn an_unpark_note_reaches_a_pr_opened_outside_the_record() {
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     world.yard(&unpark).unwrap();
     let existing = OpenPr {
+        draft: false,
+        labels: Vec::new(),
         repo: "example/widgets".to_string(),
         branch: "yard/t-1".to_string(),
         head: CommitSha("c0".to_string()),

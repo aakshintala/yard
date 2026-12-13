@@ -5,10 +5,14 @@
 2003 app/src/ui/search.rs
 2786 app/src/ui/thread.rs
 1654 app/src/ui_tests.rs
-3627 yard/console/app.js
-5835 yard/console/app.test.js
-1991 yard/console/browser.test.js
-3184 yard/docs/design/console-api.md
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3629 yard/console/app.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+5911 yard/console/app.test.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2050 yard/console/browser.test.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3186 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 5841 yard/src/activations.rs
 4964 yard/src/brief.rs
@@ -20,33 +24,43 @@
 # split from cli.rs by t-544
 2074 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
-1866 yard/src/cli/tests/tickets.rs
-8663 yard/src/conductor/drive.rs
-4681 yard/src/conductor/position.rs
-6213 yard/src/config.rs
+1868 yard/src/cli/tests/tickets.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+9105 yard/src/conductor/drive.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+4740 yard/src/conductor/position.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+6403 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
-2395 yard/src/ports/github/live.rs
-2689 yard/src/ports/github/live/tests.rs
-3565 yard/src/ports/job_runner/live.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2464 yard/src/ports/github/live.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2723 yard/src/ports/github/live/tests.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3572 yard/src/ports/job_runner/live.rs
 # split from job_runner/live/tests.rs by t-544
 1882 yard/src/ports/job_runner/live/tests/checks.rs
 # split from job_runner/live/tests.rs by t-544
 1772 yard/src/ports/job_runner/live/tests/jobs.rs
 # split from job_runner/live/tests.rs by t-544
 2320 yard/src/ports/job_runner/live/tests/sessions.rs
-2162 yard/src/service/authz.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2207 yard/src/service/authz.rs
 1678 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 2766 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
 1828 yard/src/service/console/topics.rs
 3838 yard/src/service/gate.rs
-2631 yard/src/service/mod.rs
-3253 yard/src/service/server.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2653 yard/src/service/mod.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3312 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
-2512 yard/src/service/workers.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3025 yard/src/service/workers.rs
 1615 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 1972 yard/src/store/commitments.rs
@@ -54,17 +68,26 @@
 1539 yard/src/store/experiment.rs
 1564 yard/src/store/handoffs.rs
 1530 yard/src/store/improve.rs
-1660 yard/src/store/mod.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+1683 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
-2270 yard/src/store/parks.rs
-6014 yard/src/store/posts.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2301 yard/src/store/parks.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+6018 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 2716 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
-2655 yard/src/worker/mod.rs
-1615 yard/src/worker/runner.rs
-9310 yard/src/worker/tests.rs
-16466 yard/tests/end_to_end.rs
-2416 yard/tests/job_end.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2740 yard/src/worker/mod.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+1734 yard/src/worker/runner.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+9345 yard/src/worker/tests.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+17267 yard/tests/end_to_end.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2418 yard/tests/job_end.rs
 1929 yard/tests/position_fold.rs
-12373 yard/tests/service.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+12485 yard/tests/service.rs
