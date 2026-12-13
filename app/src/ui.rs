@@ -569,11 +569,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     // Every other screen starts below the band that holds them, which drags the window.
     let full = matches!(st.top(), Screen::Image(_));
     let band = controls_band(st, cx);
-    let top = if full {
-        safe_top
-    } else {
-        safe_top.max(band)
-    };
+    let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());

@@ -7,8 +7,8 @@ use rune::Chrome;
 
 use super::thread::tests::{image_open, opened, with_files};
 use crate::fixtures::Fake;
-use crate::ui_tests::{PHONE, WIDE, has, home_ready, rect, until};
 use crate::ui::{Screen, settings::open_from_menu};
+use crate::ui_tests::{PHONE, WIDE, has, home_ready, rect, until};
 
 /// Whether two rectangles, `[x, y, w, h]`, share any point.
 fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -57,9 +57,10 @@ fn no_screen_draws_text_or_a_control_under_the_buttons_at_600_and_1200() {
         let mut screens = vec![("home", home_ready(size))];
         let mut settings = home_ready(size);
         settings.update(open_from_menu);
-        until(&mut settings, |st| {
-            matches!(st.top(), Screen::Settings(s) if s.read.is_some())
-        });
+        until(
+            &mut settings,
+            |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()),
+        );
         screens.push(("settings", settings));
         screens.push(("thread", opened(&fake, size, 500)));
         for (name, rt) in screens {
