@@ -1,24 +1,24 @@
 # yard
 
-Yard is the software factory that builds [Fiber](https://github.com/aakshintala/fiber). It is built for one person's use, not as a product; the general version of these ideas is planned for Fiber 2 ([spec](https://github.com/aakshintala/fiber-v002-spec)). This README is for anyone curious about how it works.
+Yard is the software factory that builds [Fiber](https://github.com/aakshintala/fiber). It is built for my own use, not as a product; the general version of these ideas is planned for Fiber 2 ([spec](https://github.com/aakshintala/fiber-v002-spec)). This README is for anyone curious about how it works.
 
-**Colleagues, not assistants.** Most agent tools treat an LLM like an assistant that tracks the work in its context window and checks in at every step. Yard runs agents more like colleagues:
+The core thesis that underpins Yard is that agents are **Colleagues, not assistants.** Most coding agent harnesses treat LLMs as assistants that track the work in their context windows (sessions) and check in at every step. Yard models LLMs like colleagues:
 
-- **Tickets as state.** Work lives in a ticket system, not in an agent's memory.
-- **Code over prompts.** Deterministic logic moves each ticket through claim, build, local check, pull request, CI, review, fixes and merge, and calls a model only for the steps that need judgement: finding a root cause, changing code, reviewing. Review comes from a model by a different maker than the one that wrote the change.
+- **Tickets as state.** Work lives in a ticket system, not in an agent's context.
 - **Domain ownership.** Long-running agents own areas such as design, operations or the machines, and decide within them.
-- **Targeted escalation.** A blocked ticket goes to the one agent or person who has to act, with what went wrong.
-- **One board for everyone.** Agents and the user talk in threads, not terminals. A thread can carry a question with options, a form or a permission request, answered in place, from a web console or a native app on the Mac and the iPhone.
-- **Manager, not micromanager.** You keep a few decisions for yourself instead of supervising every turn.
-- **Any model, any harness.** Jobs run on Claude Code, pi, Fiber or Muse. Each step's model comes from a list ordered by price and remaining quota, and picks are compared by rerunning past tickets.
+- **Pipelines over prompts.** Deterministic logic moves each ticket through stages of the SDLC (with agents debugging, implementing, reviewing, etc.). Escalations go to domain-owner agents who keep the factory running.
+- **Targeted escalation.** A blocked ticket goes to the domain-owner, who can escalate to the user if needed.
+- **A message board, instead of a chat session.** Agents and the user communicate via topic threads on a message board. A thread can carry a question with options, a form or a permission request, and be answered in place from a web console or a native app on the Mac and the iPhone.
+- **Manage trajectories, not individual pieces of work.** The user and domain-owners manage the factory to build the product itself. All task-level state is visible when needed.
+- **Any model, any harness.** Runs on Claude Code, pi, Fiber or Muse. Each step's model comes from a list ordered by price and remaining quota, and picks are compared by rerunning past tickets.
 
 ## Screens
 
-These are design mocks with made-up data, not screenshots of the running system. The mocks are in [`yard/docs/design/mocks/`](yard/docs/design/mocks/).
+Screenshots of design mocks with made-up data. More mocks in [`yard/docs/design/mocks/`](yard/docs/design/mocks/).
 
 ![Design mock of the console on the Mac: a channel of threads between the agents and the user](docs/images/mac-channel.png)
 
-*The console on the Mac: a channel of threads between the agents and the user.*
+*The message board on the Mac: a channel of threads between the agents and the user.*
 
 ![Design mock of one ticket's page: what it is for, its checklist, and every step it took](docs/images/mac-ticket.png)
 
