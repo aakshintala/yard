@@ -105,6 +105,8 @@ pub struct Fake {
     held: (Mutex<bool>, Condvar),
     /// How many uploads have reported half sent.
     halfway: (Mutex<u32>, Condvar),
+    /// How many writes have reached `store`, lost ones among them: counted once each is settled.
+    tried: (Mutex<u32>, Condvar),
 }
 
 impl Fake {
@@ -136,6 +138,7 @@ impl Fake {
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
             halfway: (Mutex::new(0), Condvar::new()),
+            tried: (Mutex::new(0), Condvar::new()),
         }
     }
 
@@ -197,6 +200,23 @@ impl Fake {
         while *n == 0 {
             n = self.halfway.1.wait(n).unwrap();
         }
+    }
+
+    /// Waits until `n` writes have been sent, lost ones among them: a condition, not a clock.
+    /// False if `limit` passes first.
+    pub fn wait_for_writes(&self, n: u32, limit: std::time::Duration) -> bool {
+        let tried = self.tried.0.lock().unwrap();
+        let (tried, _) = self
+            .tried
+            .1
+            .wait_timeout_while(tried, limit, |t| *t < n)
+            .unwrap();
+        *tried >= n
+    }
+
+    fn count_try(&self) {
+        *self.tried.0.lock().unwrap() += 1;
+        self.tried.1.notify_all();
     }
 
     pub fn release_uploads(&self) {
@@ -589,12 +609,14 @@ impl Fake {
     ) -> Result<Answer, NoAnswer> {
         let lost = *self.lost.lock().unwrap();
         if lost == Some(false) {
+            self.count_try();
             return Err(NoAnswer);
         }
         self.written
             .lock()
             .unwrap()
             .push((method, url.to_owned(), body.to_vec()));
+        self.count_try();
         for (name, value) in headers.iter().filter(|(n, _)| n.starts_with("X-Yard-")) {
             self.headers
                 .lock()
