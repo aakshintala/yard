@@ -656,8 +656,6 @@
 6757 yard/src/ports/git/live.rs
 # t-659: live.rs after rustfmt of its tests
 6763 yard/src/ports/git/live.rs
-# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
-18583 yard/src/cli.rs
 # t-642: the no_result ask that waits for tests, and a clean exit with STATUS: DONE but no form being no_result, are pinned beside the no_result retry test
 2828 yard/tests/job_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
