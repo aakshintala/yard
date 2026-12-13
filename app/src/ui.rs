@@ -476,6 +476,22 @@ pub(crate) fn when(at: i64) -> String {
     crate::time::format_local(local(at))
 }
 
+/// A text that is cut with "…" to one line at the device's own text size, and wraps at a larger
+/// one, so large text loses no words.
+pub(crate) trait Fit {
+    fn fit(self, k: &Kit) -> Self;
+}
+
+impl Fit for El {
+    fn fit(self, k: &Kit) -> Self {
+        if k.text_scale() > 1.0 {
+            self.wrap()
+        } else {
+            self.truncate()
+        }
+    }
+}
+
 /// A button reading `label`, made by `make`, with the label free to wrap: a long label at a large
 /// text size grows the button taller instead of running past the screen's side.
 pub(crate) fn wrapping(label: String, k: &Kit, make: impl FnOnce(Button) -> Button) -> El {
@@ -489,22 +505,22 @@ pub(crate) fn wrapping(label: String, k: &Kit, make: impl FnOnce(Button) -> Butt
 }
 
 /// A checkbox whose label wraps: the kit's label stays on one line, which runs past a phone's
-/// side at a large text size. The box keeps `label` as its name; the line beside it is drawn only.
+/// side at a large text size. The box keeps `label` as its name; the words are drawn only, as a
+/// child of the checkbox's own press target, so pressing them toggles it as pressing the box does.
 pub(crate) fn check(c: Checkbox, label: String, k: &Kit) -> El {
-    row()
+    let words = text(label.clone())
+        .font(k.ty.text_small.lh(k.text_size(24.0)))
+        .color(k.c.std_text)
+        .wrap()
+        .min_w(0.0)
+        .shrink()
+        .a11y_hidden();
+    c.label(label)
+        .hide_label()
+        .build(k)
         .w_full()
         .gap(12.0)
-        .center_y()
-        .child(c.label(label.clone()).hide_label().build(k))
-        .child(
-            text(label)
-                .font(k.ty.text_small.lh(k.text_size(24.0)))
-                .color(k.c.std_text)
-                .wrap()
-                .min_w(0.0)
-                .shrink()
-                .a11y_hidden(),
-        )
+        .child(words)
 }
 
 /// Runs `work` off the UI thread and lands what it gives with `done`. Returns false when it

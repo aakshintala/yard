@@ -3,6 +3,7 @@
 //! menu. It reads `GET /api/settings` and `GET /api/system` and draws five groups, each row
 //! opening its screen, and a foot with the two versions and "Change address".
 
+use crate::ui::Fit as _;
 use std::sync::Arc;
 
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
@@ -26,7 +27,7 @@ pub struct Settings {
 
 /// A screen's head: Back when a screen is under it, then its title.
 pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
-    let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -42,7 +43,7 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
             .color(k.c.text_base)
             .grow(1.0)
             .min_w(0.0)
-            .truncate(),
+            .fit(k),
     )
 }
 
@@ -254,7 +255,7 @@ pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, 
                 .color(if red { k.c.danger.fg } else { k.c.text_base })
                 .grow(1.0)
                 .min_w(0.0)
-                .truncate(),
+                .fit(k),
         );
     if let Some(d) = detail {
         out = out.child(text(d).font(k.ty.small).color(k.c.text_muted));

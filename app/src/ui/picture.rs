@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::{Device, Screen, State, home, mark, settings};
@@ -216,7 +216,15 @@ pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head("Your picture", back, k))
-        .child(body)
+        .child(
+            col()
+                .key("picture-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
 }
 
 #[cfg(test)]

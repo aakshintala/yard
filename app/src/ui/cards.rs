@@ -624,6 +624,7 @@ pub fn owed(thread: &client::Thread) -> Option<u64> {
 fn md(words: &str, key: String, k: &Kit) -> El {
     let m = Markdown::new(words)
         .html_as_text(true)
+        .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
@@ -736,7 +737,8 @@ fn option(p: &Post, q: &Question, o: &QuestionOption, a: Option<&Answer>, k: &Ki
         body = body.child(
             text(format!("{} recommends this.", home::name(&p.sender)))
                 .font(k.ty.ui_medium)
-                .color(k.c.text_base),
+                .color(k.c.text_base)
+                .wrap(),
         );
         if !rec.is_empty() {
             body = body.child(md(rec, format!("rec-{}", p.id), k));
@@ -1534,6 +1536,38 @@ mod tests {
                 "day": "2026-12-10", "warn": true, "host": "mac", "hosts": ["box"]}})
             ]
         );
+    }
+
+    /// Presses the words `words` drawn inside the field `field`, in the middle of the text.
+    fn press_words(rt: &mut Runtime<State>, field: &str, words: &str) {
+        let at = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.contains(field) && e.text.as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("no {words:?} in {field}"))
+            .rect;
+        let (x, y) = (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        until(rt, settled);
+    }
+
+    #[test]
+    fn pressing_the_words_of_a_check_or_a_pick_option_toggles_it() {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, with_card(every_field()));
+        let mut rt = opened(&fake, TALL, 10);
+        let value = |rt: &mut Runtime<State>, key: &str| {
+            let mut v = Value::Null;
+            rt.update(|st, _| v = value_of(st, 10, 18, key));
+            v
+        };
+        press_words(&mut rt, "field-18-warn", "Warn the roles first");
+        assert_eq!(value(&mut rt, "warn"), json!(true));
+        press_words(&mut rt, "field-18-hosts", "The Mac");
+        assert_eq!(value(&mut rt, "hosts"), json!(["box"]));
     }
 
     #[test]

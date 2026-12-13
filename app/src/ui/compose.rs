@@ -7,6 +7,7 @@
 //! moves with the text around it and is lost when its name is deleted or changed. A name typed
 //! after Escape, or pasted, is plain text: the text is never read again for names.
 
+use crate::ui::Fit as _;
 use std::ops::Range;
 
 use rune::{ClipboardContent, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
@@ -606,7 +607,7 @@ pub fn panel<S: 'static>(
                     .font(k.ty.ui)
                     .color(k.c.text_base)
                     .grow(1.0)
-                    .truncate(),
+                    .fit(k),
             );
         if i == marked {
             line = line.fill(k.c.bg_base);

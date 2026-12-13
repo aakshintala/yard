@@ -8,6 +8,7 @@
 //! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
 //! that holds them, marks them, and shows the find bar above the reply box.
 
+use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -363,7 +364,7 @@ fn quoted(t: &Thread, k: &Kit) -> Option<El> {
                     .color(k.c.text_muted)
                     .grow(1.0)
                     .min_w(0.0)
-                    .truncate()
+                    .fit(k)
                     .key("quoting-line"),
             )
             .child(
@@ -1059,6 +1060,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         .highlights(marks(t, p, shown))
         .scroll_wide(true)
         .html_as_text(true)
+        .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
@@ -1301,7 +1303,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
     let mut bar = row()
         .key("thread-bar")
         .w_full()
-        .h(48.0)
+        .min_h(48.0)
         .px(16.0)
         .gap(8.0)
         .center_y();
@@ -1321,7 +1323,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
             .color(k.c.text_base)
             .grow(1.0)
             .min_w(0.0)
-            .truncate()
+            .fit(k)
             .key("thread-title")
             .role("button")
             .on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view("thread-top")),

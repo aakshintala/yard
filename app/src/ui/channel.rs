@@ -3,6 +3,7 @@
 //! One entry per thread, open or done, by when it started, the oldest at the top, with a line
 //! for each day; it opens at the newest. The box at the foot starts a thread there.
 
+use crate::ui::Fit as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -743,7 +744,7 @@ fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
             text(home::name(&from))
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
-                .truncate(),
+                .fit(k),
         );
     if r.needs_you() {
         head = head.child(

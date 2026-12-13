@@ -271,6 +271,7 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
     }
     let said = Markdown::new(&a.text)
         .html_as_text(true)
+        .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
@@ -344,8 +345,10 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
                 );
         }
         _ => {
+            // Stacked at large text: two buttons side by side run past a phone's width.
+            let pair = if k.text_scale() > 1.0 { col().items_start() } else { row() };
             out = out.child(
-                row()
+                pair
                     .gap(8.0)
                     .child(
                         Button::new("Confirm")
@@ -372,7 +375,7 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
 }
 
 pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
-    let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
             Button::new("Back")

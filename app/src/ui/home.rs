@@ -5,6 +5,7 @@
 //! Search opens from the bar's tab and the column's foot. A new thread opens as a stub until its
 //! ticket merges; System, a channel and a thread open as themselves.
 
+use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -420,7 +421,7 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
                     text(t.title.clone())
                         .font(k.ty.ui)
                         .color(k.c.text_base)
-                        .truncate(),
+                        .fit(k),
                 )
                 .child(
                     text(format!(
@@ -430,7 +431,7 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
                     ))
                     .font(k.ty.small)
                     .color(k.c.text_muted)
-                    .truncate(),
+                    .fit(k),
                 ),
         )
         .child(
@@ -583,7 +584,7 @@ fn roles(nav: &Nav, k: &Kit) -> El {
                     .font(if d.unread > 0 { k.ty.ui_medium } else { k.ty.ui })
                     .color(k.c.text_base)
                     .grow(1.0)
-                    .truncate(),
+                    .fit(k),
             );
         if let Some(a) = activity(&d.role, state, k) {
             line = line.child(a);
@@ -631,7 +632,7 @@ fn channels(nav: &Nav, k: &Kit) -> El {
                 text(sign)
                     .font(k.ty.ui)
                     .color(k.c.text_faint)
-                    .w(22.0)
+                    .w(k.text_size(22.0))
                     .a11y_hidden(),
             )
             .child(
@@ -639,7 +640,7 @@ fn channels(nav: &Nav, k: &Kit) -> El {
                     .font(if unread > 0 { k.ty.ui_medium } else { k.ty.ui })
                     .color(k.c.text_base)
                     .grow(1.0)
-                    .truncate(),
+                    .fit(k),
             );
         if unread > 0 {
             line = line.child(count(unread, k));
