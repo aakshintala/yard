@@ -150,13 +150,21 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 12606 yard/tests/service.rs
-# Reactions (t-448): the console-api amendment text, the react command and its tests, the reaction field on thread reads, and the reaction routes each add lines to files that already carry that topic.
+# t-448: Amendment 22 "Reactions" (D-448-1) is written into the console-api amendments
 3335 yard/docs/design/console-api.md
+# t-448: the role-brief reaction line and its test over the brief template
 4984 yard/src/brief.rs
+# t-448: the `yard react` command with `--remove` and its tests
 17986 yard/src/cli.rs
+# t-448: the activation brief cap rises from 6600 to 6700 for the reaction line, with its doc comment and the two tests that quote the sum
 6800 yard/src/config.rs
+# t-448: thread reads and rows carry `reactions`
 1712 yard/src/service/console.rs
+# t-448: tests for reactions on thread reads, the owner mark and opening clearing it
 2913 yard/src/service/console/tests/threads.rs
+# t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
 1846 yard/src/service/console/topics.rs
+# t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
 3376 yard/src/service/server.rs
+# t-448: the reactions module and its public items are declared and re-exported here
 1685 yard/src/store/mod.rs
