@@ -373,3 +373,30 @@ fn a_passkey_is_renamed_and_removed_and_the_last_one_is_not_removed() {
     );
     assert_eq!(got, "409");
 }
+
+#[test]
+fn with_no_console_table_the_read_gives_the_file_settings_defaults() {
+    let world = world("settings-no-console", Duration::from_secs(5));
+    assert!(world.config.console.is_none());
+    let value = super::super::settings::read(&world.config, &world.store).unwrap();
+    // The upload check's own defaults, so the two cannot drift.
+    let limits = crate::store::FileLimits::default();
+    let total = row(&value, "console.files_max_total_bytes");
+    assert_eq!(total["value"], limits.max_total);
+    assert_eq!(total["default"], limits.max_total);
+    assert_eq!(total["set_by"], Value::Null);
+    assert!(total["bound"].as_str().unwrap().contains(" to "), "{total}");
+    assert_eq!(
+        row(&value, "console.file_max_bytes")["value"],
+        limits.max_bytes
+    );
+    let kinds: Vec<&str> = crate::store::FileKind::ALL
+        .iter()
+        .map(|k| k.word())
+        .collect();
+    assert_eq!(row(&value, "console.file_kinds")["value"], json!(kinds));
+    assert_eq!(row(&value, "console.file_kinds")["default"], json!(kinds));
+    // The kept script hosts are their default too.
+    assert_eq!(value["kept"][0]["key"], "console.file_script_hosts");
+    assert_eq!(value["kept"][0]["value"], json!(["cdnjs.cloudflare.com"]));
+}
