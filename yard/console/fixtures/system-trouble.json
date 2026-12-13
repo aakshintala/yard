@@ -28,6 +28,7 @@
         "disk",
         "memory"
       ],
+      "cpu_pressure": { "median": 12, "p90": 31, "samples": 4120 },
       "connected": true,
       "since": 1796190000000,
       "jobs": 4,
@@ -52,6 +53,7 @@
       "builds_busy": 0,
       "gauges": null,
       "past": [],
+      "cpu_pressure": null,
       "connected": false,
       "since": 1796217300000,
       "jobs": 0,

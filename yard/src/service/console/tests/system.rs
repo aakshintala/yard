@@ -898,6 +898,37 @@ fn api_system_closes_a_worker_left_connected_when_yardd_started_again() {
     assert_eq!(mac["since"], kept.down_at.unwrap());
 }
 
+/// repos.md, Amendment 2026-12-12: each host's CPU pressure over the last
+/// 7 days, median and 90th percentile; null for a host with no sample, as
+/// a macOS host has none.
+#[test]
+fn system_gives_each_hosts_cpu_pressure_median_and_p90() {
+    let world = world("system-cpu", Duration::from_secs(5));
+    let host = |value: &Value| {
+        value["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "lane-host")
+            .unwrap()["cpu_pressure"]
+            .clone()
+    };
+    assert_eq!(host(&json_of(&world, "/api/system")), Value::Null);
+    for pressure in [10, 20, 30, 40, 50, 60, 70, 80, 90, 95] {
+        assert!(
+            world
+                .store
+                .note_cpu_pressure("lane-host", pressure)
+                .unwrap()
+        );
+        world.clock.advance(Duration::from_secs(61));
+    }
+    assert_eq!(
+        host(&json_of(&world, "/api/system")),
+        json!({"median": 50, "p90": 90, "samples": 10})
+    );
+}
+
 /// `models` (models.md section 5, t-184): per provider the picks,
 /// fallbacks, tokens and limit failures of the last 7 days, the model
 /// moves, and the minutes each `quota:<step>` wait was open.
