@@ -293,3 +293,89 @@ fn on_a_pr_a_touched_file_within_its_merge_base_size_passes() {
     );
     assert!(text.contains("0 failed"), "{text}");
 }
+
+#[test]
+fn with_several_lines_for_one_path_the_largest_ceiling_wins() {
+    // The larger line first, then a smaller one: the last line does not win.
+    let repo = Repo::new("dup-largest");
+    repo.file("yard/src/big.rs", 1650, true)
+        .ceilings("1700 yard/src/big.rs\n1600 yard/src/big.rs\n");
+    let (ok, text) = repo.run();
+    assert!(ok, "{text}");
+    assert!(text.contains("0 failed"), "{text}");
+
+    let repo = Repo::new("dup-largest-past");
+    repo.file("yard/src/big.rs", 1701, true)
+        .ceilings("1600 yard/src/big.rs\n1700 yard/src/big.rs\n");
+    let (ok, text) = repo.run();
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("FAIL yard/src/big.rs: 1701 lines, past its ceiling of 1700"),
+        "{text}"
+    );
+}
+
+/// Two branches from one start: `one` raises a.rs's line, main raises both
+/// a.rs's (to a smaller value) and b.rs's adjacent line. Returns the repo and
+/// whether `git merge one` into main succeeded.
+fn raise_on_two_branches(name: &str, with_attributes: bool) -> (Repo, bool) {
+    let repo = Repo::new(name);
+    if with_attributes {
+        let attributes = Path::new(CRATE).parent().unwrap().join(".gitattributes");
+        std::fs::copy(attributes, repo.0.join(".gitattributes")).unwrap();
+    }
+    repo.file("yard/src/a.rs", 1600, true)
+        .file("yard/src/b.rs", 1600, true)
+        .ceilings("# header\n1600 yard/src/a.rs\n1600 yard/src/b.rs\n");
+    repo.commit("start");
+    git(&repo.0, &["branch", "-M", "main"]);
+    git(&repo.0, &["checkout", "-q", "-b", "one"]);
+    repo.file("yard/src/a.rs", 1650, true)
+        .ceilings("# header\n1650 yard/src/a.rs\n1600 yard/src/b.rs\n");
+    repo.commit("one raises a");
+    git(&repo.0, &["checkout", "-q", "main"]);
+    repo.file("yard/src/b.rs", 1700, true)
+        .ceilings("# header\n1620 yard/src/a.rs\n1700 yard/src/b.rs\n");
+    repo.commit("main raises a and b");
+    let merged = hermetic::command("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "merge",
+            "-q",
+            "--no-edit",
+            "one",
+        ])
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    (repo, merged.status.success())
+}
+
+/// The repo's own .gitattributes merges the ceilings file by union (t-684):
+/// two branches that raise adjacent lines, or the same line, merge cleanly,
+/// and the script takes the larger of the duplicate lines.
+#[test]
+fn two_branches_raising_ceilings_merge_without_conflict() {
+    // Without the attribute the same two branches conflict.
+    let (_plain, ok) = raise_on_two_branches("plain-merge", false);
+    assert!(!ok, "expected a conflict without merge=union");
+
+    let (repo, ok) = raise_on_two_branches("union-merge", true);
+    assert!(ok, "the ceilings file did not merge by union");
+    let path = repo.0.join("yard/scripts/file-size-ceilings.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(!text.contains("<<<<<<<"), "{text}");
+    for line in [
+        "1620 yard/src/a.rs",
+        "1650 yard/src/a.rs",
+        "1700 yard/src/b.rs",
+    ] {
+        assert!(text.contains(line), "{line} missing: {text}");
+    }
+    let (ok, text) = repo.run();
+    assert!(ok, "{text}");
+    assert!(text.contains("0 failed"), "{text}");
+}
