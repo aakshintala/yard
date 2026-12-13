@@ -1,11 +1,13 @@
 "use strict";
-/* For the browser tests only; the console never serves this file. browser.test.js starts a fresh headless Chrome for
-   each page it dumps. On a host running many checks at once, a launch sometimes dies before it loads the page, for
+/* For the browser tests only; the console never serves this file. dumpDom runs one headless Chrome to dump one page.
+   On a host running many checks at once, a launch sometimes dies before it loads the page, for
    reasons that are Chrome's and not the page's (t-533): its teardown watchdog fires ("Teardown watchdog expired"),
    or dyld cannot load the framework from the per-launch code_sign_clone copy of the app ("Library not loaded").
    dumpDom retries such a launch, up to `tries` launches in all, and rejects on any other failure, a timeout, or the
    last failed launch, so a crash the page causes still fails the test. launchDevtools does the same for a Chrome
-   started with --remote-debugging-port, which the key and pointer tests drive over the DevTools protocol. */
+   started with --remote-debugging-port. browser.test.js starts one such Chrome for its whole run (t-685): openPage
+   gives each page a browser context of its own, and dumpPage loads a harness page there and ends it as soon as the
+   page writes its result. */
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
@@ -83,4 +85,67 @@ function launchDevtools(chrome, args, profile, { tries = 3, log = console.log, p
   return attempt(1);
 }
 
-module.exports = { dumpDom, launchDevtools, launchFailed };
+/* A DevTools socket: send(method, params) resolves to the command's result and rejects on its error; on(event, cb)
+   hears an event. */
+async function connect(url) {
+  const ws = new WebSocket(url), waiting = new Map(), heard = new Map();
+  let n = 0;
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed: " + url)); });
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.id && waiting.has(m.id)) { const [res, rej] = waiting.get(m.id); waiting.delete(m.id); m.error ? rej(new Error(JSON.stringify(m.error))) : res(m.result); }
+    else if (m.method) for (const cb of heard.get(m.method) || []) cb(m.params);
+  };
+  ws.onclose = () => { for (const [, rej] of waiting.values()) rej(new Error("DevTools socket closed")); waiting.clear(); };
+  return {
+    send: (method, params = {}) => new Promise((res, rej) => { const id = ++n; waiting.set(id, [res, rej]); ws.send(JSON.stringify({ id, method, params })); }),
+    on: (method, cb) => heard.set(method, [...(heard.get(method) || []), cb]),
+    close: () => ws.close(),
+  };
+}
+
+/* A blank page in a new browser context of the Chrome on `port`, so it shares no storage, cache or service worker with
+   another page. Resolves to { url, close }: `url` is the
+   page's DevTools socket, and close() disposes of the context and its pages. */
+async function openPage(port) {
+  const browser = await connect((await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).webSocketDebuggerUrl);
+  try {
+    const { browserContextId } = await browser.send("Target.createBrowserContext");
+    const { targetId } = await browser.send("Target.createTarget", { url: "about:blank", browserContextId });
+    return { url: `ws://127.0.0.1:${port}/devtools/page/${targetId}`,
+      close: async () => { try { await browser.send("Target.disposeBrowserContext", { browserContextId }); } finally { browser.close(); } } };
+  } catch (e) { browser.close(); throw e; }
+}
+
+/* Loads `url` in a new page under virtual time, as --virtual-time-budget does, and resolves to its DOM, as --dump-dom
+   prints it, once the top page's #result holds text or `budget` ms of virtual time have run out, whichever comes
+   first. The page serializes itself the moment #result is written, before any timer of its own can change it. The
+   viewport is the one --dump-dom gave (a new headless window's varies). `media` is emulated media features, such as
+   [{ name: "prefers-reduced-motion", value: "reduce" }]. Rejects when neither comes within `ms` real ms. */
+const RESULT = "__yardResult", DOM = `(document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "") + document.documentElement.outerHTML`;
+const WATCH = `(() => { if (window !== top) return; const o = new MutationObserver(() => { const r = document.getElementById("result");
+  if (r && r.textContent) { o.disconnect(); ${RESULT}(${DOM}); } }); o.observe(document, { childList: true, subtree: true, characterData: true }); })()`;
+async function dumpPage(port, url, { budget, media = [], ms }) {
+  const page = await openPage(port);
+  let tab;
+  try {
+    tab = await connect(page.url);
+    const ended = new Promise(r => { tab.on("Runtime.bindingCalled", e => r(e.payload)); tab.on("Emulation.virtualTimeBudgetExpired", () => r(null)); });
+    await tab.send("Page.enable");   // without it, the script below does not run in the page
+    await tab.send("Runtime.enable");
+    await tab.send("Runtime.addBinding", { name: RESULT });
+    await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH });
+    await tab.send("Emulation.setDeviceMetricsOverride", { width: 780, height: 380, deviceScaleFactor: 1, mobile: false });
+    if (media.length) await tab.send("Emulation.setEmulatedMedia", { features: media });
+    // Virtual time holds still until the navigation has begun: on the blank page before it, nothing is pending and the
+    // whole budget would run out at once.
+    await tab.send("Emulation.setVirtualTimePolicy", { policy: "pause" });
+    await tab.send("Page.navigate", { url });
+    await tab.send("Emulation.setVirtualTimePolicy", { policy: "pauseIfNetworkFetchesPending", budget });
+    const dom = await within(ended, ms, undefined);
+    if (dom === undefined) throw new Error(`${url}: no result and the budget not spent after ${ms / 1000}s`);
+    return dom !== null ? dom : (await tab.send("Runtime.evaluate", { expression: DOM, returnByValue: true })).result.value;
+  } finally { if (tab) tab.close(); await page.close(); }
+}
+
+module.exports = { dumpDom, launchDevtools, launchFailed, openPage, dumpPage };
