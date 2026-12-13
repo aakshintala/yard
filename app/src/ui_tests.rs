@@ -319,6 +319,9 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "question-34",
         "form-18",
         "permission-19",
+        "ticket-block",
+        "ticket-rail",
+        "ticket-facts",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt

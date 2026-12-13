@@ -160,6 +160,12 @@ impl Fake {
         self.auth.lock().unwrap().insert(path.to_owned(), answers);
     }
 
+    /// Answers the writes to `path` with `answers` in turn, the last one from then on.
+    pub fn answer_each(&self, path: &str, answers: &[(u16, &str)]) {
+        let answers = answers.iter().map(|(s, b)| (*s, (*b).to_owned())).collect();
+        self.auth.lock().unwrap().insert(path.to_owned(), answers);
+    }
+
     /// From now on, take a write under `/api/` only with `token` as its bearer, and answer any
     /// other with 401 `sign_in`.
     pub fn require_session(&self, token: &str) {

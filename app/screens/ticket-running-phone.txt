@@ -1,0 +1,77 @@
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "t-44" 79 18 295 12 bg=#e0e0e0 ink=#606060
+- "Replay a Mac lane's events after a network break" 16 48 358 42 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 102 358 58 bg=#e0e0e0 ink=#202020
+- "◉" 28 114 9 34 bg=#e0e0e0 ink=#202020 label="Running"
+- "Review round 2 on mac" 47 114 315 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 13:30" 47 136 315 12 bg=#e0e0e0 ink=#606060
+ticket-facts "" 16 176 358 184 bg=#e0e0e0 ink=#202020
+- "State" 28 188 96 20 bg=#e0e0e0 ink=#606060
+- "◉" 136 188 9 20 bg=#e0e0e0 ink=#202020 label="Running"
+- "Running" 151 188 50 20 bg=#e0e0e0 ink=#202020
+- "PR" 28 216 96 20 bg=#e0e0e0 ink=#606060
+- "#49" 136 216 226 20 bg=#e0e0e0 ink=#202020 label="#49"
+- "Review" 28 244 96 20 bg=#e0e0e0 ink=#606060
+- "Standard, round 2, 1 open" 136 244 226 20 bg=#e0e0e0 ink=#202020
+- "Labels" 28 272 96 20 bg=#e0e0e0 ink=#606060
+- "improve" 136 272 226 20 bg=#e0e0e0 ink=#202020
+- "Filed" 28 300 96 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:02" 136 300 226 20 bg=#e0e0e0 ink=#202020
+- "Changes" 28 328 55 20 bg=#e0e0e0 ink=#202020 label="Changes"
+- "Problem" 16 388 55 21 bg=#e0e0e0 ink=#202020
+- "A Mac conductor loses its events while yardd is unreachable." 16 417 358 42 bg=#e0e0e0 ink=#202020
+- "After this" 16 467 358 12 bg=#e0e0e0 ink=#606060
+- "Every event reaches the store once, oldest first, after an outage." 16 487 358 42 bg=#e0e0e0 ink=#202020
+- "Done when" 16 557 76 21 bg=#e0e0e0 ink=#202020
+- "0 of 3" 100 562 274 12 bg=#e0e0e0 ink=#606060
+- "☐" 16 586 9 42 bg=#e0e0e0 ink=#606060 label="Not done"
+- "A Mac conductor buffers events while yardd is unreachable" 33 586 341 42 bg=#e0e0e0 ink=#202020
+- "☐" 16 636 9 21 bg=#e0e0e0 ink=#606060 label="Not done"
+- "Buffered events replay oldest first when it returns" 33 636 341 21 bg=#e0e0e0 ink=#202020
+- "☐" 16 665 9 21 bg=#e0e0e0 ink=#606060 label="Not done"
+- "No event is written twice" 33 665 341 21 bg=#e0e0e0 ink=#202020
+- "Activity" 16 714 51 21 bg=#e0e0e0 ink=#202020
+- "11 steps, 0 failures" 75 719 299 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:02" 16 743 64 20 bg=#e0e0e0 ink=#808080
+- "Claimed on the Mac" 88 743 286 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:05" 16 771 64 20 bg=#e0e0e0 ink=#808080
+- "Questions: 1, settled by flywheel" 88 771 286 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:41" 16 799 62 20 bg=#e0e0e0 ink=#202020
+- "Built" 86 799 288 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:50" 16 827 64 20 bg=#e0e0e0 ink=#e0e0e0
+- "Checked locally" 88 827 286 20 bg=#e0e0e0 ink=#e0e0e0
+- "2 Dec 08:52" 16 855 64 20 empty
+- "PR #49 opened" 88 855 286 20 empty
+- "2 Dec 09:28" 16 883 64 20 empty
+- "CI green" 88 883 286 20 empty
+- "2 Dec 09:40" 16 911 65 20 empty
+- "Code review: 3 findings" 89 911 285 20 empty
+- "2 Dec 10:22" 16 939 62 20 empty
+- "Fixed; verify: 1 finding still open" 86 939 288 20 empty
+- "2 Dec 13:30" 16 967 62 20 empty
+- "Code review round 2: 1 finding" 86 967 288 20 empty
+- "Fix and verify" 16 995 358 20 empty
+- "Merge" 16 1023 358 20 empty
+- "Decisions" 16 1071 65 21 empty
+- "2" 89 1076 285 12 empty
+- "D-44-2: Replay sends events oldest first, one batch per 200 events." 16 1100 358 40 empty
+- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 16 1142 358 12 empty
+- "D-44-3: Replay sends events oldest first, one batch per 500 events." 16 1162 358 40 empty
+- "Decided by Flywheel, ratified by Switchyard" 16 1204 358 12 empty
+- "Sessions" 16 1244 60 21 empty
+- "0" 84 1249 290 12 empty
+- "No sessions yet." 16 1273 358 20 empty
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="Inbox"
+- "✉" 146 792 9 21 bg=#e0e0e0 ink=#202020
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "◇" 232 792 15 21 bg=#e0e0e0 ink=#202020
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

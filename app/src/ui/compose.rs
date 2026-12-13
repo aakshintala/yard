@@ -183,6 +183,14 @@ impl Draft {
         &self.edit.text
     }
 
+    /// Adds `words` at the end, the caret after them, as if typed.
+    pub fn append(&mut self, words: &str) {
+        self.edit.text.push_str(words);
+        self.edit.anchor = self.edit.text.len();
+        self.edit.focus = self.edit.text.len();
+        self.last = self.edit.text.clone();
+    }
+
     /// Nothing is written but the names picked: Send has no message to send.
     pub fn blank(&self) -> bool {
         let mut t = self.edit.text.clone();

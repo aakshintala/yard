@@ -10,7 +10,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown};
 
 use super::{Device, Screen, State, home};
 use crate::client::picture::WriteError;
-use crate::client::system::{self as client, Recorded};
+use crate::client::system::{self as client, Recorded, Running};
 
 pub struct System {
     origin: String,
@@ -27,6 +27,8 @@ pub struct System {
     seq: u64,
     /// The newest read has not landed.
     reading: bool,
+    /// The tickets in flight, each row opening its page.
+    running: Vec<Running>,
 }
 
 pub enum Read {
@@ -60,6 +62,7 @@ pub fn open(st: &mut State) {
             checking: None,
             seq: 0,
             reading: false,
+            running: Vec::new(),
         }),
     );
     refresh(st);
@@ -117,6 +120,7 @@ fn landed(st: &mut State, seq: u64, answer: Option<client::System>) {
             if let Some(d) = checking.filter(|d| pending(d)) {
                 s.error = Some((d, WriteError::NoAnswer.line()));
             }
+            s.running = sys.running;
             s.read = Read::Ready(sys.recorded_answers);
         }
         None => {
@@ -416,6 +420,24 @@ pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
             body
         }
     };
+    if !s.running.is_empty() {
+        body = body.child(text("Running").font(k.ty.body_medium).color(k.c.text_base).pt(8.0));
+    }
+    for r in &s.running {
+        let on = r.host.as_deref().map(|h| format!(" on {h}")).unwrap_or_default();
+        let id = r.ticket.clone();
+        body = body.child(
+            col()
+                .key(format!("running-{}", r.ticket))
+                .w_full()
+                .gap(2.0)
+                .role("button")
+                .label(format!("{} {}", r.ticket, r.title))
+                .on_press(move |st: &mut State| super::ticket::open(st, id.clone()))
+                .child(text(format!("{} {}", r.ticket, r.title)).font(k.ty.ui).color(k.c.text_base).wrap())
+                .child(text(format!("{}{on}", r.step)).font(k.ty.small).color(k.c.text_muted)),
+        );
+    }
     col().key("system").w_full().h_full().child(bar).child(
         col()
             .key("system-list")

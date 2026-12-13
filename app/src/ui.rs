@@ -60,6 +60,8 @@ screens! {
     Stub: stub,
     System: system,
     Thread: thread,
+    Ticket: ticket,
+    TicketSheet: ticket_sheet,
 }
 
 pub mod attach;
@@ -68,6 +70,7 @@ pub mod cards;
 pub mod compose;
 pub mod mark;
 pub mod signin;
+pub mod ticket_link;
 
 #[cfg(test)]
 mod foot_tests;

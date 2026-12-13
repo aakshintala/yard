@@ -15,6 +15,7 @@ pub mod settings;
 pub mod signed;
 pub mod system;
 pub mod thread;
+pub mod ticket;
 pub mod tickets;
 pub mod topics;
 

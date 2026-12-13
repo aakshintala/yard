@@ -1,0 +1,762 @@
+//! The ticket page (console-api.md, Tickets, "The ticket page"; ticket 23, D-327-1): the head,
+//! the status block, the facts and the sections, read from `GET /api/tickets/{id}` and its
+//! sessions. From 900 points the facts are a 240-point rail beside a main column of at most 680
+//! that scrolls; narrower, one column with the facts as a tinted panel. A parked ticket's block
+//! holds Unpark and Answer, the page's only buttons, and Move to a role in ⋯.
+
+use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
+
+use super::channel::{self, Place};
+use super::settings::note;
+use super::stub::Stub;
+use super::ticket_sheet::{self, Which};
+use super::{Device, Screen, State, home, thread};
+use crate::client::ticket::{self as client, Detail, Phase, Run};
+
+pub struct Ticket {
+    pub id: String,
+    /// Its id on the stack, which its presses carry.
+    at: u64,
+    origin: String,
+    pub read: Read,
+    runs: Option<Vec<Run>>,
+    /// Which phases of Activity are open, by place.
+    open: Vec<bool>,
+    /// The park's taker: the role a park waits on, set when the read lands.
+    taker: String,
+    /// ⋯ is open, showing Move to a role.
+    more: bool,
+    /// What the last write from the page's sheets said.
+    pub line: Option<String>,
+}
+
+pub enum Read {
+    Loading,
+    /// The console holds no ticket of that id (404): the app's form of the web console's store
+    /// rule (D-327-1 (3)).
+    Missing,
+    Failed,
+    Ready(Box<Detail>),
+}
+
+/// Opens ticket `id`'s page over what is drawn, and reads it.
+pub fn open(st: &mut State, id: String) {
+    let Some(origin) = st.kept() else { return };
+    let page = Ticket {
+        id,
+        at: 0,
+        origin,
+        read: Read::Loading,
+        runs: None,
+        open: Vec::new(),
+        taker: String::new(),
+        more: false,
+        line: None,
+    };
+    super::push(st, Screen::Ticket(page));
+    let at = *st.nav.top();
+    if let Screen::Ticket(t) = st.top_mut() {
+        t.at = at;
+    }
+    refresh(st, at);
+}
+
+/// The page on the stack at `at`.
+fn find(st: &mut State, at: u64) -> Option<&mut Ticket> {
+    match st.screens.iter_mut().find(|(i, _)| *i == at) {
+        Some((_, Screen::Ticket(t))) => Some(t),
+        _ => None,
+    }
+}
+
+/// Reads the ticket and its sessions again for the page at `at`.
+pub(super) fn refresh(st: &mut State, at: u64) {
+    let Some(t) = find(st, at) else { return };
+    let (origin, id) = (t.origin.clone(), t.id.clone());
+    let work = move |f: &dyn crate::client::Fetch| {
+        let detail = client::get(f, &origin, &id);
+        let runs = match &detail {
+            Ok(Some(_)) => client::sessions(f, &origin, &id).ok(),
+            _ => None,
+        };
+        (detail, runs)
+    };
+    let started = super::run(st, work, move |st, (detail, runs), _| landed(st, at, detail.ok(), runs));
+    if !started {
+        landed(st, at, None, None);
+    }
+}
+
+fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<Vec<Run>>) {
+    let roles = home::role_names(st);
+    let Some(t) = find(st, at) else { return };
+    match detail {
+        Some(Some(d)) => {
+            if t.open.len() != d.phases.len() {
+                t.open = d.phases.iter().map(Phase::starts_open).collect();
+            }
+            t.taker = taker(&d, &roles);
+            t.runs = runs;
+            t.read = Read::Ready(Box::new(d));
+        }
+        Some(None) => t.read = Read::Missing,
+        None if matches!(t.read, Read::Ready(_)) => {}
+        None => t.read = Read::Failed,
+    }
+}
+
+/// The role a park waits on: the first role its `who` names, else surveyor, which takes a park
+/// no role filed (console-api.md, Who may post).
+fn taker(d: &Detail, roles: &[String]) -> String {
+    let who = d.park.as_ref().and_then(|p| p.who.as_deref()).unwrap_or_default();
+    let words: Vec<String> = who
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+        .map(str::to_lowercase)
+        .collect();
+    roles
+        .iter()
+        .find(|r| words.contains(&r.to_lowercase()))
+        .cloned()
+        .unwrap_or_else(|| "surveyor".into())
+}
+
+/// Answer (D-327-1 (1)): the open question; else the newest linked thread, its box focused;
+/// else the Direct conversation with the park's taker, its box focused and starting `t-<n>: `.
+fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| {
+        let Some(t) = find(st, at) else { return };
+        let Read::Ready(d) = &t.read else { return };
+        let origin = t.origin.clone();
+        if let Some(q) = d.question {
+            return thread::open(st, origin, q as u64, "Question".into());
+        }
+        if let Some(th) = d.threads.last() {
+            let (topic, title) = (th.topic as u64, th.title.clone());
+            thread::open(st, origin, topic, title);
+            return tx.focus_when_shown("reply", false);
+        }
+        let (taker, id) = (t.taker.clone(), t.id.clone());
+        channel::open(st, Place::Role(taker.clone()));
+        let fresh = format!("@{taker} ");
+        if let Some((_, Screen::Channel(c))) = st.screens.last_mut()
+            && c.draft.text() == fresh
+        {
+            c.draft.append(&format!("{id}: "));
+        }
+        tx.focus_when_shown("compose-text", false);
+    }
+}
+
+fn toggle_more(at: u64) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        if let Some(t) = find(st, at) {
+            t.more = !t.more;
+        }
+    }
+}
+
+fn toggle_phase(at: u64, i: usize) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        if let Some(o) = find(st, at).and_then(|t| t.open.get_mut(i)) {
+            *o = !*o;
+        }
+    }
+}
+
+fn expand_all(at: u64) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        if let Some(t) = find(st, at) {
+            t.open.iter_mut().for_each(|o| *o = true);
+        }
+    }
+}
+
+fn sheet(at: u64, which: Which) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        let Some(t) = find(st, at) else { return };
+        let id = t.id.clone();
+        t.more = false;
+        ticket_sheet::open(st, at, id, which);
+    }
+}
+
+/// A ticket's state, as its mark and word.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Parked,
+    Running,
+    Ready,
+    Blocked,
+    Held,
+    Done,
+}
+
+impl Kind {
+    fn of(d: &Detail) -> Kind {
+        match d.group.as_deref() {
+            Some("parked") => Kind::Parked,
+            Some("flight" | "running") => Kind::Running,
+            Some("done") => Kind::Done,
+            Some("blocked") => Kind::Blocked,
+            Some("held") => Kind::Held,
+            _ => Kind::Ready,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Parked => "Parked",
+            Kind::Running => "Running",
+            Kind::Ready => "Ready",
+            Kind::Blocked => "Blocked",
+            Kind::Held => "Held",
+            Kind::Done => "Done",
+        }
+    }
+
+    /// The mark, its state its accessible name.
+    fn mark(self, k: &Kit) -> El {
+        let (glyph, colour) = match self {
+            Kind::Parked => ("●", k.c.warning.fg),
+            Kind::Running => ("◉", k.c.text_base),
+            Kind::Ready => ("○", k.c.text_faint),
+            Kind::Blocked => ("⊖", k.c.text_muted),
+            Kind::Held => ("◌", k.c.text_muted),
+            Kind::Done => ("✓", k.c.success.fg),
+        };
+        text(glyph).font(k.ty.ui).color(colour).label(self.word())
+    }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The time of its newest step: when a park or a run began, or a merge happened.
+fn latest(d: &Detail) -> Option<i64> {
+    d.phases
+        .iter()
+        .rev()
+        .find_map(|p| p.steps.iter().rev().find_map(|s| s.at))
+        .or_else(|| d.steps.iter().rev().find_map(|s| s.at))
+}
+
+/// The status block's sentence and its quiet second line.
+fn status(d: &Detail, taker: &str) -> (String, Option<String>) {
+    let position = d.position.clone().unwrap_or_default();
+    let since = latest(d).map(super::when);
+    match Kind::of(d) {
+        Kind::Parked => {
+            let cause = position.strip_prefix("parked: ").unwrap_or(&position).trim_end_matches('.');
+            let cause = if cause.is_empty() {
+                d.park.as_ref().map(|p| p.step.clone()).unwrap_or_default()
+            } else {
+                cause.to_owned()
+            };
+            let reason = d.park.as_ref().map(|p| p.reason.trim().trim_end_matches('.').to_owned());
+            let second = match (reason, since) {
+                (Some(r), Some(s)) => Some(format!("{r}. Since {s}.")),
+                (Some(r), None) => Some(format!("{r}.")),
+                (None, s) => s.map(|s| format!("Since {s}.")),
+            };
+            (format!("Parked for {}: {cause}.", home::name(taker)), second)
+        }
+        Kind::Running => {
+            let on = d.host.as_deref().map(|h| format!(" on {h}")).unwrap_or_default();
+            (format!("{}{on}", capital(&position)), since.map(|s| format!("Started {s}")))
+        }
+        Kind::Done => {
+            let rounds = d.review.as_ref().map_or(d.rounds, |r| r.round.max(d.rounds));
+            let at = d.closed_at.or_else(|| latest(d)).map(super::when);
+            let plural = if rounds == 1 { "" } else { "s" };
+            let when = at.map(|a| format!(" {a}")).unwrap_or_default();
+            (format!("Merged{when} after {rounds} review round{plural}."), None)
+        }
+        Kind::Ready | Kind::Blocked | Kind::Held => {
+            let words = if position.is_empty() { Kind::of(d).word().to_owned() } else { capital(&position) };
+            (words, d.waiting.as_ref().map(|w| w.reason.clone()))
+        }
+    }
+}
+
+pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
+    let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
+    if back {
+        bar = bar.child(
+            Button::new("Back")
+                .variant(ButtonVariant::Ghost)
+                .on_press(super::back)
+                .build(k)
+                .key("back"),
+        );
+    }
+    bar = bar.child(
+        text(t.id.clone())
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .grow(1.0)
+            .min_w(0.0)
+            .key("ticket-id"),
+    );
+    let page = col().key("ticket").w_full().h_full().child(bar);
+    let d = match &t.read {
+        Read::Ready(d) => d,
+        Read::Loading => return page.child(note("Reading", k)),
+        Read::Failed => return page.child(note("Could not read the ticket", k).key("ticket-error")),
+        Read::Missing => {
+            return page.child(note(format!("No ticket {}", t.id), k).key("ticket-missing"));
+        }
+    };
+    let at = t.at;
+    let head = head(t, d, at, k);
+    let body = sections(t, d, at, k);
+    if device.pane[0] >= super::WIDE {
+        let main = col()
+            .w_full()
+            .max_w(680.0)
+            .px(24.0)
+            .pb(24.0)
+            .gap(16.0)
+            .child(head)
+            .child(body);
+        let rail = col()
+            .key("ticket-rail")
+            .w(240.0)
+            .h_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(12.0)
+            .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
+            .scroll(ScrollSpec::default())
+            .children(facts(t, d, false, k));
+        let scroller = col()
+            .key("ticket-main")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .scroll(ScrollSpec::default())
+            .child(main);
+        page.child(row().w_full().grow(1.0).min_h(0.0).child(scroller).child(rail))
+    } else {
+        let panel = col()
+            .key("ticket-facts")
+            .w_full()
+            .padding(12.0)
+            .gap(8.0)
+            .radius(8.0)
+            .fill(k.c.bg_deep)
+            .children(facts(t, d, true, k));
+        let main = col()
+            .w_full()
+            .px(16.0)
+            .pb(24.0)
+            .gap(16.0)
+            .child(head)
+            .child(panel)
+            .child(body);
+        page.child(
+            col()
+                .key("ticket-main")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(main),
+        )
+    }
+}
+
+fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
+    let title = TextStyle { size: 24.0, weight: 650.0, ..k.ty.body_medium };
+    let mut out = col()
+        .w_full()
+        .gap(12.0)
+        .child(text(d.title.clone()).font(title).color(k.c.text_base).wrap().key("ticket-title"));
+    let kind = Kind::of(d);
+    let (sentence, second) = status(d, &t.taker);
+    let mut words = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(sentence).font(k.ty.ui_medium).color(k.c.text_base).wrap().key("ticket-status"));
+    if let Some(s) = second {
+        words = words.child(text(s).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-since"));
+    }
+    let mut block = row().key("ticket-block").w_full().gap(10.0).padding(12.0).radius(8.0);
+    block = block.child(kind.mark(k)).child(words);
+    if kind == Kind::Parked {
+        block = block
+            .fill(k.c.warning.bg)
+            .border_sides([0.0, 0.0, 0.0, 4.0], k.c.warning.fg)
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(
+                        Button::new("Unpark")
+                            .variant(ButtonVariant::Contrast)
+                            .on_press(sheet(at, Which::Unpark))
+                            .build(k)
+                            .key("ticket-unpark"),
+                    )
+                    .child(
+                        Button::new("Answer")
+                            .variant(ButtonVariant::Neutral)
+                            .on_press(answer(at))
+                            .build(k)
+                            .key("ticket-answer"),
+                    )
+                    .child(
+                        Button::new("⋯")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(toggle_more(at))
+                            .build(k)
+                            .label("More")
+                            .key("ticket-more"),
+                    ),
+            );
+    } else {
+        block = block.border(1.0, k.c.border_muted);
+    }
+    out = out.child(block);
+    if t.more && kind == Kind::Parked {
+        out = out.child(
+            row()
+                .key("ticket-move")
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .role("button")
+                .label("Move to a role")
+                .on_press(sheet(at, Which::Move))
+                .child(text("Move to a role").font(k.ty.ui).color(k.c.text_base)),
+        );
+    }
+    if let Some(l) = &t.line {
+        out = out.child(text(l.clone()).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-line"));
+    }
+    out
+}
+
+/// A link that opens in the system's browser.
+fn web(key: String, words: String, url: String, k: &Kit) -> El {
+    text(words.clone())
+        .font(k.ty.ui)
+        .color(k.c.text_base)
+        .role("link")
+        .label(words)
+        .on_press(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
+        .key(key)
+}
+
+/// The facts in their order (State, Milestone, PR, Review, Cost, Labels, Threads, Filed), a
+/// fact with no value left out; then the links to Changes and the issue. `panel` sets each
+/// label beside its value, as the narrow page's tinted panel does.
+fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
+    let quiet = |s: String| text(s).font(k.ty.ui).color(k.c.text_base).wrap();
+    let kind = Kind::of(d);
+    let mut list: Vec<(&str, El)> = vec![(
+        "State",
+        row().gap(6.0).child(kind.mark(k)).child(quiet(kind.word().into())),
+    )];
+    if let Some(m) = d.milestone() {
+        list.push(("Milestone", quiet(m)));
+    }
+    if let Some(pr) = d.pr {
+        let fact = match &d.pr_url {
+            Some(url) => web("ticket-pr".into(), format!("#{pr}"), url.clone(), k),
+            None => quiet(format!("#{pr}")),
+        };
+        list.push(("PR", fact));
+    }
+    if let Some(r) = &d.review {
+        let mut words = format!("Round {}", r.round.max(1));
+        if !r.tier_words.is_empty() {
+            words = format!("{}, {}", capital(&r.tier_words), words.to_lowercase());
+        }
+        if r.findings_open > 0 {
+            words.push_str(&format!(", {} open", r.findings_open));
+        }
+        list.push(("Review", quiet(words)));
+    }
+    if let Some(s) = d.spend.as_ref().filter(|s| s.jobs > 0) {
+        let words = if s.cost_jobs == 0 {
+            format!("{} jobs, not recorded", s.jobs)
+        } else {
+            format!("${:.2} over {} jobs", s.cost_usd, s.cost_jobs)
+        };
+        list.push(("Cost", quiet(words)));
+    }
+    if !d.labels.is_empty() {
+        list.push(("Labels", quiet(d.labels.join(", "))));
+    }
+    if !d.threads.is_empty() {
+        let mut threads = col().gap(4.0);
+        for th in &d.threads {
+            let (origin, topic, title) = (t.origin.clone(), th.topic as u64, th.title.clone());
+            threads = threads.child(
+                text(th.title.clone())
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .role("link")
+                    .label(th.title.clone())
+                    .on_press(move |st: &mut State| {
+                        thread::open(st, origin.clone(), topic, title.clone())
+                    })
+                    .key(format!("ticket-thread-{}", th.topic)),
+            );
+        }
+        list.push(("Threads", threads));
+    }
+    if let Some(at) = d.filed_at() {
+        list.push(("Filed", quiet(super::when(at))));
+    }
+    let mut out: Vec<El> = list
+        .into_iter()
+        .map(|(label, value)| {
+            let label = text(label).font(k.ty.small).color(k.c.text_muted);
+            if panel {
+                row().w_full().gap(12.0).child(label.w(96.0)).child(value.grow(1.0).min_w(0.0))
+            } else {
+                col().w_full().gap(2.0).child(label).child(value)
+            }
+        })
+        .collect();
+    let mut links = Vec::new();
+    if let Some(url) = &d.pr_url {
+        links.push(web("ticket-changes".into(), "Changes".into(), format!("{url}/files"), k));
+    }
+    if let (Some(n), Some(url)) = (d.issue, &d.issue_url) {
+        links.push(web("ticket-issue".into(), format!("Issue #{n}"), url.clone(), k));
+    }
+    if !links.is_empty() {
+        out.push(row().gap(16.0).children(links));
+    }
+    out
+}
+
+/// A section: a hairline above, its heading with a quiet count, then its body.
+fn section(key: &str, name: &str, count: Option<String>, k: &Kit) -> El {
+    let mut top = row().w_full().gap(8.0).center_y().pt(12.0).child(
+        text(name.to_owned()).font(k.ty.body_medium).color(k.c.text_base),
+    );
+    if let Some(c) = count {
+        top = top.child(text(c).font(k.ty.small).color(k.c.text_muted).grow(1.0));
+    }
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .gap(8.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+        .child(top)
+}
+
+fn prose(words: &str, k: &Kit) -> El {
+    text(words.to_owned()).font(k.ty.body).color(k.c.text_base).wrap()
+}
+
+fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
+    let mut out = col().w_full().gap(16.0);
+    let problem = d.problem.as_deref().or(d.intro.as_deref()).filter(|p| !p.is_empty());
+    if let Some(p) = problem {
+        let mut s = section("ticket-problem", "Problem", None, k).child(prose(p, k));
+        if let Some(a) = d.after.as_deref().filter(|a| !a.is_empty()) {
+            s = s.child(text("After this").font(k.ty.small_medium).color(k.c.text_muted)).child(prose(a, k));
+        }
+        out = out.child(s);
+    }
+    if !d.done_when.is_empty() {
+        let ticked = Kind::of(d) == Kind::Done;
+        let n = if ticked { d.done_when.len() } else { 0 };
+        let mut s = section("ticket-done-when", "Done when", Some(format!("{n} of {}", d.done_when.len())), k);
+        for line in &d.done_when {
+            let mark = if ticked { "☑" } else { "☐" };
+            s = s.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(text(mark).font(k.ty.ui).color(k.c.text_muted).label(if ticked { "Done" } else { "Not done" }))
+                    .child(prose(line, k).grow(1.0).min_w(0.0)),
+            );
+        }
+        out = out.child(s);
+    }
+    out = out.child(activity(t, d, at, k));
+    if !d.decisions.is_empty() {
+        let mut s = section("ticket-decisions", "Decisions", Some(d.decisions.len().to_string()), k);
+        for dec in &d.decisions {
+            let mut by = Vec::new();
+            if let Some(r) = &dec.decided_by {
+                by.push(format!("decided by {}", home::name(r)));
+            }
+            if let Some(r) = &dec.ratified_by {
+                by.push(format!("ratified by {}", home::name(r)));
+            }
+            if let Some(r) = &dec.replaced_by {
+                by.push(format!("replaced by {r}"));
+            }
+            let ink = if dec.replaced_by.is_some() { k.c.text_muted } else { k.c.text_base };
+            s = s.child(
+                col()
+                    .w_full()
+                    .gap(2.0)
+                    .child(text(format!("{}: {}", dec.id, dec.text)).font(k.ty.ui).color(ink).wrap())
+                    .child(text(capital(&by.join(", "))).font(k.ty.small).color(k.c.text_muted)),
+            );
+        }
+        out = out.child(s);
+    }
+    out = out.child(sessions(t, k));
+    if let Some(s) = d.spend.as_ref().filter(|s| s.jobs > 0) {
+        let words = if s.cost_jobs == 0 {
+            format!("{} jobs ran. Their cost was not recorded.", s.jobs)
+        } else {
+            format!("{} jobs ran; ${:.2} recorded over {} of them.", s.jobs, s.cost_usd, s.cost_jobs)
+        };
+        out = out.child(section("ticket-spend", "Spend", None, k).child(prose(&words, k)));
+    }
+    out
+}
+
+/// Activity: the phases oldest first, each open as the page keeps it, with "Expand all". A read
+/// with no phases shows its steps as one list, a failed step standing out.
+fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
+    let (steps, failures) = if d.phases.is_empty() {
+        (d.steps.len(), d.steps.iter().filter(|s| s.state == "bad").count())
+    } else {
+        (d.phases.iter().map(|p| p.steps.len()).sum(), d.phases.iter().map(Phase::failures).sum())
+    };
+    let plural = |n: usize, w: &str| if n == 1 { format!("{n} {w}") } else { format!("{n} {w}s") };
+    let count = format!("{}, {}", plural(steps, "step"), plural(failures, "failure"));
+    let mut s = section("ticket-activity", "Activity", Some(count), k);
+    let line = |at: Option<i64>, words: String, loud: bool| {
+        let ink = if loud { k.c.text_base } else { k.c.text_muted };
+        let mut r = row().w_full().gap(8.0);
+        if let Some(a) = at {
+            r = r.child(text(super::when(a)).font(k.ty.small).color(k.c.text_faint));
+        }
+        r.child(text(words).font(k.ty.ui).color(ink).wrap().grow(1.0).min_w(0.0))
+    };
+    if d.phases.is_empty() {
+        for step in &d.steps {
+            s = s.child(line(step.at, step.text.clone(), step.state == "bad"));
+        }
+        return s;
+    }
+    if t.open.iter().any(|o| !o) {
+        s = s.child(
+            row().child(
+                Button::new("Expand all")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(expand_all(at))
+                    .build(k)
+                    .key("ticket-expand"),
+            ),
+        );
+    }
+    for (i, p) in d.phases.iter().enumerate() {
+        let open = t.open.get(i).copied().unwrap_or(false);
+        let (glyph, ink) = match p.state.as_str() {
+            "now" => ("◉", k.c.text_base),
+            "parked" => ("●", k.c.warning.fg),
+            _ => ("✓", k.c.text_muted),
+        };
+        let span = match (p.from, p.to) {
+            (Some(f), Some(t)) => format!("{} – {}", super::when(f), super::when(t)),
+            (Some(f), None) => super::when(f),
+            _ => String::new(),
+        };
+        s = s.child(
+            row()
+                .key(format!("phase-{i}"))
+                .w_full()
+                .gap(8.0)
+                .py(4.0)
+                .center_y()
+                .role("button")
+                .label(p.name.clone())
+                .on_press(toggle_phase(at, i))
+                .child(text(glyph).font(k.ty.ui).color(ink).label(p.state.clone()))
+                .child(text(p.name.clone()).font(k.ty.ui_medium).color(k.c.text_base))
+                .child(
+                    text(p.outcome.clone().unwrap_or_default())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(text(span).font(k.ty.small).color(k.c.text_faint))
+                .child(text(if open { "▾" } else { "▸" }).font(k.ty.ui).color(k.c.text_faint).a11y_hidden()),
+        );
+        if open {
+            let mut steps = col().key(format!("phase-{i}-steps")).w_full().pl(24.0).gap(4.0);
+            for e in &p.steps {
+                let mut words = e.line();
+                if e.is_action() && !e.source.is_empty() {
+                    words = format!("{}: {words}", home::name(&e.source));
+                }
+                steps = steps.child(line(e.at, words, e.stands_out() || e.running()));
+            }
+            s = s.child(steps);
+        }
+    }
+    s
+}
+
+/// The Sessions card (console-api.md, Sessions; D-327-1 (4)): a row per run, each opening the
+/// "Not built yet" stub until the run page is built.
+fn sessions(t: &Ticket, k: &Kit) -> El {
+    let runs = t.runs.as_deref().unwrap_or_default();
+    let mut s = section("ticket-sessions", "Sessions", Some(runs.len().to_string()), k);
+    if t.runs.is_none() {
+        return s.child(text("Could not read the sessions").font(k.ty.ui).color(k.c.text_muted));
+    }
+    if runs.is_empty() {
+        return s.child(text("No sessions yet.").font(k.ty.ui).color(k.c.text_muted));
+    }
+    for r in runs {
+        let mut name = capital(&r.kind);
+        if r.side == "review" {
+            name.push_str(" review");
+        }
+        let mut detail = Vec::new();
+        if let Some(m) = &r.model {
+            detail.push(m.clone());
+        }
+        if let Some(a) = r.started_at {
+            detail.push(super::when(a));
+        }
+        detail.push(if r.ended_at.is_some() { "ended".into() } else { "running".into() });
+        detail.push(format!("{} events", r.events));
+        let stub = format!("Session {}", r.id);
+        s = s.child(
+            row()
+                .key(format!("session-{}", r.id))
+                .w_full()
+                .gap(8.0)
+                .py(6.0)
+                .center_y()
+                .role("button")
+                .label(name.clone())
+                .on_press(move |st: &mut State| super::push(st, Screen::Stub(Stub::new(stub.clone()))))
+                .child(text(name).font(k.ty.ui).color(k.c.text_base))
+                .child(
+                    text(detail.join(" · "))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(text("›").font(k.ty.ui).color(k.c.text_faint).a11y_hidden()),
+        );
+    }
+    s
+}
+
+#[cfg(test)]
+#[path = "ticket_tests.rs"]
+mod tests;
