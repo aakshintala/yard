@@ -68,5 +68,5 @@ Each is step 4 above, taken by the owner or by a job once a script may press key
 
 | Cause | At rest | Target | Ticket |
 |---|---|---|---|
-| Triple-buffered swap chain sized to the window | 88 MB of 121 MB | Release the drawable surfaces while the window is hidden or minimised; footprint hidden ≤ 40 MB | OPEN: to be filed. The swap chain is Rune's, so the fix may be a Rune issue, shown to the owner first (`app.md`, The toolkit) |
+| Triple-buffered swap chain sized to the window | 88 MB of 121 MB | Release the drawable surfaces while the window is hidden or minimised; footprint hidden ≤ 40 MB | t-739. The swap chain is Rune's, so the fix may be a Rune issue, shown to the owner first (`app.md`, The toolkit) |
 | malloc fragmentation | 8 MB | None yet: below the budget's margin | |
