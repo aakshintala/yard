@@ -786,12 +786,14 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
                     .w_full()
                     .gap(8.0)
                     .center_y()
+                    .flex_wrap()
                     .child(mark(Mark::Bad, k))
                     .child(name)
                     .child(
                         text(format!("not connected{since}"))
                             .font(k.ty.small)
-                            .color(k.c.danger.fg),
+                            .color(k.c.danger.fg)
+                            .wrap(),
                     ),
             );
             continue;
@@ -881,17 +883,18 @@ fn work_row(key: String, ticket: &str, title: &str, rest: Vec<String>, k: &Kit) 
             text(ticket.to_owned())
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted)
-                .w(44.0),
+                .w(k.text_size(44.0)),
         )
         .child(
             text(title.to_owned())
                 .font(k.ty.ui)
                 .color(k.c.text_base)
+                .wrap()
                 .grow(1.0)
                 .min_w(0.0),
         );
     for part in rest {
-        r = r.child(text(part).font(k.ty.small).color(k.c.text_muted));
+        r = r.child(text(part).font(k.ty.small).color(k.c.text_muted).wrap());
     }
     r
 }
@@ -1058,7 +1061,7 @@ fn fuel(sys: &client::System, now: i64, wide: bool, down: Option<i64>, at: i64, 
             text(q.name.clone())
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
-                .w(90.0),
+                .w(k.text_size(90.0)),
             text(format!("{}% left", q.left))
                 .font(k.ty.small)
                 .color(if matches!(r, Runway::RunsOut { .. }) {
@@ -1066,7 +1069,7 @@ fn fuel(sys: &client::System, now: i64, wide: bool, down: Option<i64>, at: i64, 
                 } else {
                     k.c.text_base
                 })
-                .w(64.0),
+                .w(k.text_size(64.0)),
         ];
         if r != Runway::Unknown {
             cells.push(bar(&r, first, k));
@@ -1126,7 +1129,7 @@ pub(super) fn page(
     // While `yardd` does not answer the page is as of its last read: its ages and runways do not
     // run on.
     let now = if down.is_some() { at } else { (device.now)() };
-    let wide = device.pane[0] >= 600.0;
+    let wide = device.pane[0] >= 600.0 && k.text_scale() <= 1.0;
     let mut out = vec![status(s, sys, down, now, k)];
     if let Some(note) = &s.note {
         out.push(

@@ -37,13 +37,19 @@ pub(super) fn head(c: &Channel, back: bool, k: &Kit) -> El {
     };
     let slug = slug.to_owned();
     if hidden {
-        bar = bar.child(
-            Button::new("Show in sidebar")
-                .variant(ButtonVariant::Outline)
-                .on_press(move |st: &mut State| set(st, slug.clone(), false, false))
-                .build(k)
-                .key("channel-show"),
-        );
+        let show = Button::new("Show in sidebar")
+            .variant(ButtonVariant::Outline)
+            .on_press(move |st: &mut State| set(st, slug.clone(), false, false))
+            .build(k)
+            .key("channel-show");
+        // Beside the title at the default size; under it when larger text leaves it no room.
+        if k.text_scale() > 1.0 {
+            return rune::col()
+                .w_full()
+                .child(bar)
+                .child(rune::row().w_full().px(16.0).pb(8.0).child(show));
+        }
+        bar = bar.child(show);
     } else {
         let more = Button::new("More")
             .variant(ButtonVariant::Ghost)

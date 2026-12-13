@@ -79,7 +79,7 @@ fn list(owed: &[Owed], nav: &Nav, k: &Kit) -> El {
 }
 
 fn screen(owed: &[Owed], nav: &Nav, k: &Kit, back: bool) -> El {
-    let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
             Button::new("Back")

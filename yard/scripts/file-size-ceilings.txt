@@ -5,14 +5,20 @@
 # largest ceiling wins. The reseed after the split window (t-668 to t-680)
 # removes them.
 2214 app/src/ui/cards.rs
+# t-308: the form card's buttons, the folded question's chip and the permission buttons wrap at large text sizes
+# t-308: the test that pressing the words of a check or a pick option toggles it stays beside the form card's helpers
+2253 app/src/ui/cards.rs
 2000 app/src/ui/channel.rs
-2003 app/src/ui/search.rs
+# t-308: the Fit import for labels that wrap at large text
+2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
 3030 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 1656 app/src/ui_tests.rs
+# t-304: the drawing helper leaves out the words a dialog covers (the Pause sheet)
+1657 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 3882 yard/console/app.js
@@ -333,32 +339,35 @@
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-1694 yard/src/store/mod.rs
+1538 yard/src/store/mod.rs
 # t-149: declares the new store module stale_parks
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
-1687 yard/src/store/mod.rs
+1538 yard/src/store/mod.rs
 # t-634: the supersede module and the migration's data step add two lines
 # t-618: the park_offers module
-1686 yard/src/store/mod.rs
+# t-603: folding checks (unknown newer migration, squash generation) and their backup rule
+1584 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-2315 yard/src/store/parks.rs
+2189 yard/src/store/parks.rs
 # t-618: the park card takes its owner controls from the park's state, and the diagnosis's test of it
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 # t-232 pipelines load from config: this file grew with the pipeline_changed park and merges of main
+2189 yard/src/store/parks.rs
+2189 yard/src/store/parks.rs
 # t-652: a spec_gap park on an unfiled ticket goes to its repo's import.triage role; the routing and its test live beside the other park takers
 2457 yard/src/store/parks.rs
 2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
 2319 yard/src/store/parks.rs
 # t-304: a park carries its cause (park_cause), which GET /api/system's waiting[].park serves
-2474 yard/src/store/parks.rs
+2297 yard/src/store/parks.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-2330 yard/src/store/parks.rs
+2189 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-6029 yard/src/store/posts.rs
+5762 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 2716 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs

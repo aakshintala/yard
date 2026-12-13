@@ -330,11 +330,17 @@ fn state_line(a: &Recorded) -> String {
 }
 
 fn fact(name: &str, value: String, k: &Kit) -> El {
+    let name = text(name.to_owned()).font(k.ty.small).color(k.c.text_muted);
+    let value = text(value).font(k.ty.ui).color(k.c.text_base).wrap();
+    // At the largest text sizes the name goes above its value, which keeps the width to read.
+    if k.text_scale() > 1.5 {
+        return col().w_full().child(name.wrap()).child(value);
+    }
     row()
         .w_full()
         .gap(12.0)
-        .child(text(name.to_owned()).font(k.ty.small).color(k.c.text_muted).w(96.0))
-        .child(text(value).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).min_w(0.0))
+        .child(name.w(k.text_size(96.0)))
+        .child(value.grow(1.0).min_w(0.0))
 }
 
 /// The confirm card: what was asked leads; then the owner's words as recorded, what it covers,
@@ -356,6 +362,7 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
     }
     let said = Markdown::new(&a.text)
         .html_as_text(true)
+        .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
@@ -429,8 +436,10 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
                 );
         }
         _ => {
+            // Stacked at large text: two buttons side by side run past a phone's width.
+            let pair = if k.text_scale() > 1.0 { col().items_start() } else { row() };
             out = out.child(
-                row()
+                pair
                     .gap(8.0)
                     .child(
                         Button::new("Confirm")
@@ -458,7 +467,7 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
 
 /// The head: Back, "System" and the state in one word, and the ⋯ menu that holds "Pause Yard…".
 fn head(s: &System, k: &Kit, back: bool) -> El {
-    let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y().flex_wrap();
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -495,7 +504,11 @@ pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(sys) => {
             body = body.children(system_page::page(s, sys, &s.origin, device, k));
             body = body.child(
-                text("Answers recorded for you").key("system-answers").font(k.ty.body_medium).color(k.c.text_base),
+                text("Answers recorded for you")
+                    .key("system-answers")
+                    .font(k.ty.body_medium)
+                    .color(k.c.text_base)
+                    .wrap(),
             );
             let answers = &sys.recorded_answers;
             let waiting = answers.iter().filter(|a| a.state == "pending").count();

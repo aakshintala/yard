@@ -61,49 +61,49 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Running 3" 28 737 63 20 bg=#202020 ink=#e0e0e0
 - "Parked 0" 117 737 55 20 bg=#202020 ink=#e0e0e0
 - "Waiting 0" 198 737 58 20 bg=#202020 ink=#e0e0e0
-- "t-49" 16 775 44 12 bg=#202020 ink=#a0a0a0
-- "Console 46: System: the page" 70 771 180 20 bg=#202020 ink=#e0e0e0
-- "in review" 260 775 46 12 bg=#202020 ink=#a0a0a0
-- "box" 316 775 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 345 775 29 12 bg=#202020 ink=#a0a0a0
-- "t-41" 16 805 44 12 bg=#204040 ink=#e0e0e0
-- "Console 45: System: what is running" 70 801 185 20 bg=#202020 ink=#e0e0e0
-- "building" 265 805 41 12 bg=#202020 ink=#202020
-- "box" 316 805 19 12 bg=#202020 ink=#e0e0e0
-- "0 min" 345 805 29 12 bg=#202020 ink=#a0a0a0
-- "t-39" 16 835 44 12 bg=#202020 ink=#404040
-- "Retry the flaky upload test" 70 831 158 20 bg=#202020 ink=#404040
-- "waiting on CI" 238 835 68 12 bg=#404040 ink=#202020
+- "t-49" 16 785 44 12 bg=#204040 ink=#e0e0e0
+- "Console 46: System: the page" 70 771 180 40 bg=#202020 ink=#e0e0e0
+- "in review" 260 785 46 12 bg=#202020 ink=#202020
+- "box" 316 785 19 12 bg=#202020 ink=#e0e0e0
+- "0 min" 345 785 29 12 bg=#202020 ink=#202020
+- "t-41" 16 835 44 12 bg=#202020 ink=#404040
+- "Console 45: System: what is running" 70 821 185 40 bg=#202020 ink=#e0e0e0
+- "building" 265 835 41 12 bg=#404040 ink=#202020
 - "box" 316 835 19 12 bg=#404040 ink=#202020
 - "0 min" 345 835 29 12 bg=#202020 ink=#404040
-- "Fuel" 16 871 28 21 empty
-- "0 of 2 run out before their reset" 52 876 322 12 empty
-- "Codex" 16 900 90 20 empty
-- "44% left" 116 904 64 12 empty
-- "resets Fri 00:00" 190 904 82 12 empty
-- "Claude" 16 928 90 20 empty
-- "58% left" 116 932 64 12 empty
-- "resets Mon 09:00" 190 932 92 12 empty
-- "Answers recorded for you" 16 964 358 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 1001 358 36 empty
-- "Ship t-118 with the flag, or without it?" 28 1065 334 20 empty
-- "Yes, ship it without the flag." 28 1093 334 22 empty
-- "Covers" 28 1123 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1123 226 40 empty
-- "Lasts" 28 1171 96 20 empty
-- "Once" 136 1171 226 20 empty
-- "Recorded by" 28 1199 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1199 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1227 334 20 empty
-- "Which disk should nightly backups go to?" 28 1287 334 20 empty
-- "Use the second disk for backups." 28 1315 334 22 empty
-- "Covers" 28 1346 96 40 empty
-- "pointing nightly backups at the second disk." 136 1346 226 40 empty
-- "Lasts" 28 1394 96 20 empty
-- "Once" 136 1394 226 20 empty
-- "Recorded by" 28 1422 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1422 226 20 empty
-- "Not what I said" 28 1450 334 20 empty
+- "t-39" 16 885 44 12 empty
+- "Retry the flaky upload test" 70 871 158 40 empty
+- "waiting on CI" 238 885 68 12 empty
+- "box" 316 885 19 12 empty
+- "0 min" 345 885 29 12 empty
+- "Fuel" 16 931 28 21 empty
+- "0 of 2 run out before their reset" 52 936 322 12 empty
+- "Codex" 16 960 90 20 empty
+- "44% left" 116 964 64 12 empty
+- "resets Fri 00:00" 190 964 82 12 empty
+- "Claude" 16 988 90 20 empty
+- "58% left" 116 992 64 12 empty
+- "resets Mon 09:00" 190 992 92 12 empty
+- "Answers recorded for you" 16 1024 358 21 empty
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 1061 358 36 empty
+- "Ship t-118 with the flag, or without it?" 28 1125 334 20 empty
+- "Yes, ship it without the flag." 28 1153 334 22 empty
+- "Covers" 28 1183 96 40 empty
+- "merging t-118 without the feature flag, for t-118 only." 136 1183 226 40 empty
+- "Lasts" 28 1231 96 20 empty
+- "Once" 136 1231 226 20 empty
+- "Recorded by" 28 1259 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 136 1259 226 20 empty
+confirm-state-D-118-2 "Holds" 28 1287 334 20 empty
+- "Which disk should nightly backups go to?" 28 1347 334 20 empty
+- "Use the second disk for backups." 28 1375 334 22 empty
+- "Covers" 28 1406 96 40 empty
+- "pointing nightly backups at the second disk." 136 1406 226 40 empty
+- "Lasts" 28 1454 96 20 empty
+- "Once" 136 1454 226 20 empty
+- "Recorded by" 28 1482 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 136 1482 226 20 empty
+- "Not what I said" 28 1510 334 20 empty
 home-bar "" 0 778 390 66 bg=#202020 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#204040 ink=#e0e0e0 label="Home"
 - "⌂" 56 792 9 21 bg=#204040 ink=#e0e0e0
