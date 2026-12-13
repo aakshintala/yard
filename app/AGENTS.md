@@ -1,47 +1,6 @@
 # Working on the app
 
-`app/` is the native Mac and iPhone client of the console, a Cargo workspace of its own on [Rune](https://github.com/anomalyco/rune). Read the root `AGENTS.md` first. The design is `yard/docs/design/app.md`; what each screen shows, and the read it comes from, is `yard/docs/design/console-api.md`. Where the app and console-api.md differ, the doc wins. How to run and install the app is in `README.md` here.
-
-## Layout
-
-| Path | What it holds |
-|---|---|
-| `Cargo.toml` | Rune pinned to one commit, with the `[patch.crates-io]` entries Rune's README lists at that commit. A bump of the pin is its own pull request |
-| `rust-toolchain.toml` | The Rust version Rune names at that commit |
-| `src/address.rs` | The address typed at the field, read down to its origin |
-| `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
-| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `search.rs`, `system.rs`, `thread.rs`, `ticket.rs`, `tickets.rs`, `topics.rs`), `ticket.rs` also holding Unpark and Move to a role, `settings.rs`, which also holds the writes Settings makes, `picture.rs`, which reads a picture's bytes and sets or clears the owner's, `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`), and `files.rs`, a file's fields, its bytes and its upload (`Fetch::upload`) |
-| `src/pictures.rs` | Pictures: kept by hash in `pictures/` beside the settings, decoded to draw, and fitted before upload as the console fits them (1024 pixels a side, 512 KB) |
-| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker and the files picker, from the photo library or the Files picker on iPhone and the open panel on the Mac, opening a page in the browser, and the passkey prompt (`passkey.rs`); tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`) |
-| `src/time.rs` | Times in the device's zone |
-| `src/profile.rs` | The development profile in the app's own bundle, and the day it ends |
-| `src/ui.rs` | The About sheet, the list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
-| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Search, Settings and the screens its rows open (`section.rs`, `setting.rs`, `passkey.rs`, and `act.rs` for the stopping controls, which send nothing until Confirm), Your picture, System's "Answers recorded for you" with the confirm card (`system.rs`), and the stub that stands for a screen not built yet |
-| `src/ui/ticket.rs`, `ticket_sheet.rs`, `ticket_link.rs` | The ticket page and its "No ticket t-<n>" page, the Unpark and Move to a role sheets, and the links a post's `t-<n>` becomes |
-| `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
-| `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
-| `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
-| `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
-| `src/ui/attach.rs` | Files attached to a draft: kept in `attached/` beside the settings with the draft, uploaded on Send with progress on each chip, and where a drop goes |
-| `src/ui/image.rs` | Files on a post: images in a wrapping row and at full size on a screen of their own, and a row for any other kind |
-| `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
-| `src/ui/mac.rs` | The Mac's own: the menu bar and its keys, the commands they run (next and previous thread, next that needs you, new thread, reply), the Needs you count on the Dock icon, read while the window is closed, and the window's kept size and place |
-| `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
-| `src/main.rs` | Starts the app |
-| `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
-| `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
-| `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
-| `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes, scrolled from top to foot at each, for clipped controls and texts |
-| `src/access_walk.rs` | Tests only: the walk of an accessibility tree for a control with no name or no role, shared with `tests/text_scale.rs` |
-| `tests/text_scale.rs` | The binary run with Rune's `--text-scale` flag at the same three sizes: the flag reaches the drawing, and the tree has no unnamed control |
-| `screens/` | The kept drawings, one file per screen |
-| `tests/fonts/` | Tests only: the monospace face the kept drawings measure code with, and its licence (SIL OFL 1.1). Not in the app's bundle |
-| `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
-| `install.py`, `signing.example.toml` | Build, sign and install the app on the Mac or an iPhone, from a settings file outside the repository |
-| `tests/install.rs` | The install script's preflight, run with no Mac |
-| `bump-rune.py`, `tests/bump_rune.rs` | The script that moves the Rune pin and writes the bump's report, and its tests, run with no network |
-
-Calls to Apple APIs will go in `src/platform/`; everything else stays plain Rust and builds on Linux and on the Mac.
+`app/` is the native Mac and iPhone client of the console, a Cargo workspace of its own on [Rune](https://github.com/anomalyco/rune). The design is `yard/docs/design/app.md`; what each screen shows, and the read it comes from, is `yard/docs/design/console-api.md`. Where the app and console-api.md differ, the doc wins. How to run and install the app is in `README.md` here.
 
 ## Adding a screen or a read
 
@@ -90,3 +49,44 @@ To look at a screen as a picture, render it with no window (debug builds only). 
 RUNE_PREFS_DIR="$(mktemp -d)" target/debug/yard-app --snap field.png --size 390x844 --scale 2
 target/debug/yard-app --tree tree.json
 ```
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `Cargo.toml` | Rune pinned to one commit, with the `[patch.crates-io]` entries Rune's README lists at that commit. A bump of the pin is its own pull request |
+| `rust-toolchain.toml` | The Rust version Rune names at that commit |
+| `src/address.rs` | The address typed at the field, read down to its origin |
+| `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
+| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `search.rs`, `system.rs`, `thread.rs`, `ticket.rs`, `tickets.rs`, `topics.rs`), `ticket.rs` also holding Unpark and Move to a role, `settings.rs`, which also holds the writes Settings makes, `picture.rs`, which reads a picture's bytes and sets or clears the owner's, `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`), and `files.rs`, a file's fields, its bytes and its upload (`Fetch::upload`) |
+| `src/pictures.rs` | Pictures: kept by hash in `pictures/` beside the settings, decoded to draw, and fitted before upload as the console fits them (1024 pixels a side, 512 KB) |
+| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker and the files picker, from the photo library or the Files picker on iPhone and the open panel on the Mac, opening a page in the browser, and the passkey prompt (`passkey.rs`); tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`) |
+| `src/time.rs` | Times in the device's zone |
+| `src/profile.rs` | The development profile in the app's own bundle, and the day it ends |
+| `src/ui.rs` | The About sheet, the list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
+| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Search, Settings and the screens its rows open (`section.rs`, `setting.rs`, `passkey.rs`, and `act.rs` for the stopping controls, which send nothing until Confirm), Your picture, System's "Answers recorded for you" with the confirm card (`system.rs`), and the stub that stands for a screen not built yet |
+| `src/ui/ticket.rs`, `ticket_sheet.rs`, `ticket_link.rs` | The ticket page and its "No ticket t-<n>" page, the Unpark and Move to a role sheets, and the links a post's `t-<n>` becomes |
+| `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
+| `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
+| `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
+| `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
+| `src/ui/attach.rs` | Files attached to a draft: kept in `attached/` beside the settings with the draft, uploaded on Send with progress on each chip, and where a drop goes |
+| `src/ui/image.rs` | Files on a post: images in a wrapping row and at full size on a screen of their own, and a row for any other kind |
+| `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
+| `src/ui/mac.rs` | The Mac's own: the menu bar and its keys, the commands they run (next and previous thread, next that needs you, new thread, reply), the Needs you count on the Dock icon, read while the window is closed, and the window's kept size and place |
+| `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
+| `src/main.rs` | Starts the app |
+| `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
+| `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
+| `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
+| `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes, scrolled from top to foot at each, for clipped controls and texts |
+| `src/access_walk.rs` | Tests only: the walk of an accessibility tree for a control with no name or no role, shared with `tests/text_scale.rs` |
+| `tests/text_scale.rs` | The binary run with Rune's `--text-scale` flag at the same three sizes: the flag reaches the drawing, and the tree has no unnamed control |
+| `screens/` | The kept drawings, one file per screen |
+| `tests/fonts/` | Tests only: the monospace face the kept drawings measure code with, and its licence (SIL OFL 1.1). Not in the app's bundle |
+| `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
+| `install.py`, `signing.example.toml` | Build, sign and install the app on the Mac or an iPhone, from a settings file outside the repository |
+| `tests/install.rs` | The install script's preflight, run with no Mac |
+| `bump-rune.py`, `tests/bump_rune.rs` | The script that moves the Rune pin and writes the bump's report, and its tests, run with no network |
+
+Calls to Apple APIs will go in `src/platform/`; everything else stays plain Rust and builds on Linux and on the Mac.
