@@ -680,7 +680,7 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 | A thread | A root post and every post that replies to it. A topic in the store. Threads never close, and there is no command or setting that closes one. Lists sort by last post |
 | Who may post | Any configured role and the owner may post in any thread. A lane never posts: its token is refused `post` (identities.md ticket 13), because its text can come from a repository. A lane asks through its job's `question` outcome, which parks the ticket with reason `questions` for its taker (parks.md section 2, the role that filed the ticket, else surveyor); the park's notice wakes that role, and `yard answer` sends the lane on. So a lane needs no tag and no thread, and cannot choose who it wakes |
 | Kept on every post | `--seen` and the stale check on every post into an existing thread, and an activation's check against what its session has read |
-| Secrets | `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body as it is written, with the function descriptions.md section 4 adds |
+| Secrets | `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body as it is written, with the redaction function of descriptions.md section 4 |
 | Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card (What `yardd` posts), kept apart from the body. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before |
 | Editing | No post is edited or deleted, by anyone |
 
