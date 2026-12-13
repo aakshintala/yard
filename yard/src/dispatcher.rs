@@ -3439,6 +3439,7 @@ mod tests {
 
     mod builds;
     mod cpu;
+    mod main_read;
     mod wait_rows;
 
     use super::*;

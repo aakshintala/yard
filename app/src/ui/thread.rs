@@ -1056,17 +1056,15 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         Some(head) if !open => head,
         _ => p.text.as_str(),
     };
-    let markdown = Markdown::new(shown)
-        .highlights(marks(t, p, shown))
+    let shown = super::ticket_link::link(shown);
+    let markdown = Markdown::new(&shown)
+        .highlights(marks(t, p, &shown))
         .scroll_wide(true)
         .html_as_text(true)
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
-        .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
-            // Only a web or mail link opens; anything else is refused there.
-            let _ = tx.open_url(url);
-        })
+        .on_link_tx(super::ticket_link::press)
         .build(k);
     let mut out = col()
         .w_full()
