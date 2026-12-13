@@ -13,10 +13,17 @@
 # t-605: every test Device names the new unsaved field
 1656 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
-3870 yard/console/app.js
+# t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
+3882 yard/console/app.js
 # tests for Hidden channels at 390px and 1280px (t-313) beside the screens they share helpers with
-6248 yard/console/app.test.js
+# t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
+6284 yard/console/app.test.js
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
+# t-618: the park bar draws a workflow_edit park's own controls, with no bare continue, and the send-back sheet asks for a ruling
+3820 yard/console/app.js
+# tests for the Settings screen (t-324) beside the screens they share helpers with
+# t-618: a test that a workflow_edit park's bar offers no bare continue and its send-back sends a ruling
+6134 yard/console/app.test.js
 # t-285: the permission card, beside the Settings screen
 3859 yard/console/app.js
 # tests for the Settings screen (t-324) beside the screens they share helpers with
@@ -150,8 +157,11 @@
 # t-285: permission rows in the threads read
 2794 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
+# t-618: GET /api/topics/{id} gives park_offer, so the park bar drops a continue yardd refuses
+1833 yard/src/service/console/topics.rs
 # t-285: permission rows in the topic feed
-1867 yard/src/service/console/topics.rs
+# t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
+1872 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-667 (repos.md S7): the 30-second build start spacing, its start rule (a check at its slot, a slot run at its claim) and the CPU guard live in the build slots; the first claim rechecks the CPU guard and each claim restamps the start
 4285 yard/src/service/gate.rs
@@ -188,12 +198,18 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-667 (repos.md S7): the cpu_readings module and its export
 # t-149: declares the new store module stale_parks
-1686 yard/src/store/mod.rs
+# t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
+1687 yard/src/store/mod.rs
 # t-634: the supersede module and the migration's data step add two lines
 # t-667 (repos.md S7): the cpu_readings module and its re-export, after the merge with main, beside the t-149 stale_parks line
 1688 yard/src/store/mod.rs
+# t-618: the park_offers module
+1686 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-618: the park card takes its owner controls from the park's state, and the diagnosis's test of it
+# t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
+2355 yard/src/store/parks.rs
 2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
 2319 yard/src/store/parks.rs
@@ -231,7 +247,8 @@
 # t-660 (D7): tests that a closed ticket's decisions, console posts and close reason reach neither the issue nor the PR
 17650 yard/tests/end_to_end.rs
 # t-640: the wip-save-after-every-job test skips reviewers, which save nothing
-17657 yard/tests/end_to_end.rs
+# t-618: a ruling on a held head already pushed is refused, and the tests for it
+17661 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs
