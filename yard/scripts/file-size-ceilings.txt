@@ -142,6 +142,8 @@
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
 # t-645: a check is told its worktree (test) and the hermetic-env list names YARD_WORKTREE
 7010 yard/src/ports/job_runner/live/tests.rs
+# t-633: sccache survival and readiness tests, after merging main
+7015 yard/src/ports/job_runner/live/tests.rs
 # t-184: a refused entry after the one chosen is no fallback
 3593 yard/src/ports/job_runner/live.rs
 # t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
@@ -149,6 +151,8 @@
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
+# t-633: tests that a stopped check or model job leaves the shared sccache server running
+6965 yard/src/ports/job_runner/live/tests.rs
 # t-184: test for the refused entry after the one chosen
 6983 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -283,10 +287,14 @@
 17668 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
+# t-633: its live runner's root keeps jobs from starting the machine's sccache server
+2425 yard/tests/job_end.rs
 2424 yard/tests/job_end.rs
 # t-640: a reviewer's stray files are discarded and named, on a real worktree; failed reviewers of each kind too
 # t-701: lane-session tests (stderr refusal, stray byte, spent retry, reset by command), which share this file's lane helpers
 2778 yard/tests/job_end.rs
+# t-633: the live runner's root keeps jobs from starting the machine's sccache server, after merging main
+2779 yard/tests/job_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 1938 yard/tests/position_fold.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
