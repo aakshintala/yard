@@ -970,9 +970,15 @@ impl Worker {
     /// attempts fail; a connection that registered starts the pause again.
     /// `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
+        self.run_logging(&mut std::io::stderr())
+    }
+
+    /// [`Worker::run`], its `yard worker:` lines written to `log`.
+    pub fn run_logging(self: &Arc<Worker>, log: &mut impl Write) -> Result<(), WorkerError> {
         if let Some(note) = rotate::cannot_rotate(&self.config.token_file) {
-            eprintln!("yard worker: {note}");
+            let _ = writeln!(log, "yard worker: {note}");
         }
+        log_start_notes(&self.config, log);
         let mut pause = None;
         loop {
             let before = self.connections.load(Ordering::SeqCst);
@@ -985,8 +991,8 @@ impl Worker {
                 // rotate left half done, or a new token written by hand,
                 // registers on a later try.
                 Err(error @ WorkerError::ToolsWritable(_)) => return Err(error),
-                Err(error) => eprintln!("yard worker: {error}"),
-                Ok(()) => eprintln!("yard worker: yardd closed the connection"),
+                Err(error) => drop(writeln!(log, "yard worker: {error}")),
+                Ok(()) => drop(writeln!(log, "yard worker: yardd closed the connection")),
             }
             if self.registered.load(Ordering::SeqCst) > before {
                 pause = None;
@@ -2640,6 +2646,25 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Wor
     Err(WorkerError::Restart(
         std::process::Command::new(program).args(argv).exec(),
     ))
+}
+
+/// The warnings a worker logs at startup about its own `worker.toml`: the
+/// notes `yard doctor --worker` gives for it, in the same words, such as a
+/// `clear_below_gb` under the lanes disk's `min_free_gb` (t-560, D-560-1).
+/// The config loads and the worker starts either way.
+pub fn start_notes(config: &WorkerConfig) -> Vec<String> {
+    crate::cli::doctor::worker_checks(config)
+        .into_iter()
+        .filter_map(|check| check.note)
+        .collect()
+}
+
+/// Write each of [`start_notes`] to `out` as a `yard worker: <note>` line;
+/// `Worker::run` calls it with stderr before its first connection.
+pub fn log_start_notes(config: &WorkerConfig, out: &mut impl Write) {
+    for note in start_notes(config) {
+        let _ = writeln!(out, "yard worker: {note}");
+    }
 }
 
 /// The oldest git a worker runs on: `git merge-tree --write-tree` reads
