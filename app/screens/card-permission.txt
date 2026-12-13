@@ -5,8 +5,7 @@ back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 134 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -553 358 28 empty
-thread-members "You, Surveyor, Design, Switchyard, Flywheel, Coordinator" 16 -541 358 12 empty
+thread-top "" 16 -541 358 16 empty
 - "Wed 2 Dec 2026" 151 -513 88 12 empty
 mark-owner "" 16 -485 28 28 empty
 - "Y" 26 -477 8 12 empty

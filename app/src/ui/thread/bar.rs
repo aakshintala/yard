@@ -120,13 +120,7 @@ mod tests {
             assert!(!has(&rt, "thread-whole-title"), "the first block holds no title");
             let top = rect(&rt, "thread-top");
             assert!(top[1] < rect(&rt, "day-10")[1], "the first block comes first");
-            let members = rt
-                .elements()
-                .into_iter()
-                .find(|e| e.key.as_deref() == Some("thread-members"))
-                .and_then(|e| e.text)
-                .unwrap();
-            assert!(members.contains("Surveyor") && members.contains("Design"), "{members}");
+            assert!(!has(&rt, "thread-members"), "the first block holds no members");
         }
     }
 
@@ -151,15 +145,23 @@ mod tests {
         let mut direct = base.clone();
         direct["members"] = serde_json::json!(["owner", "design"]);
         direct["ticket"] = serde_json::json!("t-9");
-        fake.serve("/api/topics/500", direct.to_string());
-        let rt = opened(&fake, PHONE, 500);
-        assert!(bar_texts(&rt).contains(&"Design".to_owned()));
-        assert!(texts(&rt).contains(&"About t-9.".to_owned()));
         let mut note = direct.clone();
         note["triage_note"] = serde_json::json!(true);
         note["root_tags"] = serde_json::json!(["design"]);
-        fake.serve("/api/topics/500", note.to_string());
-        let rt = opened(&fake, PHONE, 500);
-        assert!(bar_texts(&rt).contains(&"General".to_owned()));
+        let general = Place::Channel(Channel::General, "General".into());
+        for (body, shown, to) in [
+            (direct, "Design", Place::Role("design".into())),
+            (note, "General", general),
+        ] {
+            fake.serve("/api/topics/500", body.to_string());
+            let mut rt = opened(&fake, PHONE, 500);
+            assert!(bar_texts(&rt).contains(&shown.to_owned()), "{shown}");
+            assert!(texts(&rt).contains(&"About t-9.".to_owned()));
+            assert!(!has(&rt, "thread-members"), "the first block holds no members");
+            rt.click("thread-place");
+            rt.frame(1.0 / 60.0);
+            let opened = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == to)));
+            assert!(opened, "{shown} opens {to:?}");
+        }
     }
 }

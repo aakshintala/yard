@@ -1473,13 +1473,14 @@ mod tests {
             "the thread draws no title (D-734-1)"
         );
         assert!(!has(&rt, "mark-30-0"), "no post is marked");
-        rt.click("find-next");
-        rt.frame(1.0 / 60.0);
-        assert_eq!(
-            find_count(&mut rt),
-            "Matched the title",
-            "Next has nowhere to go"
-        );
+        for key in ["find-previous", "find-next"] {
+            let off = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .is_some_and(|e| e.disabled);
+            assert!(off, "{key} is off: no post to step to");
+        }
         // The default window: the newest post is in it.
         assert!(has(&rt, "post-38"));
     }

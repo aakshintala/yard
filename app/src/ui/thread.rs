@@ -1245,9 +1245,9 @@ fn more_newer(st: &mut State, id: u64) {
     t.last = (end < posts.len()).then(|| posts[end - 1].id);
 }
 
-/// The first block of the scroll: "About <ticket>.", the "Continues" and "Continued in" lines,
-/// and the members. No title: a thread on screen draws none (console-api.md, The thread's bar;
-/// D-734-1).
+/// The first block of the scroll: "About <ticket>." and the "Continues" and "Continued in" lines.
+/// No title and no members: a thread on screen draws no title, and the subscribers are not in
+/// this block (console-api.md, The thread's bar; D-734-1).
 fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
     let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0);
     let Some(thread) = thread else {
@@ -1268,10 +1268,6 @@ fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
     }
     for c in &thread.continued_in {
         out = out.child(line(format!("Continued in {}.", c.title), "thread-continued-in"));
-    }
-    if !thread.members.is_empty() {
-        let names: Vec<String> = thread.members.iter().map(|m| home::name(m)).collect();
-        out = out.child(line(names.join(", "), "thread-members"));
     }
     out
 }

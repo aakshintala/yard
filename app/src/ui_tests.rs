@@ -279,7 +279,6 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "thread-about",
         "thread-continues",
         "thread-continued-in",
-        "thread-members",
         "thread-posts",
         "thread-loading",
         "thread-error",
@@ -1153,7 +1152,11 @@ fn the_card_holds_five_and_more_opens_every_owed_thread() {
     assert!(has(&rt, "owed-1") && has(&rt, "owed-7"));
     rt.click("owed-7");
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "thread-heading"), "the thread opens");
+    let opened = read(&mut rt, |st| match st.top() {
+        Screen::Thread(t) => Some(t.id),
+        _ => None,
+    });
+    assert_eq!(opened, Some(7), "owed-7 opens thread 7");
     assert_eq!(read(&mut rt, State::depth), 3);
 
     // On the Mac the Needs you row opens the same list in the main column.
