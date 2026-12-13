@@ -403,3 +403,32 @@ fn the_next_lines_are_commands_the_cli_accepts() {
     assert!(!next_line("spec_gap", id).contains("yard answer"));
     assert!(next_line("questions", id).contains("yard answer t-5 --text <text>"));
 }
+
+#[test]
+fn a_spend_stop_and_a_round_limit_park_lead_with_their_cause_from_the_real_records() {
+    let (store, _) = store();
+    let id = ticket(&store, "Fix it", &[]).id;
+    let payload = json!({"measure": "cost", "tokens": 9, "median_tokens": 1,
+        "cost_usd": 40.0, "median_cost_usd": 2.0});
+    store.append_event(id, "spend.stopped", &payload).unwrap();
+    let post = notice(&store, id);
+    assert_eq!(
+        post.headline.as_deref(),
+        Some(format!("{id} stopped: reached its spending limit of $16.00").as_str())
+    );
+    assert!(post.body.contains("It has spent $40.00"), "{}", post.body);
+
+    let other = ticket(&store, "Round it", &[]).id;
+    park(&store, other, "round_limit", "");
+    let post = notice(&store, other);
+    assert_eq!(
+        post.headline.as_deref(),
+        Some(format!("{other} stopped in build: 6 rounds without progress").as_str())
+    );
+
+    let moved = ticket(&store, "Moved", &[]).id;
+    park(&store, moved, "head_moved", "GitHub shows head abc");
+    let post = notice(&store, moved);
+    assert!(post.headline.unwrap().contains("someone else pushed to"));
+    assert!(post.body.contains("GitHub shows head abc"));
+}

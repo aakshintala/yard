@@ -47,7 +47,8 @@ impl Store {
         let events = self.events(row.ticket)?;
         let before: Vec<&EventRow> = events.iter().filter(|e| e.seq < row.seq).collect();
         let job = self.stopping_handoff(&before)?;
-        let built = reason_cause(reason, row, &before);
+        let branch = self.ticket(row.ticket)?.branch;
+        let built = reason_cause(reason, row, &before, branch.as_deref());
         let summary = job
             .as_ref()
             .map(|job| job.text("summary").trim().to_string())
@@ -148,7 +149,12 @@ fn to_sentence_end(text: &str, max: usize) -> String {
 /// The cause built for a park no job wrote, which names the thing yard
 /// holds, and the facts it is built from as the notice's first paragraph;
 /// `None` where the record does not hold them.
-fn reason_cause(reason: &str, row: &EventRow, before: &[&EventRow]) -> Option<(String, String)> {
+fn reason_cause(
+    reason: &str,
+    row: &EventRow,
+    before: &[&EventRow],
+    branch: Option<&str>,
+) -> Option<(String, String)> {
     let seen = row.payload["seen"].as_str().unwrap_or_default();
     let fixed = |cause: &str| Some((cause.to_string(), String::new()));
     match reason {
@@ -192,13 +198,43 @@ fn reason_cause(reason: &str, row: &EventRow, before: &[&EventRow]) -> Option<(S
                 ),
             })
         }
-        _ => other_cause(reason, row, seen),
+        _ => other_cause(reason, row, seen, branch),
     }
 }
 
 /// The causes built from the park's `seen` for the reasons no job writes.
-fn other_cause(reason: &str, row: &EventRow, seen: &str) -> Option<(String, String)> {
+fn other_cause(
+    reason: &str,
+    row: &EventRow,
+    seen: &str,
+    branch: Option<&str>,
+) -> Option<(String, String)> {
     let seen = seen.trim();
+    if reason == "spend.stopped" {
+        // The brake's event holds the spend and the median, not a `seen`.
+        let spent = row.payload["cost_usd"].as_f64()?;
+        let median = row.payload["median_cost_usd"].as_f64()?;
+        let factor = crate::dispatcher::SPEND_FACTOR;
+        let limit = median * factor as f64;
+        return Some((
+            format!("reached its spending limit of ${limit:.2}"),
+            format!(
+                "It has spent ${spent:.2}, more than {factor} times the ${median:.2} median of \
+                 tickets like it."
+            ),
+        ));
+    }
+    if reason == "round_limit" || reason == "no_progress" {
+        let n = crate::conductor::rounds::STOP_AT;
+        return Some((format!("{n} rounds without progress"), seen.to_string()));
+    }
+    if reason == "head_moved" {
+        let cause = match branch {
+            Some(branch) => format!("someone else pushed to {branch}"),
+            None => "someone else pushed to the branch".to_string(),
+        };
+        return Some((cause, seen.to_string()));
+    }
     let first = seen.lines().map(str::trim).find(|line| !line.is_empty())?;
     let first = first.trim_end_matches('.');
     let cause = match reason {
@@ -223,19 +259,7 @@ fn other_cause(reason: &str, row: &EventRow, seen: &str) -> Option<(String, Stri
             }
         }
         "merge_refused" => format!("GitHub refused the merge: {first}"),
-        "head_moved" => match row.payload["branch"].as_str() {
-            Some(branch) => format!("someone else pushed to {branch}"),
-            None => first.to_string(),
-        },
         "finding_stuck" => format!("still open after two fixes: {first}"),
-        "round_limit" | "no_progress" => match row.payload["rounds"].as_u64() {
-            Some(n) => format!("{n} rounds without progress"),
-            None => first.to_string(),
-        },
-        "spend.stopped" => match row.payload["limit"].as_str() {
-            Some(limit) => format!("reached its spending limit of {limit}"),
-            None => first.to_string(),
-        },
         "workflow_edit" => {
             let (_, rest) = seen.split_once(" edits ")?;
             let line = rest.lines().next()?;
