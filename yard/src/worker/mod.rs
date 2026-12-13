@@ -12,6 +12,7 @@
 //! ticket's lock and checks the fences of section 5; the worker keeps the
 //! lease, which the runner and each job read and cannot write.
 
+mod logs;
 pub mod protocol;
 pub mod rotate;
 pub mod runner;
@@ -64,17 +65,6 @@ pub const LOG_BATCH: u64 = 1 << 20;
 /// How long a `log.append` waits for its `log.next` before it is sent
 /// again: a reply lost on a connection that dropped.
 pub const LOG_ANSWER: Duration = Duration::from_secs(30);
-
-/// Where the worker stands with one job's session log.
-#[derive(Debug, Default)]
-struct LogCursor {
-    /// The number `yardd` named for the next event; none until it has.
-    next: Option<u64>,
-    /// When the batch waiting on its `log.next` went.
-    asked: Option<Instant>,
-    /// The job has ended and `yardd` has every event of it.
-    done: bool,
-}
 
 /// The first pause before a reconnect, doubled after each failed attempt up
 /// to [`BACKOFF_MAX`].
@@ -720,7 +710,7 @@ pub struct Worker {
     /// ack renews the lease from that time.
     beats: Mutex<std::collections::HashMap<u64, SystemTime>>,
     /// Each job's session log as sent on the live connection, by key.
-    logs: Mutex<std::collections::HashMap<String, LogCursor>>,
+    logs: Mutex<std::collections::HashMap<String, logs::LogCursor>>,
     /// How often the session logs are read; [`LOG_EVERY`] but in tests.
     pub log_every: Duration,
     /// How often a heartbeat goes out, and how long a silent yardd is
@@ -980,9 +970,15 @@ impl Worker {
     /// attempts fail; a connection that registered starts the pause again.
     /// `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
+        self.run_logging(&mut std::io::stderr())
+    }
+
+    /// [`Worker::run`], its `yard worker:` lines written to `log`.
+    pub fn run_logging(self: &Arc<Worker>, log: &mut impl Write) -> Result<(), WorkerError> {
         if let Some(note) = rotate::cannot_rotate(&self.config.token_file) {
-            eprintln!("yard worker: {note}");
+            let _ = writeln!(log, "yard worker: {note}");
         }
+        log_start_notes(&self.config, log);
         let mut pause = None;
         loop {
             let before = self.connections.load(Ordering::SeqCst);
@@ -995,8 +991,8 @@ impl Worker {
                 // rotate left half done, or a new token written by hand,
                 // registers on a later try.
                 Err(error @ WorkerError::ToolsWritable(_)) => return Err(error),
-                Err(error) => eprintln!("yard worker: {error}"),
-                Ok(()) => eprintln!("yard worker: yardd closed the connection"),
+                Err(error) => drop(writeln!(log, "yard worker: {error}")),
+                Ok(()) => drop(writeln!(log, "yard worker: yardd closed the connection")),
             }
             if self.registered.load(Ordering::SeqCst) > before {
                 pause = None;
@@ -1255,11 +1251,8 @@ impl Worker {
                     self.acks_taken.fetch_add(1, Ordering::SeqCst);
                     continue;
                 }
-                Message::LogNext { job, next } => {
-                    let mut logs = self.lock_logs();
-                    let cursor = logs.entry(job).or_default();
-                    cursor.next = Some(next);
-                    cursor.asked = None;
+                Message::LogNext { job, next, closed } => {
+                    self.log_next(job, next, closed);
                     continue;
                 }
                 _ => {}
@@ -1723,7 +1716,7 @@ impl Worker {
         });
     }
 
-    fn lock_logs(&self) -> MutexGuard<'_, std::collections::HashMap<String, LogCursor>> {
+    fn lock_logs(&self) -> MutexGuard<'_, std::collections::HashMap<String, logs::LogCursor>> {
         self.logs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -1740,78 +1733,6 @@ impl Worker {
                 std::thread::sleep(worker.log_every);
             }
         });
-    }
-
-    /// One look at the session logs (`docs/design/harness.md`, section 3):
-    /// for each model job, the events from the number yardd named, read
-    /// through the runner, which holds the job dirs. A job yardd has named
-    /// no number for yet is asked for one with an empty batch. One batch per
-    /// job is out at a time; its `log.next` moves the job on. A job that has
-    /// ended, with no event left past the number yardd named, is done.
-    fn ship_logs_once(&self, link: &Link) {
-        let Ok(jobs) = self.jobs(link) else {
-            return;
-        };
-        let mut due = Vec::new();
-        {
-            let mut logs = self.lock_logs();
-            logs.retain(|key, _| jobs.iter().any(|job| &job.key == key));
-            for job in &jobs {
-                let model = key_kind(&job.key).is_some_and(|kind| kind != JobKind::Check);
-                if !model || job.state == JobDirState::Pending {
-                    continue;
-                }
-                let cursor = logs.entry(job.key.clone()).or_default();
-                let waiting = cursor.asked.is_some_and(|at| at.elapsed() < LOG_ANSWER);
-                if cursor.done || waiting {
-                    continue;
-                }
-                let ended = matches!(job.state, JobDirState::Ended | JobDirState::Lost);
-                due.push((job.key.clone(), cursor.next, ended));
-            }
-        }
-        for (key, next, ended) in due {
-            let message = match next {
-                None => Message::LogAppend {
-                    job: key.clone(),
-                    from: 0,
-                    events: Vec::new(),
-                },
-                Some(from) => {
-                    let read = link
-                        .value(Message::Events {
-                            id: 0,
-                            key: key.clone(),
-                            from,
-                            max: LOG_BATCH,
-                        })
-                        .and_then(|lines| {
-                            serde_json::from_value::<protocol::EventLines>(lines)
-                                .map_err(|e| failed(format!("the runner's events: {e}")))
-                        });
-                    let lines = match read {
-                        Ok(lines) => lines,
-                        Err(error) => {
-                            eprintln!("yard worker: reading the session log of {key}: {error}");
-                            continue;
-                        }
-                    };
-                    if lines.lines.is_empty() {
-                        if ended {
-                            self.lock_logs().entry(key).or_default().done = true;
-                        }
-                        continue;
-                    }
-                    Message::LogAppend {
-                        job: key.clone(),
-                        from,
-                        events: lines.lines,
-                    }
-                }
-            };
-            self.lock_logs().entry(key).or_default().asked = Some(Instant::now());
-            self.send(&message);
-        }
     }
 
     /// Every job dir the runner has and how it stands. A `launch` still
@@ -2725,6 +2646,25 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Wor
     Err(WorkerError::Restart(
         std::process::Command::new(program).args(argv).exec(),
     ))
+}
+
+/// The warnings a worker logs at startup about its own `worker.toml`: the
+/// notes `yard doctor --worker` gives for it, in the same words, such as a
+/// `clear_below_gb` under the lanes disk's `min_free_gb` (t-560, D-560-1).
+/// The config loads and the worker starts either way.
+pub fn start_notes(config: &WorkerConfig) -> Vec<String> {
+    crate::cli::doctor::worker_checks(config)
+        .into_iter()
+        .filter_map(|check| check.note)
+        .collect()
+}
+
+/// Write each of [`start_notes`] to `out` as a `yard worker: <note>` line;
+/// `Worker::run` calls it with stderr before its first connection.
+pub fn log_start_notes(config: &WorkerConfig, out: &mut impl Write) {
+    for note in start_notes(config) {
+        let _ = writeln!(out, "yard worker: {note}");
+    }
 }
 
 /// The oldest git a worker runs on: `git merge-tree --write-tree` reads

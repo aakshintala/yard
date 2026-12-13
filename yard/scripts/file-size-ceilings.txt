@@ -31,25 +31,42 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+# t-644: plus this ticket's lines (squash commit_title/commit_message, and the merge-time rewrite of the PR title and body)
+# t-644: review fix: the squash is built before the base is read
+# t-644: after merging main (origin/main grew the file too)
+# t-644: after merging main (D-644-4)
+9367 yard/src/conductor/drive.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 9317 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-4772 yard/src/conductor/position.rs
+# t-634: Facts keeps the newest review per node and calls supersede; the rule and its tests are in conductor/supersede.rs
+4776 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-608: lease_override lets tests run a claim lease of milliseconds
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 6799 yard/src/config.rs
-7393 yard/src/dispatcher.rs
-2603 yard/src/import.rs
+# t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
+7394 yard/src/dispatcher.rs
+# t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
+2612 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
+# t-644: after merging main (D-644-4)
+2634 yard/src/ports/github/live.rs
 # t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 2622 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
+# t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
+# t-644: review fix: the live one-ticket router answers the merge-time PATCH
+# t-644: after merging main
+# t-644: after merging main (D-644-4)
+2875 yard/src/ports/github/live/tests.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 2828 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
@@ -75,7 +92,8 @@
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-2670 yard/src/service/mod.rs
+# t-550: Shared holds the disk lock that serializes clears and local disk reads
+2676 yard/src/service/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 3373 yard/src/service/server.rs
@@ -83,6 +101,9 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 3026 yard/src/service/workers.rs
+# t-620: log.next carries whether the job's ticket is closed
+3027 yard/src/service/workers.rs
+1615 yard/src/settings.rs
 # the owner hold, one-way keys moved either way by the owner, and the three file settings with their bounds (t-324)
 1991 yard/src/settings.rs
 1671 yard/src/store/activations.rs
@@ -92,7 +113,8 @@
 1564 yard/src/store/handoffs.rs
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1683 yard/src/store/mod.rs
+# t-634: the supersede module and the migration's data step add two lines
+1685 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2301 yard/src/store/parks.rs
@@ -104,16 +126,24 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
 2750 yard/src/worker/mod.rs
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1734 yard/src/worker/runner.rs
+# t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
+# t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
+1749 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: the Order literal gains the order's ending brief field
 9346 yard/src/worker/tests.rs
+# t-620: log.next gains `closed` in the session-log stand-in; new tests live in tests/job_dirs.rs
+9348 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+# t-644: plus this ticket's lines (the merge call's new squash argument in the end-to-end fakes)
+# t-644: review fix: two title writes in two tests, and the base-read order test
+# t-644: after merging main
+17528 yard/tests/end_to_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-17573 yard/tests/end_to_end.rs
+# t-644: after merging main (D-644-4)
+17599 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs
