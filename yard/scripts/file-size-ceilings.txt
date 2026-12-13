@@ -20,7 +20,8 @@
 # t-301: tests for the app-push line on the Notifications sheet and System, beside the other notification tests and their helpers
 6259 yard/console/app.test.js
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
-6284 yard/console/app.test.js
+# t-301: the app-push sheet and System tests, set to the size after merging main
+6295 yard/console/app.test.js
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
 # t-618: the park bar draws a workflow_edit park's own controls, with no bare continue, and the send-back sheet asks for a ruling
 3820 yard/console/app.js
@@ -117,7 +118,8 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-7005 yard/src/config.rs
+# t-301: the four [console] apns_* settings beside push_contact, and parse_with's deserializing in its own frame (clippy large_stack_frames), set to the size after merging main
+7035 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 2606 yard/src/import.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests; review fixes added a concurrency test and a pick test
@@ -130,7 +132,8 @@
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-7005 yard/src/config.rs
+# t-301: the four [console] apns_* settings beside push_contact, and parse_with's deserializing in its own frame (clippy large_stack_frames), set to the size after merging main
+7035 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 # t-149: [parks] stale_hours must live beside absent_minutes in the Parks table, with its load check and test; its default test also covers an omitted key and an omitted [parks] table
 # t-301: the four [console] apns_* settings live in the Console table beside push_hosts and push_contact
@@ -242,7 +245,8 @@
 1833 yard/src/service/console/topics.rs
 # t-285: permission rows in the topic feed
 # t-301: the Needs you count the app badge carries is computed beside nav, from the same threads
-1874 yard/src/service/console/topics.rs
+# t-301: the Needs you count for the app badge, set to the size after merging main
+1879 yard/src/service/console/topics.rs
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 1872 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots

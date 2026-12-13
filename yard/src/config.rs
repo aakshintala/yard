@@ -3616,6 +3616,28 @@ impl Config {
         Config::parse_with(text, base, &[])
     }
 
+    /// The config `table` holds. `[roles]` holds two settings beside the
+    /// roles' tables: they are read out first, so the rest deserializes as
+    /// the role tables it is. Its own frame, so its temporaries stay off
+    /// `parse_with`'s stack.
+    #[inline(never)]
+    fn deserialize_table(
+        text: &str,
+        mut table: toml::Table,
+        sets: &[(Vec<String>, toml::Value)],
+    ) -> Result<(Config, Standup, bool), toml::de::Error> {
+        Ok(match standup_keys(&mut table)? {
+            // As written, so an error names its line.
+            None if sets.is_empty() => (toml::from_str(text)?, Standup::default(), false),
+            None => (
+                toml::Value::Table(table).try_into()?,
+                Standup::default(),
+                false,
+            ),
+            Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
+        })
+    }
+
     /// Parse config text with `sets` applied over it, each a key's path and
     /// the TOML value put there, and check the whole as a load does
     /// (`docs/design/settings.md`).
@@ -3628,19 +3650,7 @@ impl Config {
         for (path, value) in sets {
             put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
         }
-        // `[roles]` holds two settings beside the roles' tables: read them
-        // out first, so the rest deserializes as the role tables it is.
-        let (mut config, standup, chair_given): (Config, Standup, bool) =
-            match standup_keys(&mut table)? {
-                // As written, so an error names its line.
-                None if sets.is_empty() => (toml::from_str(text)?, Standup::default(), false),
-                None => (
-                    toml::Value::Table(table).try_into()?,
-                    Standup::default(),
-                    false,
-                ),
-                Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
-            };
+        let (mut config, standup, chair_given) = Config::deserialize_table(text, table, sets)?;
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
         if config.jobs.path.is_empty() {
