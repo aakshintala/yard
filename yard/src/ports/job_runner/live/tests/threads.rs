@@ -9,6 +9,7 @@ fn order(builds: Option<u32>, build_threads: Option<u32>, check_env: &[&str]) ->
         build_threads,
         check: "true".to_string(),
         check_tests: None,
+        test_report: None,
         base_branch: "main".to_string(),
         check_timeout_ms: 1,
         check_env: check_env.iter().map(|entry| entry.to_string()).collect(),

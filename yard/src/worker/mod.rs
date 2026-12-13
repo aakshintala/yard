@@ -386,6 +386,7 @@ impl WorkerConfig {
             base_timeout: Duration::ZERO,
             failed_test_pattern: None,
             running_test_pattern: None,
+            test_report: None,
             job_timeout: None,
             session_keep_days: crate::config::DEFAULT_SESSION_KEEP_DAYS,
             harness: Harnesses {
