@@ -734,7 +734,9 @@ impl Pipeline {
             .map(|node| &node.name);
         if head.is_none() {
             Step::Build
-        } else if facts.checked.as_ref() != head {
+        } else if facts.checked.as_ref() != head
+            && self.nodes.iter().any(|node| node.kind == NodeType::Check)
+        {
             Step::Check
         } else if facts.pushed.as_ref() != head {
             Step::Push
@@ -1058,6 +1060,18 @@ mod tests {
         assert_eq!(pipeline.guard(&facts), Step::Review);
         facts.reviewed_nodes.push("second_code_review".to_string());
         assert_eq!(pipeline.guard(&facts), Step::Merge);
+    }
+
+    /// A pipeline with no `check` node never asks for the local check at
+    /// the merge: it goes on to the push.
+    #[test]
+    fn the_merge_guard_asks_for_no_local_check_a_pipeline_lacks() {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        let mut facts = facts_with_a_behaviour_finding();
+        facts.checked = None;
+        assert_eq!(pipeline.guard(&facts), Step::Check);
+        pipeline.nodes.retain(|node| node.kind != NodeType::Check);
+        assert_ne!(pipeline.guard(&facts), Step::Check);
     }
 
     /// An answer's `--then` runs that node whatever its `when` says and

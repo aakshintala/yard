@@ -6407,6 +6407,12 @@ impl Conductor<'_> {
         filled.models = self.node_models(spec, step)?;
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
+        // A `command` node runs in the lane's worktree, the tree whose
+        // change the conductor reads: with no head, the runner does not
+        // move it to a build slot's checkout.
+        if spec.command.is_some() {
+            filled.head = None;
+        }
         // The turn after one that recorded no result: a fresh job given
         // the brief, what the first left uncommitted, and the way to end.
         let unfinished_before = self.last_retried_for(spec, NO_RESULT, None)?
@@ -7538,7 +7544,22 @@ fn picked_model(rows: &[crate::store::EventRow], job: JobId) -> Option<String> {
 /// The `job` node of `pipeline` an author's job of `spec` runs as; `None`
 /// for any other job.
 fn lane_node(pipeline: &'static Pipeline, spec: &JobSpec) -> Option<&'static Node> {
-    author_node(spec).and_then(|name| pipeline.author_node(name))
+    use crate::conductor::pipeline::{Brief, NodeType};
+    let name = author_node(spec)?;
+    // The node whose brief the job runs as, whatever it is named; a merge
+    // conflict runs as the `fix` brief.
+    let brief = match name {
+        "build" => Brief::Build,
+        "repair" => Brief::Repair,
+        "diagnose" => Brief::Diagnose,
+        "questions" => Brief::Questions,
+        _ => Brief::Fix,
+    };
+    pipeline
+        .nodes
+        .iter()
+        .find(|node| node.kind == NodeType::Job(brief))
+        .or_else(|| pipeline.author_node(name))
 }
 
 /// Which session a job runs in (`docs/design/pipeline.md`, section 4).

@@ -18001,3 +18001,45 @@ fn a_configured_job_node_s_models_and_session_govern_its_pick() {
         .unwrap();
     assert_eq!(picked.payload["session"], "fresh");
 }
+
+/// A job node named other than its brief, with `session = "continue"`, runs
+/// in the lane's session (the first is new, not fresh); and a `command`
+/// node's job is given no head, so the runner keeps it in the lane's
+/// worktree, the tree whose change the conductor reads.
+#[test]
+fn a_renamed_continue_node_keeps_its_session_and_a_command_runs_in_the_lane() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-medium", "a")]);
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace("[pipeline.fmt.build]", "[pipeline.fmt.implement]")
+        .replace(
+            "brief = \"build\"\ndone",
+            "brief = \"build\"\nsession = \"continue\"\ndone",
+        );
+    let text = text.replace("done = \"build\"", "done = \"implement\"");
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+    assert_eq!(drive_on(&world, ticket, pipelines, &|_| {}), Outcome::Done);
+    let picked = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "job.model_picked")
+        .unwrap();
+    assert_eq!(picked.payload["session"], "new");
+    let commands: Vec<_> = jobs_of(&world, JobKind::Check)
+        .into_iter()
+        .filter(|spec| spec.command.is_some())
+        .collect();
+    assert!(!commands.is_empty());
+    assert!(commands.iter().all(|spec| spec.head.is_none()));
+}
