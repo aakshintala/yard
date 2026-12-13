@@ -25,8 +25,8 @@ use ureq::http::{Request, Response};
 
 use super::{
     BaseCi, Check, CheckState, CommentWrite, FailedLog, FailedTestPattern, GitHub, Issue,
-    IssueClose, IssueComment, IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot,
-    PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
+    IssueClose, IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr, PolledIssue,
+    PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt, Squash,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -1109,7 +1109,8 @@ impl LiveGitHub {
                 Some(wait)
                     if attempt < RETRIES
                         && slept + wait <= LONGEST_WAIT
-                        && self.gated_spent() + wait < GATED_START_BEFORE =>
+                        && (self.gated.get().is_none()
+                            || self.gated_spent() + wait < GATED_START_BEFORE) =>
                 {
                     (self.sleep)(wait);
                     slept += wait;
@@ -1435,6 +1436,16 @@ fn header<T: std::str::FromStr>(response: &Response<ureq::Body>, name: &str) -> 
         .trim()
         .parse()
         .ok()
+}
+
+/// The PR's mergeable state from REST's `mergeable` (`null` while GitHub
+/// computes it) and `mergeable_state`, where `dirty` also means a conflict.
+fn mergeable(mergeable: Option<bool>, state: Option<&str>) -> Mergeable {
+    match (mergeable, state) {
+        (Some(false), _) | (_, Some("dirty")) => Mergeable::Conflicting,
+        (Some(true), _) => Mergeable::Mergeable,
+        (None, _) => Mergeable::Unknown,
+    }
 }
 
 #[derive(Deserialize)]
@@ -1778,7 +1789,7 @@ impl GitHub for LiveGitHub {
             head: CommitSha(head),
             state,
             checks,
-            conflicting: pull.mergeable == Some(false),
+            mergeable: mergeable(pull.mergeable, pull.mergeable_state.as_deref()),
             merge_commit: pull
                 .merge_commit_sha
                 .filter(|_| state == PrState::Merged)
@@ -1817,7 +1828,13 @@ impl GitHub for LiveGitHub {
 
     /// Squash-merge only if the head is still `head`. GitHub answers 409 when
     /// the head moved and 405 when the PR cannot be merged.
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
         #[derive(Deserialize)]
         struct Merged {
             sha: String,
@@ -1829,7 +1846,12 @@ impl GitHub for LiveGitHub {
                 "PUT",
                 "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
                 &format!("/repos/{repo}/pulls/{pr}/merge"),
-                Some(&json!({ "merge_method": "squash", "sha": head.0 })),
+                Some(&json!({
+                    "merge_method": "squash",
+                    "sha": head.0,
+                    "commit_title": squash.title,
+                    "commit_message": squash.message,
+                })),
             )
         })?;
         let message = || format!("#{pr} at {head}: {}", answer.message());
@@ -1855,10 +1877,11 @@ impl GitHub for LiveGitHub {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
         *self.watch.borrow_mut() = Some(watch.clone());
-        let merged = self.merge(repo, pr, head);
+        let merged = self.merge(repo, pr, head, squash);
         *self.watch.borrow_mut() = None;
         merged
     }

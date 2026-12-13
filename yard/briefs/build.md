@@ -2,7 +2,7 @@
 
 You are building one ticket in this worktree. Do not delegate further.
 
-Read the repo's own docs first: its README, contributing or workflow docs, and any spec the ticket names. Make the change the ticket asks for and nothing else, with tests. Run only the tests for the code you changed, in the foreground until they pass, or fail only in a test that also fails on main, as evidence it works: for example `cargo test <module>`, `cargo test --test <file>`, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Run every build and test command through `yard slot run -- <command>`: it waits for one of the host's build slots and runs the command with the repo's build settings. The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite. New behaviour gets a new or changed test. If a test for your change also fails on main, say so in `check` and do not try to fix it. Leave your changes uncommitted: yard commits them.
+Read the repo's own docs first: its README, contributing or workflow docs, and any spec the ticket names. Make the change the ticket asks for and nothing else, with tests. Run only the tests for the code you changed, in the foreground until they pass, or fail only in a test that also fails on main, as evidence it works: for example one module's tests, one test file or one named test, as the repo's docs say to run them. When you change a test file, run every test in that file, not a filtered subset. Run every build and test command through `yard slot run -- <command>`: it waits for one of the host's build slots and runs the command with the repo's build settings. The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite. New behaviour gets a new or changed test. If a test for your change also fails on main, say so in `check` and do not try to fix it. Leave your changes uncommitted: yard commits them.
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
@@ -19,7 +19,7 @@ End the job with `yard job end <outcome> --form <file>`, where the file holds a 
 `done`, when the change is in place and its tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows:
 
 - `changed`: at most 5 lines, one change per line: what a user of it sees or can do now.
-- `check`: at most 5 lines, each a command with the result to expect (`cargo test widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour; a test that also fails on main is named with that said.
+- `check`: at most 5 lines, each a command with the result to expect (`<test command> widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour; a test that also fails on main is named with that said.
 - `left_out`: what the ticket asks for that you did not do, and why; `""` when nothing.
 - `weakened`: each test you deleted, skipped or made assert less, and why; `"none"` when none.
 - Optional: `approach` (how the change works, at most 20 lines), `rejected` (approaches you tried or weighed and dropped, and why), `traps` (what misled you, for the next job), `state` (anything left half done).
@@ -35,5 +35,5 @@ End the job with `yard job end <outcome> --form <file>`, where the file holds a 
 For example:
 
 ```json
-{"changed": "- A full widget refuses a fourth item with an error.", "check": "- `cargo test widget_full`: 1 test passes", "left_out": "", "weakened": "none"}
+{"changed": "- A full widget refuses a fourth item with an error.", "check": "- `<test command> widget_full`: 1 test passes", "left_out": "", "weakened": "none"}
 ```

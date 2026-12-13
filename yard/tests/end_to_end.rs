@@ -22,8 +22,8 @@ use yard::ports::git::{
 };
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
-    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun,
-    Reruns, ReviewStatus,
+    BaseCi, Check, CheckState, GitHub, IssueClose, Mergeable, OpenPr, PrSnapshot, PrState, PrWait,
+    Rerun, Reruns, ReviewStatus, Squash,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -133,6 +133,9 @@ impl World {
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
+                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("briefs")
+                    .into(),
                 title_max: 80,
                 failed_test_pattern: None,
                 second_review: None,
@@ -572,7 +575,12 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
     let mut snapshot = FakeGitHub::snapshot(&commit, CheckState::Passed);
     snapshot.checks.clear();
     world.github.set_pr(pr, snapshot).unwrap();
-    assert_eq!(world.run(ticket).outcome, waits(Wait::Pr(PrWait::NoChecks)));
+    assert_eq!(
+        world.run(ticket).outcome,
+        waits(Wait::Pr(PrWait::NoChecks {
+            mergeable: Mergeable::Mergeable
+        }))
+    );
 
     // So is a check that has not finished.
     let pending = FakeGitHub::snapshot(&commit, CheckState::Pending);
@@ -605,26 +613,35 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
     );
 }
 
-/// A ticket whose PR is open at the pushed commit `c1`, with no checks on it.
+/// A ticket whose PR is open at the pushed commit `c1`, with no checks on it
+/// and a mergeable state GitHub has not worked out yet, as just after a push.
 fn no_checks_at_the_pushed_head(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
-    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
-    snapshot.checks.clear();
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    no_checks_at(world, Mergeable::Unknown);
     ticket
 }
 
+/// Show the PR open at `c1` with no checks, in `mergeable` state.
+fn no_checks_at(world: &World, mergeable: Mergeable) {
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
+    snapshot.checks.clear();
+    snapshot.mergeable = mergeable;
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+}
+
 /// The `ci_missing` park's `seen` when the repo has no workflow that filters
-/// by path, 16 minutes after the push of `c1`.
-const NO_RUN_IN_16: &str =
-    "no workflow run was created for c1; no check started on c1 in 16 minutes";
+/// by path, 16 minutes after the push of `c1`, and GitHub has still not
+/// worked out whether the PR conflicts.
+const NO_RUN_IN_16: &str = "no workflow run was created for c1; no check started on c1 in 16 minutes; mergeable state: UNKNOWN";
 
 fn no_checks_wait() -> Outcome {
     Outcome::Wait {
         step: Step::WaitCi,
-        on: Wait::Pr(PrWait::NoChecks),
+        on: Wait::Pr(PrWait::NoChecks {
+            mergeable: Mergeable::Unknown,
+        }),
     }
 }
 
@@ -954,9 +971,7 @@ fn an_unpark_that_lands_between_the_window_check_and_the_park_gives_ci_the_windo
     hook.ticket.set(ticket).unwrap();
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
-    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
-    snapshot.checks.clear();
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    no_checks_at(&world, Mergeable::Unknown);
 
     // Past the window: the pass sees the window run out, and the unpark that
     // lands as it does starts the window again. The result is a wait.
@@ -997,6 +1012,65 @@ fn a_conflicting_pr_with_no_checks_merges_main_and_is_not_ci_missing() {
             .iter()
             .any(|name| name == "wait_ci.merged_main")
     );
+}
+
+#[test]
+fn a_pr_with_no_run_and_an_unknown_mergeable_state_parks_ci_missing_naming_it() {
+    // t-596 (D-596-1): the snapshot has no UNKNOWN mergeable state, so the park
+    // cannot name it, and a conflict GitHub has not yet computed reads as none.
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    world.clock.advance(CI_START + Duration::from_secs(60));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiMissing);
+    assert!(
+        report.seen.contains("mergeable state: UNKNOWN"),
+        "{}",
+        report.seen
+    );
+}
+
+#[test]
+fn a_mergeable_pr_with_no_run_parks_ci_missing_without_naming_its_mergeable_state() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    no_checks_at(&world, Mergeable::Mergeable);
+    world.clock.advance(CI_START + Duration::from_secs(60));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiMissing);
+    assert!(!report.seen.contains("mergeable state"), "{}", report.seen);
+}
+
+#[test]
+fn a_pr_unknown_at_one_poll_and_conflicting_at_the_next_merges_main_at_once() {
+    // t-596 (D-596-1): each CI-wait poll reads the mergeable state again; a
+    // conflict goes to a merge of main with no park and no wait for the window.
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    world.clock.advance(Duration::from_secs(60));
+    assert_eq!(world.run(ticket).outcome, no_checks_wait());
+
+    no_checks_at(&world, Mergeable::Conflicting);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.clock.advance(Duration::from_secs(60));
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::Pr(PrWait::StaleHead { .. })
+            }
+        ),
+        "{report:?}"
+    );
+    let record = world.record(ticket);
+    assert!(record.iter().any(|name| name == "wait_ci.merged_main"));
+    assert!(!record.iter().any(|name| name == "parked"));
 }
 
 fn open_pr(worktree: &Worktree, head: &str) -> OpenPr {
@@ -2111,7 +2185,13 @@ impl GitHub for Limited<'_> {
         self.inner.mark_ready(repo, pr)
     }
 
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
         (self.before_merge)();
         if self.refusals.get() > 0 {
             self.refusals.set(self.refusals.get() - 1);
@@ -2120,7 +2200,7 @@ impl GitHub for Limited<'_> {
                 message: "Base branch was modified".to_string(),
             });
         }
-        self.inner.merge(repo, pr, head)
+        self.inner.merge(repo, pr, head, squash)
     }
 
     fn post_resolution(
@@ -8522,7 +8602,7 @@ fn conflicting_at_ci_wait(world: &World) -> TicketId {
 fn conflict_on(world: &World, head: &str) {
     let mut snapshot = FakeGitHub::snapshot(&sha(head), CheckState::Pending);
     snapshot.checks.clear();
-    snapshot.conflicting = true;
+    snapshot.mergeable = Mergeable::Conflicting;
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
 }
 
@@ -9603,7 +9683,7 @@ fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId, Report) {
     let started = |kind| {
         if kind == JobKind::Verify {
             let conflicting = PrSnapshot {
-                conflicting: true,
+                mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
             world.github.set_pr(PrNumber(1), conflicting)?;
@@ -9891,6 +9971,9 @@ fn try_run_with_deep_paths(
             pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
+            briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .into(),
             title_max: 80,
             failed_test_pattern: None,
             second_review: None,
@@ -12292,7 +12375,7 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
     let started = |kind| {
         if kind == JobKind::Review {
             let conflicting = PrSnapshot {
-                conflicting: true,
+                mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
             world.github.set_pr(PrNumber(1), conflicting)?;
@@ -12442,7 +12525,7 @@ fn repaired_to_done(
     let started = |kind| {
         if kind == JobKind::Verify {
             let conflicting = PrSnapshot {
-                conflicting: true,
+                mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
             world.github.set_pr(PrNumber(1), conflicting)?;
@@ -13280,7 +13363,7 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
     let before = |kind: JobKind| {
         if kind == JobKind::Verify {
             let conflicting = PrSnapshot {
-                conflicting: true,
+                mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
             world.github.set_pr(PrNumber(1), conflicting).unwrap();
@@ -13347,10 +13430,10 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
     };
     conductor.run(ticket).unwrap();
     assert_eq!(world.github.opened()[0].title, "Add the widget");
-    assert_eq!(
-        world.github.titles(),
-        [(PrNumber(1), "The widget holds four items".to_string())]
-    );
+    // The first write is the PR step's; the second is the merge step's,
+    // which writes the PR's title again from the ticket (t-644).
+    let edited = (PrNumber(1), "The widget holds four items".to_string());
+    assert_eq!(world.github.titles(), [edited.clone(), edited]);
 }
 
 /// A title edit made while an earlier pass opened the PR, which died before
@@ -13372,10 +13455,10 @@ fn a_retry_of_the_pr_step_sets_the_edited_title_on_the_pr_it_finds() {
     world.store.edit_ticket(ticket, &edit).unwrap();
 
     assert_eq!(world.run(ticket), done());
-    assert_eq!(
-        world.github.titles(),
-        [(pr, "The widget holds four items".to_string())]
-    );
+    // The first write is the retried PR step's; the second is the merge
+    // step's, which writes the PR's title again from the ticket (t-644).
+    let edited = (pr, "The widget holds four items".to_string());
+    assert_eq!(world.github.titles(), [edited.clone(), edited]);
 }
 
 /// A check has no model to pick, so its start is `job.started`: the check's
@@ -16424,6 +16507,26 @@ fn a_base_that_moves_while_the_merge_check_runs_waits_instead_of_merging() {
     assert!(!record.contains(&"merge.done".to_string()));
     // The base is re-read right before the merge call, after the status post.
     assert!(!world.github.statuses().is_empty());
+}
+
+/// The merge step writes the PR's title and body before it first reads the
+/// base, so a base that moves during those writes is still seen by the
+/// merge-time reads.
+#[test]
+fn the_merge_step_writes_the_pr_before_it_reads_the_base() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    let order = world.github.write_and_base_order();
+    let first_base = order.iter().position(|call| *call == "base").unwrap();
+    assert!(
+        !order[first_base..].contains(&"write"),
+        "a PR write came after a base read: {order:?}"
+    );
+    assert!(order[..first_base].contains(&"write"), "{order:?}");
 }
 
 /// Hold `ticket`'s merge, by flywheel, as the CLI does.

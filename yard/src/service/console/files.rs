@@ -60,10 +60,11 @@ impl Console {
             )
             .answer();
         };
-        let limits = self.config.get().file_limits();
-        let done = Store::open_configured(&self.config.get(), self.clock.clone())
+        let file = self.config.get();
+        let done = Store::open_configured(&file, self.clock.clone())
             .map_err(writes::Refusal::from)
             .and_then(|store| {
+                let limits = crate::settings::file_limits(&file, &store);
                 by.run(&store, || {
                     let row = store.add_file(&name, request.body, OWNER, &limits)?;
                     let value = json!({

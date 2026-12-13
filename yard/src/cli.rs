@@ -96,7 +96,7 @@ pub struct Cli {
 /// | --- | --- | --- |
 /// | `the_network_api_answers_each_command_as_the_socket_does` | 1619 KiB | 349 KiB |
 /// | `a_remote_hosts_bundle_comes_back_over_the_network_api` | 1603 KiB | 238 KiB |
-/// | `no_live_check_test_starts_the_machines_sccache_server` (its child run) | 1614 KiB | 364 KiB |
+/// | the sccache test's child run, whose one cli test, `run_wires_the_live_adapters_from_the_config`, is the one run now | 1614 KiB | 364 KiB |
 ///
 /// "Before" runs the build on the caller's thread; "after" is this code. The
 /// parser thread itself needs 1593 KiB for the build and a parse, whichever
@@ -2783,7 +2783,8 @@ fn activation_command(
     {
         let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
         let chair = role == store.standup_chair();
-        let part = crate::standup::part(&text, standup, id, chair).map_err(CliError::Usage)?;
+        let ask = read(&config.jobs.briefs.join(crate::standup::ask_file(chair)))?;
+        let part = crate::standup::part(&text, &ask, standup, id).map_err(CliError::Usage)?;
         crate::standup::into_brief(&mut brief, part);
     }
     let text = brief.text();
@@ -3654,6 +3655,7 @@ pub fn live_ports(
         receipt_days: 3,
         ticket_template: None,
         pr_template: None,
+        briefs: None,
         job_build_dir: crate::config::JobBuildDir::Slot,
         cache_max_gb: None,
     });
@@ -3668,7 +3670,7 @@ pub fn live_ports(
         yard: yard.to_path_buf(),
         path: config.jobs.path.clone().into(),
         state: config.jobs.state.clone(),
-        briefs: config.jobs.briefs.clone(),
+        briefs: crate::briefs::Briefs::new(&config.jobs.briefs, repo.briefs.as_deref()),
         models: models(&config.models),
         base_branch: repo.base_branch.clone(),
         clones: config.clones.clone(),
@@ -4530,7 +4532,12 @@ fn post_command(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let row = store
-            .add_file(&name, &bytes, from, &config.file_limits())
+            .add_file(
+                &name,
+                &bytes,
+                from,
+                &crate::settings::file_limits(config, store),
+            )
             .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
         ids.push(row.id);
     }
@@ -6928,6 +6935,7 @@ fn run_pass(
                 |repo| env.config.repo_check_timeout(repo),
             ),
             pr_template: env.config.templates.pr(&repo).clone(),
+            briefs: env.config.briefs_for(&repo),
             title_max: env.config.tickets.title_max,
             failed_test_pattern: env
                 .config
@@ -6980,7 +6988,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Pr(PrWait::StaleHead { seen, pushed }) => {
             format!("GitHub shows head {seen}, not the pushed {pushed}")
         }
-        Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
+        Wait::Pr(PrWait::NoChecks { .. }) => "the PR has no checks yet".to_string(),
         Wait::PrNotRead => "the PR was not read".to_string(),
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::MergeHeld(held) => format!("a merge hold, {held}"),
@@ -7829,7 +7837,7 @@ mod tests {
         const TESTS: [&str; 3] = [
             "service::console::tests::command::the_network_api_answers_each_command_as_the_socket_does",
             "worker::tests::park_bundle::a_remote_hosts_bundle_comes_back_over_the_network_api",
-            "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
+            "cli::tests::run_wires_the_live_adapters_from_the_config",
         ];
         let run = |test: &str, stack: usize| {
             crate::testing::command(std::env::current_exe().unwrap())
@@ -12880,6 +12888,60 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(check.base_timeout_ms, Some(1_800_000));
         assert_eq!(check.failed_test_pattern, None);
         assert_eq!(check.running_test_pattern, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// repos.md, "A repo's own briefs": `live_ports` hands a ticket's repo
+    /// the briefs directory its table names, so its jobs read that repo's
+    /// `build.md`; another repo, and a job with no repo, read `[jobs]
+    /// briefs`'. An edit to the file reaches the next job's brief.
+    #[test]
+    fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() {
+        let dir = temp_dir("repo-own-briefs");
+        let text = testing::text(dir.join("yard.db").to_str().unwrap()).replacen(
+            "check = \"cargo test\"\n",
+            "check = \"cargo test\"\nbriefs = \"own-briefs\"\n",
+            1,
+        ) + "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\ncheck = \"true\"\n";
+        let mut config = Config::parse(&text, &dir).unwrap();
+        config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let own = dir.join("own-briefs");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("build.md"), "# OWN-1 {{ticket}}\n").unwrap();
+        let spec = JobSpec {
+            command: None,
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            token: None,
+            ticket: TicketId(1),
+            ticket_kind: crate::store::TicketKind::Task,
+            kind: crate::ports::job_runner::JobKind::Build,
+            worktree: dir.join("worktree"),
+            brief: "Add the widget".to_string(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: crate::types::Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            head: None,
+            slot: None,
+            builds: None,
+            lane: Default::default(),
+        };
+        let prompt = |repo: Option<&str>| {
+            let live = live_ports(&config, &yard_binary(), repo, &Default::default()).unwrap();
+            live.jobs.prepare(&spec).unwrap().prompt.unwrap()
+        };
+        assert!(prompt(Some("example/widgets")).starts_with("# OWN-1 t-1"));
+        assert!(prompt(Some("example/gadgets")).starts_with("# Build t-1"));
+        assert!(prompt(None).starts_with("# Build t-1"));
+        std::fs::write(own.join("build.md"), "# OWN-2 {{ticket}}\n").unwrap();
+        assert!(prompt(Some("example/widgets")).starts_with("# OWN-2 t-1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

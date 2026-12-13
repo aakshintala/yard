@@ -116,6 +116,18 @@ fn retracted(screen: &mut Screen, answer: Result<String, crate::client::picture:
     }
 }
 
+/// The longest a value is drawn on its row: a long list would leave the key no room. The editor
+/// shows all of it.
+const ROW_VALUE_MAX: usize = 24;
+
+fn short(value: &str) -> String {
+    if value.chars().count() <= ROW_VALUE_MAX {
+        return value.to_owned();
+    }
+    let head: String = value.chars().take(ROW_VALUE_MAX - 1).collect();
+    format!("{head}…")
+}
+
 fn operating(s: &Section, read: &Read, k: &Kit) -> El {
     let mut out = col().w_full();
     for o in read.operating.iter().filter(|o| holds(s.kind, &o.key)) {
@@ -127,7 +139,7 @@ fn operating(s: &Section, read: &Read, k: &Kit) -> El {
         let held = o.clone();
         out = out
             .child(
-                line(format!("setting-{}", o.key), &o.key, Some(client::typed(&o.value)), false, k)
+                line(format!("setting-{}", o.key), &o.key, Some(short(&client::typed(&o.value))), false, k)
                     .on_press(move |st: &mut State| {
                         super::push(st, Screen::Setting(Setting::new(&held)))
                     }),
@@ -293,4 +305,18 @@ pub fn view(s: &Section, k: &Kit, back: bool, _device: &Device) -> El {
                 .scroll(ScrollSpec::default())
                 .child(list),
         )
+}
+
+#[cfg(test)]
+mod short_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_value_is_cut_on_its_row_so_the_key_keeps_its_room() {
+        assert_eq!(short("7200"), "7200");
+        let kinds = r#"["png","jpeg","webp","gif","pdf","html","svg","markdown","csv","json","text"]"#;
+        let shown = short(kinds);
+        assert_eq!(shown.chars().count(), ROW_VALUE_MAX);
+        assert!(shown.ends_with('…'));
+    }
 }
