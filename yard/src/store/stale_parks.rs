@@ -351,4 +351,82 @@ mod tests {
             "4 hours from the topic, not the note"
         );
     }
+
+    /// Another connection posts as the taker at the k-th step of the scan,
+    /// for every k the scan reaches. Whenever that post lands, the owner is
+    /// not alerted: the decision and the alert are one write-locked
+    /// transaction, so a post either lands before it and is seen, or waits.
+    #[test]
+    fn a_taker_post_that_lands_during_the_scan_is_never_alerted_over() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+        use crate::ports::clock::fake::FakeClock;
+        use crate::types::Timestamp;
+
+        // Every STEP-th VM step of the scan is a point the post may land at.
+        const STEP: i32 = 1;
+        let dir = crate::testing::TempDir::new("stale_parks", "race");
+        // One store set up once, copied for each run: a taker waiting, its
+        // park four hours old.
+        let template = dir.join("template.db");
+        let (id, topic) = {
+            let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+            let store = Store::open(&template, clock.clone()).unwrap();
+            let found = parked(&store);
+            store.waiter_opened("flywheel", None).unwrap();
+            found
+        };
+        let at = 1_000 + 4 * 3_600_000;
+        let run = |name: &str, fire_at: usize| -> (usize, Option<i64>, Vec<i64>) {
+            let path = dir.join(name);
+            std::fs::copy(&template, &path).unwrap();
+            let clock = Arc::new(FakeClock::new(Timestamp(at)));
+            let mut store = Store::open(&path, clock).unwrap();
+            let other = rusqlite::Connection::open(&path).unwrap();
+            other.busy_timeout(Duration::ZERO).unwrap();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let landed = Arc::new(AtomicI64::new(0));
+            let (counter, flag) = (calls.clone(), landed.clone());
+            let _ = store.conn.progress_handler(
+                STEP,
+                Some(move || {
+                    if counter.fetch_add(1, Ordering::SeqCst) + 1 == fire_at {
+                        let wrote = other.execute(
+                            "INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic, ticket)
+                             VALUES (?1, 'flywheel', 'owner', 'reply', ?2, 'on it', ?2, ?3)",
+                            rusqlite::params![at, topic, id.0],
+                        );
+                        if wrote.is_ok() {
+                            flag.store(other.last_insert_rowid(), Ordering::SeqCst);
+                        }
+                    }
+                    false
+                }),
+            );
+            let written = store.alert_stale_parks(4, 30).unwrap();
+            let post = Some(landed.load(Ordering::SeqCst)).filter(|id| *id > 0);
+            (
+                calls.load(Ordering::SeqCst),
+                post,
+                written.iter().map(|alert| alert.id).collect(),
+            )
+        };
+        let (total, _, written) = run("count.db", usize::MAX);
+        assert_eq!(written.len(), 1, "nothing posted: alerted");
+        assert!(total > 1);
+        let mut landed_once = false;
+        for k in 1..=total {
+            let (_, post, written) = run(&format!("k{k}.db"), k);
+            landed_once |= post.is_some();
+            if let Some(post) = post {
+                // An alert is fine only if it was written before the post.
+                assert!(
+                    written.iter().all(|alert| *alert < post),
+                    "post at step {k}"
+                );
+            }
+        }
+        assert!(landed_once, "some step let the post land");
+    }
 }

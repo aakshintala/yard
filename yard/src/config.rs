@@ -5816,6 +5816,22 @@ mod tests {
         assert!(!omitted.contains("\nstale_hours"), "the key is removed");
         let config = Config::parse(&omitted, Path::new("")).unwrap();
         assert_eq!(config.parks.stale_hours, 4, "omitted key");
+        let mut in_parks = false;
+        let no_table: String = full
+            .lines()
+            .filter(|line| {
+                in_parks = match (*line == "[parks]", line.is_empty()) {
+                    (true, _) => true,
+                    (_, true) => false,
+                    _ => in_parks,
+                };
+                !in_parks
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!no_table.contains("[parks]"), "the table is removed");
+        let config = Config::parse(&no_table, Path::new("")).unwrap();
+        assert_eq!(config.parks.stale_hours, 4, "omitted table");
         let set = full.replace("stale_hours = 4", "stale_hours = 6");
         let config = Config::parse(&set, Path::new("")).unwrap();
         assert_eq!(config.parks.stale_hours, 6);
