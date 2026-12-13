@@ -470,7 +470,7 @@
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
 1890 yard/src/service/console/topics.rs
 # t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
-3385 yard/src/service/server.rs
+3386 yard/src/service/server.rs
 # t-448: the reactions module and its public items are declared and re-exported here
 1586 yard/src/store/mod.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
