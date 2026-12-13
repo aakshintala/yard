@@ -423,6 +423,7 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
             path.display()
         );
     }
+    crate::access_tests::check(rt, name);
 }
 
 /// Where `now` first differs from `kept`: the line's number and the two lines, or `None` when

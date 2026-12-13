@@ -8,6 +8,7 @@
 //! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
 //! that holds them, marks them, and shows the find bar above the reply box.
 
+use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -363,7 +364,7 @@ fn quoted(t: &Thread, k: &Kit) -> Option<El> {
                     .color(k.c.text_muted)
                     .grow(1.0)
                     .min_w(0.0)
-                    .truncate()
+                    .fit(k)
                     .key("quoting-line"),
             )
             .child(
@@ -1060,6 +1061,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         .highlights(marks(t, p, &shown))
         .scroll_wide(true)
         .html_as_text(true)
+        .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(super::ticket_link::press)
@@ -1299,7 +1301,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
     let mut bar = row()
         .key("thread-bar")
         .w_full()
-        .h(48.0)
+        .min_h(48.0)
         .px(16.0)
         .gap(8.0)
         .center_y();
@@ -1319,7 +1321,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
             .color(k.c.text_base)
             .grow(1.0)
             .min_w(0.0)
-            .truncate()
+            .fit(k)
             .key("thread-title")
             .role("button")
             .on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view("thread-top")),
@@ -1378,26 +1380,21 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         out = out.child(chips);
     }
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
-    out.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(attach::buttons(to, device.phone, t.sending, k))
-            .child(el().grow(1.0).min_w(0.0).child(field))
-            .child(match &t.cards.pick {
-                // A picked option makes Send send the answer, with the draft as its note.
-                Some(_) => Button::new("Send answer")
-                    .disabled(t.sending || t.checking())
-                    .on_press(move |st: &mut State| send(st, id))
-                    .build(k)
-                    .key("send"),
-                None => Button::new("Send")
-                    .disabled(t.sending || t.checking() || empty)
-                    .on_press(move |st: &mut State| send(st, id))
-                    .build(k)
-                    .key("send"),
-            }),
-    )
+    let buttons = attach::buttons(to, device.phone, t.sending, k);
+    let send = match &t.cards.pick {
+        // A picked option makes Send send the answer, with the draft as its note.
+        Some(_) => Button::new("Send answer")
+            .disabled(t.sending || t.checking())
+            .on_press(move |st: &mut State| send(st, id))
+            .build(k)
+            .key("send"),
+        None => Button::new("Send")
+            .disabled(t.sending || t.checking() || empty)
+            .on_press(move |st: &mut State| send(st, id))
+            .build(k)
+            .key("send"),
+    };
+    out.child(super::compose::line(buttons, field, send, k))
 }
 
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {

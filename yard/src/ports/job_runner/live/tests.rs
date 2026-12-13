@@ -24,6 +24,7 @@ use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 mod pasted_text;
 mod sccache;
+mod test_report;
 mod witness;
 use witness::{Witness, wait_for_session};
 
@@ -145,6 +146,7 @@ impl Setup {
             base_timeout: Duration::from_secs(30),
             failed_test_pattern: None,
             running_test_pattern: None,
+            test_report: None,
             job_timeout: None,
             session_keep_days: 60,
             lease: None,
@@ -322,6 +324,7 @@ impl Setup {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         }
     }
@@ -1482,6 +1485,7 @@ fn a_timed_out_check_reads_its_running_tests_with_the_repos_pattern() {
     let setup = Setup::new("running-pattern");
     let runner = LiveJobRunner::new(LiveConfig {
         running_test_pattern: Some(r"^SLOW (\S+)$".to_string()),
+        test_report: None,
         ..setup.config()
     });
     let dir = setup.root.join("state").join("t-3-check-1-1");
@@ -2914,6 +2918,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 
@@ -3000,6 +3005,7 @@ fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     let log = rerun_log(&setup, key);
@@ -3299,6 +3305,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3337,6 +3344,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3381,6 +3389,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
             running: Vec::new(),
             base_timed_out: true,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!base.join("checkout").exists());
@@ -3423,6 +3432,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -3493,6 +3503,7 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             running: Vec::new(),
             base_timed_out: true,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -3511,6 +3522,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
     };
     let runner = LiveJobRunner::new(setup.config().with_check(&order));
     assert_eq!(runner.check_order(), order);
@@ -3609,6 +3621,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     // The base run gets the names after check_tests' own arguments, on the tip.
@@ -3649,6 +3662,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3752,6 +3766,7 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
             running: vec!["widgets::b".to_string()],
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -3803,6 +3818,7 @@ fn a_base_run_killed_at_its_timeout_fails_the_tests_still_running_there() {
             base_timed_out: true,
             token_lost: false,
             flaky: Vec::new(),
+            test_report: None,
         }
     );
 }
@@ -3837,6 +3853,7 @@ fn a_base_run_killed_at_its_timeout_keeps_the_tests_it_names_the_branch_did_not(
             base_timed_out: true,
             token_lost: false,
             flaky: Vec::new(),
+            test_report: None,
         }
     );
 }
@@ -3933,6 +3950,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -5596,6 +5614,39 @@ fn a_stopped_builtin_job_keeps_its_usage() {
     assert!(result.log.ends_with("stderr"), "{}", result.log);
 }
 
+/// A job given a token limit is stopped by its supervisor once its turns
+/// reach it, though its harness would run on: it fails, keeps its usage and
+/// says why (a summary job's reserve, console-api.md).
+#[test]
+fn a_builtin_job_that_overruns_its_token_limit_is_stopped_there() {
+    let setup = Setup::new("limit");
+    let stream = recorded("clean-end.stdout");
+    let turns: Vec<&str> = stream
+        .lines()
+        .filter(|line| line.contains("\"type\":\"assistant\"") || line.contains("\"init\""))
+        .collect();
+    fs::write(setup.bin("claude.stdout"), turns.join("\n") + "\n").unwrap();
+    // The harness holds after its turns: only the limit ends it.
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let spec = JobSpec {
+        token_limit: Some(1),
+        ..setup.spec(JobKind::Build)
+    };
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = runner.result(&job).unwrap();
+    assert!(result.tokens.unwrap() >= 1, "{result:?}");
+    let log = fs::read_to_string(&result.log).unwrap();
+    assert!(
+        log.contains("reaching its limit of 1, and was stopped"),
+        "{log}"
+    );
+}
+
 /// A write the supervisor cannot make fails the job, rather than leaving a
 /// success a resume cannot continue.
 #[test]
@@ -5725,6 +5776,7 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         base_timeout_ms: None,
         failed_test_pattern: None,
         running_test_pattern: None,
+        test_report: None,
         cache_max_gb: None,
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);

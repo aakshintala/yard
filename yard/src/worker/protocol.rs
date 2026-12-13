@@ -898,6 +898,7 @@ mod tests {
                 running: Vec::new(),
                 base_timed_out: false,
                 token_lost: false,
+                test_report: None,
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),
@@ -1043,6 +1044,7 @@ mod tests {
                 failed_test_pattern: None,
                 cache_max_gb: None,
                 running_test_pattern: None,
+                test_report: None,
             }),
             job_timeout_ms: None,
             resume: None,
@@ -1066,6 +1068,7 @@ mod tests {
             slot: None,
             head: None,
             ending: None,
+            token_limit: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());

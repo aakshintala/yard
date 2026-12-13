@@ -14,7 +14,7 @@ use rune::{
     el, row, text,
 };
 use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
-use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
+use rune_kit::{Button, Checkbox, Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
 
 use crate::bundle::{self, Info};
 use crate::client::{Fetch, Http, ReadError};
@@ -480,6 +480,53 @@ pub(crate) fn when(at: i64) -> String {
     crate::time::format_local(local(at))
 }
 
+/// A text that is cut with "…" to one line at the device's own text size, and wraps at a larger
+/// one, so large text loses no words.
+pub(crate) trait Fit {
+    fn fit(self, k: &Kit) -> Self;
+}
+
+impl Fit for El {
+    fn fit(self, k: &Kit) -> Self {
+        if k.text_scale() > 1.0 {
+            self.wrap()
+        } else {
+            self.truncate()
+        }
+    }
+}
+
+/// A button reading `label`, made by `make`, with the label free to wrap: a long label at a large
+/// text size grows the button taller instead of running past the screen's side.
+pub(crate) fn wrapping(label: String, k: &Kit, make: impl FnOnce(Button) -> Button) -> El {
+    make(Button::new(label.clone()))
+        .label_with(move |font, ink| text(label).font(font).color(ink).wrap().min_w(0.0))
+        .build(k)
+        .h_fit()
+        .min_h(k.text_size(24.0))
+        .min_w(0.0)
+        .shrink()
+}
+
+/// A checkbox whose label wraps: the kit's label stays on one line, which runs past a phone's
+/// side at a large text size. The box keeps `label` as its name; the words are drawn only, as a
+/// child of the checkbox's own press target, so pressing them toggles it as pressing the box does.
+pub(crate) fn check(c: Checkbox, label: String, k: &Kit) -> El {
+    let words = text(label.clone())
+        .font(k.ty.text_small.lh(k.text_size(24.0)))
+        .color(k.c.std_text)
+        .wrap()
+        .min_w(0.0)
+        .shrink()
+        .a11y_hidden();
+    c.label(label)
+        .hide_label()
+        .build(k)
+        .w_full()
+        .gap(12.0)
+        .child(words)
+}
+
 /// Runs `work` off the UI thread and lands what it gives with `done`. Returns false when it
 /// could not start (a `--snap` run, or no thread to run on), and then nothing lands.
 fn run<T: Send + 'static>(
@@ -543,7 +590,7 @@ fn read<T: Send + 'static>(
 /// The About sheet: the app's version, the commit it was built from, and the day its profile
 /// ends.
 fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
-    let line = |s: String, key: &str| text(s).font(k.ty.ui).color(k.c.text_base).key(key);
+    let line = |s: String, key: &str| text(s).font(k.ty.ui).color(k.c.text_base).wrap().key(key);
     let mut body = col().gap(8.0).px(16.0).pb(16.0).child(line(
         format!("Version {}", st.device.info.version),
         "about-version",
@@ -568,7 +615,8 @@ fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
 }
 
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
-    let k = Kit::neutral(cx.system_dark());
+    // Text follows the device's text size (app.md, Accessibility).
+    let k = Kit::neutral(cx.system_dark()).with_text_scale(cx.system_text_scale());
     let [top, right, bottom, left] = cx.safe_area();
     let width = cx.window_size().0 - left - right;
     st.width.set(width);

@@ -10,6 +10,7 @@
 //! end of the list is reached, by scrolling, by focus or by the Down key (point 4). From 900
 //! points Up and Down move through the rows and Return opens one (Amendment (11), Keys).
 
+use crate::ui::Fit as _;
 use rune::{El, Key, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextField};
@@ -646,10 +647,10 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
             row()
                 .w_full()
                 .gap(8.0)
-                .child(top.grow(1.0).min_w(0.0).truncate())
+                .child(top.grow(1.0).min_w(0.0).fit(k))
                 .child(small(super::when(at), k)),
         )
-        .child(small(under, k));
+        .child(small(under, k).wrap());
     if let Some(line) = line {
         out = out.child(bold(line, words, k).color(k.c.text_muted).wrap());
     }

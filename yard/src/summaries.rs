@@ -2,14 +2,19 @@
 //! 17). On each tick it starts the summary jobs the owner's presses queued,
 //! stops a running one whose reported use reaches its reserve, and ends each
 //! one whose job ended: a job that succeeded stores its text as the thread's
-//! summary, and any other end leaves the stored summary as it was. What a
-//! press starts and what a job is charged are the store's rules
-//! ([`Store::press_summary`], [`Store::end_summary_job`]).
+//! summary, and any other end leaves the stored summary as it was. A job
+//! runs with its reserve as a hard token limit, which its supervisor stops
+//! it at. A job whose launch errored is stopped, and holds its topic's
+//! fence until the stop is confirmed: by its worker, or by
+//! [`machine_gone`] once the worker's lease has ended. What a press starts
+//! and what a job is charged are the store's rules ([`Store::press_summary`],
+//! [`Store::end_summary_job`]).
 
 use std::time::Duration;
 
 use crate::config::Config;
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, JobSpec, JobState};
+use crate::service::Shared;
 use crate::store::{PostKind, QuestionBody, Store, StoreError, SummaryEnd, SummaryJob, TicketKind};
 use crate::types::{TicketId, Tier};
 
@@ -17,16 +22,52 @@ use crate::types::{TicketId, Tier};
 /// posts that fit.
 const BRIEF_MAX_BYTES: usize = 48 * 1024;
 
+/// Why a job whose stop was never confirmed failed once its machine was
+/// gone past its lease (console-api.md, Summarise).
+pub const MACHINE_GONE: &str = "the summary's machine stopped answering; press again";
+
 /// One pass over the queued and running summary jobs. A job that cannot be
 /// read is logged and left for the next tick.
 pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), StoreError> {
     for job in store.live_summary_jobs()? {
-        let done = match job.running {
-            true => watch(store, jobs, &job),
-            false => start(store, config, jobs, &job),
+        let done = match (job.running, &job.stopping) {
+            (true, Some(why)) => stop_unlaunched(store, jobs, &job, why),
+            (true, None) => watch(store, jobs, &job),
+            (false, _) => start(store, config, jobs, &job),
         };
         if let Err(error) = done {
             eprintln!("yardd: summary job {}: {error}", job.id);
+        }
+    }
+    Ok(())
+}
+
+/// `[service] host` is not connected at `now`: once its lease has ended
+/// plus `yard host forget`'s 60 s, a stop never confirmed counts as
+/// confirmed, since the host's supervisors have stopped their jobs by then.
+pub fn host_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
+    let host = &config.service.host;
+    let grace = crate::service::hosts::FORGET_GRACE_MS;
+    if config.remote(host)
+        && now >= crate::service::hosts::lease_end(config, shared, host) + grace
+        && let Err(error) = machine_gone(store)
+    {
+        eprintln!("yardd: summaries: {error}");
+    }
+}
+
+/// End each summary job whose stop is not yet confirmed, or whose launch
+/// left no handle, called once
+/// `[service] host`'s worker has been gone past its lease plus 60 s, as
+/// `yard host forget` waits: its supervisor stopped the job when the lease
+/// ended, so it no longer runs. Each fails with [`MACHINE_GONE`], which
+/// releases its topic's fence.
+pub fn machine_gone(store: &Store) -> Result<(), StoreError> {
+    for job in store.live_summary_jobs()? {
+        // A row marked running with no handle and no stopping mark is a
+        // launch yardd was interrupted in: its reply is as lost as an errored one.
+        if job.running && (job.stopping.is_some() || job.handle.is_none()) {
+            store.end_summary_job(job.id, &SummaryEnd::Failed(MACHINE_GONE.into()), None)?;
         }
     }
     Ok(())
@@ -181,21 +222,40 @@ fn start(
         builds: None,
         models: None,
         lane: Default::default(),
+        // Its supervisor stops it at its reserve, between `yardd`'s reads.
+        token_limit: Some(job.reserve),
     };
     match jobs.start(&key, &spec) {
         Ok(handle) => store
             .set_summary_handle(job.id, &handle.0)
             .map_err(|error| error.to_string()),
         Err(error) => {
-            // A launch on its way starts nothing once its key is stopped. Until
-            // the stop is confirmed the row stays running: `watch` retries it
-            // each tick, and the topic's one-job fence holds.
-            jobs.stop(&key).map_err(|stop| {
-                format!("stopping the job that failed to start ({error}): {stop}")
-            })?;
-            failed(format!("the job could not start: {error}"))
+            // The worker may have started it and only its reply was lost.
+            let why = format!("the job could not start: {error}");
+            store
+                .set_summary_stopping(job.id, &why)
+                .map_err(|error| error.to_string())?;
+            stop_unlaunched(store, jobs, job, &why)
         }
     }
+}
+
+/// Stop `job`, whose launch errored with `why`, and end it failed once the
+/// stop is confirmed. A launch on its way starts nothing once its key is
+/// stopped. Until the stop is confirmed the row stays running and marked
+/// stopping, so the topic's one-job fence holds and a press joins it: each
+/// tick tries the stop again.
+fn stop_unlaunched(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    job: &SummaryJob,
+    why: &str,
+) -> Result<(), String> {
+    jobs.stop(&job.job_key())
+        .map_err(|stop| format!("stopping the job that failed to start ({why}): {stop}"))?;
+    store
+        .end_summary_job(job.id, &SummaryEnd::Failed(why.to_string()), None)
+        .map_err(|error| error.to_string())
 }
 
 /// End `job` when its job ended; stop it and end it failed when its
@@ -251,7 +311,14 @@ fn watch(store: &Store, jobs: &dyn JobRunner, job: &SummaryJob) -> Result<(), St
             (_, Some(text)) => SummaryEnd::Wrote(text),
             (_, None) => SummaryEnd::Failed("the job wrote no summary".into()),
         },
-        _ => SummaryEnd::Failed("the job failed".into()),
+        // Its supervisor stopped it at its token limit, the reserve.
+        _ => match result.tokens {
+            Some(used) if used >= job.reserve => SummaryEnd::Failed(format!(
+                "stopped: it used {used} tokens, reaching its reserve of {}",
+                job.reserve
+            )),
+            _ => SummaryEnd::Failed("the job failed".into()),
+        },
     };
     end(summary, result.tokens)
 }

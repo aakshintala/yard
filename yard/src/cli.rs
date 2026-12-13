@@ -3821,6 +3821,7 @@ pub fn live_ports(
         check_env: None,
         failed_test_pattern: None,
         running_test_pattern: None,
+        test_report: None,
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
@@ -3881,6 +3882,7 @@ pub fn live_ports(
         failed_test_pattern: repo.failed_test_pattern.clone(),
         cache_max_gb: repo.cache_max_gb,
         running_test_pattern: repo.running_test_pattern.clone(),
+        test_report: repo.test_report.clone(),
         job_timeout: Some(config.job_timeout()),
         session_keep_days: config.jobs.session_keep_days,
         lease: None,
@@ -13364,6 +13366,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             slot: None,
             builds: None,
             lane: Default::default(),
+            token_limit: None,
         };
         let order = |config: &Config| {
             let live = live_ports(
@@ -13439,6 +13442,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             slot: None,
             builds: None,
             lane: Default::default(),
+            token_limit: None,
         };
         let prompt = |repo: Option<&str>| {
             let live = live_ports(&config, &yard_binary(), repo, &Default::default()).unwrap();

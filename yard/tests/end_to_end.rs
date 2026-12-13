@@ -3335,6 +3335,7 @@ fn running_build(world: &World) -> (TicketId, String) {
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -4974,6 +4975,7 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     }
 }
 
@@ -5160,6 +5162,7 @@ fn rerun_check(failed: &[&str], flaky: &[&str]) -> (JobState, JobOutput) {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     };
     (state, output)
 }
@@ -5267,6 +5270,7 @@ fn check_ended(exit: &str) -> JobOutput {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     }
 }
 
@@ -5287,6 +5291,7 @@ fn timed_out(
         base_timed_out,
         token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     }
 }
 
@@ -5891,6 +5896,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
         slot: None,
         builds: None,
         lane: Default::default(),
+        token_limit: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -7022,6 +7028,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -7428,6 +7435,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     assert_eq!(spec.findings.len(), 2);
@@ -10375,6 +10383,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
@@ -11308,6 +11317,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -15688,6 +15698,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         docs: String::new(),
         not_harness: Vec::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
