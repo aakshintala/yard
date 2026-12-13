@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
+use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::slots::{SlotPaths, fill_check_env, mark_guard, unmark_guard};
 
 /// The exit code when the command was killed at the timeout, as
@@ -532,6 +533,11 @@ fn run_guarded(
             command.env(name, value);
         }
     }
+    // After the slot environment: a check_env entry naming one of these must
+    // not bring it back.
+    for name in SLOT_RUN_DROPPED_ENV {
+        command.env_remove(name);
+    }
     match guard(command, timeout, caller_gone, steps.started, steps.free) {
         Ok(Ended::TimedOut) => {
             eprintln!("yard: the command ran past the repo's check timeout and was killed");
@@ -691,6 +697,18 @@ mod tests {
         caller_gone: bool,
         script: &str,
     ) -> (i32, Vec<String>) {
+        let mut command = Process::new("sh");
+        command.args(["-c", script]);
+        steps_run_in(&mut command, claimed, env, caller_gone)
+    }
+
+    /// As [`steps_run`], for a command the test has given a caller environment.
+    fn steps_run_in(
+        command: &mut Process,
+        claimed: bool,
+        env: Result<Vec<String>, CliError>,
+        caller_gone: bool,
+    ) -> (i32, Vec<String>) {
         let events = std::cell::RefCell::new(Vec::new());
         let note = |event: &str| events.borrow_mut().push(event.to_string());
         let (gone, rx) = mpsc::channel::<()>();
@@ -698,10 +716,8 @@ mod tests {
             drop(gone);
         }
         let env = std::cell::RefCell::new(Some(env));
-        let mut command = Process::new("sh");
-        command.args(["-c", script]);
         let code = run_guarded(
-            &mut command,
+            command,
             None,
             &rx,
             &Steps {
@@ -730,6 +746,36 @@ mod tests {
         let (code, events) = steps_run(true, Ok(vec!["X=1".into()]), false, "test \"$X\" = 1");
         assert_eq!(code, 0);
         assert_eq!(events, ["claim", "env", "started", "free"]);
+    }
+
+    /// A command whose caller's environment holds both Fiber session
+    /// variables and one other, given through the command, not this process.
+    fn caller_command() -> Process {
+        let script = "test -z \"${FIBER_SESSION_ID+set}\" && test -z \"${FIBER_HUB_SESSION+set}\" \
+             && test \"$KEPT\" = kept && test \"$X\" = 1";
+        let mut command = Process::new("sh");
+        command.args(["-c", script]);
+        command.env("FIBER_SESSION_ID", "lane-session");
+        command.env("FIBER_HUB_SESSION", "lane-hub");
+        command.env("KEPT", "kept");
+        command
+    }
+
+    #[test]
+    fn the_command_sees_no_fiber_session_but_the_slot_env_and_other_variables() {
+        let (code, _) = steps_run_in(&mut caller_command(), true, Ok(vec!["X=1".into()]), false);
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn a_check_env_entry_does_not_bring_a_fiber_session_variable_back() {
+        let env = vec![
+            "X=1".to_string(),
+            "FIBER_SESSION_ID=collision".to_string(),
+            "FIBER_HUB_SESSION=collision".to_string(),
+        ];
+        let (code, _) = steps_run_in(&mut caller_command(), true, Ok(env), false);
+        assert_eq!(code, 0);
     }
 
     #[test]

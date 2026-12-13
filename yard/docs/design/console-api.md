@@ -3194,3 +3194,78 @@ Done when:
 - [ ] The run's page draws each kind of event as ruled; a run that has not ended reads `after` the last event it holds and appends, keeping a reader at the end at the end and leaving one scrolled up in place (tests).
 - [ ] Search finds sessions as a kind; a hit opens the run at its event; an answer to an older query is dropped (tests).
 - [ ] A 401 on any of the three offers Sign in, and is not "Could not reach yardd" (test).
+
+## Amendment 2026-12-13 (27): a stop's post leads with what happened
+
+A park post read, to the coordinator it was sent to:
+
+```
+wait_ci parks ci_missing on a conflicting PR instead of repairing the co… (t-596) is stopped: The machine or a tool failed, not the change
+
+It waits on coordinator.
+
+Nothing is needed from you: coordinator has it.
+```
+
+Four faults, all in the template. The ticket's title leads, cut mid-word, ahead of the news. The cause is the reason's fixed headline, while the fact the reader needed (the box was at load average above 100 and the test never started) sat in the detail. It told the coordinator that the coordinator has it and that nothing is needed from the coordinator. And it gave no next step.
+
+### The park post
+
+| Part | Rule |
+|---|---|
+| Headline | `<id> stopped in <step>: <cause>`, such as `t-596 stopped in diagnose: the box was overloaded`. `<step>` is the park's step as recorded; a park at merge reads `stopped before merge`, one with no step `stopped`. Cut to 140 bytes in the cause only, at a character boundary with "…" |
+| Cause | The `summary` of the job's form when the job that stopped wrote one; otherwise the per-reason cause below, which names the thing yard holds; otherwise the reason's headline in the table above |
+| Body, first paragraph | What happened, in at most three sentences: the job's `details` (or `question`, cut to 400 bytes at a sentence end), or for a park no job wrote, the facts the per-reason cause is built from |
+| Body, next step | One line starting `Next:` with what ends the stop for this reason and the command, such as `Next: unpark when the box is quieter (yard unpark t-596).` Fixed per reason, in the per-reason table |
+| Body, whom it waits on | Only when the reader is not the taker: `It waits on <taker>.` To the taker it says nothing of this: the post is addressed to it |
+| Body, last line | `Ticket: <full title>`, never cut |
+| To the owner | The same headline and body, and when the owner is the taker, the two controls of Amendment (14) after the next step; "Nothing is needed from you" is said only to a reader who is not the taker |
+| Detail | Unchanged |
+
+This replaces the park rows' rule "<Title> (<id>) is stopped: <the reason's headline>" and the park topic's part of D-116-1's "a ticket by its title with its id after". A stop's post names the id in the headline in every thread, the owner's included: it is the one handle a reader types into a command, and the title follows in the body.
+
+### The job writes the cause
+
+The form of `yard job end` (pipeline.md, section 2) gains `summary` on the `blocked` and `question` outcomes: one line of at most 80 bytes saying what stopped the job, in words a reader with no context follows, such as "the box was overloaded", "the test needs a GitHub state the fake can't give", "two findings still open in drive.rs". Required on both. A form whose `summary` is blank, over 80 bytes or holds a newline is refused with the rule, and the job corrects it in the same session, as with any refused form.
+
+Each brief that lists the `blocked` and `question` outcomes (`build.md`, `fix.md`, `merge.md`, `diagnose.md`, `questions.md`, `questions-task.md`) gains, word for word:
+
+> Add `summary`: one line of at most 80 bytes saying what stopped you, for a reader who has not seen the ticket. Say the thing, not the category: "the box was overloaded", not "an environment problem".
+
+### Parks no job wrote
+
+| Reason | Cause | Next |
+|---|---|---|
+| `merge_conflict` | `conflicts with main in <first file> and <n> more files` | `Next: repair the conflict, or unpark to let a fix job try (yard unpark <id>).` |
+| `ci_failed` | `<check name> failed after a fix` | `Next: read the failing check, then unpark with a ruling (yard unpark <id> --ruling).` |
+| `ci_missing` | `no check started on <short sha>`, with `: the PR conflicts with main` when GitHub reports it | `Next: unpark once checks can run (yard unpark <id>).` |
+| `merge_refused` | `GitHub refused the merge: <GitHub's message, first line>` | `Next: fix what GitHub names, then unpark (yard unpark <id>).` |
+| `head_moved` | `someone else pushed to <branch>` | `Next: decide whose commits stay, then unpark (yard unpark <id>).` |
+| `finding_stuck` | `still open after two fixes: <the finding's first line>` | `Next: settle the finding (yard settle <id>) or unpark with a ruling.` |
+| `round_limit`, `no_progress` | `<n> rounds without progress` | `Next: rule on what is left, then unpark (yard unpark <id> --ruling).` |
+| `spend.stopped` | `reached its spending limit of <limit>` | `Next: unpark if the rest is worth it (yard unpark <id>).` |
+| `workflow_edit` | `it edits <workflow path>` | `Next: the owner approves the workflow change.` |
+| `pr_closed` | `its pull request was closed without merging` | `Next: reopen it and unpark, or close the ticket.` |
+| `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling).` |
+| `stopped` | `stopped by <actor>: <first line of --why>` | `Next: unpark when it should run again (yard unpark <id>).` |
+| `pass_failed` | `yard failed three times on this: <last error, first line>` | `Next: fix yard, then unpark (yard unpark <id>).` |
+| `host_lost` | `lost <host> at <clock time>: <the worker's last error or "no word from it">` | `Next: unpark once <host> reconnects, or it runs on another host when one fits (yard unpark <id>).` |
+| `host_fit`, `ready_failed`, `imported`, any other | The reason's headline in the table above | `Next: read the detail, then unpark or close (yard unpark <id>).` |
+
+A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and the next steps: questions `Next: answer it (yard answer <id>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
+
+### The other posts `yardd` writes
+
+The same rules hold for `yardd`'s `report`, `note` and `alert` posts to a role: the news first, with the ticket id where there is one; no line telling the addressee what it already is; a ticket's title, when given, on the body's last line in full and never cut in the headline. The `closed` and `event` rows are unchanged.
+
+Rejected: rewriting the fixed per-reason headlines only. It costs no form field, but the headline would still say "the machine or a tool failed" when the news is "the box was overloaded", and the reader opens the detail for most stops. Rejected: a model writing each headline (the Headlines section's rejection holds).
+
+### Tickets
+
+### 79. A stop's post leads with what happened
+
+- [ ] `yard job end` takes `summary` on `blocked` and `question`, required, at most 80 bytes, no newline; a bad one is refused with the rule (tests).
+- [ ] The six briefs carry the `summary` paragraph word for word.
+- [ ] A park post's headline is `<id> stopped in <step>: <cause>`, the cause from the job's `summary`, then the per-reason cause, then the reason's headline (tests: an environment park with a summary; a merge_conflict park; an unknown reason).
+- [ ] The body: what happened, the `Next:` line by reason, `It waits on <taker>.` only to a reader who is not the taker, and `Ticket: <full title>` last (tests: to the taker, to another role, to the owner as taker with the two controls).
+- [ ] `yardd`'s report, note and alert templates to a role put the news first and the title last, uncut (tests on t-232's conflict report and the main check alert).
