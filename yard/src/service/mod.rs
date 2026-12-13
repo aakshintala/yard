@@ -81,6 +81,11 @@ pub struct Shared {
     first_cap: u32,
     /// Held while a host's caps are read and set on its slots.
     caps: Mutex<()>,
+    /// Held while a clear deletes build output and credits its bytes, and
+    /// while the in-process hosts' disks are read: a reading taken after the
+    /// deletion must not be credited again, and a second host's low-disk
+    /// check sees the first one's credit.
+    pub disk: Mutex<()>,
     /// The workers' connections, by host.
     pub workers: Arc<Workers>,
     /// The hosts' slot directories as last read, for `yard status`.
@@ -305,6 +310,7 @@ impl Shared {
             holds: Mutex::new(None),
             first_cap: build_cap,
             caps: Mutex::new(()),
+            disk: Mutex::new(()),
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),

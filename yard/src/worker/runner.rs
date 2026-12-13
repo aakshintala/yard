@@ -1738,6 +1738,12 @@ mod tests {
         theirs.write_all(b"{\"queued\":1}\n").unwrap();
         assert!(peer.open(), "a live peer reads as open");
         drop(theirs);
+        // macOS's kqueue may not see the close the instant `drop` returns:
+        // poll for up to 5s; an end that stays hidden still fails.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while peer.open() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(!peer.open(), "unread bytes hid the peer's end");
     }
 }
