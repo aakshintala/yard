@@ -137,9 +137,11 @@ pub fn run(
         grace: GRACE,
         prompt_tool: None,
         keep_days: order.session_keep_days,
+        compact_tokens: order.compact_window_tokens,
     };
     // A lane's session compacts at its node's window, where the harness
-    // takes one (`docs/design/pipeline.md`, section 4).
+    // takes one (`docs/design/pipeline.md`, section 4): Claude Code in its
+    // environment, Fiber in its settings (`compact_tokens` above).
     if let Some(window) = order
         .compact_window_tokens
         .and_then(|tokens| driver.compact_window(tokens))

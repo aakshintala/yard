@@ -6449,6 +6449,13 @@ impl Conductor<'_> {
             .and_then(crate::conductor::pipeline_load::models_step))
     }
 
+    /// The ticket's worktree as its record gives it. Kept out of line: the
+    /// fold's frame would otherwise swell `run_job`'s.
+    #[inline(never)]
+    fn worktree_of(&self, ticket: TicketId) -> Result<Option<Worktree>, ConductorError> {
+        Ok(Facts::fold(&self.events(ticket)?).worktree)
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -6497,7 +6504,7 @@ impl Conductor<'_> {
                  end approved` or `yard job end findings` and its form.\n",
             );
         } else if author_node(spec).is_some() && unfinished_before {
-            let worktree = Facts::fold(&self.events(spec.ticket)?).worktree;
+            let worktree = self.worktree_of(spec.ticket)?;
             let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
             let left = match left {
                 Some(left) if left.is_empty() => "Nothing.".to_string(),
@@ -6778,8 +6785,8 @@ impl Conductor<'_> {
                 .into_iter()
                 .find(|row| row.id == job);
             let model = job_model(row.as_ref());
-            let head = Facts::fold(&self.events(spec.ticket)?)
-                .worktree
+            let head = self
+                .worktree_of(spec.ticket)?
                 .and_then(|worktree| self.git.current_head(&worktree).ok())
                 .map_or_else(|| "unknown".to_string(), |head| head.0);
             let about = Evidence {

@@ -102,6 +102,8 @@ pub struct Facts {
     /// The `review` node each finding was raised under, with a verify's new
     /// findings under the node it was the job of.
     pub raised_under: Vec<(String, FindingId)>,
+    /// The newest review of each kind and node (review-rounds.md, 1i).
+    pub last_reviews: Vec<super::supersede::LastReview>,
     pub open_findings: Vec<FindingId>,
     /// Of the open findings, the `UNDECIDED` ones the last verify held for
     /// surveyor. The merge waits on them.
@@ -1049,6 +1051,7 @@ impl Facts {
                     kind,
                     causes,
                     node,
+                    commit,
                     ..
                 } => {
                     if *kind == ReviewKind::Merge {
@@ -1063,6 +1066,7 @@ impl Facts {
                         facts.reviewed_nodes.push(node.to_string());
                     }
                     facts.raise(node, findings);
+                    facts.supersede(*kind, node, commit, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
                 Event::Fixed {
