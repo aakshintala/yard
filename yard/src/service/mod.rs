@@ -15,6 +15,7 @@ pub mod hosts;
 mod lines;
 pub mod owner;
 pub mod reload;
+pub mod roles_d;
 pub mod server;
 pub mod slot;
 pub mod tokens;
