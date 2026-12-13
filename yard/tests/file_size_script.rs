@@ -500,13 +500,7 @@ fn on_a_pr_lowering_or_deleting_an_unchanged_file_entry_fails() {
         "{text}"
     );
 
-    let (ok, text) = ceilings_change(
-        "delete-other",
-        1400,
-        "1700 yard/src/big.rs\n",
-        1400,
-        "",
-    );
+    let (ok, text) = ceilings_change("delete-other", 1400, "1700 yard/src/big.rs\n", 1400, "");
     assert!(!ok, "{text}");
     assert!(
         text.contains("of 1700 was deleted, but this PR did not change the file"),
@@ -555,23 +549,11 @@ fn on_a_pr_a_changed_file_entry_may_be_lowered_to_its_size_and_no_lower() {
 
 #[test]
 fn on_a_pr_a_changed_file_entry_may_be_deleted_only_at_or_under_the_fail_line() {
-    let (ok, text) = ceilings_change(
-        "delete-own-ok",
-        1700,
-        "1700 yard/src/big.rs\n",
-        1500,
-        "",
-    );
+    let (ok, text) = ceilings_change("delete-own-ok", 1700, "1700 yard/src/big.rs\n", 1500, "");
     assert!(ok, "{text}");
     assert!(text.contains("0 failed"), "{text}");
 
-    let (ok, text) = ceilings_change(
-        "delete-own-over",
-        1700,
-        "1700 yard/src/big.rs\n",
-        1600,
-        "",
-    );
+    let (ok, text) = ceilings_change("delete-own-over", 1700, "1700 yard/src/big.rs\n", 1600, "");
     assert!(!ok, "{text}");
     assert!(
         text.contains("of 1700 was deleted, but the file has 1600 lines, over 1500"),
@@ -609,7 +591,9 @@ fn on_main_files_over_their_ceiling_get_one_warning_annotation() {
         .collect();
     assert_eq!(
         notes,
-        ["::warning title=file-size::2 files over their ceiling on main: yard/src/big.rs (1601 > 1600), yard/src/new.rs (1502 > 1500)"],
+        [
+            "::warning title=file-size::2 files over their ceiling on main: yard/src/big.rs (1601 > 1600), yard/src/new.rs (1502 > 1500)"
+        ],
         "{text}"
     );
 
