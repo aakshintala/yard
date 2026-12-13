@@ -18,7 +18,7 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
 # t-667 (repos.md S7): System's hosts[] gains cpu_pressure beside the other host fields
-3328 yard/docs/design/console-api.md
+1828 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 # t-649: briefs per repo; raised to the size after the change
 5844 yard/src/activations.rs
@@ -29,6 +29,8 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 17908 yard/src/cli.rs
+# t-660 (D7): the shipped PR body holds no decisions; its test, and a repo's own pr.md for the tests of {decisions}, beside the unpark-note tests they share helpers with
+17977 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -42,7 +44,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-4772 yard/src/conductor/position.rs
+# t-634: Facts keeps the newest review per node and calls supersede; the rule and its tests are in conductor/supersede.rs
+4776 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-608: lease_override lets tests run a claim lease of milliseconds
 # t-649: briefs per repo; raised to the size after the change
@@ -50,9 +53,12 @@
 # t-667 (repos.md S7): [hosts.<name>] max_cpu_pressure and build_threads live beside the host's other guard keys
 6821 yard/src/config.rs
 # t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
-7397 yard/src/dispatcher.rs
+7398 yard/src/dispatcher.rs
 2603 yard/src/import.rs
-7397 yard/src/dispatcher.rs
+7398 yard/src/dispatcher.rs
+6799 yard/src/config.rs
+# t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
+7398 yard/src/dispatcher.rs
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 2612 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
@@ -98,7 +104,11 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): an in-process host's runner takes its build_threads where it takes test_threads; a restart restores the last build start
-2682 yard/src/service/mod.rs
+2720 yard/src/service/mod.rs
+# t-597: LiveLanes::pass_on split out of pass so a test drives the production pass wiring
+2720 yard/src/service/mod.rs
+# t-550: Shared holds the disk lock that serializes clears and local disk reads
+2720 yard/src/service/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 3373 yard/src/service/server.rs
@@ -119,7 +129,9 @@
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-667 (repos.md S7): the cpu_readings module and its export
-1685 yard/src/store/mod.rs
+# t-634: the supersede module and the migration's data step add two lines
+# t-667 (repos.md S7): the cpu_readings module and its re-export, after the merge with main
+1687 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2301 yard/src/store/parks.rs
@@ -141,7 +153,7 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: the Order literal gains the order's ending brief field
 # t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
-9353 yard/src/worker/tests.rs
+9354 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -152,6 +164,8 @@
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-644: after merging main (D-644-4)
 17599 yard/tests/end_to_end.rs
+# t-660 (D7): tests that a closed ticket's decisions, console posts and close reason reach neither the issue nor the PR
+17650 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs

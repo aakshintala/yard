@@ -21,7 +21,7 @@ The tickets are ones the old tools have already closed, and both arms run each o
 | Order | Both arms of a pair run at the same time. Rulings are held equal by replay (section 6), not by order |
 | End of a ticket | Merged into its mirror, or stopped by the rules of section 8 |
 
-Why a pair of mirrors for each ticket, and not one mirror per arm or one in all: a mirror's base moves when a ticket merges into it. With one in all, the arm that merges second builds on the first arm's change. With one per arm, the two arms' bases differ from the first merge on, by two different implementations, so later pairs would not start from the same code. Rejected: one mirror per arm with a base branch per pair, which would leave two repos to make in place of twenty. It needs each system to take a base branch per ticket: in the old tools a setting read at about 130 places in 15 scripts, some of them the code that decides whether a commit has landed, and in yard a change across the conductor, both ports, the job runner and the worker. That is new code in both systems just before they are measured, for tools that are deleted after the switch. A mirror per pair needs only the repo setting of E1. The eval is expected to run once or twice; a later run makes its own mirrors (section 8.1).
+Why a pair of mirrors for each ticket, and not one mirror per arm or one in all: a mirror's base moves when a ticket merges into it. With one in all, the arm that merges second builds on the first arm's change. With one per arm, the two arms' bases differ from the first merge on, by two different implementations, so later pairs would not start from the same code. Rejected: one mirror per arm with a base branch per pair, which would leave two repos to make in place of twenty. It needs each system to take a base branch per ticket: in the old tools a setting read at about 130 places in 15 scripts, some of them the code that decides whether a commit has landed, and in yard a change across the conductor, both ports, the job runner and the worker. That is new code in both systems just before they are measured, for tools that are deleted after the switch. A mirror per pair needs only the old tools' repo setting (section 3). The eval is expected to run once or twice; a later run makes its own mirrors (section 8.1).
 
 Why mirrors and not forks: an account cannot fork its own repo, and a pull request opened from a fork defaults its base to the parent, so a lane could open a PR against the real repo. A mirror is a new repo that receives one push of the pinned commit, as its base branch and has no parent.
 
@@ -40,7 +40,9 @@ Why mirrors and not forks: an account cannot fork its own repo, and a pull reque
 | Issue numbers | Pair `NN`'s ticket is issue `NN` on both of its mirrors. The mirror script first files and closes `NN` minus 1 placeholder issues, each with the title `placeholder` and an empty body, the same on both mirrors. The old tools name a lane's session and its inbox by issue number alone, on a host and not in a run directory, so ten tickets with the same issue number would share one session name and one inbox: one live lane would make the others look live, and a ruling for one pair would reach all ten. The 10 pairs are 01 to 10, the reserves' pairs 11 to 16, one for each of the six reserves, taken in the order the reserves are used, the smoke pair 20; no lane inbox below 100 exists on either host from the real repo. The first pull request on a mirror is then `NN` plus 1 in both arms. Rejected: a namespace setting in the old tools for session names and inboxes; it changes four scripts the eval is meant to measure unchanged |
 | After | The mirrors are archived when the report is written. Before that, the run's evidence is copied under `eval/<run>/` in yard's repo: both arms' squashed diffs, the judge's inputs and scores, the ruling log, and each ticket's CI results and layer A rows, so every link in the report resolves without a mirror. A run's mirrors are deleted once its report is accepted, and not before. Deletion is the owner's step: it needs a credential that deletes repos, which no script or role of the eval holds. During a run nothing is deleted (section 8). Nothing is carried back to the real repo by the eval: every ticket's fix is already there |
 
-UNVERIFIED: that the product repo's CI passes on a mirror at the pinned commit with no change. E2 checks it on a smoke pair, with the order above (a workflow can be disabled while Actions are off and the repository's default branch is the staging one), two more mirrors made the same way that carry no ticket of the 10 and are archived after.
+UNVERIFIED: that the product repo's CI passes on a mirror at the pinned commit with no change. The mirror script checks it on a smoke pair, with the order above (a workflow can be disabled while Actions are off and the repository's default branch is the staging one), two more mirrors made the same way that carry no ticket of the 10 and are archived after.
+
+The old tools take their repo from one setting. Every place in them that names the product repo reads that setting, with the product repo as its default, so each run directory works against its own mirror; the brief templates take the repo's name and checkout path as values. A ticket started with the setting pointing at a mirror opens its PR, reads its rulings and merges there, and makes no call to the product repo. A wrapper runs the old tools' lane check once per run directory, each with its own repo setting, and prints one list with the pair on every line. It gives one combined inbox whose entries are named by pair; a pair's ticket number is its pair number, so the lanes' own inboxes and session names do not collide. It prints a line only for a mirror with a live lane or a line that is not live, and prints the summary lines once. The lane check and the old tools' shared library are otherwise unchanged. The guard that limits which repos a lane's GitHub calls may reach is not changed: adding a repo to it widens a permission and is done apart, by the owner.
 
 ## 4. The tickets
 
@@ -83,10 +85,10 @@ Role work is part of what is compared: the old tools spend a large share of thei
 | Part | Rule |
 |---|---|
 | `old` arm | A scheduler session and one orchestrator session per ticket, started for the eval. The live sessions that run the real repo take no part |
-| One scheduler, one view | The `old` arm's scheduler is one session for all ten mirrors, as one session schedules every lane of the real repo today. So that ten repos do not charge it work it does not do today, a wrapper (E1) gives it one combined lane list and one combined inbox across the ten run directories. A new scheduler session is started for each run of the eval, from the role's document: a resumed one carries the last run's rulings |
+| One scheduler, one view | The `old` arm's scheduler is one session for all ten mirrors, as one session schedules every lane of the real repo today. So that ten repos do not charge it work it does not do today, a wrapper (section 3) gives it one combined lane list and one combined inbox across the ten run directories. A new scheduler session is started for each run of the eval, from the role's document: a resumed one carries the last run's rulings |
 | What the eval's scheduler gets | Its own run directories, its own role name for reports, its own copy of the scheduler's scripts, and the scheduler's standing rules: its authority lines, its round cap, its job models as section 5 pins them, and its recipes for steering, parking and launching. Not the live scheduler's history of the real repo, which would give the `old` arm context the `yard` arm lacks |
 | `yard` arm | Roles as roles.md activations, from the charter drafts of move.md section 9. The eval is where those drafts are first tested |
-| Rulings | One ruling role serves both arms and never sees a diff from either. It rules from the question's text, which reaches it through the eval's script with the arm, branch and session names removed (E3): the wording of a system's questions would otherwise tell it which arm is asking |
+| Rulings | One ruling role serves both arms and never sees a diff from either. It rules from the question's text, which reaches it through the eval's script with the arm, branch and session names removed: the wording of a system's questions would otherwise tell it which arm is asking |
 | Replay | Every ruling goes into one log, keyed by its question. When an arm asks what is materially a question already in the log, it gets the logged answer word for word. A new question is answered fresh and marked so. The first of two like questions to be logged is the fresh one; the second is a replay even if it was asked before the answer was written |
 | Cost of a ruling | The ruling log records the measured cost of each fresh answer. A ticket's cost row adds that cost for every arm that asked, replayed or not, and the report also shows the ruling charge in its own column, so a reader can take it out. The count of rulings asked is kept per arm |
 | Frozen memory | No wiki page, ADR or lesson is written from the eval until both arms of every pair have ended, so one arm's finding cannot reach the other through shared memory |
@@ -164,10 +166,10 @@ The report leads with the measured figure. Where the two figures give different 
 | Load | The host's count of running lanes is recorded when each eval lane starts, so a slow ticket can be checked against load |
 | Stopping a ticket | An arm's ticket stops when it has cost more than three times the dearer arm's median so far, or, until three pairs have ended, more than `eval/config`'s fixed cap (40 dollars to start), or has waited 24 hours on anything but quota or a ruling. It is recorded as not merged, with the reason |
 | A bug in a system | A tooling bug that stops a ticket is that arm's result for that ticket. It is filed and may be fixed, but the ticket is not run again |
-| A bug in the eval's setup | A fault in a mirror's CI or in a script of E3 is fixed, and that ticket is dropped from the run in both arms. Its pair of mirrors is archived, and the next reserve of its stratum takes its place in a new pair. The ticket is not run again: an archived mirror can still be listed and read, so a lane could find the first attempt's answer, and deleting a mirror needs a credential the eval is not given. No other pair is touched. Whether a fault is the setup's or a system's is the ruling role's call, made from the fault's description with the arm removed. The ruling role is shown neither arm's state on that ticket, so the call is blind to outcomes even when the other arm has already ended. A dropped ticket's rulings are kept out of replay: a like question from another pair is answered fresh and marked as also asked in the dropped one. When a third ticket would be dropped, the run stops and its result is Not ready. The report lists every ticket dropped and why |
+| A bug in the eval's setup | A fault in a mirror's CI or in a collection script (section 7) is fixed, and that ticket is dropped from the run in both arms. Its pair of mirrors is archived, and the next reserve of its stratum takes its place in a new pair. The ticket is not run again: an archived mirror can still be listed and read, so a lane could find the first attempt's answer, and deleting a mirror needs a credential the eval is not given. No other pair is touched. Whether a fault is the setup's or a system's is the ruling role's call, made from the fault's description with the arm removed. The ruling role is shown neither arm's state on that ticket, so the call is blind to outcomes even when the other arm has already ended. A dropped ticket's rulings are kept out of replay: a like question from another pair is answered fresh and marked as also asked in the dropped one. When a third ticket would be dropped, the run stops and its result is Not ready. The report lists every ticket dropped and why |
 | Frozen systems | Before the first pair is claimed, the commit of each system is recorded, and neither system changes until the run ends. For `yard` the system is the instance of section 8.2, not the `yardd` that runs the real repos, which goes on changing. A system's bug found in mid-run is that arm's result for the ticket, as above, and is fixed after the run. If an arm cannot go on at all without a fix, the run stops: its result is Not ready when the arm is `yard`, and Not settled when it is `old`, and a later run starts from new recorded commits |
 | The real repo | Untouched. The fence of move.md section 6 and the old tools' own guards stay as they are; the eval's sessions are configured for the mirrors only |
-| The run stops early | When a rule of this section stops the whole run (a third setup drop, or an arm that cannot go on without a fix), the run winds down at once (D-189-1). Tickets in flight are stopped and recorded as stopped by the run, with the step each had reached; they count for neither arm. Pairs not started are logged as not owed. E5 closes with the partial table, the result's name (Not ready or Not settled) and the fault that stopped it. The table says which rows are complete pairs; no figure is computed from an incomplete pair. A later run starts from new commits and a new log; nothing of the stopped run carries into it but the fault's ticket. Rejected: letting started tickets run to their end first. The result is already fixed by this section, their numbers could not be used, and they hold lanes meanwhile |
+| The run stops early | When a rule of this section stops the whole run (a third setup drop, or an arm that cannot go on without a fix), the run winds down at once. Tickets in flight are stopped and recorded as stopped by the run, with the step each had reached; they count for neither arm. Pairs not started are logged as not owed. The run closes with the partial table, the result's name (Not ready or Not settled) and the fault that stopped it. The table says which rows are complete pairs; no figure is computed from an incomplete pair. A later run starts from new commits and a new log; nothing of the stopped run carries into it but the fault's ticket. Rejected: letting started tickets run to their end first. The result is already fixed by this section, their numbers could not be used, and they hold lanes meanwhile |
 
 ### 8.1 A later run
 
@@ -189,11 +191,17 @@ The `yard` arm runs on a second `yardd`, started for the run, and not on the one
 | Host and caps | One host, the one the pairs run on, with no worker: its jobs run inside it. `lanes = 2`, the `yard` arm's half of two pairs, and `builds = 1`. The two instances do not know of each other, so for the run's length the real `yardd`'s caps on that host are lowered by the 4 lanes of section 8 and by 1 build, with `yard caps`. `yard caps` keeps its values in the store, so the caps as they were are written in the run's log first and set back when the run ends, by its last pair or by an early stop |
 | Quota | Both instances draw on the same subscriptions. Each reads quota for itself; the eval's spend shows to the real `yardd` only as less quota |
 | Start and end | Started before the first pair is claimed and stopped when the run ends. Its directory is kept until the evidence of section 3 is merged, then removed. No service is installed for it |
-| Measuring | The collection script of E3 is given this instance's database file: `measure.py row --arm yard --db <file>` |
+| Measuring | The collection script is given this instance's database file: `measure.py row --arm yard --db <file>` |
 
-UNVERIFIED: that two `yardd` processes of different commits run on one machine without sharing anything outside their directories. The smoke pair of E2 is archived before the run, so the check has a pair of its own. Its number is added to the `pairs` of `eval/config` before the run starts, apart from the run's pairs, the reserves' and the smoke pair's. `mirror.py make` makes both of its mirrors at the pinned commit. The role writes one throwaway ticket, as E2 did for the smoke pair, and `mirror.py file` files it on both. The check uses the `yard` arm's mirror only, and `mirror.py archive` archives both when the check has passed. Before the first pair is claimed a second instance is started from a candidate commit, and `yard status` is read from both. Then the throwaway issue on the check pair's `yard`-arm mirror is run through a build job and a check in the second instance while the real `yardd` has a lane and a build running, and each instance's job directories, worktrees, temporary paths and build cache are compared. Anything the two share (a lock, a temporary path, a build cache server) is filed as a bug and fixed, and the check is run again on the commit that holds the fix, on a new check pair with a new throwaway ticket: the first pair's ticket has been built, and `mirror.py file` does not file a second. When an attempt ends, passed or not, its throwaway ticket's jobs are stopped and the ticket is closed in the second instance, so nothing resumes it, and then its check pair is archived; each check pair has its own number in `eval/config`. The commit that passes is the one recorded, and the run's instance is built from it.
+UNVERIFIED: that two `yardd` processes of different commits run on one machine without sharing anything outside their directories. The smoke pair is archived before the run, so the check has a pair of its own. Its number is added to the `pairs` of `eval/config` before the run starts, apart from the run's pairs, the reserves' and the smoke pair's. `mirror.py make` makes both of its mirrors at the pinned commit. The role writes one throwaway ticket, as for the smoke pair, and `mirror.py file` files it on both. The check uses the `yard` arm's mirror only, and `mirror.py archive` archives both when the check has passed. Before the first pair is claimed a second instance is started from a candidate commit, and `yard status` is read from both. Then the throwaway issue on the check pair's `yard`-arm mirror is run through a build job and a check in the second instance while the real `yardd` has a lane and a build running, and each instance's job directories, worktrees, temporary paths and build cache are compared. Anything the two share (a lock, a temporary path, a build cache server) is filed as a bug and fixed, and the check is run again on the commit that holds the fix, on a new check pair with a new throwaway ticket: the first pair's ticket has been built, and `mirror.py file` does not file a second. When an attempt ends, passed or not, its throwaway ticket's jobs are stopped and the ticket is closed in the second instance, so nothing resumes it, and then its check pair is archived; each check pair has its own number in `eval/config`. The commit that passes is the one recorded, and the run's instance is built from it.
 
 Rejected: one `yardd`, frozen for the run. It keeps one board and one set of caps, and costs yard a week or more of undeployed merges while the switch is being built. Rejected: the eval's tickets in the real store with only the binary pinned. The store's schema moves with the binary, and the eval's tickets and parks would sit on the board the roles work from.
+
+### 8.3 Who runs the draw and the run
+
+A lane cannot do the draw: it may not file on the mirrors or write the triage role's text. The draw's tools are commands in `eval/`, with a README that gives the steps in order, and the triage role runs them before either arm starts, in this order: it names the cutoff, lists what the pool leaves out and sizes the pool; it draws; it writes the frozen text of each drawn issue and each reserve, and runs its check; it records the run start with `draw.py start`, after which nothing is passed over; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
+
+No lane runs the eval either: the role that runs `yardd` drives it, with the triage role. The lanes file is written from the old tools' journals before the pool is built. The check of section 8.2 passes on the recorded commit, its check pair is archived, and the run's second `yardd` is built from that commit and started, before the first pair is claimed. When section 8 stops the whole run early, a ticket of the 10 has ended when it ended in both arms or was stopped by the run's wind-down.
 
 ## 9. The report
 
@@ -232,88 +240,12 @@ Ten tickets show a large difference and hide a small one. The report says so, an
 
 | Needed | From |
 |---|---|
-| The import, and labels, milestone and branch on a ticket | move.md V1, V2 |
-| Per-repo settings and required checks | repos.md S1 onward |
-| A list of models per step by tier | models.md M1 |
+| The import, and labels, milestone and branch on a ticket | move.md (The import) and move.md (Fields a ticket gains) |
+| Per-repo settings and required checks | repos.md (Settings a repo owns) and repos.md (Which checks count) |
+| A list of models per step by tier | models.md (A list per step) |
 | Jobs record all four token counts and cost | The ticket filed for it |
-| Brief assembly for role activations | roles.md R4 |
+| Brief assembly for role activations | roles.md (The brief) |
 | Charter drafts | move.md section 9 |
-| The old tools read their repo from one setting | E1 |
+| The old tools read their repo from one setting | Section 3 |
 
-Identities enforcement, the box install and parks P2 to P5 are not needed: the eval runs on the host yard runs on today, on its own `yardd` (section 8.2).
-
-## 12. Tickets
-
-### E1. The old tools take their repo from one setting
-
-In the old tools' repo, not yard's. Done when:
-
-- [ ] Every place that names the product repo reads one setting instead, with the product repo as its default, so each run directory works against its own mirror; the brief templates take the repo's name and checkout path as values.
-- [ ] A ticket started with the setting pointing at a scratch repo opens its PR, reads its rulings and merges there, and makes no call to the product repo.
-- [ ] A wrapper runs the lane check once per run directory, each with its own repo setting, and prints one list with the pair on every line. It gives one combined inbox whose entries are named by pair; a pair's ticket number is its pair number (section 3), so the lanes' own inboxes and session names do not collide. It prints a line only for a mirror with a live lane or a line that is not live, and prints the summary lines once. The lane check and the shared library are otherwise unchanged.
-- [ ] The guard that limits which repos a lane's GitHub calls may reach is not changed by this ticket. Adding a repo to it widens a permission and is done apart, by the owner.
-
-### E2. The mirrors
-
-Done when:
-
-- [ ] One script makes a pair of mirrors as section 3 gives, and one archives a pair. Neither script can delete a mirror. A test shows pair 07's first open issue is number 7 on both mirrors, after six closed placeholders. The placeholders are filed before any other issue or pull request on a mirror, and the script that files a pair's ticket fails as a setup fault unless issue `NN` is open on both mirrors and carries the ticket's title. A test shows a mirror made from a clone holding later commits, other branches and tags has one ref and no commit past the pinned one.
-- [ ] On the smoke pair, CI is green at the pinned commit with the same required checks as the product repo.
-- [ ] Each of the `yard` arm's mirrors is a configured repo of yardd with one-model lists per step and tier; `yard doctor` passes for each.
-- [ ] The `old` arm's clones and worktree root exist, and E1's setting names each ticket's mirror.
-- [ ] One throwaway issue has been run to merge by each arm on the smoke pair, and the smoke pair is archived. The 10 pairs' mirrors are made after that and hold nothing but the pinned commit.
-
-### E3. The collection script and the blind strip
-
-In yard's repo under `eval/`. Done when:
-
-- [ ] One command, given a ticket and an arm, prints the layer A row of section 7 from that arm's records, and names each field it could not fill.
-- [ ] The cost of an `old` ticket is the sum of section 7.1's sources, with the estimated part apart; a test covers the even split of a shared turn. Delegated jobs are joined by worktree path under the eval's root, never by a time window: the real repo's jobs run on the same host at the same time.
-- [ ] One command prints a ticket's measured and scaled share of the scheduler's fixed work, as section 7.1 defines them; a test covers a tick that also acted on a ticket, one that cost less than F, and a no-op tick that cost more. The command records the size of the wrapper's output at each tick; where that is more than a twentieth of a tick's tokens, the report gives F with and without it.
-- [ ] One command writes the judge's input for a merged ticket: the frozen issue and the squashed diff with names, trailers, harness markers and PR numbers removed. A test shows a diff from each arm is not told apart by any string the strip should remove.
-- [ ] The rubric of section 7 is a file the judge is given word for word.
-- [ ] One command passes a question to the ruling role with the arm, branch and session names removed, and writes the question, its match if any and the answer to the ruling log.
-
-### E4. The draw and the frozen issues
-
-Done when:
-
-A lane cannot do the draw itself: it may not file on the mirrors or write the triage role's text. So this ticket builds the tools, and a role runs them as E5's first step (D-188-3). This ticket is done; E7 changes its tools to the closed pool and removes the commands it built to mark issues on the product repo.
-
-- [ ] One command draws: from a pool file with each issue's size and a seed it writes, into `eval/`, every seed tried, the 10 drawn and each stratum's two reserves in order, with the check of each reserve against section 4's rules. Tests cover the type check, a redraw with the seed plus one, and a reserve that fails a rule.
-- [ ] One command files each pair's issue on both of its mirrors from the frozen text, so it carries the pair's number on both (test).
-- [ ] The README in `eval/` gives the steps in order, with the exact commands, for the role that runs them.
-
-### E5. The run
-
-Blocked on E1 to E4, E7 and section 11. No lane does this ticket: it is a run that the role that runs `yardd` drives, with the triage role, and it has no build job. It is closed by hand with the evidence's pull request. Done when:
-
-- [ ] The lanes file has been written from the old tools' journals, before the pool is built.
-- [ ] The check of section 8.2 has passed on the recorded commit, its check pair is archived, and the run's second `yardd` is built from that commit and started, before the first pair is claimed.
-- [ ] The real `yardd`'s caps are set back to what the run's log recorded, whichever way the run ends.
-
-- [ ] Before either arm starts, the triage role has run the draw with E4's tools, in this order: it names the cutoff, lists what the pool leaves out and sizes the pool; it draws; it writes the frozen text of each drawn issue and each reserve, and runs its check; it records the run start with `draw.py start`, after which nothing is passed over; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
-- [ ] Each of the 10, or the reserve that took its place, has ended in both arms, merged or stopped, under section 8. A place section 8 leaves empty, because its stratum had no reserve left when its ticket was dropped, is logged and is not owed.
-- [ ] The ruling log is complete and every replay is marked.
-
-When section 8 stops the whole run early, "each of the 10 has ended in both arms" reads as: each has ended in both arms, or the run was stopped under section 8's wind-down (D-189-1).
-
-### E6. The report
-
-Done when:
-
-- [ ] The report of section 9 is merged under `docs/`, with both judges' scores, and names which of the four results holds.
-- [ ] move.md is amended as section 10 gives.
-- [ ] The evidence section 3 lists is merged under `eval/<run>/`, and a test follows every link in the report to a file in the repo, none to a mirror.
-- [ ] Every mirror is archived. The report's last section lists the mirrors to delete once it is accepted.
-
-### E7. The closed pool
-
-Changes E2's and E4's tools to the pool of section 4. Done when:
-
-- [ ] One command builds the pool file from the product repo's issues closed as completed after a cutoff: it keeps an issue only when exactly one merged pull request closes it, that pull request closes no other issue and came from a lane of the old tools, and no other merged pull request names the issue, applies section 4's left-out rules and the frozen-text rule's test that the title and body at work start can be read from the edit history, writes each issue left out with its rule, and gives each issue its pin, its size from the merged diff and its needs-plan from the work-started record. Tests run against the fake `GitHub` and cover each left-out rule, an issue closed by two pull requests, a pull request that closes two issues, an issue another merged pull request names, and a fix not opened by a lane.
-- [ ] The draw takes the closed pool as section 4 gives it: the cutoff applies to the closing date, an issue whose lane started is not rejected, and the check of file overlap is removed. Tests draw from a closed pool that fills the strata.
-- [ ] The mirror script takes each pair's pin from the draw, so pairs have different pins, and the pin of a pair that is not drawn (E2's smoke pair, section 8.2's check pair) from `eval/config`, where the triage role writes a commit of the base branch (test).
-- [ ] One command checks a frozen text against section 4's rule and names each string it rejects. A test covers a ruling id, an issue number, a pull request number, a commit after the pin and a lane branch name.
-- [ ] One command passes over a drawn issue or reserve whose frozen text failed the check, before either arm starts: it takes the next issue in the seed's order that meets every rule, checks the draw again, and logs the one passed over (test).
-- [ ] The commands that mark issues on the product repo and remove the mark are deleted, with their tests and their steps in the README in `eval/`.
+Identities enforcement, the box install, and parks.md's wait conditions, stale-park alert, rounds-report counts and moves are not needed: the eval runs on the host yard runs on today, on its own `yardd` (section 8.2).

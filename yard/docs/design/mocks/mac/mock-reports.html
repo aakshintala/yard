@@ -1,0 +1,287 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway: the Reports place. Never committed as an example. -->
+<html lang="en"><head><meta charset="utf-8"><title>Yard reports (mock)</title>
+<style>
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
+/* tokens: mock-mac.html's, plus state inks and label chips */
+:root { --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff;
+  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --tint: rgba(30,90,68,.05);
+  --good: #2E7D4F; --bad: #B4412F; --lamp-ink: #7A5A00;
+  --lb-bug: #9B2C1F; --lb-bug-bd: #E5B4AC; --lb-bug-bg: #FBEDEA; --lb-urg: #8A5A00; --lb-urg-bd: #E8CF94; --lb-urg-bg: #FCF4E1; --lb-free: #33503F; --lb-free-bd: #BFD0C4; --lb-free-bg: #EEF4EF; }
+@media (prefers-color-scheme: dark) { :root { --ballast: #111613; --sheet: #161c18; --ink: #EEF1EC; --quiet: #93A097; --rule: #2A332D; --card: #1B221E;
+  --lamp-soft: #3A3115; --owner: #7FC8A4; --owner-ink: #111613; --tick: #6F8FF0; --tint: rgba(127,200,164,.06); color-scheme: dark;
+  --good: #6CC48F; --bad: #EC8A78; --lamp-ink: #F2CE5C;
+  --lb-bug: #F2A799; --lb-bug-bd: #6A3229; --lb-bug-bg: #2B1915; --lb-urg: #F2CE5C; --lb-urg-bd: #5E4A16; --lb-urg-bg: #2A2312; --lb-free: #A9D3BA; --lb-free-bd: #34503F; --lb-free-bg: #18241D; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--ballast); color: var(--ink); font: 400 15px/1.45 "Atkinson Hyperlegible Next", system-ui, sans-serif; overflow: hidden; }
+button, textarea, input { font: inherit; color: inherit; } button { cursor: pointer; }
+time, .num { font-family: system-ui, -apple-system, sans-serif; font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--tick); outline-offset: 2px; }
+/* reports: chart series, tuned per appearance; chart text stays in --quiet */
+:root { --s-merged: #2E7D4F; --s-filed: #A9B3AC; --s-p1: #2F5DA8; --s-p2: #B4412F; --s-p3: #C88A00; --s-p4: #7B3F8C; --s-other: #B8C0BA; --s-spend: #1F7A72; }
+@media (prefers-color-scheme: dark) { :root { --s-merged: #6CC48F; --s-filed: #6F7B74; --s-p1: #7AA2F7; --s-p2: #EC8A78; --s-p3: #E5B53F; --s-p4: #C792EA; --s-other: #7C8881; --s-spend: #5CC8BC; } }
+text { font-family: system-ui, -apple-system, sans-serif; font-variant-numeric: tabular-nums; fill: var(--quiet); }
+.col { max-width: 760px; margin: 0 auto; padding: 4px 28px 60px; }
+.lead { font-size: 17px; margin: 10px 0 6px; } .lead p { margin: 0 0 8px; }
+h2 { font-size: 15px; margin: 30px 0 2px; } .cap { color: var(--quiet); font-size: 13px; margin-bottom: 10px; }
+svg { width: 100%; height: auto; display: block; }
+.key { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--quiet); margin-top: 6px; } .key i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+/* the Reports card: a list of reports on the left, the open report beside it */
+.rb { flex: 1; display: flex; min-height: 0; }
+.rlist { width: 230px; flex: none; border-right: 1px solid color-mix(in srgb, var(--rule) 60%, transparent); padding: 6px 8px; overflow-y: auto; }
+.rlist .sec2 { color: var(--quiet); font-size: 12px; font-weight: 700; margin: 10px 10px 4px; }
+.rlist a { display: block; border-radius: 8px; padding: 7px 10px; color: inherit; text-decoration: none; } .rlist a:hover { background: var(--tint); }
+.rlist a.on { background: color-mix(in srgb, var(--owner) 10%, transparent); } .rlist a b { font-weight: 600; display: block; font-size: 14px; } .rlist a small { color: var(--quiet); font-size: 12px; }
+.col a { color: var(--owner); text-underline-offset: 2px; } .col a.tk { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sample { color: var(--quiet); font-size: 11px; font-weight: 400; border: 1px solid var(--rule); border-radius: 999px; padding: 0 6px; margin-left: 6px; white-space: nowrap; vertical-align: 1px; }
+/* Where yard stands: a verdict, the findings, then folded detail */
+:root { --st-good: #2E7D4F; --st-watch: #A36A00; --st-bad: #B3261E; --spark: #8E9893; }
+@media (prefers-color-scheme: dark) { :root { --st-good: #6CC48F; --st-watch: #E5B53F; --st-bad: #F08A80; --spark: #7C8881; } }
+.by { color: var(--quiet); font-size: 13px; margin: 14px 0 12px; }
+.verdict { display: flex; align-items: flex-start; gap: 14px; }
+.stp { display: inline-flex; white-space: nowrap; align-items: center; gap: 6px; flex: none; border-radius: 999px; padding: 3px 11px 3px 8px; font-size: 13px; font-weight: 700; margin-top: 2px; }
+.stp.watch { color: var(--st-watch); background: color-mix(in srgb, var(--st-watch) 13%, transparent); }
+.verdict p { margin: 0; font-size: 20px; font-weight: 500; line-height: 1.4; }
+.strip { display: grid; grid-template-columns: 1.15fr 1.7fr .85fr .85fr; column-gap: 18px; align-items: flex-start; margin: 22px 0 6px; }
+.step { min-width: 0; display: grid; grid-template-columns: 22px 1fr; column-gap: 8px; position: relative; }
+
+.step .c { grid-row: span 2; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--rule); box-sizing: border-box; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--quiet); }
+.step b { font-size: 13px; font-weight: 600; line-height: 1.3; padding-top: 3px; }
+.step small { font-size: 12px; color: var(--quiet); line-height: 1.35; }
+.step.now .c { background: var(--owner); border-color: var(--owner); color: var(--owner-ink, #fff); }
+.here { font-size: 11px; font-weight: 700; color: var(--owner); border: 1px solid color-mix(in srgb, var(--owner) 40%, transparent); border-radius: 999px; padding: 0 6px; margin-right: 6px; vertical-align: 1px; }
+.shead { font-size: 13px; font-weight: 600; color: var(--quiet); margin: 30px 0 4px; }
+.finds { border-top: 1px solid color-mix(in srgb, var(--rule) 70%, transparent); }
+.f { border-bottom: 1px solid color-mix(in srgb, var(--rule) 70%, transparent); }
+.f > summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto 16px; column-gap: 12px; row-gap: 4px; padding: 16px 4px; align-items: center; }
+.f > summary::-webkit-details-marker { display: none; } .f > summary:hover { background: var(--tint); }
+.f > summary:focus-visible { outline: 2px solid var(--owner); outline-offset: -2px; border-radius: 6px; }
+.f .mark { display: grid; place-items: center; } .f .claim { font-size: 15px; font-weight: 600; }
+.f .fig { display: flex; align-items: center; gap: 10px; justify-content: flex-end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.f .fig b { font-size: 15px; font-weight: 700; } .f .fig small { font-size: 12px; color: var(--quiet); margin-left: 3px; font-weight: 400; }
+.f .chev { color: var(--quiet); display: grid; place-items: center; transition: transform .15s; text-align: center; } .f[open] .chev, .fold[open] .chev { transform: rotate(90deg); }
+.f .doing { grid-column: 2 / 4; font-size: 13px; color: var(--quiet); line-height: 1.45; }
+.nofile { color: var(--st-watch); font-weight: 600; }
+.f .more { padding: 0 4px 20px 38px; font-size: 14px; }
+.f .more p { margin: 0 0 12px; max-width: 620px; }
+.ev { font-size: 12px; font-weight: 600; color: var(--quiet); margin: 14px 0 6px; }
+table.t { border-collapse: collapse; width: 100%; font-size: 13px; } table.t td, table.t th { padding: 6px 8px 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--rule) 50%, transparent); text-align: left; vertical-align: baseline; }
+table.t th { font-weight: 600; color: var(--quiet); font-size: 12px; } table.t .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hb { display: grid; grid-template-columns: 170px minmax(0, 1fr) 44px; gap: 8px 12px; align-items: center; font-size: 13px; }
+.hb .bar { height: 4px; border-radius: 2px; background: var(--spark); } .hb .r { text-align: right; font-variant-numeric: tabular-nums; }
+.stats { display: flex; gap: 40px; } .stats div { display: flex; flex-direction: column; } .stats b { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; } .stats small { color: var(--quiet); font-size: 12px; max-width: 200px; }
+.thin { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--s-filed) 35%, transparent); overflow: hidden; width: 140px; } .thin i { display: block; height: 100%; border-radius: 2px; background: var(--s-merged); }
+.fold { border-bottom: 1px solid color-mix(in srgb, var(--rule) 70%, transparent); } .folds { margin-top: 24px; border-top: 1px solid color-mix(in srgb, var(--rule) 70%, transparent); }
+.fold > summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: 16px auto minmax(0, 1fr); gap: 12px; align-items: center; padding: 14px 4px; }
+.fold > summary::-webkit-details-marker { display: none; } .fold > summary:hover { background: var(--tint); }
+.fold > summary b { font-size: 13px; font-weight: 600; color: var(--quiet); } .fold > summary span:last-child { font-size: 13px; color: var(--quiet); }
+.fold .in2 { padding: 0 4px 18px 32px; }
+.chart .pt rect { fill: transparent; } .chart .pt circle, .chart .pt line { opacity: 0; } .chart .pt:hover circle, .chart .pt:hover line { opacity: 1; }
+.spk .sp2 circle.h { fill: transparent; } .spk .sp2:hover circle.h { fill: var(--spark); }
+ol.next { margin: 0; padding-left: 20px; font-size: 14px; } ol.next li { padding: 5px 0; } ol.next small { color: var(--quiet); margin-left: 6px; }
+.rlist a.st { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; } .rlist a.st svg { width: 15px; height: 15px; margin-top: 3px; }
+.rt { font-size: 22px; font-weight: 700; margin: 16px 0 0; } .rt + .by { margin-top: 4px; }
+.stp.good { color: var(--st-good); background: color-mix(in srgb, var(--st-good) 12%, transparent); }
+.f .fig .sample { margin-left: 0; }
+</style>
+<meta http-equiv="Cache-Control" content="no-cache">
+</head><body><div id="app"></div>
+<script src="cards-shell.js"></script>
+<script>
+const D = {"days": ["01 Dec", "02 Dec", "03 Dec", "04 Dec", "05 Dec", "06 Dec", "07 Dec", "08 Dec"], "merged": [2, 18, 63, 27, 37, 32, 32, 23], "filed": [7, 65, 126, 27, 63, 75, 40, 30], "parks": {"01 Dec": {"job_failed": 2, "pr_closed": 1, "questions": 2}, "02 Dec": {"job_failed": 11, "merge_conflict": 12, "questions": 14, "pass_failed": 2, "head_moved": 2, "no_progress": 1, "ci_failed": 5, "round_limit": 2, "surveyor": 2}, "03 Dec": {"questions": 48, "job_failed": 30, "round_limit": 9, "nothing_built": 2, "ci_failed": 3, "finding_stuck": 27, "merge_conflict": 59, "surveyor": 3, "pass_failed": 4}, "04 Dec": {"pass_failed": 1, "job_failed": 6, "merge_conflict": 4, "finding_stuck": 22, "surveyor": 2, "questions": 18, "merge_refused": 2}, "05 Dec": {"merge_conflict": 14, "workflow_edit": 3, "questions": 30, "finding_stuck": 11, "job_failed": 38, "nothing_built": 2, "cause_not_found": 1, "round_limit": 1, "head_moved": 4, "spec_gap": 7, "surveyor": 3}, "06 Dec": {"finding_stuck": 14, "questions": 27, "round_limit": 5, "job_failed": 23, "workflow_edit": 2, "spec_gap": 6, "ci_missing": 3, "surveyor": 3, "merge_conflict": 4, "imported": 6, "environment": 5, "ci_failed": 1, "pass_failed": 1}, "07 Dec": {"spec_gap": 7, "questions": 20, "finding_stuck": 13, "job_failed": 14, "environment": 4, "pass_failed": 1, "cause_not_found": 1, "merge_conflict": 3, "ci_failed": 5, "workflow_edit": 1, "round_limit": 1}, "08 Dec": {"merge_conflict": 3, "job_failed": 21, "workflow_edit": 5, "questions": 8, "ci_failed": 3, "pass_failed": 2, "spec_gap": 2, "finding_stuck": 3, "cause_not_found": 1, "stopped": 3}}, "cost": [0, 0, 26.33, 227.2, 266.59, 278.37, 274.36, 181.76], "causes": [["implementation", 1411], [null, 149], ["test_gap", 112], ["disputed", 64], ["spec_gap", 16], ["older", 15], ["regression", 5]]};
+const W = 700, H = 170, P = 26;
+const bars = (series, colors, fmt = v => v) => {
+  const n = D.days.length, bw = (W - P) / n, max = Math.max(...D.days.map((_, i) => series.reduce((s, ser) => s + ser[i], 0))) || 1;
+  let g = "";
+  D.days.forEach((d, i) => { let y = H - 20; const x = P + i * bw;
+    if (series.length === 2 && colors.pair) { series.forEach((ser, k) => { const h = (H - 36) * ser[i] / max; g += `<rect x="${x + 6 + k * (bw - 12) / 2}" y="${H - 20 - h}" width="${(bw - 14) / 2}" height="${h}" rx="2" style="fill:${colors.c[k]}"/>`; if (ser[i]) g += `<text x="${x + 6 + k * (bw - 12) / 2 + (bw - 14) / 4}" y="${H - 24 - h}" font-size="10" text-anchor="middle">${fmt(ser[i])}</text>`; }); }
+    else { series.forEach((ser, k) => { const h = (H - 36) * ser[i] / max; y -= h; g += `<rect x="${x + 8}" y="${y}" width="${bw - 16}" height="${h}" style="fill:${colors.c[k]};stroke:var(--sheet);stroke-width:1"/>`; }); const tot = series.reduce((s, ser) => s + ser[i], 0); if (tot) g += `<text x="${x + bw / 2}" y="${y - 4}" font-size="10" text-anchor="middle">${fmt(tot)}</text>`; }
+    g += `<text x="${x + bw / 2}" y="${H - 4}" font-size="11" text-anchor="middle">${d}</text>`; });
+  return `<svg viewBox="0 0 ${W} ${H}"><line x1="${P}" x2="${W}" y1="${H - 20}" y2="${H - 20}" style="stroke:var(--rule)"/>${g}</svg>`;
+};
+const sum = a => a.reduce((x, y) => x + y, 0);
+const merged = sum(D.merged), filed = sum(D.filed), cost = sum(D.cost);
+const causes = ["questions", "job_failed", "merge_conflict", "finding_stuck"], names = { questions: "Builder questions", job_failed: "Failed jobs", merge_conflict: "Conflicts with main", finding_stuck: "Stuck findings", other: "Other" };
+const pc = ["var(--s-p1)", "var(--s-p2)", "var(--s-p3)", "var(--s-p4)", "var(--s-other)"];
+const ps = [...causes.map(c => D.days.map(d => (D.parks[d] || {})[c] || 0)), D.days.map(d => sum(Object.entries(D.parks[d] || {}).filter(([k]) => !causes.includes(k)).map(([, v]) => v)))];
+const parks = sum(ps.map(sum));
+// Reports: a list of reports in the card, the open one beside it. ?r=stand (default) is the standing report; ?r=week the week's flow.
+const R = { week: "week", fiber: "fiber" }[SHELL.QS.get("r")] || "yard", FO = +SHELL.QS.get("f") || 0;
+const CHEV = `<svg width="12" height="12" viewBox="0 0 12 12"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const S = `<span class="sample" title="Not stored yet; an illustrative value">sample</span>`;
+const tk = n => `<a class="tk" href="mock-ticket.html?t=${n}">t-${n}</a>`;
+const thin = (d, t) => `<div class="thin" title="${d} of ${t} done"><i style="width:${t ? 100 * d / t : 0}%"></i></div>`;
+// Status marks: icon and colour together, never colour alone.
+const ICON = {
+  good: `<svg width="18" height="18" viewBox="0 0 18 18" role="img" aria-label="Good" style="color:var(--st-good)"><title>Good</title><circle cx="9" cy="9" r="8" fill="currentColor"/><path d="M5.4 9.2l2.4 2.4 4.8-5" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  watch: `<svg width="18" height="18" viewBox="0 0 18 18" role="img" aria-label="Watch" style="color:var(--st-watch)"><title>Watch</title><path d="M9 1.6l7.6 13.6H1.4z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 6.6v4" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="9" cy="13" r="1" fill="#fff"/></svg>`,
+  bad: `<svg width="18" height="18" viewBox="0 0 18 18" role="img" aria-label="Bad" style="color:var(--st-bad)"><title>Bad</title><circle cx="9" cy="9" r="8" fill="currentColor"/><path d="M9 4.8v5" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="9" cy="12.8" r="1.05" fill="#fff"/></svg>`,
+};
+// A 60x18 sparkline: neutral grey, 1.5px, the last point marked; each point has a tooltip.
+const spark = (vals, labels, fmt) => {
+  const w = 60, h = 18, p = 2.5, lo = Math.min(...vals), hi = Math.max(...vals), n = vals.length;
+  const x = i => p + i * (w - 2 * p) / (n - 1), y = v => h - p - (h - 2 * p) * (v - lo) / ((hi - lo) || 1);
+  return `<svg class="spk" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="overflow:visible"><polyline points="${vals.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--spark)" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${x(n - 1)}" cy="${y(vals[n - 1])}" r="2.4" fill="var(--spark)"/>${vals.map((v, i) => `<g class="sp2"><title>${labels[i]}: ${fmt(v)}</title><circle class="h" cx="${x(i)}" cy="${y(v)}" r="4"/></g>`).join("")}</svg>`;
+};
+// Filed and merged per day, 2 to 8 Dec, from the store: two thin lines, one axis, labels at the line ends.
+const lines = () => {
+  const days = D.days.slice(1), f = D.filed.slice(1), m = D.merged.slice(1), W = 640, H = 180, L = 30, Rr = 86, T = 12, B = 24;
+  const max = 140, x = i => L + i * (W - L - Rr) / (days.length - 1), y = v => T + (H - T - B) * (1 - v / max);
+  const path = a => a.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const grid = [0, 50, 100].map(v => `<line x1="${L}" x2="${W - Rr}" y1="${y(v)}" y2="${y(v)}" style="stroke:var(--rule);stroke-width:${v ? .6 : 1}"/><text x="${L - 6}" y="${y(v) + 4}" font-size="11" text-anchor="end">${v}</text>`).join("");
+  const pts = days.map((d, i) => `<g class="pt"><title>${d.replace(/^0/, "")}: ${f[i]} filed, ${m[i]} merged</title><rect x="${x(i) - 25}" y="${T}" width="50" height="${H - T - B}"/><line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${H - B}" style="stroke:var(--rule)"/><circle cx="${x(i)}" cy="${y(f[i])}" r="3.5" style="fill:var(--s-filed)"/><circle cx="${x(i)}" cy="${y(m[i])}" r="3.5" style="fill:var(--s-merged)"/><text x="${x(i)}" y="${H - 6}" font-size="11" text-anchor="middle">${d.replace(/^0/, "")}</text></g>`).join("");
+  const yf = y(f[f.length - 1]), ym = Math.max(y(m[m.length - 1]), yf + 15);
+  const end = (a, name, yy) => `<text x="${x(a.length - 1) + 8}" y="${yy + 4}" font-size="12" style="fill:var(--ink)">${name} ${a[a.length - 1]}</text>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Tickets filed and merged per day, 2 to 8 December">${grid}
+    <path d="${path(f)}" style="fill:none;stroke:var(--s-filed);stroke-width:2;stroke-linejoin:round;stroke-linecap:round"/>
+    <path d="${path(m)}" style="fill:none;stroke:var(--s-merged);stroke-width:2;stroke-linejoin:round;stroke-linecap:round"/>${pts}${end(f, "filed", yf)}${end(m, "merged", ym)}</svg>`;
+};
+// Parks by reason, from the store, 1 to 8 Dec.
+const PN = { questions: "Builder questions", job_failed: "Failed jobs", merge_conflict: "Conflicts with main", finding_stuck: "Stuck review findings", spec_gap: "Gaps in the spec", round_limit: "Round limit reached" };
+const ptot = {}; Object.values(D.parks).forEach(d => Object.entries(d).forEach(([k, v]) => { const c = PN[k] ? k : "other"; ptot[c] = (ptot[c] || 0) + v; }));
+const prow = [...Object.keys(PN).map(k => [PN[k], ptot[k] || 0]).sort((a, b) => b[1] - a[1]), ["Other reasons", ptot.other || 0]];
+const pmax = Math.max(...prow.map(r => r[1]));
+const dayParks = D.days.map((_, i) => sum(ps.map(s => s[i])));
+const perMerge = dayParks.slice(1).map((p, i) => p / D.merged[i + 1]);
+const wk = D.days.slice(1).map(d => d.replace(/^0/, ""));
+const bugDays = ["3 Dec", "4 Dec", "5 Dec", "6 Dec", "7 Dec", "8 Dec", "9 Dec"], bugs = [7, 6, 17, 19, 15, 18, 11];
+const F = [
+  { st: "bad", claim: "One flaky test costs more than everything else combined",
+    fig: `<span><b>26</b><small>failed checks</small></span><span><b>10</b><small>tickets</small></span>`,
+    doing: `Doing: ${tk(479)} (urgent) finds and fixes the test; ${tk(424)} reruns a failed test once and files it as a flake.`,
+    more: `<p>One test failed 26 local checks across 10 tickets this week. Each failure sent a ticket that was otherwise done back for another fix round, so this one test delays more merges than any other single cause. The judgement moves to watch once ${tk(479)} merges and a week passes with no repeat.</p>
+      <div class="ev">Tickets the flake stopped${S}</div>
+      <table class="t"><tr><th>Ticket</th><th>What it was doing</th><th class="r">Failed checks</th></tr>
+      <tr><td>${tk(427)}</td><td>Test waits: one shared condition helper replaces every fixed deadline</td><td class="r">4</td></tr>
+      <tr><td>${tk(428)}</td><td>Hermetic tests: child processes and temp dirs get only what the test sets</td><td class="r">3</td></tr>
+      <tr><td>${tk(433)}</td><td>Build and fix briefs: run only the tests you touched</td><td class="r">3</td></tr>
+      <tr><td>${tk(429)}</td><td>Browser tests: one settle step before measuring</td><td class="r">2</td></tr>
+      <tr><td>${tk(432)}</td><td>Lane jobs run with RUST_TEST_THREADS=4</td><td class="r">2</td></tr>
+      <tr><td colspan="2" style="color:var(--quiet)">5 more tickets</td><td class="r">12</td></tr></table>` },
+  { st: "bad", claim: "Bugs arrive faster than they are fixed",
+    fig: `<span><b>13</b><small>filed a day</small></span>${spark(bugs, bugDays, v => v + " bugs filed")}`,
+    doing: `Doing: ${tk(467)} makes a bug carry its reproduction. <span class="nofile">Nothing filed yet: closes are not dated, so fixes a day cannot be counted.</span>`,
+    more: `<p>Bugs filed a day roughly tripled after 4 Dec, from 6 to between 11 and 19. 74 of the 97 bugs are closed, but yard does not store when, so it cannot say whether fixes keep pace; the open list growing by 126 since 1 Dec says they do not. Stage 1 cannot finish while new bugs land on it each day. This moves to watch once fixes a day are measured and match filings for a week.</p>
+      <div class="ev">All tickets filed and merged a day, 2 to 8 Dec</div>${lines()}
+      <p style="font-size:13px;color:var(--quiet);margin-top:4px">The lines count every ticket, not only bugs: closes are not dated, so merges stand in for them. Since 1 Dec, 477 filed and 351 closed.</p>` },
+  { st: "watch", claim: "Tickets stop too often on their way to a merge",
+    fig: `<span><b>2.7</b><small>parks a merge</small></span>${spark(perMerge, wk, v => v.toFixed(1) + " parks a merge")}`,
+    doing: `Doing: ${tk(473)} merges one at a time per repo, ${tk(480)}. The largest share is builder questions a doc could answer.`,
+    more: `<p>${parks} parks since 1 Dec, ${(parks / merged).toFixed(1)} for every merge. Builder questions are the largest reason, ${ptot.questions} of them; they are also the cheapest to remove, since a doc that answers a question once stops it for every later ticket. Each park waits on a role, so parks set the pace more than build time does. This turns good below one park a merge.</p>
+      <div class="ev">Parks by reason, 1 to 8 Dec</div>
+      <div class="hb">${prow.map(([n, v]) => `<span>${n}</span><span><div class="bar" style="width:${100 * v / pmax}%" title="${n}: ${v}"></div></span><span class="r">${v}</span>`).join("")}</div>` },
+  { st: "watch", claim: "Fiber cannot move until the box arrives",
+    fig: `<span><b>14 Dec</b><small>box due</small></span>`,
+    doing: `Doing: ${tk(178)}, ${tk(443)}, ${tk(353)} and ${tk(350)} need no box and can go now.`,
+    more: `<p>Stage 2 runs Fiber on yard on the new box, expected the week of 14 Dec, and has no tickets filed yet. Four tickets it depends on need no box. If they merge first, stage 2 starts the day the box lands. This turns bad if the box slips past 21 Dec, or if stage 2 still has no tickets on 14 Dec.</p>
+      <div class="ev">What can go before the box</div>
+      <table class="t"><tr><td>${tk(178)}</td><td>Repos S3: build directories and checkouts per slot</td></tr><tr><td>${tk(443)}</td><td>A repo changes its ticket and PR shapes by editing two template files</td></tr>
+      <tr><td>${tk(353)}</td><td>Identities 22: the link takes the worker's issued token; the worker rotates</td></tr><tr><td>${tk(350)}</td><td>Readiness audit: P3 findings, and what a second repo needs</td></tr></table>` },
+  { st: "good", claim: "Once a ticket starts, it merges fast",
+    fig: `<span><b>13 h</b><small>median</small></span>${spark(D.merged.slice(1), wk, v => v + " merged")}`,
+    doing: `Nothing to change. Yard merges about 33 tickets a day.`,
+    more: `<p>Half of all tickets merge within 13 hours of being filed, and yard merges about 33 a day. Building is not where the time goes: it goes to the parks and the flaky test above. This moves to watch if the median passes 24 hours.</p>
+      <div class="ev">Measured</div>
+      <div class="stats"><div><b>13 h</b><small>median from filed to merged, 1 to 8 Dec; one in ten takes over 2½ days</small></div><div><b>33</b><small>merged a day, 2 to 8 Dec</small></div><div><b>58%</b><small>merged with no role stepping in${S}</small></div></div>` },
+];
+const NUMS = [["Tickets filed", "477", "1 to 9 Dec"], ["Tickets closed", "351", "1 to 9 Dec"], ["Open now", "126", "today"], ["Merged", "232", "2 to 8 Dec"], ["Merged a day", "33", "2 to 8 Dec"],
+  ["Median, filed to merged", "13 h", "1 to 8 Dec"], ["Slowest tenth, filed to merged", "over 2½ days", "1 to 8 Dec"], ["Bugs filed", "97", "since 1 Dec"], ["Bugs filed", "93", "last 7 days"], ["Bugs open", "23", "today"],
+  ["Parks", "631", "1 to 8 Dec"], ["Parks a merge", "2.7", "1 to 8 Dec"], ["Parked now", "8", "today"], ["Longest park now", `1 day 20 h, ${tk(189)}`, "today"],
+  ["Flaky test failures", "26 checks, 10 tickets", "this week"], ["Review findings", "1,772", "since 1 Dec"], ["Findings on the implementation", "80%", "since 1 Dec"],
+  ["Recorded spend", "$1,255", "1 to 8 Dec, 55% of jobs have no cost"], ["Stage 1 done", "35 of 53", "today"], ["Merged with no role stepping in", `58%${S}`, "this week"], ["Review rounds a ticket", `1.6${S}`, "this week"]];
+const MS = [["1-holds-up", 35, 53, 1], ["2-fiber-on-box", 0, 0, 0], ["chat", 5, 18, 0], ["panels", 1, 11, 0], ["app", 1, 19, 0], ["later", 0, 30, 0, 1]];
+const stand = () => `
+ <h1 class="rt">Yard</h1>
+ <div class="by">Written by the coordinator, who owns yard's health, today 16:00. Numbers are live from yard.</div>
+ <div class="verdict"><span class="stp watch"><svg width="14" height="14" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 1.6l7.6 13.6H1.4z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 6.6v4" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="9" cy="13" r="1" fill="#fff"/></svg>At risk</span>
+  <p>Yard is not yet holding itself up: bugs arrive faster than they are fixed, and one flaky test is behind most of the lost time.</p></div>
+ <div class="strip" aria-label="The path">
+  <div class="step now"><span class="c">1</span><b>Yard holds itself up</b><small class="num"><span class="here">here</span>35 of 53 done</small></div>
+  <div class="step"><span class="c">2</span><b>Fiber runs on yard on the box</b><small>No tickets yet. Box due the week of 14&nbsp;Dec</small></div>
+  <div class="step"><span class="c">3</span><b>The trial</b><small>Not started</small></div>
+  <div class="step"><span class="c">4</span><b>The switch</b><small>Not started</small></div>
+ </div>
+ <div class="shead">Findings</div>
+ <div class="finds">${F.map((f, i) => `<details class="f"${FO === i + 1 ? " open" : ""}><summary><span class="mark">${ICON[f.st]}</span><span class="claim">${f.claim}</span><span class="fig">${f.fig}</span><span class="chev" aria-hidden="true">${CHEV}</span><span class="doing">${f.doing}</span></summary><div class="more">${f.more}</div></details>`).join("")}</div>
+ <div class="folds">
+  <details class="fold"><summary><span class="chev" aria-hidden="true">${CHEV}</span><b>Milestones</b><span>1 of 6 past halfway</span></summary><div class="in2">
+   <table class="t"><tr><th>Milestone</th><th class="r">Done</th><th></th><th class="r">Open bugs</th></tr>
+   ${MS.map(([n, d, t, b, s]) => `<tr><td>${n}</td><td class="r">${t ? `${d} of ${t}` : "no tickets yet"}${s ? S : ""}</td><td>${thin(d, t)}</td><td class="r">${b}</td></tr>`).join("")}
+   <tr><td style="color:var(--quiet)">No milestone</td><td class="r">309 of 376</td><td>${thin(309, 376)}</td><td class="r">22</td></tr></table>
+   <p style="font-size:12px;color:var(--quiet);margin:8px 0 0">Counted from the store's milestones: health and factory as 1-holds-up; thread, asks and notify as chat; system and places as panels. 22 of the 23 open bugs have no milestone.</p></div></details>
+  <details class="fold"><summary><span class="chev" aria-hidden="true">${CHEV}</span><b>Next up</b><span>t-337, t-424, t-230 and 2 more</span></summary><div class="in2"><ol class="next">
+   <li>${tk(337)} Flaky test: <code>the_network_api_answers_each_command_as_the_socket_does</code><small>urgent</small></li>
+   <li>${tk(424)} Flakes handle themselves: rerun failed tests once, record and file flakes<small>urgent</small></li>
+   <li>${tk(230)} Pipeline 5: a lane's session continues</li><li>${tk(264)} Settings 1: yard set and yard settings</li><li>${tk(266)} Settings 3: yard config reload</li></ol></div></details>
+  <details class="fold"><summary><span class="chev" aria-hidden="true">${CHEV}</span><b>All numbers</b><span>21 measures, the period each covers</span></summary><div class="in2">
+   <table class="t"><tr><th>Measure</th><th class="r">Value</th><th>Period</th></tr>${NUMS.map(([a, b, c]) => `<tr><td>${a}</td><td class="r">${b}</td><td style="color:var(--quiet)">${c}</td></tr>`).join("")}</table></div></details>
+ </div>`;
+// Fiber's standing report, written by flywheel. Every figure here is sample: Fiber's store is not read by this mock.
+const PILL = { good: ["good", "On track", ICON.good], watch: ["watch", "At risk", ICON.watch] };
+const FF = [
+  { st: "watch", claim: "Fiber's tickets still run on the old factory",
+    fig: `<span><b>41</b><small>open</small></span>${S}`,
+    doing: `Moves when yard reaches stage 2; nothing to do before the box.`,
+    more: `<p>All 41 open Fiber tickets still go through the old factory, so Fiber gains none of yard's parks, reruns or reports yet. That is expected until the box arrives, and the old factory is merging at its usual pace. This turns bad if yard's stage 2 slips past the end of December.</p>
+      <div class="ev">Where Fiber's work runs${S}</div><div class="stats"><div><b>41</b><small>open tickets on the old factory</small></div><div><b>0</b><small>on yard</small></div></div>` },
+  { st: "watch", claim: "Review takes more rounds than it should",
+    fig: `<span><b>2.1</b><small>rounds a ticket</small></span>${spark([1.6, 1.8, 2.4, 2.2, 2.0, 2.3, 2.1], wk, v => v.toFixed(1) + " rounds")}${S}`,
+    doing: `Doing: plans now name their interfaces before a lane starts, so reviews argue less about shape.`,
+    more: `<p>A Fiber ticket needs 2.1 review rounds on average, against 1.5 a month ago. Most extra rounds are about interfaces the plan did not name, which plans now must. This turns good below 1.6 rounds for two weeks.</p>
+      <div class="ev">Rounds a ticket, last 7 days${S}</div>${spark([1.6, 1.8, 2.4, 2.2, 2.0, 2.3, 2.1], wk, v => v.toFixed(1) + " rounds")}` },
+  { st: "good", claim: "Merged work holds",
+    fig: `<span><b>1</b><small>revert in 4 weeks</small></span>${S}`,
+    doing: `Nothing to change.`,
+    more: `<p>One merge in four weeks was reverted, out of about 180. What merges stays merged, so the review rounds above are buying real quality, not churn. This moves to watch at three reverts in a week.</p>` },
+];
+const fiber = () => `
+ <h1 class="rt">Fiber</h1>
+ <div class="by">Written by flywheel, who owns Fiber's health, today 14:30. Every figure is sample in this mock.</div>
+ <div class="verdict"><span class="stp good">${ICON.good.replace(/width="18" height="18"/, 'width="14" height="14"')}On track</span>
+  <p>Fiber is on track: the v0.0.2 spec is landing on schedule, and its next stage waits only on yard's box.</p></div>
+ <div class="strip" aria-label="The path">
+  <div class="step now"><span class="c">1</span><b>v0.0.2 spec landed</b><small class="num"><span class="here">here</span>14 of 22 done</small></div>
+  <div class="step"><span class="c">2</span><b>Runs on yard on the box</b><small>Waits on yard's stage 2</small></div>
+  <div class="step"><span class="c">3</span><b>The trial</b><small>Not started</small></div>
+  <div class="step"><span class="c">4</span><b>The switch</b><small>Not started</small></div>
+ </div>
+ <div class="shead">Findings</div>
+ <div class="finds">${FF.map((f, i) => `<details class="f"${FO === i + 1 ? " open" : ""}><summary><span class="mark">${ICON[f.st]}</span><span class="claim">${f.claim}</span><span class="fig">${f.fig}</span><span class="chev" aria-hidden="true">${CHEV}</span><span class="doing">${f.doing}</span></summary><div class="more">${f.more}</div></details>`).join("")}</div>
+ <div class="folds">
+  <details class="fold"><summary><span class="chev" aria-hidden="true">${CHEV}</span><b>Milestones</b><span>1 of 2 past halfway</span></summary><div class="in2">
+   <table class="t"><tr><th>Milestone</th><th class="r">Done</th><th></th></tr>
+   <tr><td>v0.0.2</td><td class="r">14 of 22${S}</td><td>${thin(14, 22)}</td></tr><tr><td>v0.0.3</td><td class="r">2 of 15${S}</td><td>${thin(2, 15)}</td></tr></table></div></details>
+  <details class="fold"><summary><span class="chev" aria-hidden="true">${CHEV}</span><b>Next up</b><span>Lens order, then the session log</span></summary><div class="in2"><ol class="next">
+   <li>Which lens comes first in 0.0.2<small>sample</small></li><li>The session log keeps its order across restarts<small>sample</small></li></ol></div></details>
+  <details class="fold"><summary><span class="chev" aria-hidden="true">${CHEV}</span><b>All numbers</b><span>4 measures, all sample</span></summary><div class="in2">
+   <table class="t"><tr><th>Measure</th><th class="r">Value</th><th>Period</th></tr>${[["Open tickets", "41"], ["Review rounds a ticket", "2.1"], ["Reverts", "1"], ["v0.0.2 done", "14 of 22"]].map(([a, b], i) => `<tr><td>${a}</td><td class="r">${b}${S}</td><td style="color:var(--quiet)">${i === 2 ? "last 4 weeks" : i === 1 ? "last 7 days" : "today"}</td></tr>`).join("")}</table></div></details>
+ </div>`;
+const week = () => `
+ <div class="lead">
+  <p>${merged} tickets merged and ${filed} were filed, so the open list grew by ${filed - merged}.</p>
+  <p>Half merge within 13 hours of being filed; one in ten takes more than 2½ days.</p>
+  <p>There were ${parks} parks, ${(parks / merged).toFixed(1)} for every merge. Most were builder questions and failed jobs.</p>
+  <p>Recorded spend was $${Math.round(cost).toLocaleString()}. Cost is missing on 55% of jobs, so the real figure is higher.</p>
+ </div>
+ <h2>Merged and filed</h2><div class="cap">Per day. When filed stays above merged, the open list grows.</div>
+ ${bars([D.merged, D.filed], { pair: 1, c: ["var(--s-merged)", "var(--s-filed)"] })}
+ <div class="key"><span><i style="background:var(--s-merged)"></i>Merged</span><span><i style="background:var(--s-filed)"></i>Filed</span></div>
+ <h2>Parks, by cause</h2><div class="cap">Each park is a ticket that stopped for a role or for you. Fewer per merge is better.</div>
+ ${bars(ps, { c: pc })}
+ <div class="key">${[...causes, "other"].map((c, i) => `<span><i style="background:${pc[i]}"></i>${names[c]}</span>`).join("")}</div>
+ <h2>Spend</h2><div class="cap">Recorded cost per day, in dollars. Jobs with no cost are not counted.</div>
+ ${bars([D.cost], { c: ["var(--s-spend)"] }, v => "$" + Math.round(v))}
+ <h2>Review findings, by cause</h2><div class="cap">All time. ${D.causes.map(([c, n]) => `${(c || "no cause").replace("_", " ")} ${n}`).join(", ")}</div>`;
+const list = `<nav class="rlist" aria-label="Reports"><div class="sec2">Standing</div><a class="st${R === "yard" ? " on" : ""}" href="?r=yard">${ICON.watch}<span><b>Yard</b><small>At risk, coordinator, today 16:00</small></span></a><a class="st${R === "fiber" ? " on" : ""}" href="?r=fiber">${ICON.good}<span><b>Fiber</b><small>On track, flywheel, today 14:30</small></span></a>
+  <div class="sec2">Weekly</div><a class="${R === "week" ? "on" : ""}" href="?r=week"><b>The week</b><small>1 to 8 Dec: flow, parks, spend</small></a></nav>`;
+document.getElementById("app").innerHTML = SHELL.side("reports") + `
+<main class="pane"><div class="top"><span class="tl"><b>Reports</b><small>${{ yard: "Yard", fiber: "Fiber", week: "The week, 1 to 8 Dec" }[R]}</small></span><span class="sp"></span>${R === "week" ? `<span class="seg"><a class="on">This week</a><a>30 days</a><a>90 days</a></span>` : ""}</div>
+<div class="rb">${list}<div class="scroll"><div class="col">${{ yard: stand, fiber: fiber, week: week }[R]()}</div></div></div></main>`;
+// The header row's hairline follows the report's scroll (the list sits between them).
+const sc = document.querySelector(".rb .scroll"), hdr = document.querySelector(".top");
+sc.onscroll = () => hdr.classList.toggle("scrolled", sc.scrollTop > 0);
+if (SHELL.QS.get("scroll")) { sc.scrollTop = +SHELL.QS.get("scroll"); sc.onscroll(); }
+</script></body></html>

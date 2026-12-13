@@ -81,6 +81,11 @@ pub struct Shared {
     first_cap: u32,
     /// Held while a host's caps are read and set on its slots.
     caps: Mutex<()>,
+    /// Held while a clear deletes build output and credits its bytes, and
+    /// while the in-process hosts' disks are read: a reading taken after the
+    /// deletion must not be credited again, and a second host's low-disk
+    /// check sees the first one's credit.
+    pub disk: Mutex<()>,
     /// The workers' connections, by host.
     pub workers: Arc<Workers>,
     /// The hosts' slot directories as last read, for `yard status`.
@@ -305,6 +310,7 @@ impl Shared {
             holds: Mutex::new(None),
             first_cap: build_cap,
             caps: Mutex::new(()),
+            disk: Mutex::new(()),
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
@@ -1312,52 +1318,18 @@ impl Lanes for LiveLanes {
         let live = self.pass_ports(config, &repo, host)?;
         let github = live.github;
         let git = self.pass_git(&store, config, host, ticket, live.git)?;
-        // A ticket `yard host forget` took from its host runs here, on the
-        // box's own clone, where its worktree is not.
-        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
-        let remote = config.remote(host) && !forgotten;
-        // Each job and check starts on the config file in force then, with
-        // the set values over it, not the one the pass began with; a running
-        // job keeps its own.
-        let build = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
-            let now = crate::settings::in_force(file, &store)?;
-            let live = self.pass_ports(&now, &repo, host)?;
-            let jobs = live.jobs;
-            Ok(match remote {
-                true => Box::new(RemoteJobRunner {
-                    workers: self.workers.clone(),
-                    host: host.clone(),
-                    lane_token: self.lane_token(),
-                    policy: jobs,
-                    review: None,
-                    order_review: None,
-                    send_mid_run: crate::config::Host::sends_mid_run(&now, host),
-                }),
-                false => Box::new(jobs),
-            })
-        };
-        let fresh = FreshJobs::new(&self.config, &build, file.clone())?;
-        let jobs: &dyn JobRunner = &fresh;
-        // Routed by the store at each launch, so a `trust-on` during the
-        // pass takes effect without ending it.
-        let build_review = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
-            let now = crate::settings::in_force(file, &store)?;
-            Ok(Box::new(self.review_jobs(&now, &repo)?))
-        };
-        let review = FreshJobs::new(&self.config, &build_review, file.clone())?;
-        let routed = ReviewRouter {
-            lanes: jobs,
-            review,
-            store: &store,
-        };
-        let jobs = &routed as &dyn JobRunner;
-        let ports = Ports {
-            store: &store,
-            github: &github,
-            jobs,
-            git: &*git,
-        };
-        run_pass_on(ports, config, Some(&self.config), shared, host, ticket)
+        self.pass_on(
+            &store,
+            &file,
+            config,
+            ticket,
+            shared,
+            &repo,
+            host,
+            &github,
+            &*git,
+            &|jobs| Box::new(jobs),
+        )
     }
 
     fn stop_jobs(
@@ -1793,6 +1765,72 @@ impl LiveLanes {
             .with_only_marked(dispatcher::only_marked_hosts(config, shared));
         store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
         Ok(store)
+    }
+
+    /// The pass over `ticket` once its store, git and GitHub are made:
+    /// each job and check starts on a runner built again from the config
+    /// then in force. `local` wraps the runner a local start uses, so a
+    /// test can watch what it is ordered to run.
+    #[allow(clippy::too_many_arguments)]
+    fn pass_on(
+        &self,
+        store: &Store,
+        file: &Arc<Config>,
+        config: &Config,
+        ticket: TicketId,
+        shared: &Shared,
+        repo: &str,
+        host: &str,
+        github: &dyn GitHub,
+        git: &dyn Git,
+        local: &dyn Fn(LiveJobRunner) -> Box<dyn JobRunner>,
+    ) -> Result<Report, ConductorError> {
+        // A ticket `yard host forget` took from its host runs here, on the
+        // box's own clone, where its worktree is not.
+        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        let remote = config.remote(host) && !forgotten;
+        // Each job and check starts on the config file in force then, with
+        // the set values over it, not the one the pass began with; a running
+        // job keeps its own.
+        let build = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
+            let now = crate::settings::in_force(file, store)?;
+            let live = self.pass_ports(&now, repo, host)?;
+            let jobs = live.jobs;
+            Ok(match remote {
+                true => Box::new(RemoteJobRunner {
+                    workers: self.workers.clone(),
+                    host: host.to_owned(),
+                    lane_token: self.lane_token(),
+                    policy: jobs,
+                    review: None,
+                    order_review: None,
+                    send_mid_run: crate::config::Host::sends_mid_run(&now, host),
+                }),
+                false => local(jobs),
+            })
+        };
+        let fresh = FreshJobs::new(&self.config, &build, file.clone())?;
+        let jobs: &dyn JobRunner = &fresh;
+        // Routed by the store at each launch, so a `trust-on` during the
+        // pass takes effect without ending it.
+        let build_review = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
+            let now = crate::settings::in_force(file, store)?;
+            Ok(Box::new(self.review_jobs(&now, repo)?))
+        };
+        let review = FreshJobs::new(&self.config, &build_review, file.clone())?;
+        let routed = ReviewRouter {
+            lanes: jobs,
+            review,
+            store,
+        };
+        let jobs = &routed as &dyn JobRunner;
+        let ports = Ports {
+            store,
+            github,
+            jobs,
+            git,
+        };
+        run_pass_on(ports, config, Some(&self.config), shared, host, ticket)
     }
 
     /// The ports a pass of a `repo` ticket on `host` runs with, under

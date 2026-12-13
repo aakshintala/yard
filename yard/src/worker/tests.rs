@@ -9076,6 +9076,7 @@ mod job_dirs;
 mod park_bundle;
 mod rotation;
 mod serving;
+mod start_notes;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.
 fn dead_pid() -> u32 {
