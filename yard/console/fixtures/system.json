@@ -9,6 +9,7 @@
       "builds_busy": 1,
       "gauges": null,
       "past": [],
+      "cpu_pressure": { "median": 12, "p90": 31, "samples": 4120 },
       "connected": true,
       "since": 1796190000000,
       "jobs": 4,
@@ -51,6 +52,7 @@
       "past": [
         "disk"
       ],
+      "cpu_pressure": null,
       "connected": true,
       "since": 1796195000000,
       "jobs": 2,

@@ -26,6 +26,7 @@ use serde_json::Value;
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::slots::{SlotPaths, fill_check_env, mark_guard, unmark_guard};
+use crate::service::gate::CPU_HELD;
 
 /// The exit code when the command was killed at the timeout, as
 /// `timeout(1)` gives.
@@ -313,6 +314,42 @@ fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), 
     false
 }
 
+/// How long a guard waits between asks while its claim is held for the
+/// host's CPU pressure.
+const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
+
+/// The guard's claim: up to three tries, one second apart, as [`retried`]
+/// does, except that an answer saying the host is past its CPU ceiling
+/// ([`CPU_HELD`]) keeps the slot held and is asked again every `pause`
+/// until the host is back within it, or `gone` says the caller left. Whether
+/// the slot was claimed.
+fn claim_waiting(
+    pause: Duration,
+    gone: &dyn Fn() -> bool,
+    mut attempt: impl FnMut() -> Result<(), CliError>,
+) -> bool {
+    let mut failed = 0;
+    loop {
+        match attempt() {
+            Ok(()) => return true,
+            Err(error) if error.to_string().contains(CPU_HELD) => {
+                if gone() {
+                    return false;
+                }
+                std::thread::sleep(pause);
+            }
+            Err(error) => {
+                failed += 1;
+                if failed == 3 {
+                    eprintln!("yard slot-guard: {error}");
+                    return false;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
 /// How often the freer a guard hands off to asks yardd. It goes on until
 /// yardd answers: a slot is never left held for want of a deadline.
 const FREER_PAUSE: Duration = Duration::from_secs(10);
@@ -412,9 +449,11 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             // taken for a caller that has gone is given back, and the command
             // never runs.
             claim: &|| {
-                retried(3, Duration::from_secs(1), || {
-                    slot_call(config, "claim", &key, &pid)
-                })
+                claim_waiting(
+                    CPU_HELD_PAUSE,
+                    &|| !matches!(caller_gone.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                    || slot_call(config, "claim", &key, &pid),
+                )
             },
             env: &|| {
                 serde_json::from_str::<Value>(&taken.to_string_lossy())
@@ -570,6 +609,40 @@ fn watch_caller(gone: mpsc::Sender<()>) {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// A claim the host's CPU pressure holds is asked again until it goes
+    /// through, or the caller leaves; any other refusal ends after three
+    /// tries (repos.md section 5).
+    #[test]
+    fn a_claim_held_for_cpu_pressure_is_asked_again_until_it_is_taken() {
+        let held = || {
+            Err(CliError::Service(format!(
+                "keeping the claim: {CPU_HELD}: 80"
+            )))
+        };
+        let mut asks = 0;
+        let claimed = claim_waiting(Duration::ZERO, &|| false, || {
+            asks += 1;
+            if asks < 6 { held() } else { Ok(()) }
+        });
+        assert!(claimed);
+        assert_eq!(asks, 6);
+
+        let asks = std::cell::Cell::new(0);
+        let claimed = claim_waiting(Duration::ZERO, &|| asks.get() >= 2, || {
+            asks.set(asks.get() + 1);
+            held()
+        });
+        assert!(!claimed, "the caller left");
+
+        let mut asks = 0;
+        let claimed = claim_waiting(Duration::ZERO, &|| false, || {
+            asks += 1;
+            Err(CliError::Service("given back".to_string()))
+        });
+        assert!(!claimed);
+        assert_eq!(asks, 3);
+    }
 
     /// Whether any process of `group` is left.
     fn alive(group: libc::pid_t) -> bool {

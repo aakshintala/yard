@@ -24,6 +24,12 @@ pub trait Clock: Send + Sync {
     fn utc_offset_ms(&self, _at: Timestamp) -> i64 {
         0
     }
+
+    /// Let `duration` pass on this clock: the calling thread sleeps. A
+    /// fake clock moves on instead, so a test waits no real time.
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
 }
 
 /// The host's wall clock.
