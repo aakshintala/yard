@@ -2,15 +2,16 @@
 
 use std::sync::Arc;
 
-use rune::{Runtime, TextEdit};
+use rune::{Key, Runtime, TextEdit};
 use serde_json::{Value, json};
 
 use super::system::{Read, find};
 use super::{Screen, State, home};
 use crate::fixtures::Fake;
-use crate::fixtures::system::{PAUSED, QUOTA, SYSTEM, TROUBLE};
+use crate::fixtures::system::{PAUSED, QUIET, QUOTA, SYSTEM, TROUBLE};
 use crate::ui_tests::{
-    KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, runtime, texts, until,
+    DAY, KEPT, NOW, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime,
+    runtime_on, texts, until,
 };
 
 fn settled(st: &State) -> bool {
@@ -35,11 +36,51 @@ fn home_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
     let fake = Arc::new(Fake::console());
     fake.serve("/api/system", body);
-    let mut rt = home_on(&fake, size);
+    let rt = home_on(&fake, size);
+    (fake, opened(rt))
+}
+
+fn opened(mut rt: Runtime<State>) -> Runtime<State> {
     rt.update(|st, _| super::system::open(st));
     until(&mut rt, settled);
     rt.frame(1.0 / 60.0);
-    (fake, rt)
+    rt
+}
+
+/// The device's clock for the tests that move it.
+static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(NOW);
+
+fn clock() -> i64 {
+    CLOCK.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// `body` with `edit` applied to it.
+fn edited(body: &str, edit: impl FnOnce(&mut Value)) -> String {
+    let mut v: Value = serde_json::from_str(body).unwrap();
+    edit(&mut v);
+    v.to_string()
+}
+
+/// Whether the element keyed `key` is inside the System list's window.
+fn in_window(rt: &Runtime<State>, key: &str) -> bool {
+    let [_, top, _, h] = rect(rt, key);
+    let [_, list_top, _, list_h] = rect(rt, "system-list");
+    top >= list_top && top + h <= list_top + list_h
+}
+
+/// The key of the Needs attention row that says `says`.
+fn attention_row(rt: &Runtime<State>, says: &str) -> String {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("attention-"))
+                && e.label.as_deref().is_some_and(|l| l.starts_with(says))
+        })
+        .and_then(|e| e.key)
+        .unwrap_or_else(|| panic!("no attention row {says:?}: {:?}", texts(rt)))
 }
 
 fn click(rt: &mut Runtime<State>, key: &str) {
@@ -70,12 +111,14 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
         (TROUBLE, "trouble"),
         (PAUSED, "paused"),
         (QUOTA, "quota"),
+        (QUIET, "quiet"),
     ] {
         for (size, on) in [(PHONE, "phone"), (WIDE, "mac")] {
             for dark in [false, true] {
                 let (_, mut rt) = system(body, size);
                 rt.set_system_dark(dark);
                 rt.frame(1.0 / 60.0);
+                let shade = if dark { "dark" } else { "light" };
                 for key in [
                     "system-word",
                     "system-more",
@@ -85,16 +128,27 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                 ] {
                     assert!(has(&rt, key), "{name} {on}: no {key}");
                 }
-                for key in [
-                    "system-attention",
-                    "system-machines",
-                    "system-work",
-                    "system-fuel",
+                compare(&mut rt, &format!("system-{name}-{on}-{shade}"));
+                // Each section is compared where it is on screen, not off it.
+                for (key, part) in [
+                    ("system-attention", "attention"),
+                    ("system-machines", "machines"),
+                    ("system-work", "work"),
+                    ("system-fuel", "fuel"),
                 ] {
                     let target = key.to_owned();
                     rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
                     rt.frame(1.0 / 60.0);
                     assert!(has(&rt, key), "{name} {on}: no {key}");
+                    assert!(in_window(&rt, key), "{name} {on}: {key} is off screen");
+                    compare(&mut rt, &format!("system-{name}-{on}-{shade}-{part}"));
+                }
+                if body == SYSTEM {
+                    // Work's other two lists, each drawn while on screen.
+                    for (button, part) in [("work-parked", "parked"), ("work-waiting", "waiting")] {
+                        click(&mut rt, button);
+                        compare(&mut rt, &format!("system-{name}-{on}-{shade}-work-{part}"));
+                    }
                 }
                 assert_eq!(
                     has(&rt, "system-resume"),
@@ -102,10 +156,6 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                     "{name} {on}: Resume only while paused"
                 );
                 assert!(!has(&rt, "system-start") && !has(&rt, "system-last-known"));
-                rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-sentence"));
-                rt.frame(1.0 / 60.0);
-                let shade = if dark { "dark" } else { "light" };
-                compare(&mut rt, &format!("system-{name}-{on}-{shade}"));
             }
         }
     }
@@ -153,6 +203,22 @@ fn the_pause_sheet_sends_its_reason_or_none_and_is_off_over_200_bytes() {
         sent(&fake, "/api/actions/pause").is_empty(),
         "Pause is off over the limit"
     );
+
+    // One space and 200 bytes is 201 typed: the sheet says over, and Enter sends nothing either.
+    rt.update(|st, _| {
+        find(st).unwrap().pause = Some(TextEdit::new(format!(" {}", "a".repeat(200))));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "pause-over"));
+    rt.click("pause-why");
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::Enter);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        sent(&fake, "/api/actions/pause").is_empty(),
+        "Enter is off over the limit"
+    );
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| !s.acting)));
 
     rt.update(|st, _| find(st).unwrap().pause = Some(TextEdit::new("  deploy window  ")));
     rt.frame(1.0 / 60.0);
@@ -355,5 +421,167 @@ fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar(
     assert_eq!(
         sent(&fake, "/api/works/flaky-tests/hidden"),
         [json!({ "hidden": false })]
+    );
+}
+
+#[test]
+fn a_host_with_no_job_cap_and_a_worker_with_no_threads_yet_is_drawn() {
+    let body = edited(SYSTEM, |v| {
+        v["hosts"][0]["jobs"] = Value::Null;
+        v["hosts"][0]["worker"]["threads"] = Value::Null;
+    });
+    let (_, mut rt) = system(&body, WIDE);
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| matches!(
+        s.read,
+        Read::Ready(_)
+    ) && s
+        .failed_at
+        .is_none())));
+    assert!(!has(&rt, "system-last-known"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t.ends_with("running, no cap")),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(shows(&rt, "0.1.0"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_stale_backup_alone_is_a_thing_to_watch_not_a_quiet_yard() {
+    let stale = NOW - 40 * 3_600_000;
+    let body = edited(QUIET, |v| v["backup"]["last_at"] = stale.into());
+    let (_, rt) = system(&body, WIDE);
+    assert!(
+        texts(&rt).iter().any(|t| t
+            .starts_with("Yard is running, with one thing to watch: The last backup is ")),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(!shows(&rt, "Yard is running."));
+    let (_, rt) = system(QUIET, WIDE);
+    assert!(shows(&rt, "Yard is running."));
+}
+
+#[test]
+fn a_red_main_keeps_its_role_and_tickets_and_opens_the_ticket() {
+    let (_, mut rt) = system(TROUBLE, WIDE);
+    let key = attention_row(&rt, "main is red in yard");
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("has it; t-39 wait on it")),
+        "{:?}",
+        texts(&rt)
+    );
+    click(&mut rt, &key);
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Stub(_))));
+    assert!(shows(&rt, "Ticket t-39"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_ticket_row_opens_the_ticket_stub_until_the_ticket_screen_is_built() {
+    let (_, mut rt) = system(SYSTEM, WIDE);
+    click(&mut rt, "work-parked");
+    click(&mut rt, "parked-t-47");
+    assert!(shows(&rt, "Ticket t-47"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
+    let body = edited(SYSTEM, |v| {
+        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["hosts"][0]["lanes_busy"] = 4.into();
+    });
+    for (says, section) in [
+        ("Codex runs out", "system-fuel"),
+        ("All 4 lanes on box are taken", "system-machines"),
+    ] {
+        // A window too short to hold the page, so each section starts off screen.
+        let (_, mut rt) = system(&body, (PHONE.0, 420.0));
+        let key = attention_row(&rt, says);
+        assert!(!in_window(&rt, section), "{section} starts on screen");
+        click(&mut rt, &key);
+        rt.frame(1.0 / 60.0);
+        assert!(in_window(&rt, section), "{says}: {section} is off screen");
+    }
+}
+
+#[test]
+fn memory_is_watched_within_twice_the_hosts_own_floor() {
+    // 64000 MB with 30% free is 18.75 GB: under twice a 20% floor (25 GB), over twice a 10% one.
+    let free = |floor: u32| {
+        let body = edited(QUIET, |v| {
+            v["hosts"][0]["gauges"]["min_avail_mem_pct"] = floor.into();
+            v["hosts"][0]["gauges"]["memory"]["avail_mb"] = 19_200.into();
+        });
+        let (_, rt) = system(&body, WIDE);
+        let all = rt.elements();
+        let at = all
+            .iter()
+            .position(|e| e.text.as_deref() == Some("19 GB free"))
+            .unwrap_or_else(|| panic!("no memory gauge: {:?}", texts(&rt)));
+        all[..at]
+            .iter()
+            .rev()
+            .find_map(|e| {
+                e.label
+                    .clone()
+                    .filter(|l| ["Down", "Watch", "Fine"].contains(&l.as_str()))
+            })
+            .unwrap()
+    };
+    assert_eq!(free(20), "Watch");
+    assert_eq!(free(10), "Fine");
+}
+
+#[test]
+fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
+    let body = edited(SYSTEM, |v| {
+        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+    });
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", &body);
+    CLOCK.store(NOW, std::sync::atomic::Ordering::SeqCst);
+    let mut rt = runtime_on(&fake, kept(KEPT), WIDE, clock);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    let mut rt = opened(rt);
+    fake.fall_silent();
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, |st| {
+        find_ref(st).is_some_and(|s| s.failed_at.is_some() && !s.busy())
+    });
+    rt.frame(1.0 / 60.0);
+    let before = texts(&rt);
+    assert!(before.iter().any(|t| t.contains("runs out")), "{before:?}");
+    CLOCK.store(NOW + 3 * DAY, std::sync::atomic::Ordering::SeqCst);
+    // What the periodic tick does: an update that changes nothing but draws again.
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert_eq!(texts(&rt), before);
+    CLOCK.store(NOW, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[test]
+fn a_parked_row_shows_its_cause_though_the_read_has_no_why() {
+    let (_, mut rt) = system(SYSTEM, WIDE);
+    click(&mut rt, "work-parked");
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("Which disk takes the nightly backup")),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("The builder has questions before it can go on")),
+        "{:?}",
+        texts(&rt)
     );
 }

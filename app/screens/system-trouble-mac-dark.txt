@@ -56,13 +56,13 @@ system-list "" 300 48 900 752 bg=#202020 ink=#e0e0e0
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 115 828 12 bg=#202020 ink=#808080
 - "!" 353 152 3 12 bg=#e08080 ink=#202020
 - "main is red in yard" 372 151 780 20 bg=#202020 ink=#e0e0e0
-- "Merges there are held until it is green." 372 173 780 12 bg=#202020 ink=#a0a0a0
+- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 372 173 780 12 bg=#202020 ink=#a0a0a0
 - "!" 353 202 3 12 bg=#e08080 ink=#202020
 - "box is past its disk and memory guards" 372 201 780 20 bg=#202020 ink=#e0e0e0
-- "No new lane starts there until it is back under." 372 223 780 12 bg=#202020 ink=#a0a0a0
+- "No new lane starts there until it is back under. Switchyard has it." 372 223 780 12 bg=#202020 ink=#a0a0a0
 - "!" 353 252 3 12 bg=#e08080 ink=#202020
 - "mac is not connected since 2 Dec 13:15" 372 251 780 20 bg=#202020 ink=#e0e0e0
-- "Its 2 lanes are idle; their tickets wait." 372 273 780 12 bg=#202020 ink=#a0a0a0
+- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 372 273 780 12 bg=#202020 ink=#a0a0a0
 - "!" 353 302 3 12 bg=#e08080 ink=#202020
 - "Last night's backup failed" 372 301 780 20 bg=#202020 ink=#e0e0e0
 - "The last good one to second disk is 38 h old." 372 323 780 12 bg=#202020 ink=#a0a0a0

@@ -38,6 +38,8 @@ pub struct System {
     asking: Option<(String, bool)>,
     /// Opened from Needs you: scroll to "Answers recorded for you" once the read is drawn.
     to_answers: bool,
+    /// A section of the page a Needs attention row opened: scroll to it, by key.
+    pub(super) to_section: Option<&'static str>,
     sending: bool,
     /// Why a write was not taken, with the decision it was for.
     error: Option<(String, String)>,
@@ -109,6 +111,7 @@ pub fn open(st: &mut State) {
             note: None,
             asking: None,
             to_answers: false,
+            to_section: None,
             sending: false,
             error: None,
             checking: None,
@@ -131,6 +134,10 @@ pub(super) fn open_answers(st: &mut State) {
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     let Screen::System(s) = st.top_mut() else { return false };
     let Read::Ready(sys) = &s.read else { return false };
+    if let Some(key) = s.to_section.take() {
+        tx.scroll_center_in_instant("system-list", key.to_owned());
+        return true;
+    }
     if !s.to_answers {
         return false;
     }

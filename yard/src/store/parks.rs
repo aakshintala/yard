@@ -242,6 +242,10 @@ pub struct Park {
     pub since: Timestamp,
     /// The park's open topic.
     pub topic: i64,
+    /// The park alert's Cause (console-api.md, "A stop's notice"): see
+    /// `park_cause`.
+    #[serde(skip)]
+    pub cause: String,
 }
 
 /// Whether `name` is an event that parks a ticket: `parked`, or
@@ -1088,12 +1092,14 @@ impl Store {
                 continue;
             };
             let since = run_since(&events, last, &reason);
+            let cause = park_cause(&reason, &last.payload);
             parks.push(Park {
                 ticket,
                 reason,
                 taker: root.addressee,
                 since,
                 topic: root.id,
+                cause,
             });
         }
         Ok(parks)
@@ -1123,6 +1129,17 @@ pub(super) enum AfterAppend {
 /// The headline of `yardd`'s reply in a park topic when what the conductor
 /// saw has changed.
 pub const PARK_SEEN_HEADLINE: &str = "There is news on why this stopped";
+
+/// The park alert's Cause: the `summary` of the stopping job's form when the
+/// stop recorded one, else the reason's headline. The per-reason causes that
+/// name facts the stop does not record (console-api.md, "Parks no job wrote")
+/// go between the two, here, when the stop carries those facts.
+pub fn park_cause(reason: &str, payload: &Value) -> String {
+    match payload["summary"].as_str().map(str::trim) {
+        Some(summary) if !summary.is_empty() => summary.to_string(),
+        _ => park_headline(reason).to_string(),
+    }
+}
 
 /// The headline of a park topic, by the park's reason (console-api.md,
 /// Headlines).

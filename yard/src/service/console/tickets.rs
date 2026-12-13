@@ -202,15 +202,39 @@ fn running_step(position: Position) -> Option<Step> {
     }
 }
 
+/// One `waiting[]` row before it is written: rank, since, ticket, kind, `on`
+/// and `park`.
+type Row<'a> = (
+    u8,
+    Timestamp,
+    TicketId,
+    &'a str,
+    Option<String>,
+    Option<Value>,
+);
+
+/// A park's reason in words, as the ticket read's `park.reason` gives it.
+fn park_words(reason: &str) -> String {
+    if reason == SPEND_STOPPED {
+        return "Stopped by the spend brake".to_string();
+    }
+    match serde_json::from_value::<ParkReason>(json!(reason)) {
+        Ok(reason) => capitalised(park_reason(reason)),
+        Err(_) => capitalised(reason),
+    }
+}
+
 /// `waiting` on `GET /api/system`: each parked ticket with its taker, then
 /// each open ticket that is not parked and has an open blocker, then each
 /// ready ticket with no lane (kind `ready`, `on` the host its wait names);
 /// the owner's first, then a role's, then the blocked, then the ready,
 /// oldest first in each. Each carries `why`, its open row of `ticket_waits`
 /// as the ticket read's `waiting` gives it, null with none (console-api.md
-/// Amendment 23, D-489-1).
+/// Amendment 23, D-489-1). A parked row also carries `park`, `{reason,
+/// cause}`: the reason in words and the park alert's Cause (D-304-3); the
+/// others carry null.
 pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let mut rows: Vec<(u8, Timestamp, TicketId, &str, Option<String>)> = Vec::new();
+    let mut rows: Vec<Row<'_>> = Vec::new();
     let mut parked = std::collections::BTreeSet::new();
     // The kind of a wait on the owner is the decision kind's word, not the
     // owner's name: the console compares it with its own constant for it.
@@ -224,7 +248,15 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
             OWNER => (0, owner_kind),
             _ => (1, "role"),
         };
-        rows.push((rank, park.since, park.ticket, kind, Some(park.taker)));
+        let words = park_words(&park.reason);
+        rows.push((
+            rank,
+            park.since,
+            park.ticket,
+            kind,
+            Some(park.taker),
+            Some(json!({ "reason": words, "cause": park.cause })),
+        ));
     }
     for ticket in store.list_tickets()? {
         if ticket.state != TicketState::Open || parked.contains(&ticket.id) {
@@ -239,6 +271,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
                 ticket.id,
                 "blocker",
                 Some(on.join(", ")),
+                None,
             ));
         }
     }
@@ -254,11 +287,11 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
         let wait = waits.get(&ticket.id);
         let since = wait.map_or(ticket.created_at, |wait| wait.since);
         let on = wait.and_then(|wait| wait.host.clone());
-        rows.push((3, since, ticket.id, "ready", on));
+        rows.push((3, since, ticket.id, "ready", on, None));
     }
     rows.sort_by_key(|(rank, since, ticket, ..)| (*rank, *since, *ticket));
     rows.into_iter()
-        .map(|(_, since, ticket, kind, on)| {
+        .map(|(_, since, ticket, kind, on, park)| {
             Ok(json!({
                 "ticket": ticket.to_string(),
                 "title": store.ticket(ticket)?.title,
@@ -266,6 +299,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
                 "on": on,
                 "since": since.0,
                 "why": waits.get(&ticket).map_or(Value::Null, |wait| wait.json()),
+                "park": park,
             }))
         })
         .collect()

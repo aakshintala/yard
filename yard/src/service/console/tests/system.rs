@@ -162,20 +162,24 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
         value["waiting"],
         json!([
             {"ticket": on_owner.to_string(), "title": "On the owner", "kind": "owner",
-             "on": "owner", "since": owner_since, "why": null},
+             "on": "owner", "since": owner_since, "why": null,
+             "park": {"reason": "CI failed", "cause": "The checks failed and the fix did not hold"}},
             {"ticket": on_role.to_string(), "title": "On a role", "kind": "role",
-             "on": "surveyor", "since": role_since, "why": null},
+             "on": "surveyor", "since": role_since, "why": null,
+             "park": {"reason": "CI failed", "cause": "The checks failed and the fix did not hold"}},
             {"ticket": both.to_string(), "title": "Parked and blocked", "kind": "role",
-             "on": "flywheel", "since": both_since, "why": null},
+             "on": "flywheel", "since": both_since, "why": null,
+             "park": {"reason": "CI failed", "cause": "The checks failed and the fix did not hold"}},
             {"ticket": blocked.to_string(), "title": "Blocked", "kind": "blocker",
-             "on": format!("{blocker}, {other}"), "since": blocked_since, "why": null},
+             "on": format!("{blocker}, {other}"), "since": blocked_since, "why": null,
+             "park": null},
             // The blockers are ready, with no lane, and not looked at yet.
             {"ticket": blocker.to_string(), "title": "Blocker", "kind": "ready",
              "on": null, "since": world.store.ticket(blocker).unwrap().created_at.0,
-             "why": null},
+             "why": null, "park": null},
             {"ticket": other.to_string(), "title": "Other blocker", "kind": "ready",
              "on": null, "since": world.store.ticket(other).unwrap().created_at.0,
-             "why": null},
+             "why": null, "park": null},
         ])
     );
 
@@ -193,6 +197,44 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
         kinds,
         ["owner", "role", "role", "ready"],
         "the blocked one is ready now"
+    );
+}
+
+/// D-304-3: a parked row's `park` gives the reason in words and the cause the
+/// park alert names: the stopping job's `summary` when the stop recorded one,
+/// else the reason's headline.
+#[test]
+fn api_system_waiting_park_carries_the_reason_and_the_cause() {
+    let world = world("system-park-cause", Duration::from_secs(5));
+    let said = ticket(&world, "Said why", &[]);
+    let payload = json!({"step": "build", "reason": "environment", "seen": "x", "logs": [],
+                         "summary": "the box was overloaded"});
+    world.store.append_event(said, "parked", &payload).unwrap();
+    let silent = ticket(&world, "Said nothing", &[]);
+    let payload = json!({"step": "build", "reason": "merge_conflict", "seen": "x", "logs": [],
+                         "summary": "  "});
+    world
+        .store
+        .append_event(silent, "parked", &payload)
+        .unwrap();
+
+    let value = json_of(&world, "/api/system");
+    let park = |id: TicketId| {
+        value["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["ticket"] == id.to_string())
+            .unwrap_or_else(|| panic!("{id} in {value}"))["park"]
+            .clone()
+    };
+    assert_eq!(
+        park(said),
+        json!({"reason": "The machine or a tool failed", "cause": "the box was overloaded"})
+    );
+    assert_eq!(
+        park(silent),
+        json!({"reason": "Merge conflict with main", "cause": "The change conflicts with main"})
     );
 }
 

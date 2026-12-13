@@ -137,6 +137,8 @@ struct Row {
 #[derive(Clone)]
 enum Opens {
     Nothing,
+    /// Scrolls to one of the page's own sections, by key.
+    Section(&'static str),
     Ticket(String),
     Thread(u64, String),
 }
@@ -146,7 +148,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
     let mut out = Vec::new();
     let mut known = Vec::new();
     for m in sys.mains.iter().filter(|m| m.state == "red") {
-        known.push(format!("main:{}", m.repo));
+        known.push((format!("main:{}", m.repo), out.len()));
         out.push(Row {
             mark: Mark::Bad,
             says: format!("main is red in {}", m.repo),
@@ -168,7 +170,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
     }
     for h in &sys.hosts {
         if !h.connected {
-            known.push(format!("host:{}", h.name));
+            known.push((format!("host:{}", h.name), out.len()));
             out.push(Row {
                 mark: Mark::Bad,
                 says: format!(
@@ -184,7 +186,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
             });
         }
         if !h.past.is_empty() {
-            known.push(format!("host:{}:", h.name));
+            known.push((format!("host:{}:", h.name), out.len()));
             let guards = h.past.join(" and ");
             out.push(Row {
                 mark: Mark::Bad,
@@ -223,31 +225,37 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
             });
         }
     }
-    // A condition the rows above already say (a red main, a host away or past a guard) is not
-    // said twice.
+    // A condition the rows above already say (a red main, a host away or past a guard) joins that
+    // row: its role and waiting tickets are added to the row's line and its first ticket opens.
     for c in &sys.conditions {
-        let said = known.iter().any(|k| {
+        let mut line = format!("{} has it", home::name(&c.role));
+        if !c.tickets.is_empty() {
+            line += &format!("; {} wait on it", c.tickets.join(", "));
+        }
+        let opens = c
+            .tickets
+            .first()
+            .map_or(Opens::Nothing, |t| Opens::Ticket(t.clone()));
+        let said = known.iter().find(|(k, _)| {
             c.name == *k
                 || c.name.starts_with(k.as_str())
                 || (k.starts_with("main:")
                     && c.name.starts_with("main:")
                     && c.name.ends_with(&format!("/{}", &k[5..])))
         });
-        if said {
+        if let Some((_, at)) = said {
+            let row = &mut out[*at];
+            row.line = format!("{} {line}.", row.line);
+            if matches!(row.opens, Opens::Nothing) {
+                row.opens = opens;
+            }
             continue;
-        }
-        let mut line = format!("{} has it", home::name(&c.role));
-        if !c.tickets.is_empty() {
-            line += &format!("; {} wait on it", c.tickets.join(", "));
         }
         out.push(Row {
             mark: Mark::Watch,
             says: c.detail.clone().unwrap_or_else(|| c.name.clone()),
             line: format!("{line}."),
-            opens: c
-                .tickets
-                .first()
-                .map_or(Opens::Nothing, |t| Opens::Ticket(t.clone())),
+            opens,
         });
     }
     for t in &sys.trouble {
@@ -332,7 +340,7 @@ fn attention(sys: &client::System, now: i64) -> Vec<Row> {
                     day_part(at)
                 ),
                 line: "Work goes to the other subscriptions first.".into(),
-                opens: Opens::Nothing,
+                opens: Opens::Section("system-fuel"),
             });
         }
     }
@@ -357,7 +365,7 @@ fn attention(sys: &client::System, now: i64) -> Vec<Row> {
                 } else {
                     format!("{} wait for a lane.", waits.join(", "))
                 },
-                opens: Opens::Nothing,
+                opens: Opens::Section("system-machines"),
             });
         }
     }
@@ -375,6 +383,11 @@ fn tickets(n: u32) -> String {
 fn opener(o: Opens) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| match &o {
         Opens::Nothing => {}
+        Opens::Section(key) => {
+            if let Some(s) = super::system::find(st) {
+                s.to_section = Some(key);
+            }
+        }
         Opens::Ticket(id) => super::push(
             st,
             Screen::Stub(super::stub::Stub::new(format!("Ticket {id}"))),
@@ -388,7 +401,7 @@ fn opener(o: Opens) -> impl Fn(&mut State) + 'static {
 }
 
 /// The status sentence led by its mark, with Resume beside it while paused.
-fn status(s: &System, sys: &client::System, down: Option<i64>, k: &Kit) -> El {
+fn status(s: &System, sys: &client::System, down: Option<i64>, now: i64, k: &Kit) -> El {
     let (m, says) = if let Some(at) = down {
         (
             Mark::Bad,
@@ -410,7 +423,7 @@ fn status(s: &System, sys: &client::System, down: Option<i64>, k: &Kit) -> El {
             ),
         )
     } else {
-        let t = trouble(sys, 0);
+        let t = trouble(sys, now);
         match t.as_slice() {
             [] => (Mark::Good, "Yard is running.".into()),
             [one] => (
@@ -689,7 +702,11 @@ fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
         let Some(m) = &g.memory else {
             return text("not known").font(k.ty.small).color(k.c.text_faint);
         };
-        (m.avail_mb as f64 / 1024.0, m.total_mb as f64 / 1024.0 * 0.1)
+        let pct = g.min_avail_mem_pct.unwrap_or(10.0);
+        (
+            m.avail_mb as f64 / 1024.0,
+            m.total_mb as f64 / 1024.0 * pct / 100.0,
+        )
     };
     let past = h
         .past
@@ -706,9 +723,12 @@ fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
 fn worker(h: &Host, k: &Kit) -> El {
     let mut out = col().gap(2.0);
     out = out.child(match &h.worker {
-        Some(w) => text(format!("{}, {} threads", w.version, w.threads))
-            .font(k.ty.small)
-            .color(k.c.text_muted),
+        Some(w) => text(match w.threads {
+            Some(n) => format!("{}, {n} threads", w.version),
+            None => w.version.clone(),
+        })
+        .font(k.ty.small)
+        .color(k.c.text_muted),
         None => text("not known").font(k.ty.small).color(k.c.text_faint),
     });
     if let Some(t) = &h.worker_token {
@@ -779,7 +799,12 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
         let cells = [
             dots(h.lanes_busy, h.lanes, h.waiting.lanes, "lane", k),
             dots(h.builds_busy, h.builds, h.waiting.builds, "build", k),
-            dots(h.jobs_busy, h.jobs, h.waiting.jobs, "job slot", k),
+            match h.jobs {
+                Some(cap) => dots(h.jobs_busy, cap, h.waiting.jobs, "job slot", k),
+                None => text(format!("{} running, no cap", h.jobs_busy))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            },
             gauge(h, true, k),
             gauge(h, false, k),
             worker(h, k),
@@ -921,6 +946,7 @@ fn work(s: &System, sys: &client::System, now: i64, down: Option<i64>, at: i64, 
         List::Parked => {
             for w in &parked {
                 let mut rest = Vec::new();
+                rest.extend(w.park.as_ref().map(|p| p.cause.clone()));
                 rest.extend(w.on.as_deref().map(home::name));
                 rest.extend(w.since.map(|t| span(now - t)));
                 body = body.child(work_row(
@@ -1095,11 +1121,13 @@ pub(super) fn page(
     device: &Device,
     k: &Kit,
 ) -> Vec<El> {
-    let now = (device.now)();
     let down = s.failed_at;
     let at = s.at;
+    // While `yardd` does not answer the page is as of its last read: its ages and runways do not
+    // run on.
+    let now = if down.is_some() { at } else { (device.now)() };
     let wide = device.pane[0] >= 600.0;
-    let mut out = vec![status(s, sys, down, k)];
+    let mut out = vec![status(s, sys, down, now, k)];
     if let Some(note) = &s.note {
         out.push(
             text(note.clone())

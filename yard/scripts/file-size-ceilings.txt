@@ -197,6 +197,8 @@
 2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
 2319 yard/src/store/parks.rs
+# t-304: a park carries its cause (park_cause), which GET /api/system's waiting[].park serves
+2372 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 6018 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs

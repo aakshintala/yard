@@ -88,7 +88,11 @@
       "kind": "owner",
       "on": "owner",
       "since": 1796201000000,
-      "why": null
+      "why": null,
+      "park": {
+        "reason": "Waiting on a ruling the ticket does not settle",
+        "cause": "Which disk takes the nightly backup"
+      }
     },
     {
       "ticket": "t-47",
@@ -96,7 +100,11 @@
       "kind": "role",
       "on": "surveyor",
       "since": 1796203000000,
-      "why": null
+      "why": null,
+      "park": {
+        "reason": "Waiting on surveyor",
+        "cause": "The builder has questions before it can go on"
+      }
     },
     {
       "ticket": "t-55",
@@ -104,7 +112,8 @@
       "kind": "blocker",
       "on": "t-41, t-49",
       "since": 1796204000000,
-      "why": null
+      "why": null,
+      "park": null
     },
     {
       "ticket": "t-57",
@@ -118,7 +127,8 @@
         "cause": "unplaced",
         "detail": "box has 4 of 4 lanes in use",
         "since": 1796205000000
-      }
+      },
+      "park": null
     },
     {
       "ticket": "t-58",
@@ -132,7 +142,8 @@
         "cause": "unplaced",
         "detail": "box has 4 of 4 lanes in use",
         "since": 1796206000000
-      }
+      },
+      "park": null
     },
     {
       "ticket": "t-59",
@@ -140,7 +151,8 @@
       "kind": "ready",
       "on": null,
       "since": 1796207000000,
-      "why": null
+      "why": null,
+      "park": null
     }
   ],
   "mains": [

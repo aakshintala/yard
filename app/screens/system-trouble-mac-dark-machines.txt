@@ -1,0 +1,143 @@
+home "" 0 0 300 800 bg=#202020 ink=#e0e0e0
+home-title "Yard" 16 12 268 21 bg=#202020 ink=#e0e0e0
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#202020 ink=#e0a020
+side-search "" 16 67 268 32 bg=#202020 ink=#a0a0a0 label="Search"
+- "Search" 28 73 209 20 bg=#202020 ink=#a0a0a0
+- "⌘K" 247 77 25 12 bg=#202020 ink=#808080
+home-list "" 0 107 300 620 bg=#202020 ink=#e0e0e0
+needs-you "" 0 107 300 36 bg=#202020 ink=#e0a020 label="Needs you"
+- "Needs you" 16 115 251 20 bg=#202020 ink=#e0a020
+- "3" 277 119 7 12 bg=#202020 ink=#e0a020
+- "Roles" 0 143 300 32 bg=#202020 ink=#808080
+- "Coordinator" 48 184 221 20 bg=#202020 ink=#e0e0e0
+- "1" 279 188 5 12 bg=#202020 ink=#e0e0e0
+- "Surveyor" 48 222 236 20 bg=#202020 ink=#e0e0e0
+- "Flywheel" 48 260 236 20 bg=#202020 ink=#e0e0e0
+- "Switchyard" 48 298 236 20 bg=#202020 ink=#e0e0e0
+- "Design" 48 336 236 20 bg=#202020 ink=#e0e0e0
+- "Channels" 0 365 300 32 bg=#202020 ink=#808080
+- "#" 16 405 22 20 bg=#202020 ink=#808080
+- "General" 48 405 221 20 bg=#202020 ink=#e0e0e0
+- "1" 279 409 5 12 bg=#202020 ink=#e0e0e0
+- "◇" 16 441 22 20 bg=#202020 ink=#808080
+- "Identities" 48 441 221 20 bg=#202020 ink=#e0e0e0
+- "1" 279 445 5 12 bg=#202020 ink=#e0e0e0
+- "◇" 16 477 22 20 bg=#202020 ink=#808080
+- "Eval" 48 477 221 20 bg=#202020 ink=#e0e0e0
+- "1" 279 481 5 12 bg=#202020 ink=#e0e0e0
+- "◇" 16 513 22 20 bg=#202020 ink=#808080
+- "Fiber cutover" 48 513 236 20 bg=#202020 ink=#e0e0e0
+- "◇" 16 549 22 20 bg=#202020 ink=#808080
+- "Release notes" 48 549 236 20 bg=#202020 ink=#e0e0e0
+- "≈" 16 585 22 20 bg=#202020 ink=#808080
+- "Flaky tests" 48 585 236 20 bg=#202020 ink=#e0e0e0
+side-system "" 0 728 300 36 bg=#202020 ink=#e0e0e0 label="System"
+- "System" 16 736 46 20 bg=#202020 ink=#e0e0e0
+side-settings "" 0 764 300 36 bg=#202020 ink=#e0e0e0 label="Settings"
+- "Settings" 16 772 50 20 bg=#202020 ink=#e0e0e0
+main "" 300 0 900 800 bg=#202020 ink=#e0e0e0
+system "" 300 0 900 800 bg=#202020 ink=#e0e0e0
+- "System" 316 14 50 21 bg=#202020 ink=#e0e0e0
+- "running" 374 14 47 20 bg=#202020 ink=#a0a0a0
+- "⋯" 1163 14 9 20 bg=#202020 ink=#e0e0e0
+system-list "" 300 48 900 752 bg=#202020 ink=#e0e0e0
+- "!" 341 53 3 12 bg=#e0a020 ink=#202020
+- "Yard is running, with 7 things to watch." 358 48 806 21 bg=#202020 ink=#e0e0e0
+- "✓" 338 86 10 12 bg=#60c080 ink=#202020
+- "yardd up 6 h 20 min" 355 86 104 12 bg=#202020 ink=#e0e0e0
+- "!" 477 86 3 12 bg=#e08080 ink=#202020
+- "main red in yard" 490 86 84 12 bg=#202020 ink=#e0e0e0
+- "!" 591 86 3 12 bg=#e08080 ink=#202020
+- "backup 38 h ago" 605 86 87 12 bg=#202020 ink=#e0e0e0
+- "!" 710 86 3 12 bg=#e08080 ink=#202020
+- "1 of 2 machines connected" 723 86 139 12 bg=#202020 ink=#e0e0e0
+- "!" 880 86 3 12 bg=#e0a020 ink=#202020
+- "Surveyor silent 1 h 20 min" 894 86 133 12 bg=#202020 ink=#e0e0e0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 115 828 12 bg=#202020 ink=#808080
+- "!" 353 152 3 12 bg=#e08080 ink=#202020
+- "main is red in yard" 372 151 780 20 bg=#202020 ink=#e0e0e0
+- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 372 173 780 12 bg=#202020 ink=#a0a0a0
+- "!" 353 202 3 12 bg=#e08080 ink=#202020
+- "box is past its disk and memory guards" 372 201 780 20 bg=#202020 ink=#e0e0e0
+- "No new lane starts there until it is back under. Switchyard has it." 372 223 780 12 bg=#202020 ink=#a0a0a0
+- "!" 353 252 3 12 bg=#e08080 ink=#202020
+- "mac is not connected since 2 Dec 13:15" 372 251 780 20 bg=#202020 ink=#e0e0e0
+- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 372 273 780 12 bg=#202020 ink=#a0a0a0
+- "!" 353 302 3 12 bg=#e08080 ink=#202020
+- "Last night's backup failed" 372 301 780 20 bg=#202020 ink=#e0e0e0
+- "The last good one to second disk is 38 h old." 372 323 780 12 bg=#202020 ink=#a0a0a0
+- "!" 353 352 3 12 bg=#e0a020 ink=#202020
+- "A job is running longer than it should" 372 351 780 20 bg=#202020 ink=#e0e0e0
+- "It holds its lane until it ends." 372 373 780 12 bg=#202020 ink=#a0a0a0
+- "!" 353 402 3 12 bg=#e0a020 ink=#202020
+- "3 tickets wait for Design to start them" 372 401 780 20 bg=#202020 ink=#e0e0e0
+- "Since 2 Dec 09:50." 372 423 780 12 bg=#202020 ink=#a0a0a0
+- "!" 353 452 3 12 bg=#e0a020 ink=#202020
+- "A topic waits for Surveyor to triage it" 372 451 780 20 bg=#202020 ink=#e0e0e0
+- "Since 2 Dec 10:06." 372 473 780 12 bg=#202020 ink=#a0a0a0
+- "Machines" 336 509 65 21 bg=#202020 ink=#e0e0e0
+- "1 of 2 connected" 409 514 755 12 bg=#202020 ink=#a0a0a0
+- "Machine" 336 538 80 12 bg=#202020 ink=#808080
+- "Lanes" 424 538 110 12 bg=#202020 ink=#808080
+- "Builds" 542 538 80 12 bg=#202020 ink=#808080
+- "Jobs" 630 538 90 12 bg=#202020 ink=#808080
+- "Disk" 728 538 100 12 bg=#202020 ink=#808080
+- "Memory" 836 538 100 12 bg=#202020 ink=#808080
+- "Worker" 944 538 150 12 bg=#202020 ink=#808080
+- "box" 336 556 80 20 bg=#202020 ink=#e0e0e0
+- "!" 733 560 3 12 bg=#e08080 ink=#202020
+- "9 GB free" 747 560 49 12 bg=#202020 ink=#e0e0e0
+- "!" 841 560 3 12 bg=#e08080 ink=#202020
+- "3 GB free" 855 560 49 12 bg=#202020 ink=#e0e0e0
+- "0.1.0, 4 threads" 944 560 79 12 bg=#202020 ink=#a0a0a0
+- "!" 341 586 3 12 bg=#e08080 ink=#202020
+- "mac" 358 582 26 20 bg=#202020 ink=#e0e0e0
+- "not connected since 2 Dec 13:15" 392 586 168 12 bg=#202020 ink=#e08080
+- "Work" 336 620 35 21 bg=#202020 ink=#e0e0e0
+- "3 running, 0 parked, 0 waiting" 379 624 524 12 bg=#202020 ink=#a0a0a0
+- "Running 3" 924 620 63 20 bg=#202020 ink=#e0e0e0
+- "Parked 0" 1012 620 55 20 bg=#202020 ink=#e0e0e0
+- "Waiting 0" 1094 620 58 20 bg=#202020 ink=#e0e0e0
+- "t-49" 336 658 44 12 bg=#202020 ink=#a0a0a0
+- "Console 46: System: the page" 390 654 650 20 bg=#202020 ink=#e0e0e0
+- "in review" 1050 658 46 12 bg=#202020 ink=#a0a0a0
+- "box" 1106 658 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1135 658 29 12 bg=#202020 ink=#a0a0a0
+- "t-41" 336 688 44 12 bg=#202020 ink=#a0a0a0
+- "Console 45: System: what is running" 390 684 655 20 bg=#202020 ink=#e0e0e0
+- "building" 1055 688 41 12 bg=#202020 ink=#a0a0a0
+- "box" 1106 688 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1135 688 29 12 bg=#202020 ink=#a0a0a0
+- "t-39" 336 718 44 12 bg=#202020 ink=#a0a0a0
+- "Retry the flaky upload test" 390 714 628 20 bg=#202020 ink=#e0e0e0
+- "waiting on CI" 1028 718 68 12 bg=#202020 ink=#a0a0a0
+- "box" 1106 718 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1135 718 29 12 bg=#202020 ink=#a0a0a0
+- "Fuel" 336 754 28 21 bg=#202020 ink=#e0e0e0
+- "0 of 2 run out before their reset" 372 759 792 12 bg=#202020 ink=#a0a0a0
+- "Codex" 336 783 90 20 bg=#202020 ink=#e0e0e0
+- "44% left" 436 787 64 12 bg=#202020 ink=#e0e0e0
+- "resets Fri 00:00" 510 787 82 12 bg=#202020 ink=#a0a0a0
+- "Claude" 336 811 90 20 empty
+- "58% left" 436 815 64 12 empty
+- "resets Mon 09:00" 510 815 92 12 empty
+- "Answers recorded for you" 336 847 828 21 empty
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 336 884 828 24 empty
+- "Ship t-118 with the flag, or without it?" 348 936 804 20 empty
+- "Yes, ship it without the flag." 348 964 804 22 empty
+- "Covers" 348 994 96 20 empty
+- "merging t-118 without the feature flag, for t-118 only." 456 994 696 20 empty
+- "Lasts" 348 1022 96 20 empty
+- "Once" 456 1022 696 20 empty
+- "Recorded by" 348 1050 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 456 1050 696 20 empty
+confirm-state-D-118-2 "Holds" 348 1078 804 20 empty
+- "Which disk should nightly backups go to?" 348 1138 804 20 empty
+- "Use the second disk for backups." 348 1166 804 22 empty
+- "Covers" 348 1197 96 20 empty
+- "pointing nightly backups at the second disk." 456 1197 696 20 empty
+- "Lasts" 348 1225 96 20 empty
+- "Once" 456 1225 696 20 empty
+- "Recorded by" 348 1253 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 456 1253 696 20 empty
+- "Not what I said" 348 1281 804 20 empty

@@ -80,6 +80,18 @@ pub struct Waiting {
     /// Why a ready ticket has not started; null before its first tick.
     #[serde(default)]
     pub why: Option<Why>,
+    /// A parked ticket's reason and cause; null for a blocked or ready one.
+    #[serde(default)]
+    pub park: Option<Park>,
+}
+
+/// What a park says: its reason in words and the park alert's cause.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Park {
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub cause: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -318,8 +330,9 @@ pub struct Host {
     pub builds: u32,
     #[serde(default)]
     pub builds_busy: u32,
+    /// The job cap in effect; null for no cap.
     #[serde(default)]
-    pub jobs: u32,
+    pub jobs: Option<u32>,
     #[serde(default)]
     pub jobs_busy: u32,
     #[serde(default)]
@@ -350,6 +363,9 @@ pub struct Gauges {
     pub disks: Vec<Disk>,
     #[serde(default)]
     pub memory: Option<Memory>,
+    /// The host's memory floor: the percent of its memory that must stay available.
+    #[serde(default)]
+    pub min_avail_mem_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -380,7 +396,9 @@ pub struct Slots {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Worker {
     pub version: String,
-    pub threads: u32,
+    /// Null until the worker's first `capacity`.
+    #[serde(default)]
+    pub threads: Option<u32>,
 }
 
 /// A worker's token that wants seeing to: `expires_soon` (with `days`), `not_issued`, `expired`.
@@ -414,6 +432,24 @@ pub struct Trouble {
 mod tests {
     use super::*;
     use crate::fixtures::{Fake, Passkeys};
+
+    #[test]
+    fn a_host_with_no_job_cap_and_a_worker_with_no_threads_are_read() {
+        let mut v: serde_json::Value =
+            serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        v["hosts"][0]["jobs"] = serde_json::Value::Null;
+        v["hosts"][0]["worker"]["threads"] = serde_json::Value::Null;
+        v["waiting"][0]["why"] = serde_json::Value::Null;
+        let s: System = serde_json::from_value(v).unwrap();
+        assert_eq!(s.hosts[0].jobs, None);
+        assert_eq!(s.hosts[0].worker.as_ref().unwrap().threads, None);
+        assert_eq!(s.hosts[1].jobs, Some(2));
+        let parked = s.waiting.iter().find(|w| w.park.is_some()).unwrap();
+        assert_eq!(
+            parked.park.as_ref().unwrap().cause,
+            "Which disk takes the nightly backup"
+        );
+    }
 
     #[test]
     fn system_reads_the_fixture() {

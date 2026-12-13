@@ -243,7 +243,8 @@ fn pause(st: &mut State, again: bool) {
     let Some(s) = find(st) else { return };
     let Some(why) = &s.pause else { return };
     let reason = why.text.trim().to_owned();
-    if s.acting || reason.len() > MOST {
+    // The sheet's own count is of what is typed, spaces included: past it, Enter sends nothing.
+    if s.acting || why.text.len() > MOST {
         return;
     }
     s.acting = true;
