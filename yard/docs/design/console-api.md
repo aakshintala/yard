@@ -718,6 +718,8 @@ A post's first line is its headline: at most 140 bytes, and a post whose first l
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | A post to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
 | The notice to the `stopped` park's taker: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role's notice, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a first line over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries no `--why` |
+| A report to a role: a ticket has had a number of conflicts with main repaired | `<ticket> has had <n> conflicts with main repaired`. A role's report, so the id stays. The body gives the diff against main and the files per repair, and ends with `Ticket: <full title>`, never cut |
+| `alert` to a role: a failed check outside the repo's `main_checks` | ``The check `<name>` failed on main of <repo> on <day> (UTC), but it does not make main red``. The body names the run. The words before the comma are the key that sends it at most once a check a day |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 
 ### Subscriptions
@@ -968,16 +970,16 @@ Parks no job wrote:
 | Reason | Cause | Next |
 |---|---|---|
 | `merge_conflict` | `conflicts with main in <first file> and <n> more files` | `Next: repair the conflict, or unpark to let a fix job try (yard unpark <id>).` |
-| `ci_failed` | `<check name> failed after a fix` | `Next: read the failing check, then unpark with a ruling (yard unpark <id> --ruling).` |
+| `ci_failed` | `<check name> failed after a fix` | `Next: read the failing check, then unpark with a ruling (yard unpark <id> --ruling <text>).` |
 | `ci_missing` | `no check started on <short sha>`, with `: the PR conflicts with main` when GitHub reports it | `Next: unpark once checks can run (yard unpark <id>).` |
 | `merge_refused` | `GitHub refused the merge: <GitHub's message, first line>` | `Next: fix what GitHub names, then unpark (yard unpark <id>).` |
 | `head_moved` | `someone else pushed to <branch>` | `Next: decide whose commits stay, then unpark (yard unpark <id>).` |
-| `finding_stuck` | `still open after two fixes: <the finding's first line>` | `Next: settle the finding (yard settle <id>) or unpark with a ruling.` |
-| `round_limit`, `no_progress` | `<n> rounds without progress` | `Next: rule on what is left, then unpark (yard unpark <id> --ruling).` |
+| `finding_stuck` | `still open after two fixes: <the finding's first line>` | `Next: settle the finding (yard settle <id>) or unpark with a ruling (yard unpark <id> --ruling <text>).` |
+| `round_limit`, `no_progress` | `<n> rounds without progress` | `Next: rule on what is left, then unpark (yard unpark <id> --ruling <text>).` |
 | `spend.stopped` | `reached its spending limit of <limit>` | `Next: unpark if the rest is worth it (yard unpark <id>).` |
 | `workflow_edit` | `it edits <workflow path>` | `Next: the owner approves the workflow change.` |
 | `pr_closed` | `its pull request was closed without merging` | `Next: reopen it and unpark, or close the ticket.` |
-| `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling).` |
+| `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling <text>).` |
 | `stopped` | `stopped by <actor>: <first line of --why>` | `Next: unpark when it should run again (yard unpark <id>).` |
 | `pass_failed` | `yard failed three times on this: <last error, first line>` | `Next: fix yard, then unpark (yard unpark <id>).` |
 | `host_lost` | `lost <host> at <clock time>: <the worker's last error or "no word from it">` | `Next: unpark once <host> reconnects, or it runs on another host when one fits (yard unpark <id>).` |
@@ -985,7 +987,7 @@ Parks no job wrote:
 
 A cause names a fact only where the stop records it: `merge_conflict`, `ci_missing`, `merge_refused`, `workflow_edit`, `pr_closed` and `nothing_built` read theirs from the stop's `seen` (and `GET /api/system`'s `waiting[].park.cause` and this notice use the same words). For every other reason of this table, and a job-written park whose job wrote no `summary`, the reason's headline in the Headlines table is the cause.
 
-A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions `Next: answer it (yard answer <id>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
+A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions and question `Next: answer it (yard answer <id> --text <text>).`; spec_gap `Next: decide it (yard unpark <id> --ruling <text>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
 
 The same rules hold for `yardd`'s `alert` posts to a role: the news first, with the ticket id where there is one; no line telling the addressee what it already is; a ticket's title, when given, on the body's last line in full and never cut in the headline.
 

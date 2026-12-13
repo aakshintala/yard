@@ -700,7 +700,7 @@ impl Store {
                     )?;
                 }
                 let detail = self.park_body(row, &reason, count, None)?;
-                let card = self.park_card(row.ticket, &reason, &taker, None, detail)?;
+                let card = self.park_card(row, &reason, &taker, None, detail)?;
                 self.yardd_post(
                     Some(row.ticket),
                     &taker,
@@ -748,33 +748,26 @@ impl Store {
         Ok(post)
     }
 
-    /// The card of a park topic to `taker` (console-api.md Amendment 14),
-    /// with `detail` under "Show the detail".
+    /// The notice of the stop `row` to `taker` ("A stop's notice"), with
+    /// `detail` under "Show the detail".
     fn park_card(
         &self,
-        ticket: TicketId,
+        row: &EventRow,
         reason: &str,
         taker: &str,
         moved: Option<&super::cards::Moved>,
         detail: String,
     ) -> Result<super::cards::Card, StoreError> {
-        let title = self.ticket(ticket)?.title;
-        let mut card = super::cards::park_card(
-            &title,
-            ticket,
-            park_headline(reason),
-            taker,
-            moved,
-            self.now(),
-            detail,
-        );
+        let stop = self.stop_notice(row, reason)?;
         // A park a bare continue cannot end offers what can (t-618).
-        if taker == super::OWNER
-            && let Some(act) = self.park_offer(ticket)?.owner_controls()
-        {
-            card.act = act;
-        }
-        Ok(card)
+        let controls = match taker == super::OWNER {
+            true => self.park_offer(row.ticket)?.owner_controls(),
+            false => None,
+        };
+        let now = self.now();
+        Ok(super::cards::park_card(
+            &stop, taker, moved, controls, now, detail,
+        ))
     }
 
     /// The detail of a park topic: the ticket and its title, the reason, the
@@ -918,7 +911,7 @@ impl Store {
             why: why.to_string(),
             at: self.now(),
         };
-        let card = self.park_card(ticket, &reason, to, Some(&moved), detail)?;
+        let card = self.park_card(&stop, &reason, to, Some(&moved), detail)?;
         self.yardd_post(
             Some(ticket),
             to,
@@ -1345,7 +1338,7 @@ mod tests {
         assert_eq!(root.addressee, OWNER);
         let first = root.body.lines().next().unwrap();
         assert!(
-            first.starts_with(&format!("Fix the socket path ({id}) is stopped: ")),
+            first.starts_with(&format!("{id} stopped in build: ")),
             "{first}"
         );
         assert_eq!(root.headline.as_deref(), Some(first));
@@ -1831,7 +1824,7 @@ mod tests {
         assert_eq!(replies[0].headline.as_deref(), Some(PARK_SEEN_HEADLINE));
         assert_eq!(
             store.post(root.id).unwrap().headline.as_deref(),
-            Some("one (t-1) is stopped: The build job failed")
+            Some("t-1 stopped in build: The build job failed")
         );
         // The same `seen` again posts nothing.
         park(&store, id, "job_failed", "second");
@@ -1846,7 +1839,7 @@ mod tests {
         );
         assert_eq!(
             store.open_park(id).unwrap().unwrap().headline.as_deref(),
-            Some("one (t-1) is stopped: Yard itself failed three times on this")
+            Some("t-1 stopped in build: Yard itself failed three times on this")
         );
         assert_eq!(taker(&store, id, &row), "switchyard");
         let parks = store.parks().unwrap();
