@@ -79,6 +79,11 @@ const COST_ESTIMATED: &str = "/result/costEstimated";
 /// environment, which may hold secrets, is left out.
 const CHECK_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
 
+/// The environment names a command under `yard slot run` does not inherit
+/// from its caller: a lane's Fiber session, which makes Fiber's own hub tests
+/// fail with `from_session` when they run inside one.
+pub(crate) const SLOT_RUN_DROPPED_ENV: [&str; 2] = ["FIBER_SESSION_ID", "FIBER_HUB_SESSION"];
+
 /// The prelude of a check run whose rustc wrapper is sccache: start the shared
 /// server with `TMPDIR` set to `$1`, then run the check's own shell from `$3`
 /// on. A server already running makes the start fail, which is ignored.
