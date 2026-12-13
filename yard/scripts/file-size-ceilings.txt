@@ -595,7 +595,7 @@
 # t-638: test_report setting and its fields, on top of merges of main
 18221 yard/tests/end_to_end.rs
 # t-565: after merging main, this ticket's read-back changes sit on top of main's growth
-9808 yard/src/conductor/drive.rs
+9822 yard/src/conductor/drive.rs
 # t-565: after merging main, Store::sleep sits on top of main's growth
 1591 yard/src/store/mod.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of main's read-back tests
