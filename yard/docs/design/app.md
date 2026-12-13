@@ -60,9 +60,21 @@ What each control does is `console-api.md`'s: The thread's bar, A post's actions
 
 ## On the Mac
 
-- The menu bar is Rune's `native_menu`, with the standard items and a shortcut for each of: new thread, next and previous thread, next thread that needs the owner, reply, and find in thread.
-- The window remembers its size and place.
-- The app keeps running with its window closed, and shows the Needs you count on its Dock icon (`rune::taskbar::set_app_badge`).
+The menu bar is Rune's `native_menu`, with the standard items and these commands (D-307-1). The menu shows each key. A command that cannot run on the screen drawn is disabled.
+
+| Command | Key | What it does |
+|---|---|---|
+| New thread | Command-N | In a channel or a role's page, focuses its new-thread box. On Home, Inbox and System, opens General with its box focused. "No other screen offers it" is about controls on the screen; a menu command is not one. |
+| Next thread, Previous thread | Option-Down, Option-Up | Walks the list the open thread was reached from (a channel, a role's page or Inbox), the list Back returns to. With no thread open, opens the first thread of the list on screen. Neither wraps. Disabled on Home and System, which hold no list of threads. |
+| Next thread that needs you | Option-Shift-Down | Opens the next Needs you entry that opens a thread, in Needs you order, from the open thread's place, wrapping at the end. Ticket pages are skipped. With none left it does nothing, and VoiceOver hears "Nothing needs you". |
+| Reply | Command-R | Focuses the open thread's reply box, with the selected post quoted above it, else the last post that is not an event: the reply carries `reply_to`, and Clear on the quote drops it. A thread's root is not quoted (console-api.md, "The root"), so a thread of one post is answered whole. The app has no post selection yet, so the last post is the one quoted. |
+| Find in thread | Command-F | Opens the find bar with a field. Return finds what it holds by console-api.md (What is searched and how), over the thread's posts and title, with search's marks, "2 of 4", Previous, Next and Close; Return again goes to the next match. A query over 200 bytes is not sent: the count reads "Find is limited to 200 bytes". With the bar open, Command-F focuses the field and selects its text. A thread opened from search opens the bar with the search's words in the field. |
+| Back | Command-[ | Goes back one screen. |
+| Search | Command-K | Opens search. |
+| Settings | Command-comma | Opens Settings. |
+
+- The window remembers its size and place between launches.
+- The app keeps running with its window closed, and shows the Needs you count on its Dock icon (`rune::taskbar::set_app_badge`): `nav.needs_you` with `pending_answers`. While the window is closed the app reads nav on Home's interval, so the count stays current; it stops when the app quits.
 
 ## Accessibility
 
@@ -185,7 +197,7 @@ A device that holds both the installed page and the app would be sent each notif
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).
-- Nothing runs while no screen of the thread is open. A send with no answer only leaves the saved reply in place; the next screen of that thread sees it, holds Send and reads back at once, whether or not an answer ever arrived. An answer that does arrive with no screen open settles the saved reply by thread.
+- Nothing runs while no screen of the thread is open, with one exception: on the Mac, with the window closed, Home's read of nav goes on for the Dock count (On the Mac). A send with no answer only leaves the saved reply in place; the next screen of that thread sees it, holds Send and reads back at once, whether or not an answer ever arrived. An answer that does arrive with no screen open settles the saved reply by thread.
 
 ## How the app draws cards
 
