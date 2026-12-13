@@ -54,7 +54,7 @@ What each control does is `console-api.md`'s: The thread's bar, A post's actions
 - A row in a list opens that thread's ⋯ actions on a long press, and on the Mac on a right click too.
 - On iPhone a post has no visible Reply control. A swipe right on it replies. A long press opens the reaction row and the sheet that `console-api.md` gives, Reply and Copy text among its rows.
 - On the Mac, Reply shows on a post while the pointer is over it or it has focus. A right click or the menu key opens the post's menu, Reply and Copy text among its rows.
-- Reply quotes the post, and the reply carries `reply_to`.
+- Reply quotes the post, and the reply carries `reply_to`. A thread's root has no Reply in the swipe, sheet, hover bar or menu, except in a Direct conversation (`console-api.md`, "The root").
 - Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu.
 - Each write and each platform's way in has a test.
 
