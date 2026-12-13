@@ -694,6 +694,7 @@ pub(crate) mod tests {
         crate::ports::job_runner::JobSpec {
             models: None,
             lane: Default::default(),
+            token_limit: None,
             command: None,
             slot: None,
             quota: Default::default(),

@@ -2693,6 +2693,7 @@ mod tests {
             token: None,
             slot: None,
             lane: Default::default(),
+            token_limit: None,
         };
         let receipt = |key: &str| -> Option<Receipt> { store.review_receipt_of(key).unwrap() };
         let granted = |key: &str| store.review_grant(&repo, Some(key)).unwrap().is_ok();
