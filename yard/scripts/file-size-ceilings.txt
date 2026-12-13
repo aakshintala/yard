@@ -179,7 +179,8 @@
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs
 # t-640: a reviewer's stray files are discarded and named, on a real worktree; failed reviewers of each kind too
-2564 yard/tests/job_end.rs
+# t-701: lane-session tests (stderr refusal, stray byte, spent retry, reset by command), which share this file's lane helpers
+2778 yard/tests/job_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 1938 yard/tests/position_fold.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
