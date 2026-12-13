@@ -3885,8 +3885,8 @@ impl Conductor<'_> {
     /// blocks a build or fix job gave, the ticket's Done when, its role and
     /// owner decisions, each with its id and who made it, each finding's
     /// latest evidence from a fix job, then `note`.
-    fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, ConductorError> {
-        self.with_pr_parts(ticket, note, |_, parts| {
+    fn pr_body(&self, ticket: &Ticket, repairs: Option<&str>) -> Result<String, ConductorError> {
+        self.with_pr_parts(ticket, repairs, |_, parts| {
             describe::render(&self.config.pr_template, parts)
         })
     }
@@ -3902,9 +3902,9 @@ impl Conductor<'_> {
         pr: PrNumber,
         facts: &Facts,
     ) -> Result<Squash, ConductorError> {
-        let note = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
+        let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
         let (title, body, message) =
-            self.with_pr_parts(ticket, note.as_deref(), |ticket, parts| {
+            self.with_pr_parts(ticket, repairs.as_deref(), |ticket, parts| {
                 (
                     ticket.title.clone(),
                     describe::render(&self.config.pr_template, parts),
@@ -3924,7 +3924,7 @@ impl Conductor<'_> {
     fn with_pr_parts<T>(
         &self,
         ticket: &Ticket,
-        note: Option<&str>,
+        repairs: Option<&str>,
         make: impl FnOnce(&Ticket, &describe::Parts<'_>) -> T,
     ) -> Result<T, ConductorError> {
         // The ticket read at the pass's start may be an edit behind.
@@ -3981,19 +3981,20 @@ impl Conductor<'_> {
                 weakened,
                 decisions,
                 evidence,
-                note,
+                repairs,
+                note: None,
             },
         ))
     }
 
-    /// Write an open PR's body again, with the note on repaired merges of
-    /// main when there are any. Nothing when no PR is open.
+    /// Write an open PR's body again, with the repaired merges of main
+    /// when there are any. Nothing when no PR is open.
     fn set_pr_body(&self, ticket: &Ticket, facts: &Facts) -> Result<(), ConductorError> {
         let Some(pr) = facts.pr else {
             return Ok(());
         };
-        let note = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let body = self.pr_body(ticket, note.as_deref())?;
+        let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
+        let body = self.pr_body(ticket, repairs.as_deref())?;
         self.github
             .for_ticket(ticket.id)
             .set_pr_body(&ticket.repo, pr, &body)?;
