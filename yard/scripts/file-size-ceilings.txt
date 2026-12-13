@@ -1,5 +1,9 @@
 # File-size ceilings: see the header of file-size.sh. One line per file over 1,500
 # lines, `<ceiling> <path>`. A file may shrink under its ceiling, never grow past it.
+# This file merges by union (.gitattributes), so two branches raising lines never
+# conflict: duplicate lines for one path are expected after merges, and the
+# largest ceiling wins. The reseed after the split window (t-668 to t-680)
+# removes them.
 2214 app/src/ui/cards.rs
 2000 app/src/ui/channel.rs
 2003 app/src/ui/search.rs
