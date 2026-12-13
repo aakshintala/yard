@@ -31,11 +31,7 @@ pub(super) fn checked(
 /// file that does not exist yet is resolved by its parent. `-` (stdin), a
 /// worktree that cannot be resolved and a path whose parent does not exist
 /// pass: the last fails when the file is read.
-pub(super) fn refuse_in_worktree(
-    form: &Path,
-    cwd: &Path,
-    worktree: &Path,
-) -> Result<(), CliError> {
+pub(super) fn refuse_in_worktree(form: &Path, cwd: &Path, worktree: &Path) -> Result<(), CliError> {
     if form.as_os_str() == "-" {
         return Ok(());
     }
@@ -95,9 +91,7 @@ mod tests {
     }
 
     fn refusal(form: &Path, cwd: &Path, tree: &Path) -> String {
-        refuse_in_worktree(form, cwd, tree)
-            .unwrap_err()
-            .to_string()
+        refuse_in_worktree(form, cwd, tree).unwrap_err().to_string()
     }
 
     #[test]
@@ -177,7 +171,14 @@ mod tests {
         let form = tree.join("x.json");
         let form = form.to_str().unwrap();
         let cli = super::super::Cli::try_parse_from([
-            "yard", "job", "end", "done", "--form", form, "--job", "t-1-build",
+            "yard",
+            "job",
+            "end",
+            "done",
+            "--form",
+            form,
+            "--job",
+            "t-1-build",
         ])
         .unwrap();
         // SAFETY: no other test in this module reads or sets this variable.
