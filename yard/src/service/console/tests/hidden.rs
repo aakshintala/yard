@@ -65,19 +65,36 @@ fn the_hidden_write_stores_the_flag_and_refuses_general_and_an_unknown_work() {
     let (code, value) = hidden(&world, &phone, "eval", r#"{"hidden": true}"#);
     assert_eq!(code, "200", "{value}");
     assert_eq!(value["hidden"], true);
-    assert!(world.store.work("eval").unwrap().hidden, "stored on the work");
+    assert!(
+        world.store.work("eval").unwrap().hidden,
+        "stored on the work"
+    );
     let (code, value) = hidden(&world, &phone, "eval", r#"{"hidden": false}"#);
     assert_eq!(code, "200", "{value}");
     assert!(!world.store.work("eval").unwrap().hidden);
     let (code, value) = hidden(&world, &phone, "general", r#"{"hidden": true}"#);
-    assert_eq!((code.as_str(), &value["error"]), ("400", &json!("general")), "{value}");
+    assert_eq!(
+        (code.as_str(), &value["error"]),
+        ("400", &json!("general")),
+        "{value}"
+    );
     let (code, _) = hidden(&world, &phone, "nope", r#"{"hidden": true}"#);
     assert_eq!(code, "404");
     let (code, _) = hidden(&world, &phone, "eval", r#"{"hidden": "yes"}"#);
     assert_eq!(code, "400");
-    assert!(!world.store.work("eval").unwrap().hidden, "a refusal writes nothing");
+    assert!(
+        !world.store.work("eval").unwrap().hidden,
+        "a refusal writes nothing"
+    );
     // With no session nothing is written.
-    let answer = request(world.addr, None, "POST", "/api/works/eval/hidden", r#"{"hidden": true}"#, None);
+    let answer = request(
+        world.addr,
+        None,
+        "POST",
+        "/api/works/eval/hidden",
+        r#"{"hidden": true}"#,
+        None,
+    );
     assert_ne!(status(&answer), "200");
     assert!(!world.store.work("eval").unwrap().hidden);
 }
@@ -89,22 +106,39 @@ fn a_hidden_channel_adds_to_no_unread_count_and_what_the_owner_owes_is_still_in_
     placed(&world, "eval", PostKind::Note, "An update");
     let asked = placed(&world, "eval", PostKind::Question, "Ship it?");
     let nav = json_of(&world, "/api/nav");
-    assert_eq!((&row(&nav, "eval")["hidden"], &row(&nav, "eval")["unread"]), (&json!(false), &json!(2)));
+    assert_eq!(
+        (&row(&nav, "eval")["hidden"], &row(&nav, "eval")["unread"]),
+        (&json!(false), &json!(2))
+    );
     world.store.set_hidden("eval", true, "owner").unwrap();
     let nav = json_of(&world, "/api/nav");
     let eval = row(&nav, "eval");
-    assert_eq!((&eval["hidden"], &eval["unread"]), (&json!(true), &json!(0)), "{eval}");
-    assert_eq!(eval["needs_you"], 1, "the owed thread is still counted for the channel");
+    assert_eq!(
+        (&eval["hidden"], &eval["unread"]),
+        (&json!(true), &json!(0)),
+        "{eval}"
+    );
+    assert_eq!(
+        eval["needs_you"], 1,
+        "the owed thread is still counted for the channel"
+    );
     assert_eq!(nav["needs_you"], 1, "and in Needs you");
     let needs = json_of(&world, "/api/needs-you");
     assert!(
-        needs["topics"].as_array().unwrap().iter().any(|topic| topic["id"] == asked),
+        needs["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|topic| topic["id"] == asked),
         "{needs}"
     );
     // A new post in it does not show it again.
     placed(&world, "eval", PostKind::Note, "Another update");
     let nav = json_of(&world, "/api/nav");
-    assert_eq!((&row(&nav, "eval")["hidden"], &row(&nav, "eval")["unread"]), (&json!(true), &json!(0)));
+    assert_eq!(
+        (&row(&nav, "eval")["hidden"], &row(&nav, "eval")["unread"]),
+        (&json!(true), &json!(0))
+    );
     // Its threads read as before.
     let list = json_of(&world, "/api/topics?work=eval&state=any&order=started");
     assert_eq!(list["topics"].as_array().unwrap().len(), 3);
@@ -114,10 +148,19 @@ fn a_hidden_channel_adds_to_no_unread_count_and_what_the_owner_owes_is_still_in_
 fn a_finished_piece_of_work_is_a_hidden_row_of_nav_once_yardd_hides_it() {
     let (world, _phone) = enrolled_with("hidden-finished", false);
     open_work(&world, "eval");
-    world.clock.advance(std::time::Duration::from_secs(8 * 24 * 3600));
-    assert_eq!(row(&json_of(&world, "/api/nav"), "eval")["hidden"], false, "finished alone hides nothing");
+    world
+        .clock
+        .advance(std::time::Duration::from_secs(8 * 24 * 3600));
+    assert_eq!(
+        row(&json_of(&world, "/api/nav"), "eval")["hidden"],
+        false,
+        "finished alone hides nothing"
+    );
     world.store.hide_finished().unwrap();
     let nav = json_of(&world, "/api/nav");
     let eval = row(&nav, "eval");
-    assert_eq!((&eval["hidden"], &eval["unread"]), (&json!(true), &json!(0)));
+    assert_eq!(
+        (&eval["hidden"], &eval["unread"]),
+        (&json!(true), &json!(0))
+    );
 }

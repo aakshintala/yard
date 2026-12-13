@@ -4193,12 +4193,15 @@ pub fn execute_store_on(
             command: RoleCommand::Remove { .. },
         } => Err(CliError::NeedsService("role remove")),
         Command::Work {
-            command:
-                command @ (WorkCommand::Hide { slug, by } | WorkCommand::Show { slug, by }),
+            command: command @ (WorkCommand::Hide { slug, by } | WorkCommand::Show { slug, by }),
         } => {
             let hide = matches!(command, WorkCommand::Hide { .. });
             let work = store.set_hidden(slug, hide, named(by)?)?;
-            let text = format!("{} {}", work.slug, if work.hidden { "hidden" } else { "shown" });
+            let text = format!(
+                "{} {}",
+                work.slug,
+                if work.hidden { "hidden" } else { "shown" }
+            );
             Output::new(work, text)
         }
         Command::Work {

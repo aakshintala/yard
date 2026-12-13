@@ -959,28 +959,53 @@ mod tests {
     fn the_owner_hides_and_shows_a_channel_and_nobody_else_and_not_general() {
         let (store, _) = store();
         store.open_work(&work("design", "flywheel")).unwrap();
-        store.open_work(&stream("flakes", "flywheel", "owner")).unwrap();
+        store
+            .open_work(&stream("flakes", "flywheel", "owner"))
+            .unwrap();
         assert!(!store.work("design").unwrap().hidden);
         assert!(store.set_hidden("design", true, "owner").unwrap().hidden);
         assert!(store.work("design").unwrap().hidden, "stored on the work");
-        assert!(store.set_hidden("flakes", true, "admin").unwrap().hidden, "a stream too");
+        assert!(
+            store.set_hidden("flakes", true, "admin").unwrap().hidden,
+            "a stream too"
+        );
         assert!(!store.set_hidden("design", false, "owner").unwrap().hidden);
-        refused(store.set_hidden("flakes", false, "flywheel"), "only the owner");
-        assert!(store.work("flakes").unwrap().hidden, "a refusal writes nothing");
-        refused(store.set_hidden("general", true, "owner"), "General cannot be hidden");
-        refused(store.set_hidden("nope", true, "owner"), "no piece of work or stream has slug nope");
+        refused(
+            store.set_hidden("flakes", false, "flywheel"),
+            "only the owner",
+        );
+        assert!(
+            store.work("flakes").unwrap().hidden,
+            "a refusal writes nothing"
+        );
+        refused(
+            store.set_hidden("general", true, "owner"),
+            "General cannot be hidden",
+        );
+        refused(
+            store.set_hidden("nope", true, "owner"),
+            "no piece of work or stream has slug nope",
+        );
     }
 
     #[test]
     fn a_finished_piece_of_work_is_hidden_once_per_finish_and_a_new_thread_does_not_show_it() {
         let (store, clock) = store();
         store.open_work(&work("design", "flywheel")).unwrap();
-        store.open_work(&stream("flakes", "flywheel", "owner")).unwrap();
-        assert!(store.hide_finished().unwrap().is_empty(), "current: nothing to hide");
+        store
+            .open_work(&stream("flakes", "flywheel", "owner"))
+            .unwrap();
+        assert!(
+            store.hide_finished().unwrap().is_empty(),
+            "current: nothing to hide"
+        );
         clock.advance(DAY * 8);
         assert_eq!(store.hide_finished().unwrap(), ["design"]);
         assert!(store.work("design").unwrap().hidden);
-        assert!(!store.work("flakes").unwrap().hidden, "a stream never finishes");
+        assert!(
+            !store.work("flakes").unwrap().hidden,
+            "a stream never finishes"
+        );
         // A new thread in it does not bring it back.
         let root = post_in(&store, "flywheel", "design", None).unwrap();
         assert!(store.work("design").unwrap().hidden);

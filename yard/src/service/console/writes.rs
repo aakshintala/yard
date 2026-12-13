@@ -352,7 +352,10 @@ fn hidden_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option
         true => format!("{} is hidden", work.name),
         false => format!("{} is in the sidebar", work.name),
     };
-    Ok((json!({ "ok": true, "text": text, "slug": work.slug, "hidden": work.hidden }), None))
+    Ok((
+        json!({ "ok": true, "text": text, "slug": work.slug, "hidden": work.hidden }),
+        None,
+    ))
 }
 
 /// `POST /api/topics/{id}/summary` takes an empty object.
@@ -569,7 +572,7 @@ pub fn run(
                     })?;
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
-        Target::Hidden(slug) => hidden_write(store, &slug, body),
+        Target::Hidden(slug) => hidden_write(store, slug, body),
         Target::Mute(id) => {
             let Mute { muted } = parse(body)?;
             store.set_muted(post_id(id)?, OWNER, muted)?;

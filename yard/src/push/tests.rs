@@ -1223,5 +1223,8 @@ fn a_question_in_a_hidden_channel_is_sent() {
         phone.open(&got[0]),
         json!({ "role": "surveyor", "title": "Ship the docs today?", "thread": root })
     );
-    assert!(bench.store.work("design").unwrap().hidden, "the post does not show it");
+    assert!(
+        bench.store.work("design").unwrap().hidden,
+        "the post does not show it"
+    );
 }
