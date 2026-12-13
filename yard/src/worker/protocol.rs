@@ -430,6 +430,10 @@ pub const FILES: [&str; 4] = ["text", "stdout", "stderr", "base/stdout"];
 pub struct EventLines {
     pub lines: Vec<serde_json::Value>,
     pub eof: bool,
+    /// The file ends in bytes with no newline: an event cut off or still
+    /// being written, which `lines` leaves out.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// A job file and its size when the job ended.

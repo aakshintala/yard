@@ -69,6 +69,7 @@ fn a_worker_removes_a_closed_tickets_job_dirs_once_their_logs_are_stored() {
         ended_job(&state, &build, "build", true),
         ended_job(&state, &check, "check", false),
         ended_job(&state, &format!("{check}-base"), "check", false),
+        ended_job(&state, &format!("{check}-rerun"), "check", false),
         ended_job(&state, &fix, "fix", true),
     ];
     let unstored_dir = ended_job(&state, &unstored, "build", true);
@@ -136,9 +137,57 @@ fn the_runner_removes_no_job_that_has_not_ended() {
     assert!(runner.remove("t-1-check-1000-2").is_err());
     assert!(check.exists() && base.exists());
 
+    // A running rerun refuses too, with the base ended.
     fs::write(base.join("exit"), "0").unwrap();
+    let rerun = state.join("t-1-check-1000-2-rerun");
+    fs::create_dir_all(&rerun).unwrap();
+    fs::write(rerun.join("lock"), held_lock()).unwrap();
+    assert!(runner.remove("t-1-check-1000-2").is_err());
+    assert!(check.exists() && base.exists() && rerun.exists());
+
+    fs::write(rerun.join("exit"), "0").unwrap();
     runner.remove("t-1-check-1000-2").unwrap();
-    assert!(!check.exists() && !base.exists());
+    assert!(!check.exists() && !base.exists() && !rerun.exists());
+}
+
+/// A job whose supervisor died without an `exit` is lost, and its dirs go
+/// like an ended job's.
+#[test]
+fn the_runner_removes_a_lost_job() {
+    let dir = temp_dir("job-dirs-lost");
+    let runner = super::runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let state = dir.join("worker-jobs");
+    let lost = state.join("t-1-build-1000-1");
+    fs::create_dir_all(&lost).unwrap();
+    fs::write(
+        lost.join("lock"),
+        format!("{} {NO_START}", std::process::id()),
+    )
+    .unwrap();
+    runner.remove("t-1-build-1000-1").unwrap();
+    assert!(!lost.exists());
+}
+
+/// The runner's `events` says when the log ends in an event with no newline,
+/// which it leaves out: the worker must not take such a log as whole.
+#[test]
+fn the_runners_events_flag_a_trailing_partial_event() {
+    let dir = temp_dir("job-dirs-partial");
+    let runner = super::runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let job = ended_job(&dir.join("worker-jobs"), "t-1-build-1000-1", "build", true);
+    let ask = || {
+        let Ok(super::runner::Answer::Value(value)) = runner.events("t-1-build-1000-1", 2, 1000)
+        else {
+            panic!("events failed");
+        };
+        serde_json::from_value::<protocol::EventLines>(value).unwrap()
+    };
+    assert!(!ask().partial);
+    let mut log = fs::read(job.join("events.jsonl")).unwrap();
+    log.extend_from_slice(b"{\"kind\":\"sa");
+    fs::write(job.join("events.jsonl"), log).unwrap();
+    let lines = ask();
+    assert!(lines.lines.is_empty() && lines.partial);
 }
 
 /// yardd's `log.next` says whether the job's ticket is closed: a parked

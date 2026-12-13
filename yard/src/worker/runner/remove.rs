@@ -14,17 +14,20 @@ use crate::worker::{failed, key_kind, key_ticket};
 impl Runner {
     /// Under the ticket's lock, remove the job dir under `key`, and a
     /// check's base run and rerun with it. Refused, removing nothing, while
-    /// any of them has not ended, a thread of this runner still waits on it,
+    /// any of them has not ended (a lost one, whose supervisor died, has), a thread of this runner still waits on it,
     /// or a check's wait for its base run has not ended.
     pub(crate) fn remove(&self, key: &str) -> Result<Answer, PortError> {
         check_key(key)?;
         let kind = key_kind(key).ok_or_else(|| failed(format!("{key} is not a job's key")))?;
         let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
-        let mut keys = vec![key.to_string()];
+        // Children first, so an interrupted removal leaves the parent, whose
+        // key a later scan still finds and retries.
+        let mut keys = Vec::new();
         if kind == JobKind::Check {
-            keys.push(format!("{key}{BASE_SUFFIX}"));
             keys.push(format!("{key}{RERUN_SUFFIX}"));
+            keys.push(format!("{key}{BASE_SUFFIX}"));
         }
+        keys.push(key.to_string());
         self.locked(ticket, || {
             let watching = self.lock_watching().clone();
             let dirs: Vec<_> = keys
@@ -33,7 +36,7 @@ impl Runner {
                 .filter(|(_, dir)| dir.is_dir())
                 .collect();
             for (key, dir) in &dirs {
-                let ended = dir_state(dir) == JobDirState::Ended
+                let ended = matches!(dir_state(dir), JobDirState::Ended | JobDirState::Lost)
                     && !dir.join(BASE_WAIT).exists()
                     && !watching.contains(*key);
                 if !ended {

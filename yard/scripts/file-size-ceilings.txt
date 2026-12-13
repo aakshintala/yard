@@ -97,8 +97,8 @@
 2740 yard/src/worker/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1734 yard/src/worker/runner.rs
-# t-620: the runner's call table gains `remove` (its body lives in runner/remove.rs)
-1737 yard/src/worker/runner.rs
+# t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
+1743 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: the Order literal gains the order's ending brief field
 9346 yard/src/worker/tests.rs

@@ -1160,14 +1160,20 @@ impl Runner {
     /// The whole lines of the job's `events.jsonl` from line `from` on: at
     /// least one, and no more once `max` bytes are read. A line still being
     /// written, with no newline yet, is left for the next call.
-    fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
+    pub(crate) fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
         check_key(key)?;
         let dir = self.config.state.join(key);
         let (lines, eof) = crate::ports::job_runner::builtin::read_events(&dir, from, max)
             .map_err(|error| failed(format!("events {key}: {error}")))?;
-        serde_json::to_value(EventLines { lines, eof })
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
+        let partial =
+            fs::read(dir.join("events.jsonl")).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
+        serde_json::to_value(EventLines {
+            lines,
+            eof,
+            partial,
+        })
+        .map(Answer::Value)
+        .map_err(|e| failed(e.to_string()))
     }
 
     /// The review runner answers a job it has with `{handle, nonce, head}`,

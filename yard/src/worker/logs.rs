@@ -131,7 +131,7 @@ impl Worker {
                         }
                     };
                     if lines.lines.is_empty() {
-                        if ended {
+                        if ended && !lines.partial {
                             self.lock_logs().entry(key).or_default().done = true;
                         }
                         continue;
