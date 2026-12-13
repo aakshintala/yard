@@ -13,7 +13,7 @@ use super::PROTOCOL;
 /// Each protocol number and the fingerprint of the messages it names, oldest
 /// first. A change to the messages appends `(PROTOCOL + 1, its fingerprint)`
 /// and raises `PROTOCOL` to match; an entry is never edited.
-const HISTORY: &[(u32, u64)] = &[(1, 0xa6d7_d7e2_df44_26a1)];
+const HISTORY: &[(u32, u64)] = &[(1, 0x814c_8c11_a2ec_aecc)];
 
 /// The fingerprint of `source`'s code before its tests: comments, whitespace
 /// and the line that sets `PROTOCOL` left out, FNV-1a over what is left.

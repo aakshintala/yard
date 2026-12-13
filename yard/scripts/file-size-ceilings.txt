@@ -638,8 +638,10 @@
 3437 yard/src/service/server.rs
 # t-719: the protocol refusal, the close-reason logs and their tests (with yard status); every Register literal names protocol and build
 3272 yard/src/service/workers.rs
-# t-719: each Register literal names protocol and build
-9380 yard/src/worker/tests.rs
+# t-719: each Register literal names protocol and build (on top of main's 9420)
+9424 yard/src/worker/tests.rs
+# t-719: the worker's register names its protocol and build (on top of main's 2759)
+2761 yard/src/worker/mod.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-544: cli.rs now holds the dispatch and the mod lines; its modules are under src/cli/. Its size at the head
 2189 yard/src/cli.rs
