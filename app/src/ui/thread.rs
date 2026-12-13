@@ -2055,12 +2055,8 @@ mod tests {
         });
         drop(rt);
         // The request the old app made reaches the console, or is lost, after it is gone.
-        for _ in 0..400 {
-            if !writes(fake, 10, "reply").is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let sent = fake.wait_for_writes(1, std::time::Duration::from_secs(30));
+        assert!(sent, "the reply never reached the fake console");
         let mut rt = runtime(fake, rune::prefs::Prefs::at(file), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
@@ -2073,6 +2069,21 @@ mod tests {
         assert!(send_disabled(&mut rt));
         fake.release_reads();
         rt
+    }
+
+    /// t-604: when the write never reaches the console (the lost case), `send_and_relaunch` cannot
+    /// see it, so its poll spends the whole fixed budget and goes on without knowing the send ran.
+    #[test]
+    fn send_and_relaunch_waits_on_the_write_not_the_clock() {
+        let dir = std::env::temp_dir().join(format!("yard-thread-t604-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        let start = std::time::Instant::now();
+        let _rt = send_and_relaunch(&fake, &dir.join("lost.json"));
+        let took = start.elapsed();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(took < std::time::Duration::from_millis(1500), "the poll burned its sleep budget: {took:?}");
     }
 
     #[test]
