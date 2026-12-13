@@ -3269,3 +3269,32 @@ Rejected: rewriting the fixed per-reason headlines only. It costs no form field,
 - [ ] A park post's headline is `<id> stopped in <step>: <cause>`, the cause from the job's `summary`, then the per-reason cause, then the reason's headline (tests: an environment park with a summary; a merge_conflict park; an unknown reason).
 - [ ] The body: what happened, the `Next:` line by reason, `It waits on <taker>.` only to a reader who is not the taker, and `Ticket: <full title>` last (tests: to the taker, to another role, to the owner as taker with the two controls).
 - [ ] `yardd`'s report, note and alert templates to a role put the news first and the title last, uncut (tests on t-232's conflict report and the main check alert).
+
+## Amendment 2026-12-13 (28): any role writes in any thread; only a name wakes
+
+Two rules replace membership as the gate on writing and on waking.
+
+- **Any role may write in any open thread.** A configured role may post a `reply` or a `question` in any open topic, and may `--tag` or `--cc` there. Writing does not make it a member. A lane is unchanged: it writes only in topics it is a member of and in topics for `all`, and never tags or copies, because its text can come from a repository. An unknown name is refused as today.
+- **A role is woken only when it is named.** A post names a role when it is addressed to it, tags it, or is a question put to it. Only such a post returns from `yard wait --for <role>` or starts an activation for it. A post to `all` in a topic the role is a member of, and a copy, no longer wake it. They reach `yard read --for <role>` and the next boundary prompt (roles.md section 3) as today, so the role sees them the next time it is woken or reads. A root addressed to `all` still names everyone.
+- **Following is opt-in.** `yard topic follow <id>` and `yard topic unfollow <id>`, and `yard post --follow`, let a role follow a topic it is not named in. A follower reads the topic's posts as a member does and is never woken by them. `--cc <name>` makes the name a follower instead of a member.
+
+What membership still means: the names a thread is between. Members are the root's author and addressee, the names tagged and the names a question is put to, and the owner once it replies. The member count decides a reply's addressee (contracts.md, "To whom"), and owing reads members. A writer who is not a member, and a follower, do not change the count, so a role's note in a park thread between `yardd` and the owner leaves the owner's owing as it was. A non-member's reply in a two-member topic is addressed to `all` and makes no one owe; it tags whoever must answer.
+
+Schema: `topic_members` gains `follower` (0 or 1). A follower row is left out of the member count, `owes`, and the thread header's members; `yard read --for <name> --open-topics` lists followed topics after member topics, marked `following`. A named post to a follower makes it a member. Unfollowing a topic one is a member of is refused, naming the rule: a member leaves only when the thread closes.
+
+Why: on 2026-12-13 a role pushed a held workflow commit for a park the owner takes, and the post identities.md section 5 requires on that park was refused, because the role was not a party to the thread; the record went to another role's thread, where t-582's history does not show it. More generally, a thread's history should hold what was done about it, whoever did it, and a member of a busy thread should not be woken by replies that name someone else.
+
+Rejected:
+- Letting only the role that unparks a ticket write in its park thread. It fixes the case that was hit and leaves every other one: a role with evidence for a thread it is not in still has to post elsewhere.
+- Making a writer a member by writing. A third member turns a two-member thread's replies into posts to `all`, so the owner would stop owing on a park the moment a role commented.
+- Keeping copies as members who are woken. A copy means "you may want to read this"; waking for it spends the role's budget on something no one asked it to answer.
+
+### 80. Any role writes in any thread; only a name wakes
+
+- [ ] A configured role posts a `reply` and a `question` in an open topic it is not a member of, with and without `--tag` and `--cc`; it does not become a member and no event is written (tests). A lane's post there is still refused, as is an unknown name.
+- [ ] A non-member's reply in a two-member topic is addressed to `all`, makes no one owe and leaves the members' owing unchanged (test on a park thread between `yardd` and `owner`).
+- [ ] `yard wait --for <role>` returns, and an activation starts for, only a post addressed to the role, tagging it, or a question to it; a reply to `all` in a member topic, a copy and a followed topic's post do not (tests for each), and `yard read --for <role>` still prints them.
+- [ ] A root addressed to `all` still reaches every role through `yard wait`.
+- [ ] Migration adds `topic_members.follower`; `yard topic follow`, `unfollow` and `yard post --follow` write and remove follower rows; `--cc` writes a follower row; a named post to a follower makes it a member; unfollowing as a member is refused (tests).
+- [ ] Followers are left out of the member count, `owes` and the header's members; `--open-topics` lists followed topics after member topics, marked `following` (tests).
+- [ ] contracts.md, Board ("Members", "To whom", the `--tag`/`--cc` rule and "Who a post to `all` reaches") says the above.
