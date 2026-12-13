@@ -1,5 +1,9 @@
 # File-size ceilings: see the header of file-size.sh. One line per file over 1,500
 # lines, `<ceiling> <path>`. A file may shrink under its ceiling, never grow past it.
+# This file merges by union (.gitattributes), so two branches raising lines never
+# conflict: duplicate lines for one path are expected after merges, and the
+# largest ceiling wins. The reseed after the split window (t-668 to t-680)
+# removes them.
 2214 app/src/ui/cards.rs
 2000 app/src/ui/channel.rs
 2003 app/src/ui/search.rs
@@ -39,8 +43,8 @@
 7393 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2464 yard/src/ports/github/live.rs
+# t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
+2612 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2818 yard/src/ports/github/live/tests.rs
