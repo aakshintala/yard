@@ -1,50 +1,50 @@
-home "" 0 0 300 800 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
-home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
-side-search "" 16 67 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 73 216 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 254 77 18 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 107 300 620 bg=#e0e0e0 ink=#202020
-needs-you "" 0 107 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
-- "Needs you" 16 115 251 20 bg=#e0e0e0 ink=#806000
-- "3" 277 119 7 12 bg=#e0e0e0 ink=#806000
-- "Roles" 0 143 300 32 bg=#e0e0e0 ink=#808080
-- "Coordinator" 48 184 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 188 5 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 48 222 236 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 48 260 236 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 298 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 336 236 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 365 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 405 22 20 bg=#e0e0e0 ink=#808080
-- "General" 48 405 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 409 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 441 22 20 bg=#e0e0e0 ink=#808080
-- "Identities" 48 441 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 445 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 477 22 20 bg=#e0e0e0 ink=#808080
-- "Eval" 48 477 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 481 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 513 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 48 513 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 549 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 48 549 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 585 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 48 585 236 20 bg=#e0e0e0 ink=#202020
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
+side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 101 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 105 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 135 300 592 bg=#e0e0e0 ink=#202020
+needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
 side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
-main "" 300 0 700 800 bg=#e0e0e0 ink=#202020
-needs "" 300 0 700 800 bg=#e0e0e0 ink=#202020
-needs-recorded "" 300 48 700 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-rail "" 300 0 700 800 bg=#e0e0e0 ink=#202020
-thread "" 300 0 700 800 bg=#e0e0e0 ink=#202020
-thread-bar "" 300 0 700 48 bg=#e0e0e0 ink=#202020
-back "" 316 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 328 14 31 20 bg=#e0e0e0 ink=#202020
-thread-title "Touch ID on every answer" 379 14 605 21 bg=#e0e0e0 ink=#202020
-thread-posts "" 300 48 700 680 bg=#e0e0e0 ink=#202020
+main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
+needs "" 300 28 700 772 bg=#e0e0e0 ink=#202020
+needs-recorded "" 300 76 700 36 bg=#e0e0e0 ink=#e0e0e0 label="An answer a role recorded in your name waits for you to confirm."
+rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
+thread "" 300 28 700 772 bg=#e0e0e0 ink=#202020
+thread-bar "" 300 28 700 48 bg=#e0e0e0 ink=#202020
+back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
+thread-title "Touch ID on every answer" 379 42 605 21 bg=#e0e0e0 ink=#202020
+thread-posts "" 300 76 700 652 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -1578 668 53 empty
 thread-whole-title "Touch ID on every answer" 316 -1566 668 21 empty
 thread-members "You, Surveyor, Design, Switchyard, Flywheel, Coordinator" 316 -1541 668 12 empty
@@ -95,8 +95,8 @@ mark-owner "" 316 -406 28 28 empty
 - "\u{2066}identities.md\u{2069}, section 4" 418 -46 566 22 empty
 - "•" 386 -20 32 22 bg=#e0e0e0 ink=#e0e0e0
 - "the \u{2066}console's\u{2069} answer path" 418 -20 566 22 bg=#e0e0e0 ink=#e0e0e0
-- "•" 354 7 32 22 bg=#e0e0e0 ink=#202020
-- "Unchanged: \u{2066}sign-in\u{2069} by passkey" 386 7 598 22 bg=#e0e0e0 ink=#202020
+- "•" 354 7 32 22 bg=#e0e0e0 ink=#e0e0e0
+- "Unchanged: \u{2066}sign-in\u{2069} by passkey" 386 7 598 22 bg=#e0e0e0 ink=#e0e0e0
 - "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 367 54 1037 20 bg=#e0e0e0 ink=#202020
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 354 110 630 22 bg=#e0e0e0 ink=#202020
 - "Flywheel" 354 144 56 20 bg=#e0e0e0 ink=#202020

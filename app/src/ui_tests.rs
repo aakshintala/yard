@@ -46,6 +46,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         now: || NOW,
         zone: utc,
         pane: [size.0, size.1],
+        controls: 0.0,
     }
 }
 
@@ -854,6 +855,7 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
         zone: utc,
         pane: [PHONE.0, PHONE.1],
+        controls: 0.0,
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));
@@ -1651,4 +1653,18 @@ fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     assert!(!shown.contains(&"Secret".to_owned()));
     let rt = home_over(&Console::new(placed_and_hidden), WIDE);
     assert!(has(&rt, "channel-eval") && !has(&rt, "channel-secret"));
+}
+
+#[test]
+fn mac_home_title_sits_below_the_window_controls_at_600_and_1200() {
+    for size in [(600.0, 800.0), WIDE] {
+        let mut rt = home_ready(size);
+        rt.set_chrome_insets(rune::ChromeInsets::default().with_top(28.0));
+        rt.frame(0.0);
+        let [_, y, _, _] = rect(&rt, "home-title");
+        assert!(
+            y >= 28.0,
+            "home-title top {y} is under the controls at {size:?}"
+        );
+    }
 }

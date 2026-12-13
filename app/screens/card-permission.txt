@@ -1,9 +1,9 @@
-thread "" 0 0 390 2334 bg=#e0e0e0 ink=#202020
-thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-thread-title "Touch ID on every answer" 79 14 295 21 bg=#e0e0e0 ink=#202020
-thread-posts "" 0 48 390 2214 bg=#e0e0e0 ink=#202020
+thread "" 0 28 390 2306 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
+thread-title "Touch ID on every answer" 79 42 295 21 bg=#e0e0e0 ink=#202020
+thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -578 358 53 empty
 thread-whole-title "Touch ID on every answer" 16 -566 358 21 empty
 thread-members "You, Surveyor, Design, Switchyard, Flywheel, Coordinator" 16 -541 358 12 empty

@@ -1,76 +1,76 @@
-home "" 0 0 300 800 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
-home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
-side-search "" 16 67 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 73 216 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 254 77 18 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 107 300 620 bg=#e0e0e0 ink=#202020
-needs-you "" 0 107 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
-- "Needs you" 16 115 251 20 bg=#e0e0e0 ink=#806000
-- "3" 277 119 7 12 bg=#e0e0e0 ink=#806000
-- "Roles" 0 143 300 32 bg=#e0e0e0 ink=#808080
-- "Coordinator" 48 184 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 188 5 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 48 222 236 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 48 260 236 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 298 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 336 236 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 365 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 405 22 20 bg=#e0e0e0 ink=#808080
-- "General" 48 405 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 409 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 441 22 20 bg=#e0e0e0 ink=#808080
-- "Identities" 48 441 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 445 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 477 22 20 bg=#e0e0e0 ink=#808080
-- "Eval" 48 477 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 481 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 513 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 48 513 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 549 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 48 549 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 585 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 48 585 236 20 bg=#e0e0e0 ink=#202020
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
+side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 101 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 105 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 135 300 592 bg=#e0e0e0 ink=#202020
+needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
 side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
-main "" 300 0 900 800 bg=#e0e0e0 ink=#202020
-channel "" 300 0 900 800 bg=#e0e0e0 ink=#202020
-- "Identities" 316 14 868 21 bg=#e0e0e0 ink=#202020
-channel-list "" 300 49 900 702 bg=#e0e0e0 ink=#202020
-- "2 Dec" 735 62 30 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 316 86 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 326 94 8 12 bg=#e0e0e0 ink=#202020
-- "You" 354 86 24 20 bg=#e0e0e0 ink=#202020
-- "needs you" 392 90 55 12 bg=#e0e0e0 ink=#806000
-- "11:10" 460 90 24 12 bg=#e0e0e0 ink=#808080
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 354 110 830 20 bg=#e0e0e0 ink=#202020
-- "8 replies" 366 136 45 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:06" 483 136 83 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 316 166 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 326 174 8 12 bg=#e0e0e0 ink=#202020
-- "You" 354 166 24 20 bg=#e0e0e0 ink=#202020
-- "11:50" 386 170 26 12 bg=#e0e0e0 ink=#808080
-- "If I answer in two places, which counts?" 354 190 830 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 354 216 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 12:01" 426 216 80 12 bg=#e0e0e0 ink=#808080
-- "29 Nov" 731 250 38 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 316 274 28 28 bg=#e0e0e0 ink=#808080
-- "Y" 326 282 8 12 bg=#e0e0e0 ink=#808080
-- "You" 354 274 24 20 bg=#e0e0e0 ink=#808080
-- "Done" 386 278 28 12 bg=#e0e0e0 ink=#a0a0a0
-- "18:20" 421 278 28 12 bg=#e0e0e0 ink=#c0c0c0
-- "The sign-in page reads like a legal notice." 354 298 830 20 bg=#e0e0e0 ink=#808080
-- "2 replies" 354 324 44 12 bg=#e0e0e0 ink=#a0a0a0
-- "Last reply 18:40" 426 324 82 12 bg=#e0e0e0 ink=#c0c0c0
-- "2 Dec" 735 358 30 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 316 382 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 326 390 8 12 bg=#e0e0e0 ink=#202020
-- "You" 354 382 24 20 bg=#e0e0e0 ink=#202020
-- "12:40" 386 386 28 12 bg=#e0e0e0 ink=#808080
-- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 354 406 830 200 bg=#e0e0e0 ink=#202020
-- "Show more" 354 610 830 12 bg=#e0e0e0 ink=#606060
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+channel "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+- "Identities" 316 42 868 21 bg=#e0e0e0 ink=#202020
+channel-list "" 300 77 900 674 bg=#e0e0e0 ink=#202020
+- "2 Dec" 735 90 30 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 316 114 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 122 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 114 24 20 bg=#e0e0e0 ink=#202020
+- "needs you" 392 118 55 12 bg=#e0e0e0 ink=#806000
+- "11:10" 460 118 24 12 bg=#e0e0e0 ink=#808080
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 354 138 830 20 bg=#e0e0e0 ink=#202020
+- "8 replies" 366 164 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:06" 483 164 83 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 316 194 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 202 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 194 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 386 198 26 12 bg=#e0e0e0 ink=#808080
+- "If I answer in two places, which counts?" 354 218 830 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 354 244 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 12:01" 426 244 80 12 bg=#e0e0e0 ink=#808080
+- "29 Nov" 731 278 38 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 316 302 28 28 bg=#e0e0e0 ink=#808080
+- "Y" 326 310 8 12 bg=#e0e0e0 ink=#808080
+- "You" 354 302 24 20 bg=#e0e0e0 ink=#808080
+- "Done" 386 306 28 12 bg=#e0e0e0 ink=#a0a0a0
+- "18:20" 421 306 28 12 bg=#e0e0e0 ink=#c0c0c0
+- "The sign-in page reads like a legal notice." 354 326 830 20 bg=#e0e0e0 ink=#808080
+- "2 replies" 354 352 44 12 bg=#e0e0e0 ink=#a0a0a0
+- "Last reply 18:40" 426 352 82 12 bg=#e0e0e0 ink=#c0c0c0
+- "2 Dec" 735 386 30 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 316 410 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 418 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 410 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 386 414 28 12 bg=#e0e0e0 ink=#808080
+- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 354 434 830 200 bg=#e0e0e0 ink=#202020
+- "Show more" 354 638 830 12 bg=#e0e0e0 ink=#606060
 compose "" 312 755 876 34 bg=#e0e0e0 ink=#202020
 - "Attach" 324 761 41 20 bg=#e0e0e0 ink=#202020
 compose-text "" 385 755 740 34 bg=#e0e0e0 ink=#202020

@@ -1,9 +1,9 @@
-thread "" 0 0 390 2334 bg=#e0e0e0 ink=#202020
-thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-thread-title "Touch ID on every answer" 79 14 295 21 bg=#e0e0e0 ink=#202020
-thread-posts "" 0 48 390 2214 bg=#e0e0e0 ink=#202020
+thread "" 0 28 390 2306 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
+thread-title "Touch ID on every answer" 79 42 295 21 bg=#e0e0e0 ink=#202020
+thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -406 358 53 empty
 thread-whole-title "Touch ID on every answer" 16 -394 358 21 empty
 thread-members "You, Surveyor, Design, Switchyard, Flywheel, Coordinator" 16 -369 358 12 empty
@@ -18,7 +18,7 @@ mark-owner "" 16 -313 28 28 empty
 - "Design" 54 -212 43 20 empty
 - "11:14" 103 -208 24 12 empty
 - "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -190 320 112 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -66 320 90 bg=#e0e0e0 ink=#202020
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -66 320 90 bg=#e0e0e0 ink=#e0e0e0
 - "a diagram" 54 47 66 22 bg=#e0e0e0 ink=#202020
 - ", run it or open it." 54 94 320 22 bg=#e0e0e0 ink=#202020
 - "PDF" 64 671 35 22 bg=#e0e0e0 ink=#606060

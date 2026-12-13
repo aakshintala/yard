@@ -250,7 +250,8 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
         .key("image-bar")
         .w_full()
         .h(BAR)
-        .px(16.0)
+        .pl(16.0 + device.controls)
+        .pr(16.0)
         .gap(8.0)
         .center_y();
     if back {
