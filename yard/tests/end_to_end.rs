@@ -6966,7 +6966,10 @@ fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
     // The failure is recorded for a ruling to repair (t-711), and the
     // ticket parks on it with no repair job.
     let record = world.record(ticket);
-    assert!(record.ends_with(&["check.failed".to_string(), "parked".to_string()]), "{record:?}");
+    assert!(
+        record.ends_with(&["check.failed".to_string(), "parked".to_string()]),
+        "{record:?}"
+    );
     assert_eq!(world.job_kinds(), [JobKind::Check]);
 }
 
@@ -18236,12 +18239,20 @@ fn a_ruling_on_a_failed_check_after_the_ci_wait_merged_main_starts_a_fix_with_th
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::JobFailed);
-    assert!(world.record(ticket).contains(&"wait_ci.merged_main".to_string()));
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main".to_string())
+    );
 
     unpark_ruling(&world, ticket, "raise that entry");
     world.run(ticket);
 
     let fixes = jobs_of(&world, JobKind::Fix);
     assert_eq!(fixes.len(), 1, "{:?}", world.record(ticket));
-    assert!(fixes[0].brief.contains("raise that entry"), "{}", fixes[0].brief);
+    assert!(
+        fixes[0].brief.contains("raise that entry"),
+        "{}",
+        fixes[0].brief
+    );
 }
