@@ -37,8 +37,8 @@
 # t-644: after merging main (D-644-4)
 9367 yard/src/conductor/drive.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-# t-640: after a review or verify the worktree is reset, not saved (the call site; the rest is in drive/strays.rs)
-9322 yard/src/conductor/drive.rs
+# t-640: after a review or verify the worktree is reset, not saved (the call site; the rest is in drive/strays.rs); size after merging main
+9372 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
@@ -128,8 +128,8 @@
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
 2750 yard/src/worker/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-# t-640: the worker runs the new discard_strays git call
-1737 yard/src/worker/runner.rs
+# t-640: the worker runs the new discard_strays git call; size after merging main
+1746 yard/src/worker/runner.rs
 1734 yard/src/worker/runner.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
 1743 yard/src/worker/runner.rs
@@ -146,8 +146,8 @@
 # t-644: after merging main
 17528 yard/tests/end_to_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-# t-640: the wip-save-after-every-job test skips reviewers, which save nothing
-17580 yard/tests/end_to_end.rs
+# t-640: the wip-save-after-every-job test skips reviewers, which save nothing; size after merging main
+17606 yard/tests/end_to_end.rs
 # t-644: after merging main (D-644-4)
 17599 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
