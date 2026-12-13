@@ -2432,7 +2432,11 @@ impl Git for LiveGit {
         let index = self.git(&worktree.path, &["rev-parse", "--git-path", "index"])?;
         let index = worktree.path.join(index);
         let mut copy = index.clone().into_os_string();
-        copy.push(format!(".yard-diff-{}", std::process::id()));
+        // One copy per call: two calls on a worktree must not share an
+        // index, or one removes it under the other.
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        copy.push(format!(".yard-diff-{}-{call}", std::process::id()));
         let copy = PathBuf::from(copy);
         // No index yet: git starts the copy empty.
         let _ = fs::copy(&index, &copy);
@@ -6202,6 +6206,25 @@ mod tests {
         let after = sandbox.git.worktree_diff(&worktree).unwrap();
         assert!(after.contains("Binary files"), "{after}");
         assert_ne!(before, after);
+    }
+
+    /// Two reads of one worktree at once each get the whole diff.
+    #[test]
+    fn concurrent_worktree_diffs_of_one_worktree_each_see_the_new_file() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "lib.rs", "fn one() {}\n");
+        sandbox.git.commit(&worktree, "t-7: lib").unwrap();
+        sandbox.write(&worktree.path, "new.rs", "fn new() {}\n");
+        std::thread::scope(|scope| {
+            let reads: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| sandbox.git.worktree_diff(&worktree)))
+                .collect();
+            for read in reads {
+                let diff = read.join().unwrap().unwrap();
+                assert!(diff.contains("+++ b/new.rs"), "{diff}");
+            }
+        });
     }
 
     /// review-rounds.md section 2e: the worktree's diff against its head

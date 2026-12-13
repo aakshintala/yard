@@ -17920,3 +17920,44 @@ fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
     approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
 }
+
+/// pipeline.md section 4: a configured job node's `models` list reaches the
+/// pick, and its `session = "fresh"` governs the session, though the
+/// default pipeline's build node says otherwise.
+#[test]
+fn a_configured_job_node_s_models_and_session_govern_its_pick() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-medium", "a")]);
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace(
+            "brief = \"build\"\ndone = \"format\"",
+            "brief = \"build\"\nmodels = \"diagnose\"\nsession = \"fresh\"\ndone = \"format\"",
+        );
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+    assert_eq!(drive_on(&world, ticket, pipelines, &|_| {}), Outcome::Done);
+    assert!(
+        world
+            .jobs
+            .pick_models()
+            .contains(&(JobKind::Build, Some(JobKind::Diagnose))),
+        "{:?}",
+        world.jobs.pick_models()
+    );
+    let picked = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "job.model_picked")
+        .unwrap();
+    assert_eq!(picked.payload["session"], "fresh");
+}

@@ -31,8 +31,8 @@
 6855 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 2603 yard/src/import.rs
-# t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-6669 yard/src/ports/git/live.rs
+# t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests; review fixes added a concurrency test and a pick test
+6692 yard/src/ports/git/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2464 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -95,7 +95,7 @@
 9353 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-17922 yard/tests/end_to_end.rs
+17963 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 2421 yard/tests/job_end.rs

@@ -5792,7 +5792,7 @@ impl Conductor<'_> {
         // An author's job of a `continue` node runs in the lane's session,
         // whose model its pick prefers (`docs/design/pipeline.md`, section
         // 4).
-        let node = lane_node(spec);
+        let node = lane_node(self.shape(&ticket).pipeline, spec);
         let session = match node {
             Some(node) if node.session.unwrap_or(Session::Continue) == Session::Continue => {
                 self.store.lane_session(spec.ticket)?
@@ -5800,7 +5800,6 @@ impl Conductor<'_> {
             _ => None,
         };
         let spec = &JobSpec {
-            models: None,
             not_harness: ticket.not_harness.clone(),
             lane: LaneJob {
                 session_model: session
@@ -7445,10 +7444,10 @@ fn picked_model(rows: &[crate::store::EventRow], job: JobId) -> Option<String> {
         .flatten()
 }
 
-/// The `job` node of the default pipeline an author's job of `spec` runs
-/// as; `None` for any other job.
-fn lane_node(spec: &JobSpec) -> Option<&'static Node> {
-    author_node(spec).and_then(|name| Pipeline::default_pipeline().author_node(name))
+/// The `job` node of `pipeline` an author's job of `spec` runs as; `None`
+/// for any other job.
+fn lane_node(pipeline: &'static Pipeline, spec: &JobSpec) -> Option<&'static Node> {
+    author_node(spec).and_then(|name| pipeline.author_node(name))
 }
 
 /// Which session a job runs in (`docs/design/pipeline.md`, section 4).
