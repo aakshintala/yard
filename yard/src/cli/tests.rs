@@ -284,6 +284,7 @@ fn parked_on_round_limit(name: &str, bodies: &[&str]) -> (World, Vec<i64>) {
     world.new_ticket("Work", &[]);
     let findings: Vec<String> = bodies.iter().map(|body| body.to_string()).collect();
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: findings
             .iter()
             .map(|body| (body.clone(), Cause::Implementation))
@@ -321,6 +322,7 @@ fn parked_on_surveyor(name: &str) -> World {
     let world = World::new(name);
     world.new_ticket("Work", &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![("doc line a user sees".to_string(), Cause::Implementation)],
     };
     world
@@ -492,6 +494,15 @@ fn parked_on_failed(name: &str, kind: JobKind) -> World {
 }
 
 const NOTE: &str = "Keep that commit and go on.";
+
+/// `world` with a repo's own `pr.md` that puts back `{decisions}`: the
+/// shipped one holds none (descriptions.md, amendment 2), and the
+/// placeholder stays valid for a repo that wants it.
+fn listing_decisions(mut world: World) -> World {
+    let own = "{link}\n\n{changed}\n\n## Decisions\n\n{decisions}\n\n{note}\n";
+    world.config.templates.pr = crate::templates::PrTemplate::parse(own).unwrap();
+    world
+}
 
 /// A job runner that runs `during` once, as its first job starts: a
 /// stand-in for something happening while a conductor waits on a job.

@@ -30,9 +30,10 @@
 //! With `--lease <file>`, as a worker starts it, the supervisor holds the job
 //! to the host's lease: the file holds the time, in ms since the epoch, after
 //! which nothing may run (`docs/design/worker.md` section 5). It reads the
-//! file before it starts the command and every [`LEASE_CHECK`] after; once
-//! the time is past, or the file is gone, it stops the command and records
-//! `exit` as `lost`.
+//! file before it starts the command and every [`LEASE_CHECK`] after, or
+//! every `--lease-check-ms <ms>` when given (tests shorten it); once the time
+//! is past, or the file is gone, it stops the command and records `exit` as
+//! `lost`.
 //!
 //! With `--builtin` and no command, it runs a model job in its harness
 //! itself, as [`super::builtin`] describes, and applies the job's limit, the
@@ -114,6 +115,9 @@ struct Args {
     timeout: Option<Duration>,
     job_timeout: Option<Duration>,
     lease: Option<PathBuf>,
+    /// How often the lease is read: [`LEASE_CHECK`] unless
+    /// `--lease-check-ms` says otherwise.
+    lease_check: Duration,
     merge_stderr: bool,
     builtin: bool,
     /// A builtin job's `ctl` takes a `send` from the supervisor's own user
@@ -133,6 +137,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         timeout: None,
         job_timeout: None,
         lease: None,
+        lease_check: LEASE_CHECK,
         merge_stderr: false,
         builtin: false,
         own_uid_sends: false,
@@ -158,6 +163,12 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 parsed.job_timeout = Some(Duration::from_millis(ms));
             }
             Some("--lease") => parsed.lease = Some(value()?.into()),
+            Some("--lease-check-ms") => {
+                let ms = value()?;
+                let ms = ms.to_str().and_then(|ms| ms.parse().ok());
+                let ms = ms.filter(|ms| *ms > 0).ok_or("bad --lease-check-ms")?;
+                parsed.lease_check = Duration::from_millis(ms);
+            }
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
@@ -170,7 +181,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -224,7 +235,7 @@ pub fn main(args: &[OsString]) -> i32 {
     let ran = match args.builtin {
         true => super::builtin::run(
             &args.dir,
-            args.lease.as_deref(),
+            args.lease.as_deref().map(|lease| (lease, args.lease_check)),
             args.job_timeout,
             args.own_uid_sends,
             args.send_socket.as_deref(),
@@ -348,7 +359,7 @@ fn run(args: &Args) -> io::Result<String> {
             return Ok(ended(status));
         }
         if let Some(lease) = &args.lease
-            && lease_read.elapsed() >= LEASE_CHECK
+            && lease_read.elapsed() >= args.lease_check
         {
             lease_read = Instant::now();
             if lease_past(lease) {

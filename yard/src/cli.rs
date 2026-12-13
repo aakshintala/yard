@@ -117,7 +117,7 @@ pub struct Cli {
 /// | --- | --- | --- |
 /// | `the_network_api_answers_each_command_as_the_socket_does` | 1619 KiB | 349 KiB |
 /// | `a_remote_hosts_bundle_comes_back_over_the_network_api` | 1603 KiB | 238 KiB |
-/// | `no_live_check_test_starts_the_machines_sccache_server` (its child run) | 1614 KiB | 364 KiB |
+/// | the sccache test's child run, whose one cli test, `run_wires_the_live_adapters_from_the_config`, is the one run now | 1614 KiB | 364 KiB |
 ///
 /// "Before" runs the build on the caller's thread; "after" is this code. The
 /// parser thread itself needs 1593 KiB for the build and a parse, whichever
@@ -1143,6 +1143,23 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         let files = crate::import::read_park_dir(&dir)?;
         stdin = serde_json::to_string(&files)?;
     }
+    // A new role's charter goes as its text: yardd opens no caller's path.
+    if let Command::Role {
+        command: RoleCommand::Add { charter, .. },
+    } = &mut command
+    {
+        stdin = match charter.as_os_str() == "-" {
+            true => {
+                let mut text = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut text)
+                    .map_err(CliError::Body)?;
+                text
+            }
+            false => std::fs::read_to_string(&*charter).map_err(CliError::Body)?,
+        };
+        *charter = PathBuf::from("-");
+    }
     // A picture is bytes, not text: it goes as base64, refused here when it
     // is over the limit, so it never outgrows the request.
     if let Command::Role {
@@ -1678,6 +1695,12 @@ pub fn execute_store_on(
         Command::Role {
             command: RoleCommand::Picture { file, clear, by },
         } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
+        Command::Role {
+            command: RoleCommand::Add { .. },
+        } => Err(CliError::NeedsService("role add")),
+        Command::Role {
+            command: RoleCommand::Remove { .. },
+        } => Err(CliError::NeedsService("role remove")),
         Command::Work {
             command: WorkCommand::List,
         } => {

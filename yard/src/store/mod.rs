@@ -70,6 +70,7 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod supersede;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
@@ -191,7 +192,7 @@ pub use review_trust::{
     Receipt, ReceiptAnswer, ReviewAnswer, Trust, is_review_note, is_review_record,
     may_write_review_record, record_actor,
 };
-pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
+pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
@@ -230,6 +231,7 @@ const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migratio
 fn data_step(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
     match name {
         "202612112000_milestones" => milestones::area_labels(tx),
+        "202612131000_supersede_history" => supersede::supersede_history(tx),
         _ => Ok(()),
     }
 }

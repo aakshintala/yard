@@ -6,7 +6,7 @@ use super::*;
 fn an_unpark_note_reaches_the_build_brief_and_the_pr_body() {
     use crate::store::DecisionKind;
 
-    let world = parked_on_failed("unpark-note", JobKind::Build);
+    let world = listing_decisions(parked_on_failed("unpark-note", JobKind::Build));
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     let output = world.yard(&unpark).unwrap();
     assert_eq!(output.text, "D-1-1 recorded; t-1 may run again");
@@ -43,12 +43,72 @@ fn an_unpark_note_reaches_the_build_brief_and_the_pr_body() {
     );
 }
 
+/// The shipped `pr.md` lists no decisions and no note (descriptions.md,
+/// amendment 2): an owner decision, a role decision and a role's
+/// unpark note reach the build brief but none of the PR's body.
+#[test]
+fn the_shipped_pr_body_carries_no_decision_and_no_note() {
+    use crate::store::DecisionKind;
+
+    const OWNER_SAID: &str = "Ship the widget without the gear.";
+    const ROLE_SAID: &str = "The gear waits for its own ticket.";
+    let world = parked_on_failed("no-decisions-in-pr", JobKind::Build);
+    let store = &world.store;
+    store
+        .record_decision(
+            TicketId(1),
+            DecisionKind::Owner,
+            OWNER_SAID,
+            None,
+            Some("owner"),
+            None,
+        )
+        .unwrap();
+    store
+        .record_decision(
+            TicketId(1),
+            DecisionKind::Role,
+            ROLE_SAID,
+            None,
+            None,
+            Some("flywheel"),
+        )
+        .unwrap();
+    let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+    world.yard(&unpark).unwrap();
+
+    let done = drive(&world);
+    assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+    let builds: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Build)
+        .collect();
+    assert!(builds[1].brief.contains(NOTE), "{}", builds[1].brief);
+    let opened = world.github.opened();
+    let bodies = world.github.bodies();
+    let all = opened
+        .iter()
+        .map(|pr| pr.body.as_str())
+        .chain(bodies.iter().map(|(_, body)| body.as_str()));
+    let mut seen = 0;
+    for body in all {
+        seen += 1;
+        assert!(!body.contains("## Decisions"), "{body}");
+        for text in [OWNER_SAID, ROLE_SAID, NOTE, "D-1-"] {
+            assert!(!body.contains(text), "{text} in {body}");
+        }
+    }
+    assert!(seen > 0);
+}
+
 /// A note given after the PR opened reaches its body at the next push.
 #[test]
 fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
     use crate::types::PrNumber;
 
-    let world = parked_on_failed("unpark-note-open", JobKind::Review);
+    let world = listing_decisions(parked_on_failed("unpark-note-open", JobKind::Review));
     assert_eq!(world.github.opened().len(), 1);
     assert!(!world.github.opened()[0].body.contains(NOTE));
     assert!(world.github.bodies().is_empty());
@@ -57,6 +117,7 @@ fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
 
     // The review finds one thing; its fix is pushed.
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
     };
     world
@@ -82,7 +143,7 @@ fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
 fn an_owner_note_reaches_an_open_pr_body_as_owner() {
     use crate::store::DecisionKind;
 
-    let world = parked_on_failed("owner-note-open", JobKind::Review);
+    let world = listing_decisions(parked_on_failed("owner-note-open", JobKind::Review));
     let owner = Some("owner");
     let store = &world.store;
     store
@@ -90,6 +151,7 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
         .unwrap();
     store.unpark(TicketId(1), "owner", || Ok(())).unwrap();
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
     };
     world
@@ -123,10 +185,11 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
 /// would show the PR read a head the record lacks and park the lane.
 #[test]
 fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
-    let world = parked_on_failed("unpark-note-body-fails", JobKind::Review);
+    let world = listing_decisions(parked_on_failed("unpark-note-body-fails", JobKind::Review));
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     world.yard(&unpark).unwrap();
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
     };
     world
@@ -164,7 +227,7 @@ fn a_note_recorded_as_the_pr_opens_reaches_its_body() {
     use crate::ports::clock::fake::FakeClock;
     use crate::store::DecisionKind;
 
-    let world = parked_on_failed("unpark-note-race", JobKind::Build);
+    let world = listing_decisions(parked_on_failed("unpark-note-race", JobKind::Build));
     let unpark = ["unpark", "t-1", "--by", "flywheel"];
     world.yard(&unpark).unwrap();
     let database = world.config.database.clone();
@@ -197,7 +260,7 @@ fn an_unpark_note_reaches_a_pr_opened_outside_the_record() {
     use crate::ports::github::{GitHub, OpenPr};
     use crate::types::CommitSha;
 
-    let world = parked_on_failed("unpark-note-existing", JobKind::Build);
+    let world = listing_decisions(parked_on_failed("unpark-note-existing", JobKind::Build));
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     world.yard(&unpark).unwrap();
     let existing = OpenPr {
@@ -1746,6 +1809,7 @@ fn run_prints_a_wait_and_exits_ten() {
     let world = World::new("run-wait");
     world.new_ticket("Work", &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,

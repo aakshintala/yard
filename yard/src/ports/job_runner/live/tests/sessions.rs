@@ -229,10 +229,8 @@ fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
         }
         for part in [
             "as evidence it works",
-            "`cargo test <module>`",
-            "`cargo test --test <file>`",
-            "one named test",
-            "browser test that covers the change in place of all of `console/check.sh`",
+            "one test file or one named test",
+            "When you change a test file, run every test in that file, not a filtered subset.",
         ] {
             assert!(brief.contains(part), "{name}: {part}");
         }
@@ -1328,6 +1326,7 @@ fn a_send_through_the_send_socket_reaches_the_session_in_order() {
     config.send_dir = Some(sends.clone());
     let runner = LiveJobRunner::new(config);
     let key = "t-3-build-1-1";
+    let _witness = Witness::new(setup.job_dir(key));
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     wait_for_session(&setup.job_dir(key));
     let socket = sends.join(key);
@@ -1809,6 +1808,7 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
     };
     let mut order = runner.prepare(&spec).unwrap();
     order.permission.as_mut().unwrap().ask = Some(vec!["sh".to_string(), p(&ask).to_string()]);
+    let _witness = Witness::new(setup.job_dir(key));
     let job = runner.launch(key, &order).unwrap();
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
@@ -2317,4 +2317,94 @@ fn only_build_and_fix_jobs_are_ordered_to_format() {
         ..setup.spec(JobKind::Fix)
     };
     assert_eq!(ordered(merge), None);
+}
+
+/// repos.md, "A repo's own briefs": a job of a repo whose `briefs` holds a
+/// `build.md` gets that file, a repo without one gets `[jobs] briefs`', and
+/// an edit to the file reaches the next job's brief with no restart.
+#[test]
+fn a_repo_with_its_own_build_brief_gets_it_and_an_edit_reaches_the_next_job() {
+    let setup = Setup::new("own-briefs");
+    let own = setup.root.join("own-briefs");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("build.md"), "# OWN-1 {{ticket}}\n\n{{brief}}\n").unwrap();
+    let mut config = setup.config();
+    let shared = config.briefs.shared.clone();
+    config.briefs = crate::briefs::Briefs::new(&shared, Some(&own));
+    config.models.insert(
+        (JobKind::Fix, Tier::Normal),
+        vec![entry("example/builder", "b")],
+    );
+    let repo = LiveJobRunner::new(config);
+    let other = setup.runner();
+    let build = setup.spec(JobKind::Build);
+
+    let prompt = repo.prepare(&build).unwrap().prompt.unwrap();
+    assert!(prompt.starts_with("# OWN-1 t-3"), "{prompt}");
+    let prompt = other.prepare(&build).unwrap().prompt.unwrap();
+    assert!(prompt.starts_with("# Build t-3"), "{prompt}");
+    // A file the repo's directory lacks is `[jobs] briefs`'.
+    let prompt = repo
+        .prepare(&setup.spec(JobKind::Fix))
+        .unwrap()
+        .prompt
+        .unwrap();
+    assert!(prompt.starts_with("# Fix review findings on"), "{prompt}");
+
+    fs::write(own.join("build.md"), "# OWN-2 {{ticket}}\n").unwrap();
+    let prompt = repo.prepare(&build).unwrap().prompt.unwrap();
+    assert!(prompt.starts_with("# OWN-2 t-3"), "{prompt}");
+}
+
+/// repos.md, "A repo's own briefs": the order of a model job carries the
+/// `ending.md` brief unfilled, a repo's own winning, and an edit reaches the
+/// next order with no restart; no brief text for it is written in Rust.
+#[test]
+fn an_order_carries_the_ending_brief_a_repo_may_own() {
+    let setup = Setup::new("own-ending");
+    let own = setup.root.join("own-briefs");
+    fs::create_dir_all(&own).unwrap();
+    let shared = fs::read_to_string(setup.config().briefs.shared.join("ending.md")).unwrap();
+    let mut config = setup.config();
+    let base = config.briefs.shared.clone();
+    config.briefs = crate::briefs::Briefs::new(&base, Some(&own));
+    let repo = LiveJobRunner::new(config);
+    let other = setup.runner();
+    let build = setup.spec(JobKind::Build);
+    assert_eq!(repo.prepare(&build).unwrap().ending, Some(shared.clone()));
+    fs::write(own.join("ending.md"), "OWN-1 {{command}}\n").unwrap();
+    assert_eq!(
+        repo.prepare(&build).unwrap().ending.as_deref(),
+        Some("OWN-1 {{command}}\n")
+    );
+    assert_eq!(other.prepare(&build).unwrap().ending, Some(shared));
+    fs::write(own.join("ending.md"), "OWN-2\n").unwrap();
+    assert_eq!(
+        repo.prepare(&build).unwrap().ending.as_deref(),
+        Some("OWN-2\n")
+    );
+}
+
+/// t-649: the shipped build and fix briefs name no one repo's tools or
+/// paths, and say to run every test in a changed test file; yard's own
+/// copies keep its advice with the same rule.
+#[test]
+fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rule = "When you change a test file, run every test in that file, not a filtered subset.";
+    for name in ["build.md", "fix.md"] {
+        let shipped = fs::read_to_string(root.join("briefs").join(name)).unwrap();
+        for one_repo in [
+            "`cargo test <module>`",
+            "`cargo test --test",
+            "console/check.sh",
+        ] {
+            assert!(!shipped.contains(one_repo), "{name}: {one_repo}");
+        }
+        assert!(!shipped.contains("cargo"), "{name}");
+        assert!(shipped.contains(rule), "{name}");
+        let yard = fs::read_to_string(root.join("deploy/briefs/yard").join(name)).unwrap();
+        assert!(yard.contains("`cargo test <module>`"), "{name}");
+        assert!(yard.contains(rule), "{name}");
+    }
 }

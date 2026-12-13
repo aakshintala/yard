@@ -32,7 +32,7 @@ pub(super) struct Authenticator {
 }
 
 impl Authenticator {
-    fn new(id: u8) -> Authenticator {
+    pub(super) fn new(id: u8) -> Authenticator {
         let rng = SystemRandom::new();
         let alg = &ECDSA_P256_SHA256_ASN1_SIGNING;
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
@@ -172,12 +172,12 @@ fn post(addr: SocketAddr, path: &str, body: &Value) -> String {
     request(addr, None, "POST", path, &body.to_string(), None)
 }
 
-fn json_body(answer: &str) -> Value {
+pub(super) fn json_body(answer: &str) -> Value {
     serde_json::from_str(body(answer)).unwrap()
 }
 
 /// A code as `yard owner enroll` stores it, good for 10 minutes.
-fn code(world: &World, code: &str, label: &str) {
+pub(super) fn code(world: &World, code: &str, label: &str) {
     let expires = Timestamp(world.store.now().0 + 600_000);
     world
         .store
@@ -186,7 +186,7 @@ fn code(world: &World, code: &str, label: &str) {
 }
 
 /// Trade `code` for a passkey on `authenticator`; the answer to the last step.
-fn enrol(addr: SocketAddr, authenticator: &Authenticator, code: &str) -> String {
+pub(super) fn enrol(addr: SocketAddr, authenticator: &Authenticator, code: &str) -> String {
     let options = post(addr, "/auth/enrol/options", &json!({ "code": code }));
     if status(&options) != "200" {
         return options;

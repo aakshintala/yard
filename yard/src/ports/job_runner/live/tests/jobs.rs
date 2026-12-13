@@ -644,7 +644,10 @@ fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
         }
     }
     for (name, brief) in [
-        ("the repair section", REPAIR_SECTION.to_string()),
+        (
+            REPAIR_BRIEF,
+            fs::read_to_string(briefs.join(REPAIR_BRIEF)).unwrap(),
+        ),
         (
             TASK_QUESTIONS_BRIEF,
             fs::read_to_string(briefs.join(TASK_QUESTIONS_BRIEF)).unwrap(),

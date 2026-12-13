@@ -320,7 +320,7 @@ fn the_overflowing_network_api_tests_pass_at_half_the_parser_stack() {
     const TESTS: [&str; 3] = [
         "service::console::tests::command::the_network_api_answers_each_command_as_the_socket_does",
         "worker::tests::park_bundle::a_remote_hosts_bundle_comes_back_over_the_network_api",
-        "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
+        "cli::tests::run_wires_the_live_adapters_from_the_config",
     ];
     let run = |test: &str, stack: usize| {
         crate::testing::command(std::env::current_exe().unwrap())

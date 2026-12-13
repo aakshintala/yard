@@ -394,7 +394,8 @@ pub(super) fn activation_command(
     {
         let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
         let chair = role == store.standup_chair();
-        let part = crate::standup::part(&text, standup, id, chair).map_err(CliError::Usage)?;
+        let ask = read(&config.jobs.briefs.join(crate::standup::ask_file(chair)))?;
+        let part = crate::standup::part(&text, &ask, standup, id).map_err(CliError::Usage)?;
         crate::standup::into_brief(&mut brief, part);
     }
     let text = brief.text();

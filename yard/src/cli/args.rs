@@ -706,6 +706,36 @@ pub enum RoleCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Add a role with no restart: write `roles.d/<name>.toml` and
+    /// `roles.d/<name>.md` beside yard.toml, check the whole config and
+    /// reload it. A failed check leaves no file. Issues no token. Appends
+    /// `role.added`. Admin only.
+    Add {
+        /// 1 to 32 bytes of a-z, 0-9 and -, starting with a letter: not a
+        /// configured role, nor owner, admin, yardd, all, lane, worker or
+        /// review.
+        name: String,
+        /// The charter file, with a `## May decide` section; copied to
+        /// `roles.d/<name>.md`. `-` reads it from stdin.
+        #[arg(long)]
+        charter: PathBuf,
+        /// A model name `[models]` lists or `[[models.pool]]` holds: its
+        /// entry becomes the role's `model`.
+        #[arg(long)]
+        model: String,
+        /// The role's `max_tokens_per_day`. Required.
+        #[arg(long)]
+        max_tokens_per_day: u64,
+    },
+    /// Remove a role whose table is in `roles.d`, with no restart: move its
+    /// two files to `roles.d/removed/`, reload, revoke its tokens and close
+    /// the open topics addressed to it. Refused while it has a running
+    /// activation, takes an open park or holds an open commitment. Appends
+    /// `role.removed`. Admin only.
+    Remove {
+        /// The role.
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
