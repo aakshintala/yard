@@ -354,6 +354,34 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     theirs.remove("topics.[].closed_post");
     assert_eq!(paths_of([&list]), theirs, "the thread list");
 
+    // A permission request, so a thread with its card is among the reads.
+    let activation =
+        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
+    let crate::store::Asked::Waiting(request) = world
+        .store
+        .ask_permission(
+            &crate::store::PermissionAsk {
+                activation,
+                tool: "Bash".to_string(),
+                input: "git push origin v1.2".to_string(),
+                removed: 1,
+                reason: "The release needs the tag pushed.".to_string(),
+                session: None,
+                input_hash: "h".to_string(),
+            },
+            600_000,
+            5,
+        )
+        .unwrap()
+    else {
+        panic!("over the limit");
+    };
+    let list = json_of(&world, "/api/topics?all=1&state=any");
+    assert!(
+        ids(&list).contains(&request.post.unwrap()),
+        "the card's thread is listed"
+    );
+
     let threads: Vec<Value> = ids(&list)
         .iter()
         .map(|id| json_of(&world, &format!("/api/topics/{id}")))
@@ -368,24 +396,6 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
 
     let direct = json_of(&world, "/api/direct/flywheel");
     assert_eq!(paths_of([&direct]), paths_of(&fixtures("direct")), "Direct");
-}
-
-#[test]
-fn a_finished_piece_of_work_is_a_hidden_row_of_nav_with_no_unread() {
-    let (world, _phone) = enrolled_with("threads-nav-hidden", false);
-    open_work(&world, "eval", None);
-    let nav = json_of(&world, "/api/nav");
-    assert_eq!(nav["works"][0]["hidden"], false);
-    world
-        .clock
-        .advance(std::time::Duration::from_secs(8 * 24 * 3600));
-    let nav = json_of(&world, "/api/nav");
-    let eval = &nav["works"][0];
-    assert_eq!(
-        (&eval["slug"], &eval["hidden"], &eval["unread"]),
-        (&json!("eval"), &json!(true), &json!(0)),
-        "finished: in nav, hidden, no unread"
-    );
 }
 
 #[test]

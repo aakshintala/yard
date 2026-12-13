@@ -1929,6 +1929,25 @@ pub enum WorkCommand {
     /// List every piece of work, then every stream: slug, kind, `current` or
     /// `finished`, open threads, keeper or `-`, and name.
     List,
+    /// Hide a channel: it leaves the console's Channels list and every
+    /// count, and stays readable. By the owner (console-api.md, Amendment
+    /// 2026-12-06 (10)); General cannot be hidden.
+    Hide {
+        /// The piece of work or stream.
+        slug: String,
+        /// Who hides it: the owner. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Show a hidden channel in the console's Channels list again. By the
+    /// owner.
+    Show {
+        /// The piece of work or stream.
+        slug: String,
+        /// Who shows it: the owner. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 /// `yard file` (console-api.md, Amendment 2026-12-06 (12)). `begin`,
@@ -4174,6 +4193,18 @@ pub fn execute_store_on(
             command: RoleCommand::Remove { .. },
         } => Err(CliError::NeedsService("role remove")),
         Command::Work {
+            command: command @ (WorkCommand::Hide { slug, by } | WorkCommand::Show { slug, by }),
+        } => {
+            let hide = matches!(command, WorkCommand::Hide { .. });
+            let work = store.set_hidden(slug, hide, named(by)?)?;
+            let text = format!(
+                "{} {}",
+                work.slug,
+                if work.hidden { "hidden" } else { "shown" }
+            );
+            Output::new(work, text)
+        }
+        Command::Work {
             command: WorkCommand::List,
         } => {
             let works = store.works()?;
@@ -4561,6 +4592,10 @@ fn post_command(
         }
         Ok::<_, StoreError>(post)
     });
+    // A refused `--seen` stores nothing: not even the post's files (t-606).
+    if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
+        store.discard_uploads(&ids, from)?;
+    }
     let post = match written {
         Err(StoreError::Stale {
             seen,
@@ -5531,7 +5566,10 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Note { by, .. }
         | Command::Work {
-            command: WorkCommand::Open { by, .. },
+            command:
+                WorkCommand::Open { by, .. }
+                | WorkCommand::Hide { by, .. }
+                | WorkCommand::Show { by, .. },
         }
         | Command::Topic {
             command:
@@ -10682,6 +10720,15 @@ mod tests {
 
     const NOTE: &str = "Keep that commit and go on.";
 
+    /// `world` with a repo's own `pr.md` that puts back `{decisions}`: the
+    /// shipped one holds none (descriptions.md, amendment 2), and the
+    /// placeholder stays valid for a repo that wants it.
+    fn listing_decisions(mut world: World) -> World {
+        let own = "{link}\n\n{changed}\n\n## Decisions\n\n{decisions}\n\n{note}\n";
+        world.config.templates.pr = crate::templates::PrTemplate::parse(own).unwrap();
+        world
+    }
+
     /// Identities 18 end to end: a build refused a push parks `denied`; an
     /// override under a ratified decision sends the next build the command
     /// to run once; refused again, the park says so and only `--ran` is
@@ -10850,7 +10897,7 @@ mod tests {
     fn an_unpark_note_reaches_the_build_brief_and_the_pr_body() {
         use crate::store::DecisionKind;
 
-        let world = parked_on_failed("unpark-note", JobKind::Build);
+        let world = listing_decisions(parked_on_failed("unpark-note", JobKind::Build));
         let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
         let output = world.yard(&unpark).unwrap();
         assert_eq!(output.text, "D-1-1 recorded; t-1 may run again");
@@ -10887,12 +10934,72 @@ mod tests {
         );
     }
 
+    /// The shipped `pr.md` lists no decisions and no note (descriptions.md,
+    /// amendment 2): an owner decision, a role decision and a role's
+    /// unpark note reach the build brief but none of the PR's body.
+    #[test]
+    fn the_shipped_pr_body_carries_no_decision_and_no_note() {
+        use crate::store::DecisionKind;
+
+        const OWNER_SAID: &str = "Ship the widget without the gear.";
+        const ROLE_SAID: &str = "The gear waits for its own ticket.";
+        let world = parked_on_failed("no-decisions-in-pr", JobKind::Build);
+        let store = &world.store;
+        store
+            .record_decision(
+                TicketId(1),
+                DecisionKind::Owner,
+                OWNER_SAID,
+                None,
+                Some("owner"),
+                None,
+            )
+            .unwrap();
+        store
+            .record_decision(
+                TicketId(1),
+                DecisionKind::Role,
+                ROLE_SAID,
+                None,
+                None,
+                Some("flywheel"),
+            )
+            .unwrap();
+        let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
+        world.yard(&unpark).unwrap();
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let builds: Vec<_> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Build)
+            .collect();
+        assert!(builds[1].brief.contains(NOTE), "{}", builds[1].brief);
+        let opened = world.github.opened();
+        let bodies = world.github.bodies();
+        let all = opened
+            .iter()
+            .map(|pr| pr.body.as_str())
+            .chain(bodies.iter().map(|(_, body)| body.as_str()));
+        let mut seen = 0;
+        for body in all {
+            seen += 1;
+            assert!(!body.contains("## Decisions"), "{body}");
+            for text in [OWNER_SAID, ROLE_SAID, NOTE, "D-1-"] {
+                assert!(!body.contains(text), "{text} in {body}");
+            }
+        }
+        assert!(seen > 0);
+    }
+
     /// A note given after the PR opened reaches its body at the next push.
     #[test]
     fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
         use crate::types::PrNumber;
 
-        let world = parked_on_failed("unpark-note-open", JobKind::Review);
+        let world = listing_decisions(parked_on_failed("unpark-note-open", JobKind::Review));
         assert_eq!(world.github.opened().len(), 1);
         assert!(!world.github.opened()[0].body.contains(NOTE));
         assert!(world.github.bodies().is_empty());
@@ -10927,7 +11034,7 @@ mod tests {
     fn an_owner_note_reaches_an_open_pr_body_as_owner() {
         use crate::store::DecisionKind;
 
-        let world = parked_on_failed("owner-note-open", JobKind::Review);
+        let world = listing_decisions(parked_on_failed("owner-note-open", JobKind::Review));
         let owner = Some("owner");
         let store = &world.store;
         store
@@ -10969,7 +11076,7 @@ mod tests {
     /// would show the PR read a head the record lacks and park the lane.
     #[test]
     fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
-        let world = parked_on_failed("unpark-note-body-fails", JobKind::Review);
+        let world = listing_decisions(parked_on_failed("unpark-note-body-fails", JobKind::Review));
         let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
         world.yard(&unpark).unwrap();
         let review = JobOutput::Review {
@@ -11011,7 +11118,7 @@ mod tests {
         use crate::ports::clock::fake::FakeClock;
         use crate::store::DecisionKind;
 
-        let world = parked_on_failed("unpark-note-race", JobKind::Build);
+        let world = listing_decisions(parked_on_failed("unpark-note-race", JobKind::Build));
         let unpark = ["unpark", "t-1", "--by", "flywheel"];
         world.yard(&unpark).unwrap();
         let database = world.config.database.clone();
@@ -11044,7 +11151,7 @@ mod tests {
         use crate::ports::github::{GitHub, OpenPr};
         use crate::types::CommitSha;
 
-        let world = parked_on_failed("unpark-note-existing", JobKind::Build);
+        let world = listing_decisions(parked_on_failed("unpark-note-existing", JobKind::Build));
         let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
         world.yard(&unpark).unwrap();
         let existing = OpenPr {
@@ -13897,6 +14004,46 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(world.store.works().unwrap()[0].open, 0);
     }
 
+    #[test]
+    fn work_hide_and_show_store_the_flag_for_the_owner_and_refuse_general_a_role_and_others() {
+        let world = World::new("work-hide");
+        world
+            .yard(&[
+                "work",
+                "open",
+                "--name",
+                "Design",
+                "--slug",
+                "design",
+                "--scope",
+                "All of it",
+                "--by",
+                "surveyor",
+            ])
+            .unwrap();
+        let hide = |verb: &str, slug: &str, by: &str| {
+            world
+                .yard(&["work", verb, slug, "--by", by])
+                .map(|o| o.text)
+        };
+        assert_eq!(hide("hide", "design", "owner").unwrap(), "design hidden");
+        assert!(world.store.work("design").unwrap().hidden);
+        assert_eq!(hide("show", "design", "owner").unwrap(), "design shown");
+        assert!(!world.store.work("design").unwrap().hidden);
+        assert_eq!(hide("hide", "design", "admin").unwrap(), "design hidden");
+        assert!(hide("show", "design", "flywheel").is_err());
+        assert!(
+            world.store.work("design").unwrap().hidden,
+            "a refusal writes nothing"
+        );
+        let general = hide("hide", "general", "owner").unwrap_err().to_string();
+        assert!(general.contains("General"), "{general}");
+        assert!(
+            hide("hide", "flywheel", "owner").is_err(),
+            "a role's page is no channel"
+        );
+    }
+
     fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
         NewPost {
             sender: sender.to_string(),
@@ -14496,6 +14643,104 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             "{on_root}"
         );
         assert_eq!(post_ids(&world), before);
+    }
+
+    /// t-606: a refused `--seen` stores no file row and no bytes.
+    #[test]
+    fn a_stale_seen_with_a_file_stores_no_file() {
+        let mut world = World::new("seen-file-none");
+        for host in world.config.hosts.values_mut() {
+            host.disks.push(crate::gauges::DiskFloor {
+                path: world.dir.to_path_buf(),
+                min_free_gb: 0,
+            });
+        }
+        let page = world.dir.join("page.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let note = ["--to", "all", "--kind", "note", "--text", "n"];
+        let root = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let refused = post(&[
+            "--from",
+            "flywheel",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--text",
+            "B",
+            "--headline",
+            "Pick B",
+            "--seen",
+            "999",
+            "--file",
+            page.to_str().unwrap(),
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(refused, CliError::Store(StoreError::BadSeen(_))),
+            "{refused}"
+        );
+        assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes stored");
+        assert!(world.store.file(1).unwrap().is_none(), "file row stored");
+    }
+
+    /// t-606: a valid but stale `--seen` is refused with its newer post and
+    /// stores no file row and no bytes, with `--file` and with an upload
+    /// yardd was sent (`--file-id`).
+    #[test]
+    fn a_stale_seen_with_a_file_or_an_upload_stores_no_file() {
+        let mut world = World::new("seen-stale-file");
+        for host in world.config.hosts.values_mut() {
+            host.disks.push(crate::gauges::DiskFloor {
+                path: world.dir.to_path_buf(),
+                min_free_gb: 0,
+            });
+        }
+        let page = world.dir.join("page.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let note = ["--to", "all", "--kind", "note", "--text", "n"];
+        let root = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let reply = |who: &str, extra: &[&str]| {
+            post(
+                &[
+                    &["--from", who, "--kind", "reply", "--reply-to", &root][..],
+                    &["--text", "B", "--headline", "Pick B"],
+                    extra,
+                ]
+                .concat(),
+            )
+        };
+        // The surveyor answers after the root: a later --seen root is stale.
+        assert_eq!(reply("surveyor", &[]).unwrap().code, 0);
+        let direct = reply(
+            "flywheel",
+            &["--seen", &root, "--file", page.to_str().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(direct.code, 3, "{}", direct.text);
+        assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes stored");
+        assert!(world.store.file(1).unwrap().is_none(), "file row stored");
+        // Through yardd the upload is stored before the post is sent.
+        let upload = world
+            .store
+            .add_file(
+                "page.html",
+                b"<p>hi</p>",
+                "flywheel",
+                &crate::settings::file_limits(&world.config, &world.store),
+            )
+            .unwrap();
+        let id = upload.id.to_string();
+        let sent = reply("flywheel", &["--seen", &root, "--file-id", &id]).unwrap();
+        assert_eq!(sent.code, 3, "{}", sent.text);
+        assert!(world.store.file(upload.id).unwrap().is_none(), "row kept");
+        assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes kept");
     }
 
     /// A bad `--seen` on a closed topic is the usage error, not `closed`

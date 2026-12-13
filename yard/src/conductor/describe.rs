@@ -324,7 +324,16 @@ mod tests {
             )],
             note: Some("A note."),
         };
-        let body = render(&PrTemplate::default(), &parts);
+        // The shipped `pr.md` holds no `{decisions}` and no `{note}`; a
+        // repo's own may put them back, where section 4 places them.
+        let every = format!(
+            "{}\n\n## Decisions\n\n{{decisions}}\n\n## Evidence\n\n{{evidence}}\n\n{{note}}\n",
+            crate::templates::SHIPPED_PR
+                .split("\n\n## Evidence")
+                .next()
+                .unwrap()
+        );
+        let body = render(&PrTemplate::parse(&every).unwrap(), &parts);
         let order = [
             "Closes #4",
             "## Problem\n\nIt breaks.",
@@ -367,7 +376,8 @@ mod tests {
     }
 
     /// The body the code wrote before `pr.md` (descriptions.md, section 7),
-    /// for [`full_parts`], byte for byte: the shipped file reproduces it.
+    /// for [`full_parts`], byte for byte, less its decisions and its note
+    /// (amendment 2): the shipped file reproduces it.
     #[test]
     fn the_shipped_pr_md_gives_todays_body() {
         let today = "Closes #4\n\n## Problem\n\nIt breaks.\n\n## After this\n\nIt works.\n\n\
@@ -376,10 +386,9 @@ mod tests {
                      ## Left out\n\n- The four-item case.\n\n\
                      ## Weakened tests\n\n- `widget_full` asserts less.\n\n\
                      ## Done when\n\n- [ ] a test\n\n\
-                     ## Decisions\n\n- D-1-1 (surveyor): keep it\n\n\
                      ## Evidence\n\nWhat a fix job measured or found for a finding that asked \
                      for it, the latest for each. It is the job's claim; a verify checks it.\n\n\
-                     - F-454, from fix job 812:\n\n  > 200 of 200 runs passed\n\n---\n\nA note.";
+                     - F-454, from fix job 812:\n\n  > 200 of 200 runs passed";
         let shipped = PrTemplate::parse(crate::templates::SHIPPED_PR).unwrap();
         assert_eq!(render(&shipped, &full_parts()), today);
         let headless = Parts {

@@ -86,11 +86,13 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `alerts[].text` | string | One line | posts.body |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 
-`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends, and a park until it is released. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
+`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends, and a park until it is released. An expired permission request's thread stays until the owner's read mark reaches its last post: its row has `state` `closed` and `owes` `owner`, `GET /api/topics?state=open` lists it with `owes` `["owner"]`, and `nav.needs_you` counts it. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
-### GET /api/inbox
+### Inbox, `GET /api/inbox`
+
+Not built (t-485). The ticket that builds it adds its fixture, a `Fixture:` line, and retitles this section `GET /api/inbox` so `console/check.sh` reads it.
 
 Inbox's two sections: `{needs: [...], unread: [...]}`. Each is an entry as a channel's read gives, with `place`; an `unread` entry also carries `last: {by, line}`. `needs` is Needs you, as `GET /api/needs-you` fills it. `unread` is every other thread the owner is subscribed to that holds an unread post, the latest post first.
 
@@ -109,7 +111,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `works[].open`, `works[].needs_you` | integer | Threads in it; those in Needs you | topics |
 | `works[].unread` | integer | Its threads with unread posts; 0 for a hidden channel | topics, reads |
 | `works[].last_at` | ms or null | The newest post in any of its threads; `null` with none | posts |
-| `works[].hidden` | bool | The channel is hidden | works.hidden |
+| `works[].hidden` | bool | The channel is hidden; not built (t-313) | works.hidden |
 | `general.open`, `general.needs_you` | integer | The same for threads with no channel that are not Direct | topics |
 | `general.unread`, `general.last_at` | integer, ms or null | As for a channel | topics, reads |
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
@@ -139,8 +141,8 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].replies`, `topics[].last` | | As in needs-you | As in needs-you |
 | `topics[].ticket` | string or null | As in needs-you | As in needs-you |
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
-| `topics[].headline` | string | The newest post's headline: its first line | posts.body |
-| `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
+| `topics[].headline` | string | The newest post's headline: its first line; not built (t-695) | posts.body |
+| `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed; not built (t-696) | subscriptions |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
 | `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no channel and its subscribers are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no subscriber and stays in General. A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
@@ -177,7 +179,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].id`, `posts[].at`, `posts[].sender` | integer, ms, string | Post id, when, who wrote it | posts |
 | `posts[].kind` | `question`, `answer`, `decision`, `alert`, `post`, `event` | Kind | posts.kind |
 | `posts[].text` | string | The post. For a question's root, its title | posts.body |
-| `posts[].headline` | string | The post's first line | posts.body |
+| `posts[].headline` | string | The post's first line; not built (t-695) | posts.body |
 | `posts[].detail` | string or null | What `yardd` keeps under "Show the detail" on a card (What `yardd` posts); `null` when none. The console draws it closed, in the fixed-width face, never as Markdown. Only this read carries it: `topics[].last`, the headline, a quote and search do not | posts.detail |
 | `posts[].card` | boolean | `true` for a post `yardd` wrote by the card rule, whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
 | `posts[].tags` | string[] | Names tagged by this post | posts.tags |
@@ -189,7 +191,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].to` | string or null | For a question, the name it is put to. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
 | `posts[].picked_up[].role`, `posts[].picked_up[].at` | string, ms | On the owner's post, each role that picked it up and when, oldest first; `[]` on every other post (The board, Whether the role has it) | post_pickups |
 | `posts[].picked_up_by_all` | bool | Every role whose pick-up counts has picked the owner's post up; `false` on every other post | post_pickups |
-| `posts[].reactions` | array | As "Reactions" under "Screens" says | reactions |
+| `posts[].reactions` | array | As "Reactions" under "Screens" says; not built (t-448) | reactions |
 | `posts[].files[]` | array | The post's files, in the order they were added, removed ones included; `[]` for a post with none (Files on a post) | files |
 | `posts[].files[].id`, `posts[].files[].name`, `posts[].files[].kind`, `posts[].files[].size` | integer, string, string, integer | The file's id for `GET /api/files/{id}`, its cleaned name, its kind word (`png`, `jpeg`, `webp`, `gif`, `pdf`, `html`, `svg`, `markdown`, `csv`, `json`, `text`) and its size in bytes | files |
 | `posts[].files[].width`, `posts[].files[].height` | integer or null | An image's size in pixels; `null` for every other kind | files |
@@ -203,7 +205,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `continues` | object or null | `id` and `title` of the thread its root points at | the root's reply_to |
 | `continued_in[]` | object | `id` and `title` of each thread whose root points at this one | posts.reply_to |
 | `ci_failed` | object or null | While the thread's ticket's last record is a `ci_failed` park: `pr` and `pr_url` (each null when no pull request is known), so the console adds its line on merging past a failing check under a question to the owner ("One rule for every card to the owner", the row "A role asks to merge past a failing check"); else null | events |
-| `refs[]` | array | Each ticket named in the thread or filed from it (its `topic` is this thread), once: `id`, `title`, `state`, `made_here` (bool, the ticket's `topic` is this thread), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out | tickets, posts |
+| `refs[]` | array | Each ticket named in the thread or filed from it (its `topic` is this thread), once: `id`, `title`, `state`, `made_here` (bool, the ticket's `topic` is this thread), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out; not built (t-392) | tickets, posts |
 | `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
 
@@ -774,7 +776,7 @@ The triage role is `[console] triage`, default `surveyor`.
 | Bold and counts | A channel is bold while a thread the owner is subscribed to holds an unread post. Its count is the threads in it that need the owner |
 | A keeper and keys | A keeper and keyed threads are options any channel may have. A channel with a keeper does not leave the list when quiet. A channel with keys holds one thread per thing, not per day: a flaky test's thread is its history. A root posted with `--work <slug> --key <text>` (a test id, a PR number) is refused while that channel holds a thread with the same key, and the refusal names it, so the next sighting lands in the same thread |
 | The keeper | May place a thread out of its channel into another, as the triage role may. The keeper moves one out when it stops being routine: main is red from it, it is seen a third time in 7 days, or a ruling names its cause. A red main is never posted to a channel with a keeper |
-| Hide | A channel's header has "Hide" under More. The channel leaves the Channels list and its threads leave every count. It stays stored, on the work by `yardd`, so every device agrees, and every read of it works as before. A piece of work or a channel with a keeper may be hidden; General and a role's page cannot |
+| Hide | A channel's header has "Hide" under More. The channel leaves the Channels list and its threads leave every count. It stays stored, on the work, so every device agrees, and every read of it works as before. A piece of work or a channel with a keeper may be hidden; General and a role's page cannot |
 | What still reaches the owner | A thread in a hidden channel that holds something in Needs you is in Needs you and sends its notification, as from any channel. Nothing else brings the channel back: a new post in it does not, because a channel that keeps coming back is not hidden |
 | Finding it | "Hidden channels" is a row at the foot of Channels while any is hidden. It lists them by latest post; a press opens the channel, whose header then offers "Show in sidebar". Search finds a hidden channel and its threads |
 | Alerts | An alert to the owner is a thread root. `yardd` places an alert about a ticket by a rule it can compute: the channel (never one with a keeper) of the newest thread whose `ticket` is that ticket and whose root has a `work`; General when there is none, and for an alert about no ticket. There is no alerts channel: Needs you already says what needs the owner |
@@ -1025,6 +1027,8 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 
 ### The Tickets place
 
+The look: `mocks/mac/mock-tickets.html`.
+
 | Item | Rule |
 |---|---|
 | Order | Newest first by ticket number, every ticket open or done, so any ticket is found here. A sort menu also offers oldest, recently updated (the time of the ticket's latest event), milestone order (milestone rank, then priority, then number) and "By milestone" |
@@ -1039,6 +1043,8 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 
 ### The ticket page
 
+The look: `mocks/mac/mock-ticket.html`.
+
 | Part | Rule |
 |---|---|
 | Two zones | Where the page's own width is 900px or more: a main column of at most 680px and beside it a rail 240px wide that stays in view while the main column scrolls. Narrower, as in the second card: one column, with the facts as a tinted panel between the head and the body, in two columns of label and value. A rail in a narrow card squeezes the text |
@@ -1052,6 +1058,8 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 | The read | `GET /api/tickets/{id}` gives `phases[]`: `{name, state, from, to, outcome, steps: [...]}` with `state` one of `done`, `now`, `parked`, `merged`, each step an activity entry with `stands_out`; and `closed_at`, stored when the ticket closes |
 
 ## Screens
+
+The look of each screen is in `mocks/`: `mocks/mac/mock-mac.html` for the Mac's shell, a channel, a thread and Inbox, and `mocks/phone/index.html` for the phone. This doc decides behaviour and the mock decides look; `mocks/README.md` maps each mock to its sections and lists where a mock is out of date.
 
 One page; the hash routes, with `#inbox` (and `#needs`, which opens it), `#w/<slug>`, `#general`, `#dm/<role>`, `#system`, `#settings` and `#home`, and `/topic/<id>` after any of them. A post's address is the thread's address with `/post/<id>` after it.
 
@@ -1552,6 +1560,8 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 
 ## System
 
+The look: `mocks/mac/mock-fuel.html`, with Fuel.
+
 System answers three things in order: is anything wrong, what is it doing, what runs out first. Every line of the page starts at one left edge. From 900px it is a card beside the left column, at most 860px wide.
 
 | Part | Rule |
@@ -1625,11 +1635,13 @@ Each row opens a screen of its own.
 
 | Where | Rule |
 |---|---|
-| `GET /api/settings` | `operating[]`: `{key, value, default, bound, set_by, why, at, ignored}`; `kept[]`: `{key, value}` for the kept settings the rows name, exactly `console.file_script_hosts`, `console.push_hosts` and `service.backup_dir` as `{host, directory}`; `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses. No secret is in it |
+| `GET /api/settings` | `operating[]`: `{key, value, default, bound, set_by, why, at, ignored}`; `kept[]`: `{key, value}` for the kept settings the rows name, exactly `console.file_script_hosts`, `console.push_hosts` and `service.backup_dir` as `{host, directory}`; `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses. With no `[console]` table, `operating[]` still lists `console.file_max_bytes`, `console.files_max_total_bytes` and `console.file_kinds` with their built-in defaults as both `value` and `default`, the ones the upload check uses (D-583-1); `yard set` refuses them until the table is there. No secret is in it |
 | `POST /api/settings` | A session write: `{"key", "value", "why"}`, or `{"key", "clear": true, "why"}`. `why` is required in both, as `yard set` requires it. Refused as `yard set` refuses, with the same words |
 | `POST /api/passkeys/{id}` | A session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
 
 ## Reports
+
+The look: `mocks/mac/mock-reports.html`.
 
 The page is a list at the left and the open report beside it. The list has two groups: "Standing", one report per repo that names a report owner, and "Weekly", which holds "The week". A report is at most 760px wide.
 
@@ -1734,6 +1746,48 @@ Events whose text holds every word, newest first, in the runs the reader may rea
 | `hits[].snippet` | string | The matching text, each word found between `[` and `]` | session_events_fts |
 
 Until the panel's other kinds are built, the panel holds Sessions alone: "Search" in the left column, or Command-K (Control-K off the Mac), opens it in the list column, with the kind chip reading Sessions and no place or sender chip.
+
+## Old topic fixtures
+
+`console/check.sh` still checks `fixtures/topics/*.json` and `fixtures/topics.json` against the two tables below, and its self-test edits those files. They are the contract before threads replaced topics. The page reads the thread fixtures of Read endpoints. This section goes when the code and the self-test move to the thread fixtures.
+
+### GET /api/topics/{id}, as the old topic fixtures hold it
+
+One topic: its root, every post after it, and who owes the next. Fixture: `fixtures/topics/*.json`. `{id}` may be any post in the topic, as with `yard read --topic`; the reply names the root. A post in no topic: 404. Any topic is readable, the owner a member or not.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `id`, `kind`, `at`, `last_at`, `from`, `to`, `ticket`, `label`, `keep_list`, `title`, `state`, `owes`, `closed_at`, `closed_by` | | As in a topic summary | As in a topic summary |
+| `question` | object or null | The structured body of a question's root; `null` for a note | the root's body |
+| `question.context` | string[] | Facts the owner needs | question body |
+| `question.options[].key` | string | `A`, `B`, … | question body |
+| `question.options[].label` | string | The option in a few words | question body |
+| `question.options[].recommended` | bool | The asking role recommends it | question body |
+| `question.options[].for` | string[] | Arguments for | question body |
+| `question.options[].against` | string[] | Arguments against | question body |
+| `question.recommendation` | string | The recommendation and why | question body |
+| `posts[].id` | integer | Post id | posts.id |
+| `posts[].at` | ms | When | posts.at |
+| `posts[].sender` | string | Who wrote it | posts.sender |
+| `posts[].kind` | `question`, `note`, `reply`, `answer`, `closed` | Kind | posts.kind |
+| `posts[].text` | string | The post. For a question's root, its title; for a `closed` post, the closing text, which may be empty | posts.body |
+
+`posts` is the root and then every post in the topic, oldest first. The question body's `topic`, `keep_list` and `title` are the summary's `label`, `keep_list` and `title`.
+
+### GET /api/topics, as the old topic fixtures hold it
+
+Lists of topic summaries for the Roles and Tickets tabs and the archive. Fixture: `fixtures/topics.json` (every topic; in fixtures mode the app applies the query itself). So that it can page by the closing post's id, as `yardd` does, each fixture summary also has a `closed_post`: that id for a closed topic, `null` for an open one. The API does not return it.
+
+Query: `state=open|closed` (default `open`), `role=<name>` (topics between the owner and that role), `ticket=t-<n>` (topics about that ticket), `before=<id>` (closed only: the next page). Filters combine. An unknown role or ticket gives an empty list, not 404.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].ticket`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].state`, `topics[].owes`, `topics[].replies`, `topics[].last`, `topics[].closed_at`, `topics[].closed_by` | | A topic summary, as in needs-you | As in needs-you |
+| `next_before` | integer or null | Pass as `before` for the next page of closed topics; `null` on the last page and for open lists | the id of the post that closed the page's last topic |
+
+Each summary has the fields of the thread list below, with `owes` a string array. Open topics come oldest first by `last_at`, unpaged: the owner has few open at a time. Closed topics are the archive: newest first by the post that closed them, 20 to a page; `before=<id>` returns those closed by a post with a smaller id.
+
+By default the console lists only topics the owner takes part in: the owner wrote the root, is its addressee, or wrote in a topic for `all`. Topics between roles are listed only under `all=1` (and a stream's under `work=<slug>`); the roles' own posts reach the console through activity.
 
 ## Old amendment numbers
 
