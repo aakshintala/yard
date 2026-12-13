@@ -70,6 +70,9 @@ pub struct Config {
     /// The limit messages a failed job is matched against, and how long a
     /// provider that refused one stays out.
     pub quota: crate::config::Quota,
+    /// The model lists: a job that hit a limit finds its entry's
+    /// `quota_key` here, for the feed's reset of that limit.
+    pub models: crate::config::Models,
     /// How many days a passed check's receipt answers a check of the same
     /// tree on this host; 0 uses none (pipeline.md section 5).
     pub receipt_days: u32,
@@ -4215,7 +4218,12 @@ impl Conductor<'_> {
         }
         if kind != JobKind::Check {
             filled.docs = self.docs(spec.ticket, kind)?;
-            filled.quota = self.store.quota_view()?;
+            filled.quota = self.store.quota_view(&self.config.quota)?;
+            // A `critical` reading is kept for tickets in flight: one with
+            // no job started yet is launching (models.md section 3).
+            if self.store.jobs(spec.ticket)?.is_empty() {
+                filled.quota = filled.quota.launching();
+            }
             (filled.quota.tried, filled.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
         }
         // The head the job judges: a review runner fetches it by itself.
@@ -4495,13 +4503,26 @@ impl Conductor<'_> {
     /// `[quota] backoff_minutes` from now when it gives none or one already
     /// past (`docs/design/models.md`, section 2). A job that ran on no
     /// model hit no limit.
+    /// The `quota_key` of the list entry job `row` ran on: the entry of its
+    /// step and tier with its model and `provider`.
+    fn entry_quota_key(&self, row: &crate::store::Job, provider: &str) -> Option<String> {
+        let model = row.model.as_deref()?;
+        self.config
+            .models
+            .of(row.kind)?
+            .get(row.tier?)
+            .iter()
+            .find(|entry| entry.recorded() == model && entry.provider() == provider)?
+            .quota_key
+            .clone()
+    }
+
     fn hit_limit(&self, spec: &JobSpec, job: JobId, result: &JobResult) -> Result<bool, Halt> {
         let row = self.store.jobs(spec.ticket)?;
-        let Some(provider) = row
-            .into_iter()
-            .find(|row| row.id == job)
-            .and_then(|row| row.provider)
-        else {
+        let Some(row) = row.into_iter().find(|row| row.id == job) else {
+            return Ok(false);
+        };
+        let Some(provider) = row.provider.clone() else {
             return Ok(false);
         };
         let quota = &self.config.quota;
@@ -4529,9 +4550,17 @@ impl Conductor<'_> {
         };
         let now = self.store.now();
         let backoff = Duration::from_secs(u64::from(quota.backoff_minutes) * 60);
+        // A message that gives no reset takes the feed's, for the entry's
+        // own limit when it names one (models.md section 2).
+        let feed = || -> Result<Option<Timestamp>, Halt> {
+            let quota_key = self.entry_quota_key(&row, &provider);
+            Ok(self
+                .store
+                .feed_reset(&provider, quota_key.as_deref(), quota)?)
+        };
         let until = match reset.map(Timestamp) {
             Some(reset) if reset > now => reset,
-            _ => now.plus(backoff),
+            _ => feed()?.unwrap_or_else(|| now.plus(backoff)),
         };
         self.store.quota_depleted(&provider, until)?;
         Ok(true)

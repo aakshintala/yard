@@ -108,6 +108,7 @@ impl World {
             git: &self.git,
             config: Config {
                 quota: Default::default(),
+                models: Default::default(),
                 holder: holder.to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
@@ -6543,6 +6544,7 @@ fn entry(model: &str, family: &str) -> yard::ports::job_runner::live::Model {
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
+        quota_key: None,
     }
 }
 
@@ -8333,6 +8335,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
         git: &world.git,
         config: Config {
             quota: Default::default(),
+            models: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: LEASE,
@@ -13331,6 +13334,45 @@ fn a_limit_on_the_healthy_entry_retries_on_the_unknown_one_before_it() {
     assert_eq!(healthy.resets_at, Some(Timestamp(1_000 + 30 * 60_000)));
 }
 
+/// models.md M3: a limit whose message gives no reset takes the feed's
+/// reset time for the provider, not `backoff_minutes`.
+#[test]
+fn a_limit_with_no_reset_in_its_message_takes_the_feeds_reset() {
+    let world = World::new();
+    let list = vec![entry("h-1", "h"), entry("u-1", "u")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    let reading = |provider: &str, left, reset| yard::store::QuotaReading {
+        provider: provider.to_string(),
+        status: "healthy".to_string(),
+        left: Some(left),
+        resets_at: Some(Timestamp(reset)),
+        at: Timestamp(1_000),
+        source: "feed".to_string(),
+    };
+    let feed = [
+        reading("p-h", 40, 9_000_000),
+        reading("p-h#weekly", 40, 9_000_000),
+        reading("p-h#session", 60, 4_000_000),
+    ];
+    world.store.set_feed_readings(&feed).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+
+    assert_eq!(
+        with_limits(&world).run(ticket).unwrap().outcome,
+        Outcome::Done
+    );
+
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["h-1", "u-1"]);
+    let readings = world.store.quota_readings().unwrap();
+    let hit = readings.iter().find(|r| r.provider == "p-h").unwrap();
+    assert_eq!(
+        (hit.status.as_str(), hit.source.as_str()),
+        ("depleted", "job")
+    );
+    assert_eq!(hit.resets_at, Some(Timestamp(9_000_000)));
+}
+
 /// A single-table config with no `provider`: the entry draws on
 /// `model:<model>`. Its limit makes the ticket wait, and a second ticket
 /// waits too, with no job started to fail.
@@ -13342,6 +13384,7 @@ fn a_single_entry_with_no_provider_that_hits_a_limit_waits_and_fails_no_second_j
         effort: None,
         family: "a".to_string(),
         provider: "model:m-1".to_string(),
+        quota_key: None,
         harness: None,
     };
     world

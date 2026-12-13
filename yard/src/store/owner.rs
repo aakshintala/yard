@@ -679,6 +679,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            quota: Default::default(),
         };
         old.migrate_with(&before).unwrap();
         old.conn

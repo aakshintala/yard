@@ -239,6 +239,16 @@ pub struct Quota {
     /// `[quota.providers.<name>]`, by provider name.
     #[serde(default)]
     pub providers: BTreeMap<String, QuotaProvider>,
+    /// The quota feed's URL (section 2's "A feed" row): read in the
+    /// background while a ticket is open. None reads only jobs.
+    #[serde(default)]
+    pub feed: Option<String>,
+    /// Seconds between reads of the feed.
+    #[serde(default = "default_refresh_secs")]
+    pub refresh_secs: u64,
+    /// Minutes a feed reading counts; an older one is `unknown`.
+    #[serde(default = "default_max_age_minutes")]
+    pub max_age_minutes: u32,
 }
 
 /// `[quota.providers.<name>]`.
@@ -248,6 +258,10 @@ pub struct QuotaProvider {
     /// Regular expressions tried for this provider as well as `[quota]`'s.
     #[serde(default)]
     pub limit_patterns: Vec<String>,
+    /// Percent left below which the provider's entries are skipped while
+    /// the reading's `left` is known: a provider kept in reserve.
+    #[serde(default)]
+    pub min_left: Option<i64>,
 }
 
 impl Default for Quota {
@@ -256,6 +270,9 @@ impl Default for Quota {
             limit_patterns: Vec::new(),
             backoff_minutes: default_backoff_minutes(),
             providers: BTreeMap::new(),
+            feed: None,
+            refresh_secs: default_refresh_secs(),
+            max_age_minutes: default_max_age_minutes(),
         }
     }
 }
@@ -264,10 +281,21 @@ fn default_backoff_minutes() -> u32 {
     30
 }
 
+fn default_refresh_secs() -> u64 {
+    60
+}
+
+fn default_max_age_minutes() -> u32 {
+    30
+}
+
 impl Quota {
     /// Every pattern, each compiled once: a pattern that does not compile
     /// is named in the error, and fails config load.
     fn check(&self) -> Result<(), String> {
+        if self.refresh_secs == 0 {
+            return Err("[quota] refresh_secs must be at least 1".to_string());
+        }
         let providers = self.providers.iter().flat_map(|(name, provider)| {
             let at = format!("[quota.providers.{name}]");
             provider.limit_patterns.iter().map(move |p| (at.clone(), p))
@@ -2032,7 +2060,7 @@ impl Harness {
 /// The models each kind of model job runs on (`docs/design/models.md`,
 /// section 1). The check is not a model job. Every step is a list, or a table
 /// of one list per ticket tier.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Models {
     pub diagnose: Step,
@@ -2145,7 +2173,7 @@ impl Models {
 /// One step's models: an ordered list per ticket tier. Written as one table
 /// (a list of one), a list for every tier, or a table of `small`, `normal`
 /// and `deep`, each a list or one table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step(pub Tiers<Vec<Model>>);
 
 impl Step {
@@ -2193,7 +2221,7 @@ impl<'de> Deserialize<'de> for Step {
 }
 
 /// One value per review tier. All three are required.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tiers<T> {
     pub small: T,
@@ -3169,6 +3197,37 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("standup_wait_minutes"), "{error}");
+    }
+
+    /// The feed's keys load with their defaults, and a provider's floor
+    /// loads; a refresh of 0 seconds fails config load.
+    #[test]
+    fn the_quota_feed_keys_load() {
+        let dir = Path::new("/tmp");
+        let base = testing::text("yard.db");
+        let config = Config::parse(&base, dir).unwrap();
+        assert_eq!(config.quota.feed, None);
+        assert_eq!(
+            (config.quota.refresh_secs, config.quota.max_age_minutes),
+            (60, 30)
+        );
+        let fed = format!(
+            "{base}\n[quota]\nfeed = \"http://127.0.0.1:9/quota\"\nrefresh_secs = 5\n\
+             max_age_minutes = 10\n[quota.providers.p1]\nmin_left = 25\n"
+        );
+        let config = Config::parse(&fed, dir).unwrap();
+        assert_eq!(
+            config.quota.feed.as_deref(),
+            Some("http://127.0.0.1:9/quota")
+        );
+        assert_eq!(
+            (config.quota.refresh_secs, config.quota.max_age_minutes),
+            (5, 10)
+        );
+        assert_eq!(config.quota.providers["p1"].min_left, Some(25));
+        let zero = format!("{base}\n[quota]\nrefresh_secs = 0\n");
+        let error = Config::parse(&zero, dir).unwrap_err().to_string();
+        assert!(error.contains("refresh_secs"), "{error}");
     }
 
     /// A limit pattern that does not compile fails config load, naming

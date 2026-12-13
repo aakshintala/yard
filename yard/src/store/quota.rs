@@ -97,20 +97,128 @@ impl Store {
         Ok(rows)
     }
 
-    /// What the readings say now, as a pick reads them: the providers out
-    /// and why, and those known to have room.
-    pub fn quota_view(&self) -> Result<QuotaView, StoreError> {
+    /// Set the `[quota]` keys a condition's detail reads readings with.
+    pub fn with_quota(mut self, quota: crate::config::Quota) -> Store {
+        self.quota = quota;
+        self
+    }
+
+    /// Replace the feed's readings with `readings`, one successful read of
+    /// the feed: a provider it no longer lists has no reading, so is
+    /// `unknown`. A `job` reading of `depleted` still to reset is kept
+    /// over the feed's: the provider refused a job, whatever the feed says.
+    pub fn set_feed_readings(&self, readings: &[QuotaReading]) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        tx.execute("DELETE FROM quota_readings WHERE source = 'feed'", [])?;
+        for reading in readings {
+            tx.execute(
+                "INSERT INTO quota_readings (provider, status, left_pct, resets_at, at, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'feed')
+                 ON CONFLICT (provider) DO UPDATE SET
+                    status = ?2, left_pct = ?3, resets_at = ?4, at = ?5, source = 'feed'
+                 WHERE NOT (quota_readings.source = 'job'
+                    AND quota_readings.status = 'depleted'
+                    AND (quota_readings.resets_at IS NULL OR quota_readings.resets_at > ?6))",
+                params![
+                    reading.provider,
+                    reading.status,
+                    reading.left,
+                    reading.resets_at.map(|at| at.0),
+                    reading.at.0,
+                    self.now().0,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// When the feed says `provider`'s limit resets, for a job that hit it
+    /// and whose message gave no reset: the reset of the entry's
+    /// `quota_key` when the feed lists it, else of the provider's tightest
+    /// limit. `None` with no fresh feed reading, or one whose reset is
+    /// past.
+    pub fn feed_reset(
+        &self,
+        provider: &str,
+        quota_key: Option<&str>,
+        quota: &crate::config::Quota,
+    ) -> Result<Option<Timestamp>, StoreError> {
+        let now = self.now();
+        let readings = self.quota_readings()?;
+        let fresh = |key: &str| {
+            readings.iter().find(|reading| {
+                reading.provider == key && reading.source == "feed" && !stale(reading, now, quota)
+            })
+        };
+        let keyed = quota_key.and_then(|key| fresh(&QuotaView::key(provider, Some(key))));
+        Ok(keyed
+            .or_else(|| fresh(provider))
+            .and_then(|reading| reading.resets_at)
+            .filter(|reset| *reset > now))
+    }
+
+    /// Whether any ticket is open: the feed is read only then.
+    pub fn any_ticket_open(&self) -> Result<bool, StoreError> {
+        let open = super::text(&super::TicketState::Open)?;
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tickets WHERE state = ?1)",
+            [open],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// What the readings say now, as a pick reads them
+    /// (`docs/design/models.md`, sections 2 and 3): the providers a job
+    /// refused, the readings that keep an entry out (`depleted`, or under
+    /// the provider's `min_left`), those `critical`, and those known to
+    /// have room. A feed reading older than `max_age_minutes` is
+    /// `unknown`, as is any status but the four.
+    pub fn quota_view(&self, quota: &crate::config::Quota) -> Result<QuotaView, StoreError> {
         let now = self.now();
         let mut view = QuotaView::default();
         for reading in self.quota_readings()? {
-            if reading.out_at(now) {
-                view.out.insert(reading.provider.clone(), reading.why());
-            } else if matches!(reading.status.as_str(), "healthy" | "warning") {
-                view.known.insert(reading.provider);
+            let key = reading.provider.clone();
+            if reading.source == "job" {
+                if reading.out_at(now) {
+                    view.held.insert(key, reading.why());
+                }
+                continue;
+            }
+            if stale(&reading, now, quota) {
+                continue;
+            }
+            match reading.status.as_str() {
+                "depleted" => {
+                    view.out.insert(key.clone(), reading.why());
+                }
+                "critical" => {
+                    let why = format!("{key} critical: kept for tickets in flight");
+                    view.critical.insert(key.clone(), why);
+                    view.known.insert(key.clone());
+                }
+                "healthy" | "warning" => {
+                    view.known.insert(key.clone());
+                }
+                _ => continue,
+            }
+            let provider = key.split(QuotaView::KEY_SEP).next().unwrap_or_default();
+            let floor = quota.providers.get(provider).and_then(|p| p.min_left);
+            if let (Some(left), Some(floor)) = (reading.left, floor)
+                && left < floor
+            {
+                let why = format!("{key} has {left}% left, under min_left {floor}");
+                view.out.entry(key).or_insert(why);
             }
         }
         Ok(view)
     }
+}
+
+/// Whether a feed reading is older than `[quota] max_age_minutes`.
+fn stale(reading: &QuotaReading, now: Timestamp, quota: &crate::config::Quota) -> bool {
+    let max_age = i64::from(quota.max_age_minutes) * 60_000;
+    now.0.saturating_sub(reading.at.0) > max_age
 }
 
 #[cfg(test)]
@@ -134,9 +242,9 @@ mod tests {
             store.quota_depleted("p1", Timestamp(61_000)).unwrap();
         }
         let store = Store::open(&path, clock.clone()).unwrap();
-        let view = store.quota_view().unwrap();
+        let view = store.quota_view(&Default::default()).unwrap();
         assert_eq!(
-            view.out.get("p1").map(String::as_str),
+            view.held.get("p1").map(String::as_str),
             Some("p1 depleted until 1970-01-01T00:01Z")
         );
         let reading = &store.quota_readings().unwrap()[0];
@@ -145,7 +253,13 @@ mod tests {
             ("depleted", "job")
         );
         clock.step(Timestamp(61_000));
-        assert!(store.quota_view().unwrap().out.is_empty());
+        assert!(
+            store
+                .quota_view(&Default::default())
+                .unwrap()
+                .held
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

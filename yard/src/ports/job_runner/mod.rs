@@ -142,14 +142,23 @@ pub struct JobSpec {
     pub head: Option<crate::types::CommitSha>,
 }
 
-/// The quota readings as a pick reads them.
+/// The quota readings as a pick reads them. A reading is keyed by its
+/// provider, or by `<provider>#<quota_key>` for one limit inside it
+/// ([`QuotaView::key`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuotaView {
-    /// The providers that may not run, each with why: `<provider>
-    /// depleted until <time>`.
+    /// The providers a job refused on their limit, each with why:
+    /// `<provider> depleted until <time>`. Every entry of the provider is
+    /// out, whatever its `quota_key` and whatever the feed says since.
+    pub held: std::collections::BTreeMap<String, String>,
+    /// The readings that keep an entry out, each with why: the feed's
+    /// `depleted`, or `left` under the provider's `min_left`.
     pub out: std::collections::BTreeMap<String, String>,
-    /// The providers known to have room (`healthy` or `warning`): their
-    /// entries are tried before those of providers with no reading.
+    /// The `critical` readings, each with why: they pass for a ticket in
+    /// flight and not to launch one ([`QuotaView::launching`]).
+    pub critical: std::collections::BTreeMap<String, String>,
+    /// The readings known to have room (`healthy`, `warning` or
+    /// `critical`): their entries are tried before those with no reading.
     pub known: std::collections::BTreeSet<String>,
     /// The entries (`<model>[:<effort>]`) this logical job has already
     /// started on in the pass, each of which failed on a limit: a quota
@@ -163,6 +172,46 @@ pub struct QuotaView {
 }
 
 impl QuotaView {
+    /// What joins a provider and its `quota_key` in a reading's key.
+    pub const KEY_SEP: char = '#';
+
+    /// The key of the reading an entry reads: its provider's, or its
+    /// `quota_key`'s inside the provider when it has one.
+    pub fn key(provider: &str, quota_key: Option<&str>) -> String {
+        match quota_key {
+            Some(quota_key) => format!("{provider}{}{quota_key}", Self::KEY_SEP),
+            None => provider.to_string(),
+        }
+    }
+
+    /// Why quota keeps the entry on `provider` (and `quota_key`) out, or
+    /// `None` when it may run.
+    pub fn bar(&self, provider: &str, quota_key: Option<&str>) -> Option<&String> {
+        self.held
+            .get(provider)
+            .or_else(|| self.out.get(&Self::key(provider, quota_key)))
+    }
+
+    /// Whether the entry's reading is known to have room.
+    pub fn is_known(&self, provider: &str, quota_key: Option<&str>) -> bool {
+        self.known.contains(&Self::key(provider, quota_key))
+    }
+
+    /// The view for launching a ticket, or for its first job: a `critical`
+    /// reading keeps its entries out too (section 3: finish what is
+    /// started before starting more).
+    pub fn launching(mut self) -> QuotaView {
+        for (key, why) in std::mem::take(&mut self.critical) {
+            self.out.entry(key).or_insert(why);
+        }
+        self
+    }
+
+    /// Whether no reading keeps any entry out.
+    pub fn is_clear(&self) -> bool {
+        self.held.is_empty() && self.out.is_empty()
+    }
+
     /// Why a quota retry passes over `entry`.
     pub fn tried_why(entry: &str) -> String {
         format!("{entry} hit its limit on this job")
@@ -171,7 +220,10 @@ impl QuotaView {
     /// Whether `why`, the reason an entry was passed over, is one quota
     /// gives: its provider is out, or this job already hit its limit on it.
     pub fn gives(&self, why: &str) -> bool {
-        self.out.values().any(|out| out == why)
+        self.held
+            .values()
+            .chain(self.out.values())
+            .any(|out| out == why)
             || self.tried.iter().any(|entry| Self::tried_why(entry) == why)
     }
 }

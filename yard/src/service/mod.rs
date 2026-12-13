@@ -638,6 +638,7 @@ pub fn run_pass(
             main_checks,
             waits: config.waits,
             quota: config.quota.clone(),
+            models: config.models.clone(),
             environment_hints,
             docs,
             merge,

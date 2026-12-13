@@ -91,6 +91,7 @@ impl Setup {
             effort: effort.map(str::to_string),
             family: name.to_string(),
             provider: format!("model:{name}"),
+            quota_key: None,
         };
         let models = HashMap::from([
             (
@@ -2272,6 +2273,7 @@ fn entry(model: &str, family: &str) -> Model {
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
+        quota_key: None,
     }
 }
 
@@ -2935,6 +2937,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
             git: &git,
             config: Config {
                 quota: Default::default(),
+                models: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: Duration::from_secs(600),

@@ -2864,6 +2864,7 @@ fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), Vec<live_j
         effort: model.effort.clone(),
         family: model.family.clone(),
         provider: model.provider(),
+        quota_key: model.quota_key.clone(),
         harness: model.harness.clone(),
     };
     let steps = [
@@ -5242,6 +5243,7 @@ fn run_pass(
             main_checks,
             waits: env.config.waits,
             quota: env.config.quota.clone(),
+            models: env.config.models.clone(),
             environment_hints,
             docs,
             merge,
@@ -7449,6 +7451,7 @@ mod tests {
                 effort: entry.effort.clone(),
                 family: "family-a".to_string(),
                 provider: entry.provider(),
+                quota_key: entry.quota_key.clone(),
             })
             .collect();
         world.jobs.use_list(JobKind::Diagnose, Tier::Normal, list);

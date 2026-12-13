@@ -50,6 +50,7 @@ use crate::store::{
 use crate::types::{TicketId, Timestamp};
 
 pub mod builds;
+pub mod quota_feed;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
 
@@ -102,6 +103,8 @@ pub struct Dispatcher {
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
+    /// The `[quota] feed`'s background reader.
+    quota_feed: quota_feed::Reader,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -137,12 +140,18 @@ impl Dispatcher {
             last_span_delete: None,
             last_poll: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
+            quota_feed: quota_feed::Reader::live(),
         })
     }
 
     /// Send the "placed nowhere" lines to `sink` instead of stderr.
     pub fn log_unplaced_to(&mut self, sink: impl Fn(&str) + Send + 'static) {
         self.unplaced_log = Box::new(sink);
+    }
+
+    /// Read the `[quota] feed` through `fetch` instead of over HTTP.
+    pub fn read_quota_feed_with(&mut self, fetch: quota_feed::Fetch) {
+        self.quota_feed = quota_feed::Reader::new(fetch);
     }
 
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
@@ -239,6 +248,8 @@ impl Dispatcher {
             eprintln!("yardd: recording the tick: {error}");
         }
         self.clear_builds(now);
+        let since = self.clock.monotonic();
+        self.quota_feed.turn(&self.store, &self.config.quota, since);
         let launched = self.launch();
         self.read_guards();
         backup?;
@@ -914,7 +925,9 @@ impl Dispatcher {
             }
         }
         let now = self.clock.monotonic();
-        let quota = self.store.quota_view()?;
+        // Launching reads `critical` as out: a ticket not yet in flight does
+        // not start on a provider kept for those that are (models.md, section 3).
+        let quota = self.store.quota_view(&self.config.quota)?.launching();
         let mut out_of_quota_skipped: BTreeMap<String, Vec<(TicketId, Vec<String>)>> =
             BTreeMap::new();
         let in_flight: BTreeSet<TicketId> = candidates
@@ -2409,7 +2422,7 @@ impl Dispatcher {
         events: &[EventRow],
         host: &str,
     ) -> Option<(JobKind, Vec<String>)> {
-        if quota.out.is_empty() {
+        if quota.is_clear() {
             return None;
         }
         let events: Vec<Event> = events
@@ -2438,7 +2451,10 @@ impl Dispatcher {
                 .harness
                 .as_ref()
                 .is_some_and(|harness| ticket.not_harness.contains(harness));
-            match (marked, quota.out.get(&entry.provider())) {
+            match (
+                marked,
+                quota.bar(&entry.provider(), entry.quota_key.as_deref()),
+            ) {
                 (true, _) => {}
                 (false, Some(why)) if !out.contains(why) => out.push(why.clone()),
                 (false, Some(_)) => {}
@@ -2837,6 +2853,7 @@ mod tests {
     use std::sync::Mutex;
 
     mod builds;
+    mod quota_feed;
     mod wait_rows;
 
     use super::*;
@@ -3487,7 +3504,7 @@ mod tests {
             _: crate::types::Tier,
             quota: &crate::ports::job_runner::QuotaView,
         ) -> Option<crate::ports::job_runner::Pick> {
-            let out = quota.out["p-out"].clone();
+            let out = quota.held["p-out"].clone();
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped: vec![
@@ -3557,7 +3574,7 @@ mod tests {
         let later = Timestamp(10_000_000);
         store.quota_depleted("p-x", later).unwrap();
         store.quota_depleted("p-y", later).unwrap();
-        let out = store.quota_view().unwrap().out;
+        let out = store.quota_view(&config.quota).unwrap().held;
         store
             .quota_keep("quota:build", &[(flying, vec![out["p-x"].clone()])], |_| {
                 true

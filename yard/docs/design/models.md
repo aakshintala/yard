@@ -87,8 +87,28 @@ Two sources:
 
 | Source | How |
 |---|---|
-| A feed | `[quota] feed = "<url>"`: a local HTTP endpoint that returns, per provider, a status and its limits with percent left and reset time. The feed may take many seconds to answer, since it refreshes first, so `yardd` reads it in the background every `[quota] refresh_secs` (default 60, timeout 30) while any ticket is open, tickets waiting on quota included, and a pick uses the last reading; no job waits on the feed. So quota that comes back is seen within a minute, with no job needed to ask. Hosts that log in to the same subscriptions show the same numbers, so `yardd` reads the one feed on its own host and does not add readings up. The status is the feed's own: it knows the pace, so 40 percent left on the last day of a week is healthy and 40 percent left on the first is not |
+| A feed | `[quota] feed = "<url>"`: a local HTTP endpoint that returns, per provider, a status and its limits with percent left and reset time. The feed may take many seconds to answer, since it refreshes first, so `yardd` reads it in the background every `[quota] refresh_secs` (default 60, timeout 30) while any ticket is open, tickets waiting on quota included, and a pick uses the last reading; no job waits on the feed. So quota that comes back is seen within a minute, with no job needed to ask. Hosts that log in to the same subscriptions show the same numbers, so `yardd` reads the one feed on its own host and does not add readings up. The status is the feed's own: it knows the pace, so 40 percent left on the last day of a week is healthy and 40 percent left on the first is not. What the feed returns, and how each field is read, is fixed below the table (D-183-1) |
 | A job | A job that fails with a provider's limit message sets that provider to `depleted` until, in order: the reset time the message gives; else the feed's reset time for that provider's tightest limit; else `[quota] backoff_minutes` (default 30) from now. The messages are config: `[quota] limit_patterns`, tried for every provider, an entry with no `provider` included, and `[quota.providers.<name>] limit_patterns`, tried for that one as well. Each is a list of regular expressions matched against the failed job's output, which is its final text and the harness's own error output (a builtin harness writes its limit message to the second alone; a job output that cannot be read is an error of the pass, not a job that hit no limit), with an optional capture group named `reset` holding an epoch time. They are config and not code because harnesses change their wording and most of these messages have never been seen in a real run |
+
+
+The feed (D-183-1). `GET <[quota] feed>` returns JSON of this shape, the one the local quota service already serves, so the real feed needs no adapter and the tests' fake serves the same:
+
+```
+{"generatedAt": "<RFC 3339>",
+ "providers": [{"id": "claude", "status": "healthy|warning|critical|depleted",
+                "capturedAt": "<RFC 3339>",
+                "quotas": [{"key": "weekly", "percentRemaining": 37,
+                            "resetsAt": "<RFC 3339>", "status": "healthy|..."}]}],
+ "disabledProviderIds": ["..."]}
+```
+
+- A provider's `id` is matched to an entry's `provider`; a quota's `key` to an entry's `quota_key`.
+- Status: the provider's `status`; when the entry has a `quota_key`, that quota's own `status` instead. A `quota_key` the feed does not list is `unknown`.
+- Percent left (for `min_left`): the matched quota's `percentRemaining`, else the lowest across the provider's quotas. Reset time (for a job's `depleted` with no reset in its message): `resetsAt` of the same quota, else of the quota with the lowest `percentRemaining`.
+- `at` is the provider's `capturedAt`, the feed's own time for when it read that provider, not `yardd`'s fetch time. Staleness against `max_age_minutes` is now minus `capturedAt`, so a feed serving an old cached reading reads as stale.
+- A provider in `disabledProviderIds`, or absent, is `unknown`. Fields not named here are ignored, and an unknown status string is `unknown`. A response that is not this shape is a failed read: the last readings stand and age out.
+
+`yardd` stores one reading per provider and one per quota, the second keyed `<id>#<key>`, so an entry with a `quota_key` reads its own quota.
 
 Rules for a reading:
 - A feed reading older than `[quota] max_age_minutes` (default 30) is `unknown`. So is a provider the feed does not list, or lists as unavailable.

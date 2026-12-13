@@ -1668,6 +1668,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            quota: Default::default(),
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1773,6 +1774,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            quota: Default::default(),
         };
         let all = super::super::MIGRATIONS;
         let upto = all

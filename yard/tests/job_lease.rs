@@ -135,6 +135,7 @@ impl World {
             git: &self.git,
             config: Config {
                 quota: Default::default(),
+                models: Default::default(),
                 holder: self.holder.to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,

@@ -99,6 +99,7 @@ impl World {
             git: &self.git,
             config: Config {
                 quota: Default::default(),
+                models: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: Duration::from_secs(600),
@@ -510,6 +511,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     let mut models = HashMap::new();
     for tier in Tier::ALL {

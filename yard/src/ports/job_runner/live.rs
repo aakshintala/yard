@@ -232,6 +232,9 @@ pub struct Model {
     pub family: String,
     /// The subscription the model draws on.
     pub provider: String,
+    /// A limit inside the provider that applies to this model alone: the
+    /// entry reads that limit's quota reading, not the provider's.
+    pub quota_key: Option<String>,
     /// The entry's `harness` key: a ticket marked `not-harness:` with it
     /// skips the entry (move.md section 9).
     pub harness: Option<String>,
@@ -2434,7 +2437,8 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
 /// `harness` the ticket is marked `not-harness:` for is passed over
 /// (move.md section 9). The quota rules: an entry whose provider is out is
 /// skipped (a job that fails on a limit marks its provider out, so its retry
-/// takes another entry); of those left, an entry whose provider is known to
+/// takes another entry), as is one whose reading is `depleted` or under its
+/// provider's `min_left`; of those left, an entry whose reading is known to
 /// have room is taken before one with no reading, each in list order.
 pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     let reviews = matches!(
@@ -2445,13 +2449,16 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     // Quota's own reason an entry may not run: its provider is out, or this
     // job already hit its limit on it.
     let quota_bar = |entry: &Model| {
-        quota.out.get(&entry.provider).cloned().or_else(|| {
-            let name = entry.name();
-            quota
-                .tried
-                .contains(&name)
-                .then(|| QuotaView::tried_why(&name))
-        })
+        quota
+            .bar(&entry.provider, entry.quota_key.as_deref())
+            .cloned()
+            .or_else(|| {
+                let name = entry.name();
+                quota
+                    .tried
+                    .contains(&name)
+                    .then(|| QuotaView::tried_why(&name))
+            })
     };
     // The build's family is a preference only while the list has an entry of
     // it that may run: with every one out, or passed over for its harness, a
@@ -2489,7 +2496,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         })
         .collect();
     let may = |i: &usize| barred[*i].is_none();
-    let known = |i: &usize| quota.known.contains(&list[*i].provider);
+    let known = |i: &usize| quota.is_known(&list[*i].provider, list[*i].quota_key.as_deref());
     // The retry of a job that never reached a model stays on the entry that
     // job ran on, for any reason but its own rules: quota, read since, does
     // not move it (section 3).

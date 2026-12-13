@@ -1,0 +1,419 @@
+//! The quota feed (models.md section 2, D-183-1) and the picks its readings
+//! give (section 3), on a fake feed serving the feed's shape.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::config::QuotaProvider;
+use crate::ports::clock::fake::FakeClock;
+use crate::ports::job_runner::live::{Model, pick_from};
+use crate::ports::job_runner::{JobKind, JobSpec};
+use crate::store::TicketKind;
+use crate::testing::TempDir;
+use crate::types::{TicketId, Tier};
+
+const NOW: &str = "2026-12-13T12:00:00Z";
+
+fn now() -> Timestamp {
+    crate::store::parse_stamp(NOW).unwrap()
+}
+
+/// A feed body listing `providers`, as the quota service serves it.
+fn feed(providers: Value) -> String {
+    json!({"generatedAt": NOW, "providers": providers, "disabledProviderIds": []}).to_string()
+}
+
+/// A provider read at [`NOW`] with `status` and its `quotas`.
+fn provider(id: &str, status: &str, quotas: Value) -> Value {
+    json!({"id": id, "status": status, "capturedAt": NOW, "quotas": quotas})
+}
+
+fn limit(key: &str, left: i64, resets_at: &str, status: &str) -> Value {
+    json!({"key": key, "percentRemaining": left, "resetsAt": resets_at, "status": status})
+}
+
+/// A store at [`NOW`] holding the readings of one read of `body`.
+fn store_with(name: &str, body: &str) -> (Store, Arc<FakeClock>, TempDir) {
+    let dir = TempDir::new("quota-feed", name);
+    let clock = Arc::new(FakeClock::new(now()));
+    let store = Store::open(&dir.path().join("yard.db"), clock.clone()).unwrap();
+    store.set_feed_readings(&parse(body).unwrap()).unwrap();
+    (store, clock, dir)
+}
+
+fn entry(model: &str, provider: &str, quota_key: Option<&str>) -> Model {
+    Model {
+        model: model.to_string(),
+        effort: None,
+        family: "family-a".to_string(),
+        provider: provider.to_string(),
+        quota_key: quota_key.map(str::to_string),
+        harness: None,
+    }
+}
+
+fn spec(quota: QuotaView) -> JobSpec {
+    JobSpec {
+        ticket: TicketId(1),
+        ticket_kind: TicketKind::Task,
+        kind: JobKind::Build,
+        worktree: PathBuf::new(),
+        brief: String::new(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        activation: None,
+        docs: String::new(),
+        not_harness: Vec::new(),
+        quota,
+        head: None,
+        token: None,
+    }
+}
+
+/// The model the pick takes from `list` with `quota`.
+fn chosen(list: &[Model], quota: QuotaView) -> Option<String> {
+    pick_from(list, &spec(quota))
+        .chosen
+        .map(|chosen| chosen.model)
+}
+
+/// D-183-1: one reading per provider, with the lowest percent left and
+/// that limit's reset, and one per quota under `<id>#<key>`; `at` is the
+/// provider's `capturedAt`. A disabled provider gives none, and a status
+/// the feed does not define is `unknown`.
+#[test]
+fn the_feed_gives_a_reading_per_provider_and_per_quota() {
+    let body = json!({
+        "generatedAt": NOW,
+        "providers": [
+            {"id": "claude", "status": "warning", "capturedAt": "2026-12-13T11:58:30.250Z",
+             "quotas": [
+                {"key": "weekly", "percentRemaining": 37,
+                 "resetsAt": "2026-12-16T18:00:00+02:00", "status": "healthy"},
+                {"key": "session", "percentRemaining": 12.4,
+                 "resetsAt": "2026-12-13T15:00:00Z", "status": "odd"}]},
+            {"id": "off", "status": "healthy", "capturedAt": NOW, "quotas": []}],
+        "disabledProviderIds": ["off"],
+        "extra": true
+    })
+    .to_string();
+
+    let readings = parse(&body).unwrap();
+
+    let at = crate::store::parse_stamp("2026-12-13T11:58:30Z").unwrap();
+    let weekly_reset = crate::store::parse_stamp("2026-12-16T16:00:00Z").unwrap();
+    let session_reset = crate::store::parse_stamp("2026-12-13T15:00:00Z").unwrap();
+    let got: Vec<(&str, &str, Option<i64>, Option<Timestamp>)> = readings
+        .iter()
+        .map(|r| (r.provider.as_str(), r.status.as_str(), r.left, r.resets_at))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("claude#weekly", "healthy", Some(37), Some(weekly_reset)),
+            ("claude#session", "unknown", Some(12), Some(session_reset)),
+            ("claude", "warning", Some(12), Some(session_reset)),
+        ]
+    );
+    assert!(readings.iter().all(|r| r.at == at && r.source == "feed"));
+}
+
+/// A body not of the feed's shape is a failed read: the reader logs it and
+/// the last readings stand.
+#[test]
+fn a_body_not_of_the_feeds_shape_leaves_the_last_readings() {
+    assert!(parse("{}").is_err());
+    assert!(parse(r#"{"generatedAt": "x", "providers": [{"id": "a"}]}"#).is_err());
+    let bad_time = feed(json!([{"id": "a", "status": "healthy", "capturedAt": "noon"}]));
+    assert!(parse(&bad_time).is_err());
+
+    let (store, _clock, _dir) = store_with("bad-shape", &feed(json!([])));
+    let ticket = crate::store::testing::ticket(&store, "open", &[]);
+    assert_eq!(ticket.state, crate::store::TicketState::Open);
+    let bodies = Mutex::new(vec![
+        "not json".to_string(),
+        feed(json!([provider("a", "healthy", json!([]))])),
+    ]);
+    let fetch: Fetch = Arc::new(move |_| Ok(bodies.lock().unwrap().pop().unwrap()));
+    let mut reader = Reader::new(fetch);
+    let quota = Quota {
+        feed: Some("http://quota.invalid/v1".to_string()),
+        ..Quota::default()
+    };
+    let every = Duration::from_secs(quota.refresh_secs);
+
+    // The first read stores provider `a`.
+    reader.turn(&store, &quota, Duration::ZERO);
+    crate::testing::wait::wait_until("the first read is stored", || {
+        reader.turn(&store, &quota, Duration::ZERO);
+        !store.quota_readings().unwrap().is_empty()
+    });
+    // The second, a refresh later, is not the feed's shape.
+    reader.turn(&store, &quota, every);
+    crate::testing::wait::wait_until("the second read ends", || {
+        reader.turn(&store, &quota, every);
+        reader.pending.is_none()
+    });
+    let left: Vec<String> = store
+        .quota_readings()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.provider)
+        .collect();
+    assert_eq!(left, ["a"]);
+}
+
+/// The feed is read only while a ticket is open, once each `refresh_secs`,
+/// and only when `[quota] feed` is set.
+#[test]
+fn the_feed_is_read_every_refresh_while_a_ticket_is_open() {
+    let (store, _clock, _dir) = store_with("refresh", &feed(json!([])));
+    let reads = Arc::new(Mutex::new(0));
+    let counted = reads.clone();
+    let fetch: Fetch = Arc::new(move |_| {
+        *counted.lock().unwrap() += 1;
+        Ok(feed(json!([])))
+    });
+    let mut reader = Reader::new(fetch);
+    let mut quota = Quota::default();
+    let every = Duration::from_secs(quota.refresh_secs);
+    fn settle(reader: &mut Reader, store: &Store, quota: &Quota, at: Duration) {
+        crate::testing::wait::wait_until("the read ends", || {
+            reader.turn(store, quota, at);
+            reader.pending.is_none()
+        });
+    }
+
+    // No feed set: nothing is read.
+    let ticket = crate::store::testing::ticket(&store, "open", &[]);
+    reader.turn(&store, &quota, Duration::ZERO);
+    assert!(reader.pending.is_none());
+    quota.feed = Some("http://quota.invalid/v1".to_string());
+
+    reader.turn(&store, &quota, Duration::ZERO);
+    settle(&mut reader, &store, &quota, Duration::ZERO);
+    reader.turn(&store, &quota, every / 2);
+    assert!(reader.pending.is_none(), "read again before refresh_secs");
+    reader.turn(&store, &quota, every);
+    settle(&mut reader, &store, &quota, every);
+    assert_eq!(*reads.lock().unwrap(), 2);
+
+    // No ticket open: no read.
+    store.close_ticket(ticket.id).unwrap();
+    reader.turn(&store, &quota, every * 2);
+    assert!(reader.pending.is_none());
+    assert_eq!(*reads.lock().unwrap(), 2);
+}
+
+/// A `depleted` reading skips its entry for the next one.
+#[test]
+fn a_depleted_reading_skips_its_entry() {
+    let body = feed(json!([
+        provider(
+            "p-a",
+            "depleted",
+            json!([limit("weekly", 0, "2026-12-14T00:00:00Z", "depleted")])
+        ),
+        provider("p-b", "healthy", json!([])),
+    ]));
+    let (store, _clock, _dir) = store_with("depleted", &body);
+    let list = [entry("a-1", "p-a", None), entry("b-1", "p-b", None)];
+
+    let view = store.quota_view(&Quota::default()).unwrap();
+
+    assert_eq!(
+        view.out.get("p-a").map(String::as_str),
+        Some("p-a depleted until 2026-12-14T00:00Z")
+    );
+    assert_eq!(chosen(&list, view).as_deref(), Some("b-1"));
+}
+
+/// A `critical` reading is used by a ticket in flight and not to launch
+/// one: the launching view keeps its entry out.
+#[test]
+fn critical_is_used_by_a_ticket_in_flight_and_not_to_launch_one() {
+    let body = feed(json!([
+        provider("p-a", "critical", json!([])),
+        provider("p-b", "healthy", json!([])),
+    ]));
+    let (store, _clock, _dir) = store_with("critical", &body);
+    let list = [entry("a-1", "p-a", None), entry("b-1", "p-b", None)];
+    let only = [entry("a-1", "p-a", None)];
+    let view = store.quota_view(&Quota::default()).unwrap();
+
+    assert_eq!(chosen(&list, view.clone()).as_deref(), Some("a-1"));
+    assert_eq!(
+        chosen(&list, view.clone().launching()).as_deref(),
+        Some("b-1")
+    );
+    assert_eq!(chosen(&only, view.clone().launching()), None);
+    assert!(view.launching().bar("p-a", None).is_some());
+}
+
+/// An entry with no fresh reading is tried after one known to have room,
+/// whatever the list order: a provider the feed does not list, one it
+/// disables, a quota key it does not list, and a reading older than
+/// `max_age_minutes`.
+#[test]
+fn unknown_is_tried_after_a_known_entry() {
+    let body = json!({
+        "generatedAt": NOW,
+        "providers": [
+            provider("p-k", "healthy", json!([limit("weekly", 70, NOW, "healthy")])),
+            provider("p-off", "healthy", json!([])),
+            {"id": "p-old", "status": "healthy", "capturedAt": "2026-12-13T11:00:00Z"},
+        ],
+        "disabledProviderIds": ["p-off"]
+    })
+    .to_string();
+    let (store, _clock, _dir) = store_with("unknown", &body);
+    let view = store.quota_view(&Quota::default()).unwrap();
+    let known = entry("k-1", "p-k", Some("weekly"));
+    for unknown in [
+        entry("x-1", "p-absent", None),
+        entry("x-2", "p-off", None),
+        entry("x-3", "p-k", Some("session")),
+        entry("x-4", "p-old", None),
+    ] {
+        let list = [unknown.clone(), known.clone()];
+        assert_eq!(
+            chosen(&list, view.clone()).as_deref(),
+            Some("k-1"),
+            "{unknown:?}"
+        );
+        // Still tried when nothing known is left.
+        assert_eq!(
+            chosen(std::slice::from_ref(&unknown), view.clone()),
+            Some(unknown.model)
+        );
+    }
+}
+
+/// An entry with a `quota_key` reads that quota's own status: a depleted
+/// weekly limit keeps the entry out though the provider is healthy, and a
+/// healthy one lets it run though another of the provider's is depleted.
+#[test]
+fn an_entry_with_a_quota_key_reads_that_quota() {
+    let body = feed(json!([provider(
+        "p-a",
+        "depleted",
+        json!([
+            limit("weekly", 50, NOW, "healthy"),
+            limit("fable", 0, "2026-12-14T00:00:00Z", "depleted"),
+        ])
+    )]));
+    let (store, _clock, _dir) = store_with("keyed", &body);
+    let view = store.quota_view(&Quota::default()).unwrap();
+    let list = [
+        entry("fable-1", "p-a", Some("fable")),
+        entry("plain-1", "p-a", None),
+        entry("weekly-1", "p-a", Some("weekly")),
+    ];
+
+    assert_eq!(chosen(&list, view).as_deref(), Some("weekly-1"));
+}
+
+/// An entry whose provider has less left than its `min_left` is skipped:
+/// the lowest of the provider's quotas, or the entry's own quota.
+#[test]
+fn an_entry_under_min_left_is_skipped() {
+    let body = feed(json!([
+        provider(
+            "p-a",
+            "healthy",
+            json!([
+                limit("weekly", 40, NOW, "healthy"),
+                limit("session", 8, NOW, "healthy")
+            ])
+        ),
+        provider(
+            "p-b",
+            "healthy",
+            json!([limit("weekly", 90, NOW, "healthy")])
+        ),
+    ]));
+    let (store, _clock, _dir) = store_with("floor", &body);
+    let mut quota = Quota::default();
+    let floor = QuotaProvider {
+        min_left: Some(10),
+        ..QuotaProvider::default()
+    };
+    quota.providers.insert("p-a".to_string(), floor);
+    let view = store.quota_view(&quota).unwrap();
+
+    assert_eq!(
+        view.out.get("p-a").map(String::as_str),
+        Some("p-a has 8% left, under min_left 10")
+    );
+    let list = [entry("a-1", "p-a", None), entry("b-1", "p-b", None)];
+    assert_eq!(chosen(&list, view.clone()).as_deref(), Some("b-1"));
+    // The entry's own quota has 40% left: over the floor.
+    let keyed = [
+        entry("a-2", "p-a", Some("weekly")),
+        entry("b-1", "p-b", None),
+    ];
+    assert_eq!(chosen(&keyed, view).as_deref(), Some("a-2"));
+}
+
+/// A `job` reading of `depleted` outlasts a newer feed reading until its
+/// time, and the feed's reading holds after it.
+#[test]
+fn a_job_depleted_reading_outlasts_a_newer_feed_reading_until_its_time() {
+    let healthy = feed(json!([provider("p-a", "healthy", json!([]))]));
+    let (store, clock, _dir) = store_with("job-wins", &healthy);
+    let until = Timestamp(now().0 + 60 * 60_000);
+    store.quota_depleted("p-a", until).unwrap();
+    let list = [entry("a-1", "p-a", None), entry("b-1", "p-b", None)];
+
+    clock.step(Timestamp(now().0 + 10 * 60_000));
+    let later = feed(json!([{"id": "p-a", "status": "healthy",
+                             "capturedAt": "2026-12-13T12:10:00Z"}]));
+    store.set_feed_readings(&parse(&later).unwrap()).unwrap();
+    let view = store.quota_view(&Quota::default()).unwrap();
+    assert!(view.held.contains_key("p-a"), "{view:?}");
+    assert_eq!(chosen(&list, view).as_deref(), Some("b-1"));
+
+    clock.step(Timestamp(until.0 + 1));
+    let after = feed(json!([{"id": "p-a", "status": "healthy",
+                             "capturedAt": "2026-12-13T13:00:00Z"}]));
+    store.set_feed_readings(&parse(&after).unwrap()).unwrap();
+    let view = store.quota_view(&Quota::default()).unwrap();
+    assert!(view.held.is_empty(), "{view:?}");
+    assert_eq!(chosen(&list, view).as_deref(), Some("a-1"));
+}
+
+/// The feed's reset for a job whose message gave none: the reset of the
+/// entry's own quota, else of the provider's lowest; none from a stale
+/// reading.
+#[test]
+fn the_feeds_reset_is_the_entrys_quota_else_the_lowest() {
+    let body = feed(json!([provider(
+        "p-a",
+        "warning",
+        json!([
+            limit("weekly", 30, "2026-12-16T00:00:00Z", "healthy"),
+            limit("session", 5, "2026-12-13T15:00:00Z", "warning"),
+        ])
+    )]));
+    let (store, clock, _dir) = store_with("reset", &body);
+    let quota = Quota::default();
+    let at = |text: &str| Some(crate::store::parse_stamp(text).unwrap());
+
+    let weekly = store.feed_reset("p-a", Some("weekly"), &quota).unwrap();
+    assert_eq!(weekly, at("2026-12-16T00:00:00Z"));
+    let lowest = store.feed_reset("p-a", None, &quota).unwrap();
+    assert_eq!(lowest, at("2026-12-13T15:00:00Z"));
+    let unlisted = store.feed_reset("p-a", Some("other"), &quota).unwrap();
+    assert_eq!(unlisted, at("2026-12-13T15:00:00Z"));
+    clock.step(Timestamp(now().0 + 31 * 60_000));
+    assert_eq!(store.feed_reset("p-a", None, &quota).unwrap(), None);
+}
