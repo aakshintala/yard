@@ -57,6 +57,7 @@ mod permissions;
 pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
 mod pickups;
 mod pictures;
+pub mod pipeline_stats;
 mod posts;
 mod push;
 mod quota;

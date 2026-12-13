@@ -281,11 +281,13 @@ pub fn authorize(
             _ => refuse("check a pipeline against the open tickets: only a role may"),
         },
         // pipeline.md, "Contract changes": every identity may read it; so
-        // too where waiting went (worker.md section 6b).
+        // too where waiting went (worker.md section 6b) and the pipeline's
+        // measures, token counts only (D-233-1).
         Command::Events { .. }
         | Command::Status { .. }
         | Command::Pipeline { .. }
         | Command::Waits { .. }
+        | Command::Stats { .. }
         | Command::Flake { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),

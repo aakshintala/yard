@@ -643,3 +643,11 @@
 2303 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
+# t-233: the pipeline_stats module line (yard stats pipeline)
+1593 yard/src/store/mod.rs
+# t-233: the Stats command, its dispatch and its read-only arm (yard stats pipeline)
+2198 yard/src/cli.rs
+# t-233: every identity may run yard stats pipeline (D-233-1)
+2244 yard/src/service/authz.rs
+# t-233: yard stats pipeline names no path
+3384 yard/src/service/server.rs

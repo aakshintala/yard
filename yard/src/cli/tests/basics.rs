@@ -284,6 +284,62 @@ fn yard_waits_gives_blocked_time_by_the_ticket_that_blocks() {
     assert_eq!(value["blocked_from"], 1_000);
 }
 
+/// `yard stats pipeline`: the windows as dates on the first line, each
+/// measure beside its baseline, a line per test, then the verdict; a bare
+/// run compares the last four weeks with the four before (D-233-1).
+#[test]
+fn yard_stats_pipeline_names_both_windows_and_prints_the_rule() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let world = World::new("stats-pipeline");
+    world.clock.advance(DAY * 60);
+    let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+    let merged = serde_json::json!({"pr": 1, "commit": "c"});
+    world.store.append_event(id, "merge.done", &merged).unwrap();
+    let shown = world.yard(&["stats", "pipeline"]).unwrap().text;
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "trial 1970-02-02 to 1970-03-02, baseline 1970-01-05 to 1970-02-02, every repo",
+            "merged tickets: 1 (resumed 0, new 0, before sessions 1); baseline 0",
+            "fix rounds per ticket: 0.00 (resumed 0.00, new 0.00); baseline 0.00",
+        ],
+        "{shown}"
+    );
+    assert!(shown.contains("\nform refusals: not recorded in the store\n"), "{shown}");
+    assert_eq!(
+        lines[lines.len() - 4..],
+        [
+            "fix rounds: held, resumed 0.00 against baseline 0.00",
+            "repeated findings: held, resumed 0.00 against baseline 0.00",
+            "tokens: held, resumed 0 against baseline 0",
+            "too few tickets to judge",
+        ],
+        "{shown}"
+    );
+
+    // Two days on, a start a day after the merge leaves it in the baseline.
+    world.clock.advance(DAY * 2);
+    let value = world.value(&[
+        "stats", "pipeline", "--since", "1970-03-03", "--repo", "example/widgets", "--json",
+    ]);
+    assert_eq!(value["windows"]["trial"], serde_json::json!(["1970-03-03", "1970-03-04"]));
+    assert_eq!(value["windows"]["baseline"][0], "1970-02-03");
+    assert_eq!(value["trial"]["all"]["tickets"], 0);
+    assert_eq!(value["baseline"]["all"]["tickets"], 1);
+    assert_eq!(value["verdict"], "too few tickets to judge");
+    assert_eq!(value["tests"][2]["name"], "tokens");
+
+    for args in [
+        &["stats", "pipeline", "--repo", "example/nothing"][..],
+        &["stats", "pipeline", "--since", "1970-03-05"],
+    ] {
+        assert!(world.yard(args).is_err(), "{args:?}");
+    }
+    // A start that is not a date is refused by the parser.
+    assert!(Cli::try_parse_from(["yard", "stats", "pipeline", "--since", "4w"]).is_err());
+}
+
 /// The root parser's own build fits in a quarter of [`PARSER_STACK`]. This
 /// builds clap's tree with clap's own functions, not `Cli::command`, which
 /// would build it on the 32 MiB thread, and parses on the same small stack.

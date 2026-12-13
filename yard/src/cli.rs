@@ -56,11 +56,13 @@ mod credentials;
 mod live;
 mod park;
 mod roles;
+mod stats;
 mod stop;
 mod ticket_args;
 mod tickets;
 pub use activation::*;
 pub use args::*;
+pub use stats::StatsCommand;
 pub use board::*;
 pub use credentials::*;
 pub use live::*;
@@ -662,6 +664,11 @@ pub enum Command {
         #[command(subcommand)]
         command: FlakeCommand,
     },
+    /// Measures read from the store (`docs/design/pipeline.md`, section 6).
+    Stats {
+        #[command(subcommand)]
+        command: StatsCommand,
+    },
 }
 
 /// A ticket id, written `t-<n>` or `<n>`.
@@ -843,7 +850,8 @@ fn reads_only(command: &Command) -> bool {
         | Command::Waits { .. }
         | Command::Query { .. }
         | Command::Search { .. }
-        | Command::Pipeline { .. } => true,
+        | Command::Pipeline { .. }
+        | Command::Stats { .. } => true,
         Command::Status { role, .. } => role.is_none(),
         Command::Ticket { command } => matches!(
             command,
@@ -1747,6 +1755,7 @@ pub fn execute_store_on(
         )),
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
         Command::Waits { days } => waits(store, *days),
+        Command::Stats { command } => stats::stats_command(command, store, config),
         Command::Flake {
             command: FlakeCommand::List,
         } => flake_list(store),
