@@ -169,6 +169,8 @@ Rejected: a schema passed to the harness for its final message. Only some harnes
 
 The form a job submits with `yard job end` is its handoff: what it did, how to check it, and what the next session needs to carry on. It is written at every job end, whatever the outcome, and stored in `handoffs` (`job`, `ticket`, `node`, `outcome`, `form` as JSON, `at`).
 
+Where the form's file may sit is the `job.ended` row of `docs/contracts.md`.
+
 It has three uses, and each field is for one or more of them.
 
 | Field | In the form of | Readers |
