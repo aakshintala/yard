@@ -435,6 +435,11 @@ fn ending(
         facts.push(format!("- the file that holds this job's token: `{shown}`"));
         set.push(format!("YARD_TOKEN_FILE={}", quote(&shown)));
     }
+    // The form check of `yard job end` needs the job's worktree, and a
+    // session with no environment of its own runs it from this command.
+    if let Some(worktree) = var("YARD_WORKTREE") {
+        set.push(format!("YARD_WORKTREE={}", quote(&worktree)));
+    }
     let yard_with = format!(
         "env -u YARD_CONFIG -u YARD_TOKEN {} {}",
         set.join(" "),
@@ -924,6 +929,7 @@ mod tests {
             "YARD_JOB" => Some("t-1-build-1".to_string()),
             "YARD_URL" => Some("http://yardd".to_string()),
             "YARD_TOKEN" => Some("yard_lane_secret".to_string()),
+            "YARD_WORKTREE" => Some("/lane/tree".to_string()),
             _ => None,
         };
         let yard = Path::new("/bin/yard");
@@ -942,6 +948,12 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("BUILD env -u YARD_CONFIG"), "{text}");
+        // The worktree reaches the ending's `yard job end` command.
+        assert!(
+            text.contains("END env -u YARD_CONFIG -u YARD_TOKEN YARD_URL='http://yardd'")
+                && text.contains("YARD_WORKTREE='/lane/tree'"),
+            "{text}"
+        );
         assert!(!text.contains("yard_lane_secret"), "{text}");
         assert!(dir.join(TOKEN_FILE).exists());
         // No key: no section, whatever the order carries.

@@ -37,6 +37,7 @@ mod archive;
 pub mod check_perms;
 pub mod doctor;
 pub(crate) mod file;
+mod form_path;
 mod journal;
 mod ledger;
 mod lessons;
@@ -3525,7 +3526,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
         Command::Job {
             command: JobCommand::End { form, .. },
-        } => Some(form),
+        } => form_path::checked(form)?,
         Command::Job {
             command: JobCommand::Run { prompt_file, .. },
         } => Some(prompt_file),
