@@ -44,7 +44,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         yard: env!("CARGO_BIN_EXE_yardd").into(),
         path: "/usr/bin:/bin".into(),
         state: root.join("state"),
-        briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
         models: Default::default(),
         check: "true".to_string(),
         check_tests: None,
