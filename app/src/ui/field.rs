@@ -103,7 +103,7 @@ pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
     })
     .variant(ButtonVariant::Contrast)
     .disabled(field.checking)
-    .on_press_tx(submit)
+    .on_press(submit)
     .build(k)
     .key("connect");
     let mut page = col()
