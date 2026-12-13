@@ -201,6 +201,31 @@ impl Driver {
             Driver::Fiber | Driver::Muse => None,
         }
     }
+
+    /// Delete what this harness keeps of the sessions run in `cwd` on this
+    /// host, as the user `var` reads the environment of: Claude Code's
+    /// files in [`Driver::sessions_dir`], Fiber's sessions in its hub
+    /// ([`fiber::forget::forget`]). None kept is nothing to delete; the
+    /// error says what could not be deleted.
+    pub fn forget_sessions(
+        self,
+        cwd: &std::path::Path,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(), String> {
+        if self == Driver::Fiber {
+            return fiber::forget::forget(cwd, var);
+        }
+        let Some(dir) = self.sessions_dir(cwd, var) else {
+            return Ok(());
+        };
+        match std::fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+                "cannot remove the sessions at {}: {error}",
+                dir.display()
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// What to run.
@@ -235,6 +260,13 @@ pub struct Spec {
     /// for it (Claude Code's `cleanupPeriodDays`); Fiber's sessions are in
     /// its hub and take none. None leaves the harness's own.
     pub keep_days: Option<u64>,
+    /// The context, in tokens, the session compacts at, for a harness that
+    /// takes it in its own settings: a new Fiber session starts with it as
+    /// `compaction.tokens` (`docs/design/pipeline.md`, section 4). Fiber's
+    /// hub resumes a session with no settings, so a resumed one keeps
+    /// Fiber's own. Claude Code takes its window in the environment
+    /// instead ([`Driver::compact_window`]). None leaves the harness's own.
+    pub compact_tokens: Option<u64>,
 }
 
 /// A permission prompt tool (harness.md, H12): Claude Code is started with
