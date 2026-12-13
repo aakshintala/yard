@@ -2750,6 +2750,23 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
 }
 
 #[test]
+fn a_ticket_placed_on_the_host_again_after_its_worktree_was_removed_takes_git_calls() {
+    use crate::ports::git::Worktree;
+
+    let dir = temp_dir("returns");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let _: Worktree = git_ok(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
+    let _: Worktree = git_ok(&mut yardd, 2, GitCall::RemoveWorktree { repo: repo.clone() });
+    // The ticket is open and placed here again: a call that makes its
+    // worktree must succeed, not hit the old tombstone.
+    let _: Worktree = git_ok(&mut yardd, 3, GitCall::Worktree { repo });
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_git_call_held_on_the_ticket_lock_across_a_reconnect_does_nothing() {
     let dir = temp_dir("git-held");
     seed_repo(&dir);
@@ -3864,7 +3881,7 @@ fn a_tombstone_syncs_every_directory_above_it_even_one_the_ticket_lock_made() {
     let state = dir.join("worker-jobs");
     // The ticket's lock is taken first and creates the state root.
     ticket_lock(&state, "t-1").unwrap();
-    let synced = write_tombstone(&state.join("closed").join("t-1")).unwrap();
+    let synced = write_tombstone(&state.join("closed").join("t-1"), b"").unwrap();
     assert!(state.join("closed/t-1").is_file());
     // `dir` gained the entry `worker-jobs`, so it is synced too, and so is
     // every directory above it.

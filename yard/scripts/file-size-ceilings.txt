@@ -411,17 +411,20 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1734 yard/src/worker/runner.rs
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
-2750 yard/src/worker/mod.rs
+# t-694: delete_branch tells the runner to record the close before the branch goes
+2759 yard/src/worker/mod.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
 # t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
 1749 yard/src/worker/runner.rs
 # t-640: the worker runs the new stray_paths and discard_strays git calls
-1755 yard/src/worker/runner.rs
+# t-694: the tombstone tells a close from a removal, which a ticket placed here again clears
+1785 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: the Order literal gains the order's ending brief field
 # t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
-9376 yard/src/worker/tests.rs
+# t-694: a test that a ticket placed on the host again after its worktree was removed takes git calls
+9393 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-638: test_report fields in its check orders and results (one line each)
 9361 yard/src/worker/tests.rs
