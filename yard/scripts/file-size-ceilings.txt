@@ -116,7 +116,8 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-7005 yard/src/config.rs
+# t-652: park routing carries each repo's import.triage, built beside the other routing fields, with its test
+7028 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 2606 yard/src/import.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests; review fixes added a concurrency test and a pick test
@@ -327,7 +328,8 @@
 # t-618: the park card takes its owner controls from the park's state, and the diagnosis's test of it
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 # t-232 pipelines load from config: this file grew with the pipeline_changed park and merges of main
-2366 yard/src/store/parks.rs
+# t-652: a spec_gap park on an unfiled ticket goes to its repo's import.triage role; the routing and its test live beside the other park takers
+2457 yard/src/store/parks.rs
 2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
