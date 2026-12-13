@@ -12,7 +12,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2050 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3186 yard/docs/design/console-api.md
+# raised for console-api Amendment 27 (park post copy)
+3271 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 5841 yard/src/activations.rs
 4964 yard/src/brief.rs
@@ -31,8 +32,8 @@
 2464 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2723 yard/src/ports/github/live/tests.rs
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3572 yard/src/ports/job_runner/live.rs
+# t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
+3577 yard/src/ports/job_runner/live.rs
 6849 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2207 yard/src/service/authz.rs

@@ -12,6 +12,7 @@
 pub mod claude;
 pub mod fiber;
 mod inbox;
+pub mod muse;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -157,6 +158,9 @@ pub enum Driver {
     /// Sessions run in Fiber's hub, a daemon reached over a socket; they do
     /// not get the job's environment.
     Fiber,
+    /// Muse's own CLI, `muse exec`: it bills the Muse subscription. Its
+    /// runs take no message mid-run, so a send is `held`.
+    Muse,
 }
 
 impl Driver {
@@ -165,26 +169,28 @@ impl Driver {
         match name {
             "claude" => Some(Driver::Claude),
             "fiber" => Some(Driver::Fiber),
+            "muse" => Some(Driver::Muse),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 2] = ["claude", "fiber"];
+    pub const NAMES: [&str; 3] = ["claude", "fiber", "muse"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
-    /// harness that takes none: a Fiber session gets no environment.
+    /// harness that takes none: a Fiber session gets no environment, and Muse
+    /// has no such variable.
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber => None,
+            Driver::Fiber | Driver::Muse => None,
         }
     }
 
     /// The directory this harness keeps the files of the sessions run in
     /// `cwd` in, on this host, as the user `var` reads the environment of.
     /// `None` for a harness whose sessions are kept elsewhere: Fiber's are
-    /// in its hub.
+    /// in its hub, and Muse's are found by session id (`muse::session_log`).
     pub fn sessions_dir(
         self,
         cwd: &std::path::Path,
@@ -192,7 +198,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber => None,
+            Driver::Fiber | Driver::Muse => None,
         }
     }
 }
@@ -317,7 +323,8 @@ impl Handle {
     /// Claude Code takes it on its standard input while a turn runs: `sent`
     /// once the stream shows the model was given it, `held` when the
     /// attempt ends first. Fiber takes it as the hub's steer request while
-    /// its turn runs: `sent` once the hub applies it, else `held`. A held
+    /// its turn runs: `sent` once the hub applies it, else `held`. A Muse
+    /// run takes none mid-run, so its answer is always `held`. A held
     /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)

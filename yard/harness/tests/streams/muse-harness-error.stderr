@@ -1,0 +1,6 @@
+muse: workspace root: /tmp/t537rec/ws (explicit)
+muse: workspace trust: trusted source=run-flag
+muse: Skills: 62 loaded · 1 warning · 4 details hidden
+muse:   `skills_catalog` was trimmed to fit its size limit (32 KB): 16 descriptions compacted, 0 skill ids omitted
+muse:   Run `muse skills list --source all` for full diagnostics.
+run ended with Failed: model `no-such-model` does not exist or you lack access [request_id=a22a784a-a68a-4462-93eb-63e3743384ac]
