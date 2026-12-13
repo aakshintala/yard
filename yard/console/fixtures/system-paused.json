@@ -106,6 +106,17 @@
       "reset": "resets Fri 00:00"
     }
   ],
+  "models": {
+    "days": 7,
+    "providers": [],
+    "model_moves": {
+      "moves": 0,
+      "tickets": 0,
+      "merged_clean": 0,
+      "share": null
+    },
+    "waited_minutes": []
+  },
   "backup": {
     "last_at": 1796216400000,
     "target": "second disk",

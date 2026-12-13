@@ -202,6 +202,41 @@
       "reset": "resets Dec 14"
     }
   ],
+  "models": {
+    "days": 7,
+    "providers": [
+      {
+        "provider": "p1",
+        "picks": {
+          "started": 42,
+          "fallbacks": 3
+        },
+        "tokens": 5120000,
+        "limit_failures": 1
+      },
+      {
+        "provider": "p2",
+        "picks": {
+          "started": 9,
+          "fallbacks": 0
+        },
+        "tokens": 830000,
+        "limit_failures": 0
+      }
+    ],
+    "model_moves": {
+      "moves": 0,
+      "tickets": 0,
+      "merged_clean": 0,
+      "share": null
+    },
+    "waited_minutes": [
+      {
+        "step": "build",
+        "minutes": 34
+      }
+    ]
+  },
   "backup": {
     "last_at": 1796220000000,
     "target": "second disk",
