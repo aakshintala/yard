@@ -942,6 +942,50 @@ fn a_retry_survives_a_tick_whose_key_cannot_be_read() {
     assert_eq!(bench.tick().len(), 1, "the retry is still queued");
 }
 
+/// Rename a table from a second connection, so the next query on it fails.
+fn rename_table(bench: &Bench, from: &str, to: &str) {
+    let other = rusqlite::Connection::open(&bench.config.database).unwrap();
+    other
+        .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+        .unwrap();
+}
+
+/// A database error while a due retry is handled loses neither it nor the
+/// retries not yet tried: once the database is back, both are sent.
+#[test]
+fn a_database_error_mid_queue_keeps_every_due_retry() {
+    let mut bench = bench("retry-mid-queue");
+    bench.device(1);
+    bench.device(2);
+    bench.fake.answer(500, None);
+    bench.fake.answer(500, None);
+    bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert_eq!(bench.tick().len(), 2);
+    bench.pass(Duration::from_secs(30));
+    rename_table(&bench, "push_settings", "push_settings_away");
+    assert!(bench.pusher.tick(&bench.store).is_err());
+    assert!(bench.fake.take().is_empty());
+    rename_table(&bench, "push_settings_away", "push_settings");
+    assert_eq!(bench.tick().len(), 2, "both retries are still queued");
+}
+
+/// A database error in the key's cleanup loses no due retry either.
+#[test]
+fn a_database_error_in_key_cleanup_keeps_every_due_retry() {
+    let mut bench = bench("retry-cleanup");
+    bench.device(1);
+    bench.device(2);
+    bench.fake.answer(500, None);
+    bench.fake.answer(500, None);
+    bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert_eq!(bench.tick().len(), 2);
+    bench.pass(Duration::from_secs(30));
+    rename_table(&bench, "push_subscriptions", "push_subscriptions_away");
+    assert!(bench.pusher.tick(&bench.store).is_err());
+    rename_table(&bench, "push_subscriptions_away", "push_subscriptions");
+    assert_eq!(bench.tick().len(), 2, "both retries are still queued");
+}
+
 /// A device's id is never given to another: a retry for a removed device
 /// reaches nobody, and the replacement is not silenced by the old device's
 /// console being in view.
