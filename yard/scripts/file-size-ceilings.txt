@@ -678,11 +678,11 @@
 # t-719: System's hosts[].worker gains build, protocol and refused
 1732 yard/src/service/console.rs
 # t-719: yard status shows each worker host's build, protocol and refusal
-3437 yard/src/service/server.rs
+3455 yard/src/service/server.rs
 # t-719: the protocol refusal, the close-reason logs and their tests (with yard status); every Register literal names protocol and build
 3272 yard/src/service/workers.rs
 # t-719: each Register literal names protocol and build (on top of main's 9420)
-9424 yard/src/worker/tests.rs
+9427 yard/src/worker/tests.rs
 # t-719: the worker's register names its protocol and build (on top of main's 2759)
 2761 yard/src/worker/mod.rs
 # t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture
