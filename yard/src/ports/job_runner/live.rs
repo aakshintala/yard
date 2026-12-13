@@ -300,8 +300,10 @@ pub struct LiveConfig {
     pub session_keep_days: u64,
     /// The host's lease file, which each supervisor holds its job to
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
-    /// `yardd`, whose own jobs hold no lease.
-    pub lease: Option<PathBuf>,
+    /// `yardd`, whose own jobs hold no lease. Beside it, how often each
+    /// supervisor reads it: [`supervise::LEASE_CHECK`] but in tests, which
+    /// shorten it to see a lease end in milliseconds.
+    pub lease: Option<(PathBuf, Duration)>,
     /// The harnesses model jobs run in, and the ones this host refuses.
     pub harness: Harnesses,
     /// The yard config the git credential helper reads: on `yardd`'s own
@@ -1088,8 +1090,12 @@ impl LiveJobRunner {
     /// the config names one.
     fn supervisor(&self, dir: &Path) -> Command {
         let mut command = supervise::command(&self.config.yard, dir);
-        if let Some(lease) = &self.config.lease {
+        if let Some((lease, every)) = &self.config.lease {
             command.arg("--lease").arg(lease);
+            if *every != supervise::LEASE_CHECK {
+                let ms = every.as_millis().max(1);
+                command.arg("--lease-check-ms").arg(ms.to_string());
+            }
         }
         command
     }
@@ -1221,8 +1227,11 @@ impl LiveJobRunner {
         // the real wrapper: a test's `check_tmp` is inside a temp dir it
         // deletes, so a test that starts the server here breaks every later
         // build on the machine. Each test that runs a check puts
-        // `no_rustc_wrapper` at the root of its temp dir.
+        // `no_rustc_wrapper` at the root of its temp dir, and a test build
+        // refuses the machine's wrapper outright.
         if let Some(wrapper) = sccache_wrapper(cwd, &|name| env.get(name).cloned()) {
+            #[cfg(test)]
+            machine_sccache::refuse(&wrapper, cwd, env.get("PATH"))?;
             command
                 .args(["-c", START_SCCACHE, "sh"])
                 .arg(&self.config.check_tmp)
@@ -3571,5 +3580,7 @@ impl JobRunner for LiveJobRunner {
     }
 }
 
+#[cfg(test)]
+mod machine_sccache;
 #[cfg(test)]
 mod tests;
