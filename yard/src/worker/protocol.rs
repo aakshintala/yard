@@ -221,6 +221,12 @@ pub enum GitCall {
         worktree: Worktree,
         to: CommitSha,
     },
+    /// [`crate::ports::git::Git::discard_strays`]: what a review or verify
+    /// left in the worktree, discarded; the reply is the paths it held.
+    DiscardStrays {
+        worktree: Worktree,
+        to: CommitSha,
+    },
     Parents {
         worktree: Worktree,
         commit: CommitSha,
@@ -349,6 +355,7 @@ impl GitCall {
             | GitCall::AbortMerge { worktree }
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::Reset { worktree, .. }
+            | GitCall::DiscardStrays { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }

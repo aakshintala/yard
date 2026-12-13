@@ -1,0 +1,111 @@
+//! What a review or verify job left in the worktree, put back
+//! (`docs/design/pipeline.md`, the review and verify nodes): a reviewer
+//! produces findings, not work, so a file it changed or wrote is discarded.
+
+use super::LiveGit;
+use crate::ports::PortError;
+use crate::ports::git::Worktree;
+use crate::types::CommitSha;
+
+impl LiveGit {
+    /// [`crate::ports::git::Git::discard_strays`]: the paths `git status
+    /// --porcelain` names, each untracked file on its own; when there are
+    /// any, `reset --hard to` and `clean -fd`, which leaves ignored files.
+    pub(super) fn discard_strays_in(
+        &self,
+        worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        let path = &worktree.path;
+        // `-z`: each path as stored, NUL-terminated, never quoted. With
+        // `--no-renames` each entry is one `XY path`.
+        let args = [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ];
+        let output = self.run(path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        let strays: Vec<String> = output
+            .stdout
+            .split('\0')
+            .filter_map(|entry| entry.get(3..))
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect();
+        if strays.is_empty() {
+            return Ok(strays);
+        }
+        self.git(path, &["reset", "--quiet", "--hard", to.0.as_str()])?;
+        self.git(path, &["clean", "--quiet", "-f", "-d"])?;
+        Ok(strays)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::LiveGit;
+    use crate::ports::git::{Git, Worktree};
+    use crate::types::CommitSha;
+
+    fn git(live: &LiveGit, dir: &Path, args: &[&str]) -> String {
+        live.git(dir, args).unwrap()
+    }
+
+    /// A tracked file edited and an untracked one written are named and
+    /// discarded, the worktree back at the head given; an ignored file stays.
+    #[test]
+    fn strays_are_named_and_discarded_and_ignored_files_stay() {
+        let root = crate::testing::temp_path("live-git-strays");
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("t-1");
+        fs::create_dir_all(&dir).unwrap();
+        let live = LiveGit::new(root.join("clones"), root.join("worktrees"));
+        git(&live, &dir, &["init", "--quiet", "-b", "yard/t-1"]);
+        git(&live, &dir, &["config", "user.name", "yard test"]);
+        git(
+            &live,
+            &dir,
+            &["config", "user.email", "yard-test@example.invalid"],
+        );
+        git(&live, &dir, &["config", "commit.gpgsign", "false"]);
+        fs::write(dir.join("lib.rs"), "fn widget() {}\n").unwrap();
+        fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+        git(&live, &dir, &["add", "lib.rs", ".gitignore"]);
+        git(&live, &dir, &["commit", "--quiet", "-m", "first"]);
+        let head = CommitSha(git(&live, &dir, &["rev-parse", "HEAD"]));
+        let worktree = Worktree {
+            path: dir.clone(),
+            branch: "yard/t-1".to_string(),
+        };
+
+        assert!(live.discard_strays(&worktree, &head).unwrap().is_empty());
+
+        fs::write(dir.join("lib.rs"), "fn widget() { todo!() }\n").unwrap();
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        fs::write(dir.join("notes/review.md"), "stray\n").unwrap();
+        fs::create_dir_all(dir.join("target")).unwrap();
+        fs::write(dir.join("target/cache"), "build output\n").unwrap();
+
+        let mut strays = live.discard_strays(&worktree, &head).unwrap();
+        strays.sort();
+
+        assert_eq!(strays, ["lib.rs", "notes/review.md"]);
+        assert!(!live.changed(&worktree).unwrap());
+        assert!(!dir.join("notes").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("lib.rs")).unwrap(),
+            "fn widget() {}\n"
+        );
+        assert!(dir.join("target/cache").exists());
+        assert_eq!(live.current_head(&worktree).unwrap(), head);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

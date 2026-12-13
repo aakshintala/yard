@@ -31,7 +31,8 @@
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-9317 yard/src/conductor/drive.rs
+# t-640: after a review or verify the worktree is reset, not saved (the call site; the rest is in drive/strays.rs)
+9322 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
@@ -42,7 +43,8 @@
 6793 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 2603 yard/src/import.rs
-6636 yard/src/ports/git/live.rs
+# t-640: the Git port's discard_strays (the trait method; the body is in live/strays.rs)
+6645 yard/src/ports/git/live.rs
 # t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 2622 yard/src/ports/github/live.rs
@@ -89,7 +91,8 @@
 1683 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2301 yard/src/store/parks.rs
+# t-640: a move needs no save after a review or verify, which saves nothing
+2319 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 6018 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
@@ -98,7 +101,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2740 yard/src/worker/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1734 yard/src/worker/runner.rs
+# t-640: the worker runs the new discard_strays git call
+1737 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: the Order literal gains the order's ending brief field
 9346 yard/src/worker/tests.rs
@@ -106,13 +110,16 @@
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-17573 yard/tests/end_to_end.rs
+# t-640: the wip-save-after-every-job test skips reviewers, which save nothing
+17580 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
-2424 yard/tests/job_end.rs
+# t-640: a reviewer's stray files are discarded and named, on a real worktree
+2481 yard/tests/job_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 1938 yard/tests/position_fold.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-12606 yard/tests/service.rs
+# t-640: a move after a review needs only the save after the build
+12635 yard/tests/service.rs

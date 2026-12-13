@@ -145,6 +145,10 @@ pub struct FakeGit {
     /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
     /// a change: what `changed` answers, before any other rule.
     dirty: Cell<Option<bool>>,
+    /// What the next `discard_strays` finds, and each discard so far: the
+    /// head it reset to and the paths it found.
+    strays: RefCell<Vec<String>>,
+    discards: RefCell<Vec<(CommitSha, Vec<String>)>>,
 }
 
 #[cfg(test)]
@@ -247,6 +251,8 @@ impl FakeGit {
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
             dirty: Cell::new(None),
+            strays: RefCell::new(Vec::new()),
+            discards: RefCell::new(Vec::new()),
         }
     }
 
@@ -271,6 +277,18 @@ impl FakeGit {
     /// git sees it.
     pub fn use_real_worktree(&self, git: super::live::LiveGit, worktree: Worktree) {
         *self.real.borrow_mut() = Some((git, worktree));
+    }
+
+    /// Leave `paths` in the worktree for the next `discard_strays` to find,
+    /// as a reviewer that wrote files does.
+    pub fn set_strays(&self, paths: &[&str]) {
+        *self.strays.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// Each `discard_strays` that found something: the head it reset to and
+    /// the paths it found.
+    pub fn discards(&self) -> Vec<(CommitSha, Vec<String>)> {
+        self.discards.borrow().clone()
     }
 
     /// Make the next `save_wip` fail.
@@ -1124,6 +1142,23 @@ impl Git for FakeGit {
         self.markers.borrow_mut().clear();
         *self.head.borrow_mut() = Some(to.clone());
         Ok(())
+    }
+
+    /// With a real worktree, the real one's strays, reset to its own head:
+    /// the fake's commits are not in it.
+    fn discard_strays(
+        &self,
+        _worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        let found = match self.real.borrow().as_ref() {
+            Some((git, real)) => git.discard_strays(real, &git.current_head(real)?)?,
+            None => std::mem::take(&mut *self.strays.borrow_mut()),
+        };
+        if !found.is_empty() {
+            self.discards.borrow_mut().push((to.clone(), found.clone()));
+        }
+        Ok(found)
     }
 
     fn tree(&self, _worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {

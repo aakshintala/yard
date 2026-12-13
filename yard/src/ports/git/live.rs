@@ -23,6 +23,7 @@ use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
 pub mod bundle;
+mod strays;
 
 const REMOTE: &str = "origin";
 /// The most bytes of the branch's work [`GitPort::uncommitted`] gives.
@@ -2168,6 +2169,14 @@ impl Git for LiveGit {
             &["reset", "--quiet", "--hard", to.0.as_str()],
         )?;
         Ok(())
+    }
+
+    fn discard_strays(
+        &self,
+        worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        self.discard_strays_in(worktree, to)
     }
 
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {

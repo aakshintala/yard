@@ -170,6 +170,15 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })
     }
 
+    fn discard_strays(
+        &self,
+        worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        let to = to.clone();
+        self.in_worktree(worktree, |worktree| GitCall::DiscardStrays { worktree, to })
+    }
+
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
         let commit = commit.clone();
         self.in_worktree(worktree, |worktree| GitCall::Tree { worktree, commit })

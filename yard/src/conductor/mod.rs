@@ -22,7 +22,7 @@ mod workflow_edit;
 pub use adopt::adopt;
 pub use drive::{
     Conductor, ConductorError, Config, EXISTING_WORK_BRIEF, Report, checks_queued,
-    ends_only_through_tool, run_outcome,
+    ends_only_through_tool, is_reviewer, run_outcome,
 };
 pub(crate) use drive::{amendment_items, decision_amendment};
 pub use event::Event;

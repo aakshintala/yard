@@ -349,6 +349,15 @@ pub trait Git {
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
 
+    /// What a review or verify job left in the worktree, discarded: the
+    /// paths `git status --porcelain` names (tracked files changed, and
+    /// untracked files not ignored, each on its own) and, when there are
+    /// any, the branch and tracked files put at `to` and those untracked
+    /// files deleted. Ignored files (build output, caches) stay. Empty, with
+    /// nothing done, when the worktree is clean.
+    fn discard_strays(&self, worktree: &Worktree, to: &CommitSha)
+    -> Result<Vec<String>, PortError>;
+
     /// The git tree `commit` points at: its files, whatever commit holds
     /// them.
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError>;
