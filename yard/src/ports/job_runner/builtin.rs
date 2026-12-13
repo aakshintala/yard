@@ -366,8 +366,9 @@ pub fn restored(brief: &str) -> String {
 /// can end its job (`docs/design/harness.md`, section 1): the `yard`
 /// program, the job's key (`YARD_JOB`), how to reach `yardd` (`YARD_URL`,
 /// else `YARD_CONFIG`) and the file the lane's token (`YARD_TOKEN`) is
-/// written to here, mode 0600, with the one command that ends the job.
-/// `var` reads the supervisor's environment. The token's value is never in
+/// written to here, mode 0600, with the one command that ends the job and
+/// the one that runs a build in a slot (`yard slot run`), which needs the
+/// same four. `var` reads the supervisor's environment. The token's value is never in
 /// the text. `None` for a job with no key, such as an activation.
 fn ending(
     dir: &Path,
@@ -396,19 +397,27 @@ fn ending(
         facts.push(format!("- the file that holds this job's token: `{shown}`"));
         set.push(format!("YARD_TOKEN_FILE={}", quote(&shown)));
     }
-    let command = format!(
-        "env -u YARD_CONFIG -u YARD_TOKEN {} {} job end <outcome> --job {} --form - <<'EOF'",
+    let yard_with = format!(
+        "env -u YARD_CONFIG -u YARD_TOKEN {} {}",
         set.join(" "),
         quote(&yard.display().to_string()),
-        quote(&key),
     );
+    let command = format!(
+        "{yard_with} job end <outcome> --job {} --form - <<'EOF'",
+        quote(&key)
+    );
+    let build = format!("{yard_with} slot run --job {} -- <command>", quote(&key));
     Ok(Some(format!(
         "## Ending this job\n\n\
-         This session does not get the job's environment, so `yard job end` cannot find the \
-         job or its token by itself. These are what it needs:\n\n{}\n\n\
+         This session does not get the job's environment, so `yard job end` and `yard slot run` \
+         cannot find the job or its token by itself. These are what they need:\n\n{}\n\n\
          End the job with this command, with the outcome and the form \"How to end\" gives: \
          the form goes on the lines after it, then a line `EOF`. yard reads the token from the \
-         file: do not print or copy it.\n\n```\n{command}\n<the form>\nEOF\n```",
+         file: do not print or copy it.\n\n```\n{command}\n<the form>\nEOF\n```\n\n\
+         ## Building in a slot\n\n\
+         Where you are told to run a command through `yard slot run -- <command>`, run it with \
+         this command instead, from inside this job's worktree, with the command and its \
+         arguments in place of `<command>`:\n\n```\n{build}\n```",
         facts.join("\n"),
     )))
 }
