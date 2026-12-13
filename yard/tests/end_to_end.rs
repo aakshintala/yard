@@ -4975,6 +4975,7 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     }
 }
 
@@ -5161,6 +5162,7 @@ fn rerun_check(failed: &[&str], flaky: &[&str]) -> (JobState, JobOutput) {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     };
     (state, output)
 }
@@ -5268,6 +5270,7 @@ fn check_ended(exit: &str) -> JobOutput {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     }
 }
 
@@ -5288,6 +5291,7 @@ fn timed_out(
         base_timed_out,
         token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     }
 }
 
