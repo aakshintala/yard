@@ -387,7 +387,7 @@ impl Store {
     /// Revoke the live tokens `which` names, each with a `token.revoke` audit
     /// row, in one transaction. Returns the tokens revoked.
     pub fn revoke_tokens(&self, which: &Revoke<'_>, actor: &str) -> Result<Vec<Token>, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         let now = self.now();
         let (filter, value): (&str, Option<rusqlite::types::Value>) = match which {
             Revoke::Id(id) => ("AND id = ?3 AND ?4 IS NULL", Some((*id).into())),
@@ -408,7 +408,7 @@ impl Store {
             },
             _ => None,
         };
-        let mut statement = tx.prepare(&format!(
+        let mut statement = self.conn.prepare(&format!(
             "UPDATE tokens SET revoked_at = ?1, revoked_by = ?2
              WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1) {filter}
              RETURNING {COLUMNS}"
@@ -418,9 +418,11 @@ impl Store {
             .collect::<Result<_, _>>()?;
         drop(statement);
         for token in &revoked {
-            audit(&tx, actor, "token.revoke", &subject(token), now)?;
+            audit(&self.conn, actor, "token.revoke", &subject(token), now)?;
         }
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(revoked)
     }
 
