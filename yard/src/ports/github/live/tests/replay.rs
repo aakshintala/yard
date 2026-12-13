@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::*;
-use crate::ports::github::{PrRead, PrWait};
+use crate::ports::github::{Mergeable, PrRead, PrWait};
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -188,7 +188,7 @@ fn find_pr_returns_a_merged_pr_when_the_branch_has_no_open_one() {
 }
 
 #[test]
-fn an_open_pr_whose_mergeable_is_still_null_reads_open_not_conflicting() {
+fn an_open_pr_whose_mergeable_is_still_null_reads_open_and_unknown() {
     let (r, snapshot) = fetch(
         "read-open",
         84,
@@ -203,7 +203,7 @@ fn an_open_pr_whose_mergeable_is_still_null_reads_open_not_conflicting() {
             head: CommitSha(OPEN_HEAD.to_string()),
             state: PrState::Open,
             checks: vec![passed("check")],
-            conflicting: false,
+            mergeable: Mergeable::Unknown,
             merge_commit: None,
             behind: false,
             draft: false,
@@ -241,7 +241,9 @@ fn an_empty_check_list_just_after_a_push_means_wait() {
     assert!(snapshot.checks.is_empty());
     assert_eq!(
         PrRead::judge(snapshot, &CommitSha(OPEN_HEAD.to_string())),
-        PrRead::Wait(PrWait::NoChecks)
+        PrRead::Wait(PrWait::NoChecks {
+            mergeable: Mergeable::Unknown
+        })
     );
     r.done();
 }
