@@ -471,6 +471,12 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .settings-list .sv { font-weight: 700; }
 .work .gear { justify-content: flex-start; align-items: center; gap: 8px; color: var(--quiet); }
 .work .gear.top { display: none; }
+/* From 900px the foot (System, then the gear) takes the column's spare height, so System stays under its Yard heading and the gear
+   sits at the foot of the left column (Amendments 13 and 23). Under 900px the foot is reset into the row of chips. */
+@media (min-width: 900px) {
+  .work .foot { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .work .foot .gear.low { margin-top: auto; }
+}
 .list { border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; background: #fff; }
 .row { display: block; padding: 10px 14px; border-top: 1px solid var(--rule); color: inherit; text-decoration: none; }
 .row:first-child { border-top: 0; }
