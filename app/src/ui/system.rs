@@ -239,11 +239,17 @@ fn state_line(a: &Recorded) -> String {
 }
 
 fn fact(name: &str, value: String, k: &Kit) -> El {
+    let name = text(name.to_owned()).font(k.ty.small).color(k.c.text_muted);
+    let value = text(value).font(k.ty.ui).color(k.c.text_base).wrap();
+    // At the largest text sizes the name goes above its value, which keeps the width to read.
+    if k.text_scale() > 1.5 {
+        return col().w_full().child(name.wrap()).child(value);
+    }
     row()
         .w_full()
         .gap(12.0)
-        .child(text(name.to_owned()).font(k.ty.small).color(k.c.text_muted).w(96.0))
-        .child(text(value).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).min_w(0.0))
+        .child(name.w(k.text_size(96.0)))
+        .child(value.grow(1.0).min_w(0.0))
 }
 
 /// The confirm card: what was asked leads; then the owner's words as recorded, what it covers,
@@ -382,7 +388,7 @@ pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
         .px(16.0)
         .pb(16.0)
         .gap(12.0)
-        .child(text("Answers recorded for you").font(k.ty.body_medium).color(k.c.text_base));
+        .child(text("Answers recorded for you").font(k.ty.body_medium).color(k.c.text_base).wrap());
     body = match &s.read {
         Read::Loading => body.child(text("Loading").font(k.ty.ui).color(k.c.text_muted)),
         Read::Failed => body.child(

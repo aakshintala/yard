@@ -10,6 +10,8 @@ pub mod time;
 pub mod ui;
 
 #[cfg(test)]
+mod access_tests;
+#[cfg(test)]
 mod fixtures;
 #[cfg(test)]
 pub(crate) mod ui_tests;

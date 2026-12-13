@@ -649,7 +649,7 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
                 .child(top.grow(1.0).min_w(0.0).truncate())
                 .child(small(super::when(at), k)),
         )
-        .child(small(under, k));
+        .child(small(under, k).wrap());
     if let Some(line) = line {
         out = out.child(bold(line, words, k).color(k.c.text_muted).wrap());
     }

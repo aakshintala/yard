@@ -657,43 +657,58 @@ pub fn view<S: 'static>(
         paste,
     } = hooks;
     let empty = draft.blank();
-    row()
-        .key("compose")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(attach)
-        .child(el_grow(
-            TextArea::new(&draft.edit)
-                .placeholder(PLACEHOLDER)
-                .label("New thread")
-                .width(None)
-                .auto_grow(1, 8)
-                .read_only(sending)
-                .on_edit(edit)
-                .on_change(move |st: &mut S, _| changed(st))
-                .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
-                .on_submit(move |st: &mut S, _| send(st))
-                .on_input_paste(paste)
-                .build(k)
-                .key("compose-text"),
-        ))
-        .child(
-            Button::new(match (sending, checking) {
-                (true, _) => "Sending",
-                (_, true) => "Checking",
-                _ => "Send",
-            })
-            .variant(ButtonVariant::Contrast)
-            .disabled(sending || checking || empty)
-            .on_press(move |st: &mut S| send(st))
-            .build(k)
-            .key("compose-send"),
-        )
+    let field = TextArea::new(&draft.edit)
+        .placeholder(PLACEHOLDER)
+        .label("New thread")
+        .width(None)
+        .auto_grow(1, 8)
+        .read_only(sending)
+        .on_edit(edit)
+        .on_change(move |st: &mut S, _| changed(st))
+        .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
+        .on_submit(move |st: &mut S, _| send(st))
+        .on_input_paste(paste)
+        .build(k)
+        .key("compose-text");
+    let send = Button::new(match (sending, checking) {
+        (true, _) => "Sending",
+        (_, true) => "Checking",
+        _ => "Send",
+    })
+    .variant(ButtonVariant::Contrast)
+    .disabled(sending || checking || empty)
+    .on_press(move |st: &mut S| send(st))
+    .build(k)
+    .key("compose-send");
+    line(attach, field, send, k).center_y().key("compose")
 }
 
-fn el_grow(e: El) -> El {
-    rune::el().grow(1.0).min_w(0.0).child(e)
+/// The buttons that attach, the text box and Send on one line. At the largest text sizes the box
+/// takes a line of its own above the buttons, which would leave it no width beside them, and Send
+/// goes under the buttons when they leave it no room.
+pub(crate) fn line(attach: El, field: El, send: El, k: &Kit) -> El {
+    if k.text_scale() > 1.5 {
+        return col()
+            .w_full()
+            .gap(8.0)
+            .child(rune::el().w_full().child(field))
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(8.0)
+                    .center_y()
+                    .child(attach)
+                    .child(rune::el().grow(1.0))
+                    .child(send),
+            );
+    }
+    row()
+        .w_full()
+        .gap(8.0)
+        .child(attach)
+        .child(rune::el().grow(1.0).min_w(0.0).child(field))
+        .child(send)
 }
 
 #[cfg(test)]

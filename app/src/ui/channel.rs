@@ -930,10 +930,7 @@ fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
         };
         out = out.child(
             row().w_full().justify_center().child(
-                Button::new(words)
-                    .variant(ButtonVariant::Outline)
-                    .on_press(step)
-                    .build(k)
+                super::wrapping(words, k, |b| b.variant(ButtonVariant::Outline).on_press(step))
                     .key("new-replies"),
             ),
         );

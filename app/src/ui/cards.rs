@@ -797,10 +797,14 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     .py(2.0)
                     .radius(10.0)
                     .fill(k.c.success.bg)
+                    .min_w(0.0)
+                    .shrink()
                     .child(
                         text(format!("{}. {}", o.key, o.label))
                             .font(k.ty.small)
-                            .color(k.c.success.fg),
+                            .color(k.c.success.fg)
+                            .wrap()
+                            .min_w(0.0),
                     )
                     .key(format!("chip-{}", p.id)),
             );
@@ -982,21 +986,22 @@ fn form_card(t: &Thread, thread: &client::Thread, p: &Post, card: &Value, k: &Ki
     for f in &card.fields {
         out = out.child(field(f, form, on, id, post, k));
     }
-    let mut buttons = row().w_full().gap(8.0).wrap();
+    let mut buttons = row().w_full().gap(8.0).flex_wrap();
     for b in &card.buttons {
         let source = b.id.clone();
-        let mut button = Button::new(b.label.clone())
-            .variant(if b.primary {
+        let button = super::wrapping(b.label.clone(), k, |button| {
+            let button = button.variant(if b.primary {
                 ButtonVariant::Neutral
             } else {
                 ButtonVariant::Outline
-            })
-            .disabled(!on);
-        if on {
-            button =
-                button.on_press(move |st: &mut State| press_button(st, id, post, source.clone()));
-        }
-        buttons = buttons.child(button.build(k).key(format!("button-{post}-{}", b.id)));
+            });
+            match on {
+                true => button
+                    .on_press(move |st: &mut State| press_button(st, id, post, source.clone())),
+                false => button.disabled(true),
+            }
+        });
+        buttons = buttons.child(button.key(format!("button-{post}-{}", b.id)));
     }
     out = out.child(buttons);
     if let Some(b) = sent.and_then(|s| card.buttons.iter().find(|b| b.id == s.source)) {
@@ -1074,16 +1079,14 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
         ),
         Field::Check { .. } => {
             let key = key.to_owned();
-            let mut c = Checkbox::new(form.value(&key) == Value::Bool(true))
-                .label(label)
-                .disabled(!on);
+            let mut c = Checkbox::new(form.value(&key) == Value::Bool(true)).disabled(!on);
             if on {
                 c = c.on_toggle(move |st: &mut State| {
                     let now = value_of(st, id, post, &key) == Value::Bool(true);
                     set_value(st, id, post, &key, Value::Bool(!now));
                 });
             }
-            c.build(k)
+            super::check(c, label.to_owned(), k)
         }
         Field::Pick {
             options,
@@ -1107,7 +1110,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
             for o in options {
                 let ticked = now.as_array().is_some_and(|a| a.contains(&o.value));
                 let (key, v) = (key.to_owned(), o.value.clone());
-                let mut c = Checkbox::new(ticked).label(o.label.clone()).disabled(!on);
+                let mut c = Checkbox::new(ticked).disabled(!on);
                 if on {
                     c = c.on_toggle(move |st: &mut State| {
                         let mut list = value_of(st, id, post, &key)
@@ -1121,7 +1124,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
                         set_value(st, id, post, &key, Value::Array(list));
                     });
                 }
-                list = list.child(c.build(k));
+                list = list.child(super::check(c, o.label.clone(), k));
             }
             list
         }
@@ -1232,6 +1235,8 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     let allow = key.clone();
                     out = out.child(
                         row()
+                            .w_full()
+                            .flex_wrap()
                             .gap(8.0)
                             .child(
                                 Button::new("Allow once")

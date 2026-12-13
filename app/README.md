@@ -32,6 +32,7 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
+| `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes for clipped controls |
 | `screens/` | The kept drawings, one file per screen |
 | `tests/fonts/` | Tests only: the monospace face the kept drawings measure code with, and its licence (SIL OFL 1.1). Not in the app's bundle |
 | `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
@@ -66,6 +67,8 @@ The tests open no window, so they run on any lane host and in CI.
 Each screen has a test in `src/ui_tests.rs` that renders it with no window, from the console's fixtures, and compares its drawing with the one kept in `screens/<name>.txt`. A drawing lists each of the app's keyed elements and each text, with its place and size in points and the colours rendered there: the one most common (the background) and the one furthest from it (the ink), so text drawn in its background's colour shows as a diff.
 
 A drawing is the same file on the Mac and on Linux: the tests load no font from the machine. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests.rs`). A test that fails prints the first line that differs.
+
+The same comparison walks the screen's accessibility tree and fails on a control with no name or no role, then draws the screen at three of the device's text sizes (the default, iPhone's largest before the accessibility sizes, and the largest the kit draws) and fails on a control that runs past the window's sides or a text cut short (`src/access_tests.rs`). The app follows the device's text size through `Kit::with_text_scale`; at the largest sizes a row that cannot fit puts its parts on lines of their own.
 
 When a change moves a screen on purpose, rewrite the kept drawings and read the diff before committing it:
 

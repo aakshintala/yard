@@ -671,10 +671,13 @@ fn not_ready(home: &Home, k: &Kit) -> Option<El> {
                     text(format!("Could not reach Yard at {}", home.origin))
                         .font(k.ty.ui)
                         .color(k.c.text_base)
+                        .wrap()
                         .key("home-error"),
                 )
                 .child(
                     row()
+                        .w_full()
+                        .flex_wrap()
                         .gap(8.0)
                         .child(
                             Button::new("Try again")
@@ -813,10 +816,7 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
     let line = profile::warning(device.profile, (device.now)(), device.zone)?;
     Some(
         row().w_full().px(16.0).pt(8.0).child(
-            Button::new(line)
-                .variant(ButtonVariant::Warning)
-                .on_press(open_about)
-                .build(k)
+            super::wrapping(line, k, |b| b.variant(ButtonVariant::Warning).on_press(open_about))
                 .key("profile-warning"),
         ),
     )

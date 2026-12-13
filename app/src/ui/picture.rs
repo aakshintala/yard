@@ -170,7 +170,7 @@ pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
     } else {
         "No picture: your mark is shown."
     };
-    let mut buttons = row().gap(8.0).child(
+    let mut buttons = row().w_full().flex_wrap().gap(8.0).child(
         Button::new(if p.busy { "Sending" } else { "Choose a picture" })
             .variant(ButtonVariant::Contrast)
             .disabled(p.busy)
@@ -180,12 +180,12 @@ pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
     );
     if p.hash.is_some() {
         buttons = buttons.child(
-            Button::new("Remove your picture")
-                .variant(ButtonVariant::Danger)
-                .disabled(p.busy)
-                .on_press(remove)
-                .build(k)
-                .key("picture-remove"),
+            super::wrapping("Remove your picture".into(), k, |b| {
+                b.variant(ButtonVariant::Danger)
+                    .disabled(p.busy)
+                    .on_press(remove)
+            })
+            .key("picture-remove"),
         );
     }
     let mut body = col()
