@@ -54,6 +54,46 @@ fn chain_schema() -> String {
     chain
 }
 
+/// The tables the baseline builds, by name: what a fresh store holds before
+/// any migration after the baseline runs.
+fn baseline_tables() -> Vec<String> {
+    let conn = Connection::open_in_memory().unwrap();
+    let (name, sql) = MIGRATIONS[0];
+    assert_eq!(name, BASELINE);
+    conn.execute_batch(sql).unwrap();
+    let mut statement = conn
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table'
+               AND name NOT LIKE 'sqlite_%' AND name <> 'migrations' ORDER BY name",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// [`dump_conn`] of only the tables the baseline builds: the rows the squash
+/// is about. A table a later migration adds is left out, so it cannot change
+/// a comparison with the pre-squash fixtures (t-715).
+fn baseline_rows(conn: &Connection) -> String {
+    let tables = baseline_tables();
+    let mut out = String::new();
+    let mut keep = false;
+    // `dump_conn` writes each table as a `name:` line, then its rows, each
+    // ending in `|`, so a line naming a table with a colon is a header.
+    for line in dump_conn(conn).split_inclusive('\n') {
+        if let Some(table) = line.strip_suffix(":\n").filter(|t| !t.contains('|')) {
+            keep = tables.iter().any(|known| known == table);
+        }
+        if keep {
+            out += line;
+        }
+    }
+    out
+}
+
 #[test]
 fn the_baseline_builds_the_schema_the_replaced_migrations_built() {
     let (store, _) = store();
@@ -85,7 +125,38 @@ fn a_store_from_a_build_that_had_summary_stopping_folds_without_adding_it_again(
 #[test]
 fn the_baseline_seeds_the_rows_the_replaced_migrations_seeded() {
     let (store, _) = store();
-    assert_eq!(dump(&store), PRE_SQUASH_ROWS);
+    assert_eq!(baseline_rows(&store.conn), PRE_SQUASH_ROWS);
+}
+
+/// A migration after the baseline that adds a table, and a row in it.
+const THROWAWAY: (&str, &str) = (
+    "299912312359_throwaway",
+    "CREATE TABLE throwaway (x INTEGER) STRICT; INSERT INTO throwaway (x) VALUES (7);",
+);
+
+#[test]
+fn a_table_a_later_migration_adds_changes_neither_row_comparison() {
+    let mut list = MIGRATIONS.to_vec();
+    list.push(THROWAWAY);
+    // A fresh store: the baseline's seeded rows still match.
+    let (fresh, _) = store();
+    fresh.migrate_with(&list).unwrap();
+    assert!(dump(&fresh).contains("throwaway:\nInteger(7)|\n"));
+    assert_eq!(baseline_rows(&fresh.conn), PRE_SQUASH_ROWS);
+    // A folded store: every row the replaced migrations left is kept.
+    let dir = crate::testing::temp_path("fold-throwaway");
+    let path = store_from_before(&dir);
+    let before = baseline_rows(&Connection::open(&path).unwrap());
+    let opened = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    opened.migrate_with(&list).unwrap();
+    assert!(dump(&opened).contains("throwaway:\nInteger(7)|\n"));
+    let spans_added = "condition_spans_cut:\nInteger(1)|Integer(1000)|\n";
+    assert_eq!(
+        baseline_rows(&opened.conn),
+        before.replace("condition_spans_cut:\n\n", spans_added)
+    );
+    drop(opened);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -109,7 +180,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
         // The fixture is what the replaced migrations built.
         assert_eq!(schema(&conn), PRE_SQUASH_SCHEMA);
         assert_eq!(recorded(&conn).len(), 119);
-        dump_conn(&conn)
+        baseline_rows(&conn)
     };
     let backup_dir = dir.join("backups");
     let store = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap();
@@ -119,7 +190,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
     let spans_added = "condition_spans_cut:\nInteger(1)|Integer(1000)|\n";
     let expected = before.replace("condition_spans_cut:\n\n", spans_added);
     assert_ne!(expected, before);
-    assert_eq!(dump(&store), expected);
+    assert_eq!(baseline_rows(&store.conn), expected);
     assert_eq!(store.list_tickets().unwrap().len(), 1);
     let applied: i64 = store
         .conn
