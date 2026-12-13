@@ -640,8 +640,8 @@
 2828 yard/tests/job_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-544: cli.rs now holds the dispatch and the mod lines; its modules are under src/cli/. Its size at the head
-# t-646 (D-646-1): slot run passes its --max-wait to slot_run::run
-2194 yard/src/cli.rs
+# t-646 (D-646-1): slot run passes its --max-wait and a bounded ask to slot_run::run
+2204 yard/src/cli.rs
 # split from cli.rs by t-544
 1926 yard/src/cli/tests/board.rs
 # split from cli.rs by t-544
@@ -650,3 +650,5 @@
 2303 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
+# t-646 (D-646-1): the cap bounds every ask, the claim and the directory's making, each with its test
+1511 yard/src/cli/slot_run.rs

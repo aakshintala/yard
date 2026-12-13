@@ -63,10 +63,20 @@ pub fn run(
     command: &[String],
     max_wait: u64,
     config: Option<&Path>,
-    ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
+    ask: &mut dyn FnMut(Command, String, Option<Duration>) -> Result<Output, CliError>,
 ) -> Result<Output, CliError> {
-    run_with(job, command, max_wait, config, ask, &Instant::now)
+    let config_os = config
+        .map(Path::as_os_str)
+        .unwrap_or_default()
+        .to_os_string();
+    run_with(job, command, max_wait, config, ask, &Instant::now, &|key| {
+        free_slot(key, &config_os)
+    })
 }
+
+/// How long past the cap a take may go unanswered before `yard slot run`
+/// stops waiting on yardd for it.
+const ANSWER_GRACE: Duration = Duration::from_millis(300);
 
 /// [`run`] with the clock it reads the cap by.
 fn run_with(
@@ -74,8 +84,9 @@ fn run_with(
     command: &[String],
     max_wait: u64,
     config: Option<&Path>,
-    ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
+    ask: &mut dyn FnMut(Command, String, Option<Duration>) -> Result<Output, CliError>,
     now: &dyn Fn() -> Instant,
+    give_back: &dyn Fn(&str),
 ) -> Result<Output, CliError> {
     // A cap too long for the clock to add is no cap.
     let deadline = (max_wait > 0)
@@ -89,13 +100,18 @@ fn run_with(
         raw: false,
         notes: Vec::new(),
     };
-    let free = |key: &str, ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>| {
+    let free = |key: &str,
+                ask: &mut dyn FnMut(
+        Command,
+        String,
+        Option<Duration>,
+    ) -> Result<Output, CliError>| {
         let command = Command::Build(BuildCommand::Slot {
             command: SlotCommand::Free {
                 key: key.to_string(),
             },
         });
-        ask(command, String::new()).map(|_| ())
+        ask(command, String::new(), None).map(|_| ())
     };
     let mut said = None;
     let mut taken = loop {
@@ -108,13 +124,27 @@ fn run_with(
                 wait_ms,
             },
         });
-        let answer = ask(take, String::new())?.value;
+        // The ask itself is bounded: yardd that accepts it and never answers
+        // does not hold the caller past the cap. A slot yardd gave meanwhile
+        // is never claimed, and goes back at its claim deadline.
+        let within = left().map(|left| left + ANSWER_GRACE);
+        let answer = match ask(take, String::new(), within) {
+            Ok(output) => output.value,
+            Err(_) if left() == Some(Duration::ZERO) => {
+                let why = "yardd did not answer in time";
+                eprintln!("{}", no_slot_line(max_wait, why));
+                return Ok(no_slot("yardd"));
+            }
+            Err(error) => return Err(error),
+        };
         match answer["held"].as_str() {
             None => {
                 // A slot that came after the cap is given back, not run.
                 if left() == Some(Duration::ZERO) {
+                    // Given back with retries, and a freer of its own if yardd
+                    // stays out of reach: the run still ends with 75.
                     if let Some(key) = answer["key"].as_str() {
-                        free(key, ask)?;
+                        give_back(key);
                     }
                     let why = "a slot came after the cap";
                     eprintln!("{}", no_slot_line(max_wait, why));
@@ -388,9 +418,21 @@ fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), 
     false
 }
 
+/// The wall clock, in milliseconds since the epoch.
+fn wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// Whether the cap `yard slot run` put in its answer to the take
 /// (`max_wait`) has passed; when it has, say so, naming `why`.
 fn out_of_time(taken: &std::ffi::OsStr, why: &str) -> bool {
+    out_of_time_at(taken, why, wall_ms())
+}
+
+/// [`out_of_time`] at `now_ms`.
+fn out_of_time_at(taken: &std::ffi::OsStr, why: &str, now_ms: u64) -> bool {
     let taken = serde_json::from_str::<Value>(&taken.to_string_lossy()).unwrap_or_default();
     let (Some(secs), Some(until_ms)) = (
         taken["max_wait"]["secs"].as_u64(),
@@ -398,9 +440,6 @@ fn out_of_time(taken: &std::ffi::OsStr, why: &str) -> bool {
     ) else {
         return false;
     };
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     if now_ms < until_ms {
         return false;
     }
@@ -412,11 +451,13 @@ fn out_of_time(taken: &std::ffi::OsStr, why: &str) -> bool {
 /// millisecond over so that a pause of it ends past the cap; `None` with no
 /// cap.
 fn time_left(taken: &std::ffi::OsStr) -> Option<Duration> {
+    time_left_at(taken, wall_ms())
+}
+
+/// [`time_left`] at `now_ms`.
+fn time_left_at(taken: &std::ffi::OsStr, now_ms: u64) -> Option<Duration> {
     let taken = serde_json::from_str::<Value>(&taken.to_string_lossy()).unwrap_or_default();
     let until_ms = taken["max_wait"]["until_ms"].as_u64()?;
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     Some(Duration::from_millis(until_ms.saturating_sub(now_ms) + 1))
 }
 
@@ -579,9 +620,30 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     &|| !matches!(caller_gone.try_recv(), Err(mpsc::TryRecvError::Empty)),
                     &|why| out_of_time(taken, why),
                     &|| time_left(taken),
-                    || slot_call(config, "claim", &key, &pid),
+                    || match time_left(taken) {
+                        None => slot_call(config, "claim", &key, &pid),
+                        // Bounded by the cap: a yardd that never answers the
+                        // claim is left behind, and the guard frees the slot
+                        // (a late claim then goes through before the free).
+                        Some(left) => {
+                            let (config, key, pid) =
+                                (config.to_os_string(), key.clone(), pid.clone());
+                            let (done, answer) = mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = done.send(slot_call(&config, "claim", &key, &pid));
+                            });
+                            answer
+                                .recv_timeout(left + ANSWER_GRACE)
+                                .unwrap_or_else(|_| {
+                                    Err(CliError::Service(format!(
+                                        "{CPU_HELD}: yardd did not answer the claim in time"
+                                    )))
+                                })
+                        }
+                    },
                 )
             },
+            late: &|| out_of_time(taken, "the slot's directory was not ready in time"),
             env: &|| {
                 serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
@@ -659,6 +721,9 @@ struct Steps<'a> {
     /// recorded.
     started: &'a dyn Fn(libc::pid_t) -> bool,
     free: &'a dyn Fn(),
+    /// The cap has passed: asked after the environment is made, before the
+    /// command starts.
+    late: &'a dyn Fn() -> bool,
 }
 
 /// Claim the slot, make `command`'s environment, run it under [`guard`] and
@@ -697,6 +762,11 @@ fn run_guarded(
             return 1;
         }
     };
+    // The directory's making counts against the cap too (D-646-1).
+    if (steps.late)() {
+        (steps.free)();
+        return EXIT_NO_SLOT;
+    }
     // A caller that died while the directory was made has no use for the run.
     if !matches!(caller_gone.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         (steps.free)();
@@ -817,21 +887,23 @@ mod tests {
     }
 
     /// The cap's deadline rides in the take's answer to the guard; past it
-    /// the guard is out of time, before it, or with none, it is not.
+    /// the guard is out of time, before it, or with none, it is not. The
+    /// time is a fixed one, not the wall clock's.
     #[test]
     fn the_guard_reads_the_cap_from_the_take_s_answer() {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
-        let answer = |until_ms: u64| {
-            std::ffi::OsString::from(
-                serde_json::json!({ "max_wait": { "secs": 2, "until_ms": until_ms } }).to_string(),
-            )
-        };
-        assert!(out_of_time(&answer(now_ms - 1), "held"));
-        assert!(!out_of_time(&answer(now_ms + 60_000), "held"));
-        assert!(!out_of_time(std::ffi::OsStr::new("{}"), "held"));
+        let answer = std::ffi::OsString::from(
+            serde_json::json!({ "max_wait": { "secs": 2, "until_ms": 5_000 } }).to_string(),
+        );
+        assert!(out_of_time_at(&answer, "held", 5_000));
+        assert!(out_of_time_at(&answer, "held", 9_000));
+        assert!(!out_of_time_at(&answer, "held", 4_999));
+        assert!(!out_of_time_at(std::ffi::OsStr::new("{}"), "held", 9_000));
+        assert_eq!(
+            time_left_at(&answer, 4_000),
+            Some(Duration::from_millis(1_001))
+        );
+        assert_eq!(time_left_at(&answer, 9_000), Some(Duration::from_millis(1)));
+        assert_eq!(time_left_at(std::ffi::OsStr::new("{}"), 0), None);
     }
 
     /// D-646-1: with every take answered "held", `run` stops asking at the
@@ -843,7 +915,7 @@ mod tests {
         let at = std::cell::Cell::new(Duration::ZERO);
         let clock = || base + at.get();
         let mut waits = Vec::new();
-        let mut ask = |command: Command, _: String| {
+        let mut ask = |command: Command, _: String, _: Option<Duration>| {
             let Command::Build(BuildCommand::Slot {
                 command: SlotCommand::Take { wait_ms, .. },
             }) = command
@@ -860,7 +932,16 @@ mod tests {
                 notes: Vec::new(),
             })
         };
-        let output = run_with("job", &["true".to_string()], 1, None, &mut ask, &clock).unwrap();
+        let output = run_with(
+            "job",
+            &["true".to_string()],
+            1,
+            None,
+            &mut ask,
+            &clock,
+            &|_| {},
+        )
+        .unwrap();
         assert_eq!(output.code, 75);
         assert_eq!(output.value["held"], "slots");
         assert_eq!(waits, [1000, 600, 200]);
@@ -870,16 +951,16 @@ mod tests {
         );
     }
 
-    /// A take answered with a slot after the cap is freed, not run: 75.
+    /// A take answered with a slot after the cap is given back, not run:
+    /// 75, whatever the give-back's first ask did.
     #[test]
     fn a_slot_that_comes_after_the_cap_is_freed_and_not_run() {
         let base = Instant::now();
         let at = std::cell::Cell::new(Duration::ZERO);
         let clock = || base + at.get();
-        let mut asked = Vec::new();
-        let mut ask = |command: Command, _: String| {
+        let given = std::cell::RefCell::new(Vec::new());
+        let mut ask = |_: Command, _: String, _: Option<Duration>| {
             at.set(Duration::from_secs(5));
-            asked.push(format!("{command:?}"));
             Ok(Output {
                 value: serde_json::json!({ "key": "k1", "slot": 0 }),
                 text: String::new(),
@@ -888,19 +969,97 @@ mod tests {
                 notes: Vec::new(),
             })
         };
-        let output = run_with("job", &["true".to_string()], 1, None, &mut ask, &clock).unwrap();
+        let give_back = |key: &str| given.borrow_mut().push(key.to_string());
+        let output = run_with(
+            "job",
+            &["true".to_string()],
+            1,
+            None,
+            &mut ask,
+            &clock,
+            &give_back,
+        )
+        .unwrap();
         assert_eq!(output.code, 75);
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        assert!(
-            asked[1].contains("Free") && asked[1].contains("k1"),
-            "{asked:?}"
+        assert_eq!(*given.borrow(), ["k1"]);
+    }
+
+    /// A take yardd never answers ends at the cap with 75 and the line, not
+    /// as the error of the ask: and the ask was bounded by the cap.
+    #[test]
+    fn a_take_that_yardd_does_not_answer_ends_at_the_cap_with_75() {
+        let base = Instant::now();
+        let at = std::cell::Cell::new(Duration::ZERO);
+        let clock = || base + at.get();
+        let bound = std::cell::Cell::new(None);
+        let mut ask = |_: Command, _: String, within: Option<Duration>| {
+            bound.set(within);
+            at.set(Duration::from_secs(5));
+            Err(CliError::Service("timed out".to_string()))
+        };
+        let output = run_with(
+            "job",
+            &["true".to_string()],
+            1,
+            None,
+            &mut ask,
+            &clock,
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(output.code, 75);
+        assert_eq!(bound.get(), Some(Duration::from_secs(1) + ANSWER_GRACE));
+        // An error before the cap stays an error.
+        let mut early = |_: Command, _: String, _: Option<Duration>| {
+            Err(CliError::Service("refused".to_string()))
+        };
+        let early = run_with(
+            "job",
+            &["true".to_string()],
+            100,
+            None,
+            &mut early,
+            &clock,
+            &|_| {},
         );
+        assert!(matches!(early, Err(CliError::Service(_))));
+    }
+
+    /// A setup that took the rest of the cap runs nothing: the slot is freed
+    /// and the guard exits 75.
+    #[test]
+    fn a_directory_made_past_the_cap_runs_nothing_and_exits_75() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let note = |what: &'static str| events.borrow_mut().push(what);
+        let (_gone, caller_gone) = mpsc::channel::<()>();
+        let mut command = Process::new("true");
+        let code = run_guarded(
+            &mut command,
+            None,
+            &caller_gone,
+            &Steps {
+                record: &|| true,
+                claim: &|| Claimed::Taken,
+                env: &|| {
+                    note("env");
+                    Ok(vec![])
+                },
+                started: &|_| {
+                    note("started");
+                    true
+                },
+                free: &|| note("free"),
+                late: &|| true,
+            },
+        );
+        assert_eq!(code, EXIT_NO_SLOT);
+        assert_eq!(*events.borrow(), ["env", "free"]);
     }
 
     /// A cap too long to add to the clock is no cap, not a panic.
     #[test]
     fn a_cap_too_long_for_the_clock_does_not_panic() {
-        let ask = |_: Command, _: String| {
+        let ask = |_: Command, _: String, _: Option<Duration>| {
             Ok(Output {
                 value: serde_json::json!({ "held": "slots", "why": "w" }),
                 text: String::new(),
@@ -910,11 +1069,11 @@ mod tests {
             })
         };
         let mut asks = 0;
-        let mut counting = |command, input| {
+        let mut counting = |command, input, within| {
             asks += 1;
             match asks {
                 3 => Err(CliError::Usage("stop".to_string())),
-                _ => ask(command, input),
+                _ => ask(command, input, within),
             }
         };
         let result = run("job", &["true".to_string()], u64::MAX, None, &mut counting);
@@ -1130,6 +1289,7 @@ mod tests {
                     true
                 },
                 free: &|| note("free"),
+                late: &|| false,
             },
         );
         let events = events.into_inner();
@@ -1209,6 +1369,7 @@ mod tests {
                     true
                 },
                 free: &|| note("free"),
+                late: &|| false,
             },
         );
         assert_eq!(code, 1);

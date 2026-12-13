@@ -966,7 +966,17 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
                     command,
                     max_wait,
                 },
-        }) => return slot_run::run(job, command, *max_wait, cli.config.as_deref(), &mut ask),
+        }) => {
+            let mut bounded = |command: Command, stdin: String, within: Option<Duration>| {
+                let request = Request {
+                    command,
+                    stdin,
+                    token: token.clone(),
+                };
+                send_within(config.as_ref(), &request, within)
+            };
+            return slot_run::run(job, command, *max_wait, cli.config.as_deref(), &mut bounded);
+        }
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),

@@ -77,6 +77,12 @@ fn a_slot_run_past_its_cap_with_the_slot_held_exits_75_and_says_run_it_again() {
     assert!(took < Duration::from_secs(20), "it waited {took:?}");
     assert!(!ran.exists(), "the command ran with no slot");
     // Its place in the queue is given up, and the holder keeps the slot.
+    // A take the caller stopped waiting on at the cap ends on yardd's side
+    // within its own bound, so it is waited for, not read at once.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while slots.queued() > 0 && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(slots.queued(), 0);
     assert_eq!(
         slots.numbers().get(&1).map(String::as_str),
