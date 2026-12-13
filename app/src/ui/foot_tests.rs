@@ -30,10 +30,24 @@ fn thread_idle(st: &State) -> bool {
         .any(|(_, s)| matches!(s, Screen::Thread(t) if t.idle()))
 }
 
-fn settle(rt: &mut Runtime<State>) {
-    for _ in 0..30 {
+/// Draws frames until the elements keyed `keys` keep the same place for ten frames running,
+/// and fails if they have not within 600.
+fn settle(rt: &mut Runtime<State>, keys: &[&str]) {
+    let mut last = Vec::new();
+    let mut still = 0;
+    for _ in 0..600 {
         rt.frame(1.0 / 60.0);
+        let now: Vec<_> = keys
+            .iter()
+            .map(|k| has(rt, k).then(|| rect(rt, k)))
+            .collect();
+        still = if now == last { still + 1 } else { 0 };
+        if still >= 10 {
+            return;
+        }
+        last = now;
     }
+    panic!("{keys:?} never came to rest");
 }
 
 /// Home, then thread `id` opened over it and read.
@@ -41,7 +55,14 @@ fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
     let mut rt = home(fake, size);
     rt.update(move |st, _| thread::open(st, KEPT.into(), id, "Opened".into()));
     until(&mut rt, thread_idle);
-    settle(&mut rt);
+    settle(
+        &mut rt,
+        &[
+            "thread-posts",
+            &format!("post-{id}"),
+            &format!("post-{}", id + 1),
+        ],
+    );
     rt
 }
 
@@ -113,7 +134,7 @@ fn a_two_entry_channel_draws_against_the_box() {
                 matches!(s, Screen::Channel(c) if !matches!(c.read, channel::Read::Loading))
             })
         });
-        settle(&mut rt);
+        settle(&mut rt, &["channel-list", "entry-1", "entry-90"]);
         assert_eq!(
             read(&mut rt, |st| st
                 .screens
@@ -171,22 +192,38 @@ fn a_new_post_moves_the_earlier_up_and_growing_past_the_screen_keeps_the_newest_
         let before = rect(&rt, &format!("post-{}", n - 1))[1];
         fake.serve("/api/topics/500", posts(n));
         rt.update(|st, _| thread::refresh(st, 500));
-        until(&mut rt, thread_idle);
-        // Every frame: the post before never moves down, and the newest stays in view.
-        let mut last = before;
-        for _ in 0..30 {
+        // Every frame from the refresh on, the one that applies it included: the post before
+        // never moves down, and the newest, once drawn, is in view. The read lands off the UI
+        // thread, so a frame ends the wait only once the new post is drawn and the read is idle.
+        let (mut last, mut landed, mut still) = (before, false, 0);
+        let (prev, key) = (format!("post-{}", n - 1), format!("post-{n}"));
+        let start = std::time::Instant::now();
+        while still < 10 {
             rt.frame(1.0 / 60.0);
-            let y = rect(&rt, &format!("post-{}", n - 1))[1];
+            let y = rect(&rt, &prev)[1];
             assert!(
                 y <= last + 0.5,
                 "post {} moved down from {last} to {y} when post {n} came",
                 n - 1
             );
+            if has(&rt, &key) {
+                let newest = rect(&rt, &key);
+                assert!(
+                    newest[1] >= view[1] && newest[1] < view[1] + view[3],
+                    "post {n} at {newest:?} out of {view:?}"
+                );
+                landed = true;
+            }
+            let idle = read(&mut rt, thread_idle);
+            still = if landed && idle && (y - last).abs() < 0.01 {
+                still + 1
+            } else {
+                0
+            };
             last = y;
-            let newest = rect(&rt, &format!("post-{n}"));
             assert!(
-                newest[1] >= view[1] && newest[1] < view[1] + view[3],
-                "post {n} at {newest:?} out of {view:?}"
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "post {n} never settled"
             );
         }
         assert!(last < before, "post {} moved up when post {n} came", n - 1);
