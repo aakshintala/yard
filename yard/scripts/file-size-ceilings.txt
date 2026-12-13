@@ -554,8 +554,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
-# the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
-1720 app/src/ui_tests.rs
+# t-735: every kept drawing is checked for side-by-side panes of different heights, before a rewrite as well as a compare
+1721 app/src/ui_tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build

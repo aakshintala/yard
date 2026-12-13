@@ -71,6 +71,7 @@ pub mod compose;
 pub mod mac;
 pub mod mark;
 pub mod signin;
+pub mod split;
 pub mod ticket_link;
 
 #[cfg(test)]
@@ -83,11 +84,6 @@ const ORIGIN: &str = "origin";
 /// From this width the window is the left column, the main column and the rail (Amendment
 /// 2026-12-06 (10)); under it, one screen at a time with the bottom bar.
 pub const WIDE: f32 = 900.0;
-/// The rail's width; under [`RAIL_BESIDE`] it covers the main column.
-const RAIL: f32 = 440.0;
-const RAIL_BESIDE: f32 = 1100.0;
-/// The left column's width.
-const LEFT: f32 = 300.0;
 
 /// What the app knows of the device it runs on.
 #[derive(Clone)]
@@ -195,8 +191,10 @@ pub struct State {
     /// Where the platform has the paste control now.
     pasting: Option<(attach::Target, [f32; 4])>,
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
-    /// rail covers the main column ([`RAIL_BESIDE`]) is a question of it.
+    /// rail covers the main column ([`split::Widths::beside`]) is a question of it.
     width: Cell<f32>,
+    /// The left column's and the thread's widths kept on the device (`split`).
+    widths: split::Widths,
     /// What the menu's commands could run on when it was last set (`mac::sync`).
     menu: Option<mac::Enabled>,
     /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
@@ -259,6 +257,7 @@ impl State {
             #[cfg(test)]
             tried: 0,
             fetch,
+            widths: split::Widths::kept(&prefs),
             prefs,
             handle,
             device,
@@ -367,10 +366,10 @@ pub fn reset(st: &mut State, screen: Screen) {
     st.nav = stack(id);
 }
 
-/// Whether a thread on top of the stack is drawn over the main column, as on a window under
-/// [`RAIL_BESIDE`] points, or alone, as under [`WIDE`].
+/// Whether a thread on top of the stack is drawn over the main column, as on a window too
+/// narrow for it beside ([`split::Widths::beside`]), or alone, as under [`WIDE`].
 fn rail_covers(st: &State) -> bool {
-    thread(st.top()) && st.width.get() < RAIL_BESIDE
+    thread(st.top()) && !st.widths.beside(st.width.get())
 }
 
 /// Whether `screen` is a thread: on a wide window it opens in the rail.
@@ -775,31 +774,44 @@ fn wide(
         (_, Some(Screen::Channel(_))) => Some(attach::Target::NewThread),
         _ => None,
     };
-    let mut middle = el().key("main").grow(1.0).h_full().min_w(0.0).child(main);
+    // Each pane is the row's height and may shrink to it, so side by side they share the
+    // window's top and foot (t-735); a pane scrolls inside, never grows the row.
+    let left = st.widths.left();
+    let mut middle = el()
+        .key("main")
+        .grow(1.0)
+        .h_full()
+        .min_h(0.0)
+        .min_w(0.0)
+        .child(main);
+    let mut out = row()
+        .w_full()
+        .h_full()
+        .child(home::column(home, k, &st.device).w(left).min_h(0.0));
+    let mut beside = None;
     if let (Some(t), false) = (rail, system) {
         let drawn = el()
             .key("rail")
             .h_full()
+            .min_h(0.0)
             .fill(k.c.bg_base)
-            .border(1.0, k.c.border_muted)
+            .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
             .child(draw(t, k, true, device));
-        if width >= RAIL_BESIDE {
-            let out = row()
-                .w_full()
-                .h_full()
-                .child(home::column(home, k, &st.device).w(LEFT))
-                .child(middle)
-                .child(drawn.w(RAIL));
-            return (out, to);
+        if st.widths.beside(width) {
+            let w = st.widths.thread(width);
+            beside = Some((drawn.w(w), width - w));
+        } else {
+            middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
         }
-        middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
     }
-    let out = row()
-        .w_full()
-        .h_full()
-        .child(home::column(home, k, &st.device).w(LEFT))
-        .child(middle);
-    (out, to)
+    out = out.child(middle);
+    let mut handles = vec![split::left_handle(left)];
+    if let Some((drawn, x)) = beside {
+        out = out.child(drawn);
+        handles.push(split::thread_handle(x));
+    }
+    // The handles come last, so they lie over the panes they divide.
+    (out.children(handles), to)
 }
 
 fn launch() -> State {

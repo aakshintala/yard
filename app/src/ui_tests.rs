@@ -438,6 +438,7 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
         }
     }
     clear_of_the_window_buttons(rt, name);
+    crate::ui::split::level(rt, name);
     let now = drawing(rt);
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1187,7 +1188,7 @@ fn the_mac_keeps_the_list_beside_the_thread() {
         |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
     );
     assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "needs"));
-    assert_eq!(rect(&rt, "rail")[2], 440.0);
+    assert_eq!(rect(&rt, "rail")[2], 460.0);
     compare(&mut rt, "home-1200-rail");
 
     // Another place picked on the left keeps the thread in the rail.
