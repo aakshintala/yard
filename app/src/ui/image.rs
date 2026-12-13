@@ -276,7 +276,12 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
             .fit(k)
             .key("image-name"),
     );
-    let size = [device.pane[0], (device.pane[1] - bar_h - device.band).max(0.0)];
+    // The stage is what the stack leaves under the bar: the bottom bar keeps its room clear
+    // (`bar::CLEAR`) on this screen too, so the picture fits that height at every text size.
+    let size = [
+        device.pane[0],
+        (device.pane[1] - bar_h - device.band - super::bar::CLEAR).max(0.0),
+    ];
     let (pixels, failed) = full(&i.origin, i.id);
     let body = match pixels {
         Some(p) => {
