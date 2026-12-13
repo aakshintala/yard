@@ -451,7 +451,7 @@
 # t-448: the role-brief reaction line and its test over the brief template
 4984 yard/src/brief.rs
 # t-448: the `yard react` command with `--remove` and its tests
-18631 yard/src/cli.rs
+18633 yard/src/cli.rs
 # t-448: the activation brief cap rises from 6600 to 6700 for the reaction line, with its doc comment and the two tests that quote the sum
 7029 yard/src/config.rs
 # t-448: thread reads and rows carry `reactions`
