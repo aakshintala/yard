@@ -604,3 +604,5 @@
 3662 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
+# t-642: the no_result ask that waits for tests, and a clean exit with STATUS: DONE but no form being no_result, are pinned beside the no_result retry test
+2823 yard/tests/job_end.rs

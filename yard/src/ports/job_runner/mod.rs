@@ -598,15 +598,6 @@ pub enum JobOutput {
     Reading {
         reading: String,
     },
-    /// A job whose kind answers with a block, that ended done but whose last
-    /// message holds no block, or one that does not parse: `error` says
-    /// which. Its work may be done and only its delivery failed, so the
-    /// conductor runs it once more (rule `no_block`). A block that parses but
-    /// names a finding the job was not sent, or names one twice, is not this:
-    /// it is [`JobOutput::None`].
-    NoBlock {
-        error: String,
-    },
     /// A build or fix job sent back to repair a failed local check that
     /// ended `blocked` with kind `main_red`: the failure is main's, which is
     /// red. `what` is the form's `details`. The job failed.

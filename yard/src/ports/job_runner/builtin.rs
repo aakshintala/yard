@@ -141,6 +141,7 @@ pub fn run(
         prompt_tool: None,
         keep_days: order.session_keep_days,
         compact_tokens: order.compact_window_tokens,
+        status: reports_status(order.kind, &|name| std::env::var(name).ok()),
     };
     // A lane's session compacts at its node's window, where the harness
     // takes one (`docs/design/pipeline.md`, section 4): Claude Code in its
@@ -389,6 +390,17 @@ pub fn restored(brief: &str) -> String {
          summary may not paraphrase it. Go on with the work where you were.\n\n{}",
         brief.trim()
     )
+}
+
+/// Whether a `kind` job reports through a final `STATUS:` line: every job
+/// but one that ends through `yard job end`, a kind whose form is its
+/// result run with the lane's token (`YARD_TOKEN`, read by `var` from the
+/// supervisor's environment). That job's harness adds no status instruction
+/// and reads no line: a clean end with no form recorded is `no_result`
+/// whatever the line says (`docs/design/harness.md`, section 1).
+fn reports_status(kind: super::JobKind, var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let token = var("YARD_TOKEN").is_some_and(|token| !token.is_empty());
+    !(token && crate::conductor::ends_by_form(kind))
 }
 
 /// What a session that does not get the job's environment is told so it
@@ -921,6 +933,28 @@ mod tests {
 
     /// The ending section is the order's brief with the job's facts filled
     /// in; the token's value is never in it, and a job with no key gets none.
+    #[test]
+    fn only_a_job_that_ends_through_the_tool_drops_the_status_line() {
+        use super::super::JobKind;
+        let token = |name: &str| (name == "YARD_TOKEN").then(|| "yard_lane_secret".to_string());
+        let none = |_: &str| None;
+        for kind in [
+            JobKind::Build,
+            JobKind::Fix,
+            JobKind::Diagnose,
+            JobKind::Questions,
+            JobKind::Review,
+            JobKind::Behaviour,
+            JobKind::Verify,
+        ] {
+            assert!(!reports_status(kind, &token), "{kind:?}");
+            assert!(reports_status(kind, &none), "{kind:?}");
+        }
+        for kind in [JobKind::Activation, JobKind::Helper, JobKind::Summarise] {
+            assert!(reports_status(kind, &token), "{kind:?}");
+        }
+    }
+
     #[test]
     fn the_ending_section_is_the_orders_brief_filled_in() {
         let dir = crate::testing::TempDir::new("builtin", "ending");
