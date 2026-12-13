@@ -23,6 +23,7 @@ use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 mod pasted_text;
+mod sccache;
 mod witness;
 use witness::{Witness, wait_for_session};
 
@@ -911,7 +912,11 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert_eq!(log.trim(), tmp.join(key).display().to_string());
     let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
-    assert_eq!(started, format!("--start-server {}\n", tmp.display()));
+    let shown = tmp.display();
+    assert_eq!(
+        started,
+        format!("--start-server {shown}\n--show-stats {shown}\n")
+    );
     assert!(!tmp.join(key).exists());
     assert!(tmp.is_dir());
 }
