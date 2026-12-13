@@ -421,7 +421,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: the Order literal gains the order's ending brief field
 # t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
-9376 yard/src/worker/tests.rs
+# t-693: the test that Linux CI runs the two-user worker test with a lane user (it must stay in worker::tests by name)
+9395 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-638: test_report fields in its check orders and results (one line each)
 9361 yard/src/worker/tests.rs
