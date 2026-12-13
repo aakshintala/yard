@@ -322,7 +322,7 @@ fn a_clear_that_deleted_nothing_is_recorded_once() {
         .collect();
     assert_eq!(
         cleared,
-        [json!({ "bytes": 0, "why": "closed", "path": null })]
+        [json!({ "bytes": 0, "why": "closed", "path": null, "left": 1 })]
     );
 }
 
@@ -345,6 +345,12 @@ fn a_path_skipped_at_a_park_is_tried_again_at_close() {
             .collect())
     };
     rig.clearing(&skip).timed(rig.clock.now());
+    assert_eq!(rig.clear(), Vec::<TicketId>::new());
+    // Still parked: tried again after another delay, not before.
+    rig.advance(23 * HOUR);
+    assert_eq!(rig.clear(), Vec::<TicketId>::new());
+    rig.advance(HOUR);
+    assert_eq!(rig.clear(), vec![id]);
     assert_eq!(rig.clear(), Vec::<TicketId>::new());
     rig.event(id, "close.requested", json!({}));
     assert_eq!(rig.clear(), vec![id]);

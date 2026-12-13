@@ -3166,6 +3166,30 @@ mod tests {
         assert!(path.join("README").exists());
     }
 
+    /// A path whose deletion fails does not cost the result of the path
+    /// deleted before it: both come back, the second skipped.
+    #[test]
+    fn a_failed_delete_keeps_the_result_of_the_path_deleted_before_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let sandbox = Sandbox::new();
+        let path = sandbox.git.worktree(REPO, TICKET).unwrap().path;
+        for build in ["target", "ro/target"] {
+            std::fs::create_dir_all(path.join(build)).unwrap();
+            std::fs::write(path.join(build).join("CACHEDIR.TAG"), "Signature").unwrap();
+        }
+        let ro = path.join("ro");
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let listed = ["target".to_string(), "ro/target".to_string()];
+        let cleared = sandbox.git.clear_build(REPO, TICKET, &listed).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(cleared.len(), 2, "{cleared:?}");
+        assert!(cleared[0].skipped.is_none() && !path.join("target").exists());
+        // A superuser can delete under a read-only parent.
+        if path.join("ro/target").exists() {
+            assert!(cleared[1].skipped.as_deref().unwrap().starts_with("cannot clear"));
+        }
+    }
+
     #[test]
     fn a_worktree_on_a_remote_branch_starts_from_it_pushes_to_it_and_deletes_it() {
         let sandbox = Sandbox::new();

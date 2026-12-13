@@ -615,3 +615,5 @@
 2767 yard/src/service/mod.rs
 # t-659: the clear_build test covers a symlinked parent and a glob-named directory
 6733 yard/src/ports/git/live.rs
+# t-659: a test that a failed delete keeps the earlier path's result
+6757 yard/src/ports/git/live.rs

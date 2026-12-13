@@ -54,8 +54,9 @@ pub(super) struct IdleWorktree {
     pub paths: Vec<String>,
     /// Its repo's `park_clean_after`: how long a park keeps them.
     pub after: Duration,
-    /// The `why` of each `build.cleared` since its last job ended.
-    pub cleared: Vec<String>,
+    /// Each `build.cleared` since its last job ended: its `why`, when, and
+    /// how many listed paths it left whole (`left`, absent when none).
+    pub cleared: Vec<(String, Timestamp, u64)>,
 }
 
 impl IdleWorktree {
@@ -63,13 +64,21 @@ impl IdleWorktree {
     /// path whole is tried again once at close and once after the delay: a
     /// close is not settled by a park's clear, nor a park by a low-disk one.
     fn due(&self, now: Timestamp) -> Option<&'static str> {
-        let done = |why: &str| self.cleared.iter().any(|c| c == why);
+        let done = |why: &str| self.cleared.iter().any(|(c, ..)| c == why);
+        let after = self.after.as_millis() as i64;
+        // A park's clear that left a path whole is repeated each delay.
+        let settled = |at: Timestamp| (now.0 - at.0) < after;
+        let park_done = self
+            .cleared
+            .iter()
+            .filter(|(why, ..)| why == "park")
+            .any(|(_, at, left)| *left == 0 || settled(*at));
         match self.idle {
             Idle::Closing if !done("closed") => Some("closed"),
             Idle::Parked
                 if !done("closed")
-                    && !done("park")
-                    && now.0 - self.since.0 >= self.after.as_millis() as i64 =>
+                    && !park_done
+                    && now.0 - self.since.0 >= after =>
             {
                 Some("park")
             }
@@ -133,7 +142,11 @@ fn idle_worktree(
     let cleared = events
         .iter()
         .filter(|event| event.name == BUILD_CLEARED && event.at >= last_end)
-        .filter_map(|event| event.payload.get("why")?.as_str().map(str::to_string))
+        .filter_map(|event| {
+            let why = event.payload.get("why")?.as_str()?.to_string();
+            let left = event.payload.get("left").and_then(|n| n.as_u64());
+            Some((why, event.at, left.unwrap_or(0)))
+        })
         .collect();
     let (idle, since) = standing(&events, last_end, ticket.state == TicketState::Closed);
     let repo = config.repos.get(&ticket.repo);
@@ -308,18 +321,30 @@ impl Clearing<'_> {
                 eprintln!("yardd: {ticket}: left {} whole: {skipped}", path.path);
             }
         }
+        let left = paths.iter().filter(|p| p.skipped.is_some()).count();
         let deleted: Vec<&ClearedPath> = paths.iter().filter(|p| p.skipped.is_none()).collect();
         if deleted.is_empty() {
-            let payload = json!({ "bytes": 0, "why": why, "path": null });
+            let payload = with_left(json!({ "bytes": 0, "why": why, "path": null }), left);
             self.store.append_event(ticket, BUILD_CLEARED, &payload)?;
         }
         for path in deleted {
-            let payload = json!({ "bytes": path.bytes, "why": why, "path": path.path });
+            let payload = with_left(
+                json!({ "bytes": path.bytes, "why": why, "path": path.path }),
+                left,
+            );
             self.store.append_event(ticket, BUILD_CLEARED, &payload)?;
             bytes += path.bytes;
         }
         Ok(bytes)
     }
+}
+
+/// `payload` with `left`, the paths a clear left whole, when there were any.
+fn with_left(mut payload: serde_json::Value, left: usize) -> serde_json::Value {
+    if left > 0 {
+        payload["left"] = json!(left);
+    }
+    payload
 }
 
 /// The hosts whose lanes disk is `host`'s: each host that runs in `yardd`
