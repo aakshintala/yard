@@ -49,7 +49,7 @@ impl Place {
         format!("unsure:{}", self.key())
     }
 
-    /// What its box starts with: the channel's `#<slug>`, or the role's `@<role>`.
+    /// Where its box sends when the text names nowhere else: the channel, or the role.
     fn start(&self) -> Named {
         match self {
             Place::Channel(topics::Channel::General, _) => Named::Channel(None),
@@ -185,8 +185,8 @@ impl Channel {
     pub fn new(place: Place, nav: Option<Nav>, saved: Option<Saved>) -> Channel {
         let names = nav.as_ref().map(Names::of).unwrap_or_default();
         let draft = match saved {
-            Some(saved) => Draft::restored(saved),
-            None => Draft::picked(place.start()),
+            Some(saved) => Draft::restored(saved).placed(place.start()),
+            None => Draft::at(place.start()),
         };
         Channel {
             place,
@@ -298,7 +298,7 @@ fn keep(st: &mut State) {
     };
     let key = c.place.key();
     let saved = c.draft.saved();
-    let _ = if saved == Draft::picked(c.place.start()).saved() {
+    let _ = if saved == Draft::at(c.place.start()).saved() {
         st.prefs.remove(&key)
     } else {
         st.prefs.set(&key, &saved)
@@ -385,7 +385,7 @@ fn landed(
     if sent && let Some(u) = c.unsure.take() {
         // The thread is there: the draft that sent it is done with, unless it was edited since.
         if c.draft.new_thread().text == u.text {
-            c.draft = Draft::picked(c.place.start());
+            c.draft = Draft::at(c.place.start());
         }
         keep(st);
         attach::sent(st, Target::NewThread, &u.files);
@@ -586,7 +586,7 @@ fn sent_landed(
         // An upload failed: its chip says why and offers Retry.
         None => {}
         Some(Ok(())) => {
-            c.draft = Draft::picked(place.start());
+            c.draft = Draft::at(place.start());
             keep(st);
             attach::sent(st, Target::NewThread, &up.all());
             load(st, None);
@@ -1104,7 +1104,7 @@ mod tests {
         assert!(fake.asked().contains(&format!("{KEPT}/api/direct/coordinator")));
         assert!(has(&rt, "entry-90") && has(&rt, "new-90"));
         assert!(texts(&rt).contains(&"Coordinator".to_owned()));
-        assert!(texts(&rt).contains(&"@coordinator ".to_owned()));
+        assert_eq!(channel(&mut rt, |c| c.draft.empty_text()), "Message Coordinator");
         compare(&mut rt, "role-phone");
     }
 
@@ -1118,7 +1118,7 @@ mod tests {
         for gone in ["Roles", "Let triage choose", "Piece of work"] {
             assert!(!words.contains(&gone.to_owned()), "{gone}");
         }
-        assert!(words.contains(&"#identities ".to_owned()), "{words:?}");
+        assert!(!words.contains(&"#identities ".to_owned()), "{words:?}");
     }
 
     #[test]
@@ -1152,12 +1152,12 @@ mod tests {
         typed(&mut rt, "can you look");
         rt.click("compose-send");
         until(&mut rt, |st| {
-            matches!(st.top(), Screen::Channel(c) if !c.sending && c.draft.text() == "#identities ")
+            matches!(st.top(), Screen::Channel(c) if !c.sending && c.draft.text().is_empty())
         });
         assert_eq!(
             sent(&fake),
             [json!({
-                "text": "#identities @surveyor can you look",
+                "text": "@surveyor can you look",
                 "work": "identities",
                 "to": null,
                 "tags": ["surveyor"],
@@ -1180,7 +1180,7 @@ mod tests {
         assert_eq!(
             sent(&fake),
             [json!({
-                "text": "@surveyor hello",
+                "text": "hello",
                 "work": null,
                 "to": "surveyor",
                 "tags": [],
@@ -1223,7 +1223,7 @@ mod tests {
         assert!(!channel(&mut rt, |c| c.checking()));
         assert_eq!(
             channel(&mut rt, |c| c.draft.text().to_owned()),
-            "#identities hi"
+            "hi"
         );
     }
 
@@ -1482,7 +1482,7 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "#identities @surveyor cc @flywheel look",
+                "text": "@surveyor cc @flywheel look",
                 "work": "identities", "to": null, "tags": ["surveyor"], "cc": ["flywheel"],
                 "files": [],
             })
@@ -1495,7 +1495,7 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "#general cc @flywheel look",
+                "text": "cc @flywheel look",
                 "work": null, "to": null, "tags": [], "cc": ["flywheel"], "files": [],
             })
         );
@@ -1507,7 +1507,7 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "#general @surveyor look",
+                "text": "@surveyor look",
                 "work": null, "to": "surveyor", "tags": [], "cc": [], "files": [],
             })
         );
@@ -1519,7 +1519,7 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "@surveyor cc @flywheel look",
+                "text": "cc @flywheel look",
                 "work": null, "to": "surveyor", "tags": [], "cc": ["flywheel"], "files": [],
             })
         );
@@ -1534,26 +1534,45 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "#general @surveyor @flywheel look",
+                "text": "@surveyor @flywheel look",
                 "work": null, "to": ["surveyor", "flywheel"], "tags": [], "cc": [], "files": [],
             })
         );
     }
 
     #[test]
-    fn a_box_with_only_its_prefilled_name_sends_nothing() {
+    fn each_box_starts_empty_with_its_places_empty_text() {
         let fake = Arc::new(Fake::console());
-        for row in ["channel-identities", "role-surveyor"] {
+        let places = [
+            ("channel-identities", "New thread in #identities"),
+            ("channel-general", "New thread in General"),
+            ("role-surveyor", "Message Surveyor"),
+        ];
+        for (row, empty_text) in places {
             let mut rt = opened(&fake, PHONE, row);
+            assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
+            assert_eq!(channel(&mut rt, |c| c.draft.empty_text()), empty_text);
+            // An empty box has no message to send.
             rt.click("compose-text");
             rt.frame(1.0 / 60.0);
-            press(&mut rt, Key::End);
             press(&mut rt, Key::Enter);
             rt.click("compose-send");
             rt.frame(1.0 / 60.0);
             assert!(!channel(&mut rt, |c| c.sending));
         }
         assert!(sent(&fake).is_empty(), "{:?}", sent(&fake));
+    }
+
+    #[test]
+    fn an_empty_addressed_channel_box_sends_to_that_channel() {
+        let body = sends("channel-identities", |_| {});
+        assert_eq!(
+            body,
+            json!({
+                "text": "look",
+                "work": "identities", "to": null, "tags": [], "cc": [], "files": [],
+            })
+        );
     }
 
     #[test]
@@ -1581,7 +1600,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(
             channel(&mut rt, |c| c.draft.text().to_owned()),
-            "#identities cc @surveyor "
+            "cc @surveyor "
         );
     }
 
@@ -1606,7 +1625,7 @@ mod tests {
         typed(&mut rt, "not yet");
         let want = |c: &Channel| (c.draft.text().to_owned(), c.draft.new_thread());
         let before = channel(&mut rt, want);
-        assert_eq!(before.0, "#identities @surveyor not yet");
+        assert_eq!(before.0, "@surveyor not yet");
 
         // Leaving the page and coming back.
         rt.click("back");
@@ -1625,7 +1644,7 @@ mod tests {
         rt.click("channel-general");
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#general ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         drop(rt);
 
         // A new launch.
@@ -1669,14 +1688,14 @@ mod tests {
 
     #[test]
     fn a_send_lost_after_yardd_stored_it_clears_the_draft_and_shows_one_post() {
-        let (fake, mut rt) = lost_send(true, vec![started(500, "#eval hi", AFTER_THE_SEND)]);
+        let (fake, mut rt) = lost_send(true, vec![started(500, "hi", AFTER_THE_SEND)]);
         until(&mut rt, |st| {
             settled(st)
                 && st.screens.iter().any(|(_, s)| {
                     matches!(s, Screen::Channel(c) if c.rows.iter().any(|r| r.id == 500))
                 })
         });
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
         assert_eq!(channel(&mut rt, |c| c.rows.len()), 1);
         assert_eq!(sent(&fake).len(), 1, "nothing is sent again");
@@ -1687,23 +1706,23 @@ mod tests {
         let (fake, mut rt) = lost_send(false, vec![]);
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi");
         assert!(sent(&fake).is_empty());
         // Send is offered again, and only a press sends.
         fake.answer_writes(200, r#"{"ok":true}"#);
         rt.click("compose-send");
         until(&mut rt, settled);
         assert_eq!(sent(&fake).len(), 1);
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
     }
 
     #[test]
     fn an_identical_post_from_before_the_send_does_not_count() {
-        let (_fake, mut rt) = lost_send(false, vec![started(400, "#eval hi", 1_000_000_000_000)]);
+        let (_fake, mut rt) = lost_send(false, vec![started(400, "hi", 1_000_000_000_000)]);
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi");
     }
 
     /// A lost send of `long` (over 600 bytes), stored or not, whose list row is cut at 600 bytes
@@ -1712,7 +1731,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = eval_page(&fake);
         fake.lose_writes(true);
-        let full = format!("#eval {long}");
+        let full = long.to_owned();
         let mut row = started(500, &full, AFTER_THE_SEND);
         row["root_text"] = full[..600].into();
         row["root_more"] = true.into();
@@ -1720,7 +1739,7 @@ mod tests {
         fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut thread: Value = serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
         thread["id"] = 500.into();
-        thread["posts"][0]["text"] = format!("#eval {root}").into();
+        thread["posts"][0]["text"] = root.into();
         fake.serve("/api/topics/500", thread.to_string());
         compose_and_send(&mut rt, long);
         rt
@@ -1731,7 +1750,7 @@ mod tests {
         let long = "a".repeat(700);
         let mut rt = lost_long(&long, &long);
         until(&mut rt, settled);
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
     }
 
@@ -1742,7 +1761,7 @@ mod tests {
         let mut rt = lost_long(&long, &other);
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), format!("#eval {long}"));
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), long);
     }
 
     #[test]
@@ -1769,7 +1788,7 @@ mod tests {
         });
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"Send".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi");
         assert!(sent(&fake).is_empty(), "nothing is sent without a press");
     }
 
@@ -1928,7 +1947,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(held(&mut rt), (10, 0));
         assert!(texts(&rt).contains(&"At most 10 files go on a post.".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#identities ", "no path is typed");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "", "no path is typed");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1967,7 +1986,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
         assert_eq!(held(&mut rt), (0, 0), "the file left with the post");
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
     }
 
     #[test]
@@ -1975,7 +1994,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let at = now_ms() + 60_000;
         serve_eval(&fake, vec![]);
-        let body = json!({ "topics": [started(500, "#eval hi", at)] }).to_string();
+        let body = json!({ "topics": [started(500, "hi", at)] }).to_string();
         fake.lose_writes(true);
         fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut rt = left_while_sending(&fake);
@@ -1992,7 +2011,7 @@ mod tests {
             ready(st) && settled(st) && st.prefs.get::<Value>("unsure:draft:work:eval").is_none()
         });
         assert_eq!(held(&mut rt), (0, 0), "it was there: the file left the draft");
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         assert_eq!(sent(&fake).len(), 1, "nothing is sent again");
     }
 }

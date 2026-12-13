@@ -8,7 +8,8 @@
 # t-308: the form card's buttons, the folded question's chip and the permission buttons wrap at large text sizes
 # t-308: the test that pressing the words of a check or a pick option toggles it stays beside the form card's helpers
 2253 app/src/ui/cards.rs
-2000 app/src/ui/channel.rs
+# t-736: the box starts empty, tested by one test per place's empty text and one for a send from an empty-addressed channel box
+2017 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
 2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper

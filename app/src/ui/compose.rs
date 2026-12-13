@@ -134,6 +134,9 @@ pub struct Draft {
     last: String,
     picks: Vec<Pick>,
     pub panel: Option<Panel>,
+    /// Where the box stands, and so where its message goes when the text names nowhere else:
+    /// a channel, or a role's page. It is never written into the text.
+    start: Option<Named>,
 }
 
 impl Draft {
@@ -144,19 +147,32 @@ impl Draft {
             last: String::new(),
             picks: Vec::new(),
             panel: None,
+            start: None,
         }
     }
 
-    /// A box with `named` already picked: a channel's `#<slug>` or a role page's `@<role>`.
-    pub fn picked(named: Named) -> Draft {
-        let token = format!("{} ", named.token());
-        let mut d = Draft::new();
-        d.edit = TextEdit::new(token.clone());
-        d.edit.anchor = token.len();
-        d.edit.focus = token.len();
-        d.last = token;
-        d.picks.push(Pick { named, at: 0 });
-        d
+    /// An empty box in a place: a channel, or a role's page. Its message goes there unless the
+    /// text names elsewhere, and its empty text says where.
+    pub fn at(start: Named) -> Draft {
+        Draft::new().placed(start)
+    }
+
+    /// This draft in a place, as `at` starts one.
+    pub fn placed(mut self, start: Named) -> Draft {
+        self.start = Some(start);
+        self
+    }
+
+    /// The box's empty text: where its message goes (console-api.md, the composer).
+    pub fn empty_text(&self) -> String {
+        match &self.start {
+            None => "New thread".into(),
+            Some(Named::Channel(None)) => "New thread in General".into(),
+            Some(Named::Channel(Some(slug))) => format!("New thread in #{slug}"),
+            Some(Named::Tag(role) | Named::Copy(role)) => {
+                format!("Message {}", crate::ui::home::name(role))
+            }
+        }
     }
 
     /// What the draft keeps: its text and the picks whose names are whole in it.
@@ -517,7 +533,9 @@ impl Draft {
         let mut channel = None;
         let mut tags: Vec<String> = Vec::new();
         let mut cc: Vec<String> = Vec::new();
-        for named in self.named() {
+        // The place counts as a pick ahead of the text's: a channel picked in the text replaces
+        // it, and a role's page keeps its role.
+        for named in self.start.iter().cloned().chain(self.named()) {
             match named {
                 Named::Channel(c) => channel = Some(c),
                 Named::Tag(r) if !tags.contains(&r) => tags.push(r),
@@ -584,9 +602,6 @@ fn diff(old: &str, new: &str) -> (usize, usize, usize) {
     }
     (start, old.len() - tail, new.len() - tail)
 }
-
-/// The box's empty text, which says what it can name.
-pub const PLACEHOLDER: &str = "Message, # a channel, or @ a role";
 
 /// The panel above the box: one row per choice, the marked one shaded. A role's row ends in
 /// "Copy", which copies the role in.
@@ -693,8 +708,9 @@ pub fn view<S: 'static>(
         paste,
     } = hooks;
     let empty = draft.blank();
+    let empty_text = draft.empty_text();
     let field = TextArea::new(&draft.edit)
-        .placeholder(PLACEHOLDER)
+        .placeholder(&empty_text)
         .label("New thread")
         .width(None)
         .auto_grow(1, 8)
@@ -937,30 +953,69 @@ mod tests {
 
     #[test]
     fn a_second_channel_replaces_the_first() {
-        let mut d = Draft::picked(Named::Channel(Some("eval".into())));
+        let mut d = Draft::at(Named::Channel(Some("eval".into())));
         typed(&mut d, "hi #", true);
         d.pick(Named::Channel(None));
         assert_eq!(d.text(), "hi #general ");
         assert_eq!(d.named(), [Named::Channel(None)]);
+        assert_eq!(
+            d.new_thread().work,
+            None,
+            "the picked channel replaces the place's"
+        );
     }
 
     #[test]
-    fn a_box_started_in_a_place_holds_its_pick() {
-        let d = Draft::picked(Named::Channel(Some("eval".into())));
-        assert_eq!(d.text(), "#eval ");
-        assert_eq!(d.edit.focus, 6);
-        let d = Draft::picked(Named::Tag("surveyor".into()));
-        assert_eq!(d.text(), "@surveyor ");
-        let mut d = Draft::picked(Named::Tag("surveyor".into()));
-        backspace(&mut d, 3);
-        assert!(d.named().is_empty(), "deleting the picked name unpicks it");
+    fn a_box_starts_empty_with_its_places_empty_text() {
+        let places = [
+            (
+                Some(Named::Channel(Some("eval".into()))),
+                "New thread in #eval",
+            ),
+            (Some(Named::Channel(None)), "New thread in General"),
+            (Some(Named::Tag("surveyor".into())), "Message Surveyor"),
+            (None, "New thread"),
+        ];
+        for (start, empty_text) in places {
+            let d = match start {
+                Some(named) => Draft::at(named),
+                None => Draft::new(),
+            };
+            assert_eq!(d.text(), "");
+            assert!(d.named().is_empty() && d.blank());
+            assert_eq!(d.empty_text(), empty_text);
+        }
+    }
+
+    #[test]
+    fn an_empty_addressed_box_sends_to_its_place() {
+        let mut d = Draft::at(Named::Channel(Some("eval".into())));
+        typed(&mut d, "hi", true);
+        let n = d.new_thread();
+        assert_eq!(
+            (n.work.as_deref(), n.to, n.text.as_str()),
+            (Some("eval"), None, "hi")
+        );
+        let mut d = Draft::at(Named::Channel(None));
+        typed(&mut d, "hi", true);
+        assert_eq!(
+            d.new_thread(),
+            NewThread {
+                text: "hi".into(),
+                ..NewThread::default()
+            }
+        );
+        let mut d = Draft::at(Named::Tag("surveyor".into()));
+        typed(&mut d, "hi", true);
+        let n = d.new_thread();
+        assert_eq!((n.work, n.to), (None, Some(To::One("surveyor".into()))));
     }
 
     // "Where a new thread goes": one test per row.
 
     #[test]
     fn a_piece_of_work_sends_work_tags_and_cc_and_no_to() {
-        let mut d = Draft::picked(Named::Channel(Some("eval".into())));
+        let mut d = Draft::at(Named::Channel(Some("eval".into())));
         typed(&mut d, "@surveyor @", true);
         d.pick(Named::Copy("flywheel".into()));
         typed(&mut d, "look", true);
@@ -970,7 +1025,7 @@ mod tests {
             (n.to, n.tags, n.cc),
             (None, vec!["surveyor".into()], vec!["flywheel".into()])
         );
-        assert_eq!(n.text, "#eval @surveyor cc @flywheel look");
+        assert_eq!(n.text, "@surveyor cc @flywheel look");
         // The pick, not the text, gives the piece of work: one whose slug is `general`.
         let mut d = Draft::new();
         typed(&mut d, "#", true);
@@ -980,7 +1035,7 @@ mod tests {
 
     #[test]
     fn general_or_no_channel_and_no_tagged_role_sends_only_cc() {
-        for start in [Draft::picked(Named::Channel(None)), Draft::new()] {
+        for start in [Draft::at(Named::Channel(None)), Draft::new()] {
             let mut d = start;
             typed(&mut d, "hi @", true);
             d.pick(Named::Copy("flywheel".into()));
@@ -1002,7 +1057,7 @@ mod tests {
 
     #[test]
     fn general_or_no_channel_and_one_tagged_role_is_direct() {
-        for start in [Draft::picked(Named::Channel(None)), Draft::new()] {
+        for start in [Draft::at(Named::Channel(None)), Draft::new()] {
             let mut d = start;
             typed(&mut d, "@surveyor hi", true);
             let n = d.new_thread();
@@ -1014,7 +1069,7 @@ mod tests {
 
     #[test]
     fn one_tagged_role_and_copies_sends_to_and_cc() {
-        let mut d = Draft::picked(Named::Tag("surveyor".into()));
+        let mut d = Draft::at(Named::Tag("surveyor".into()));
         typed(&mut d, "@", true);
         d.pick(Named::Copy("flywheel".into()));
         let n = d.new_thread();
@@ -1025,7 +1080,7 @@ mod tests {
 
     #[test]
     fn several_tagged_roles_send_to_as_a_list() {
-        let mut d = Draft::picked(Named::Channel(None));
+        let mut d = Draft::at(Named::Channel(None));
         typed(&mut d, "@surveyor @flywheel @surveyor ", true);
         let n = d.new_thread();
         assert_eq!(
@@ -1067,9 +1122,8 @@ mod tests {
 
     #[test]
     fn a_box_holding_only_its_picks_has_no_message() {
-        let d = Draft::picked(Named::Channel(Some("eval".into())));
-        assert!(d.blank());
-        let mut d = Draft::picked(Named::Tag("surveyor".into()));
+        let mut d = Draft::at(Named::Tag("surveyor".into()));
+        typed(&mut d, "@surveyor ", true);
         assert!(d.blank());
         typed(&mut d, "@", true);
         d.pick(Named::Copy("flywheel".into()));
@@ -1084,12 +1138,13 @@ mod tests {
 
     #[test]
     fn a_saved_draft_comes_back_with_its_picks_and_a_pasted_one_does_not() {
-        let mut d = Draft::picked(Named::Channel(Some("eval".into())));
+        let mut d = Draft::at(Named::Channel(Some("eval".into())));
         typed(&mut d, "@surveyor @", true);
         d.pick(Named::Copy("flywheel".into()));
         typed(&mut d, "look", true);
         let json = serde_json::to_string(&d.saved()).unwrap();
-        let back = Draft::restored(serde_json::from_str(&json).unwrap());
+        let back = Draft::restored(serde_json::from_str(&json).unwrap())
+            .placed(Named::Channel(Some("eval".into())));
         assert_eq!(back.text(), d.text());
         assert_eq!(back.new_thread(), d.new_thread());
         assert_eq!(back.new_thread().work.as_deref(), Some("eval"));
