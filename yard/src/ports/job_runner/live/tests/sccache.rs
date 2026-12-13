@@ -279,3 +279,93 @@ fn a_start_and_a_probe_that_both_fail_fail_the_jobs_start() {
         .to_string();
     assert!(error.contains("does not answer"), "{error}");
 }
+
+/// Stops the real sccache server a test started, pass or fail.
+struct RealServer {
+    wrapper: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl RealServer {
+    fn run(&self, arg: &str) -> std::process::ExitStatus {
+        Command::new(&self.wrapper)
+            .arg(arg)
+            .envs(self.env.iter().cloned())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+    }
+}
+
+impl Drop for RealServer {
+    fn drop(&mut self) {
+        self.run("--stop-server");
+    }
+}
+
+/// With the real sccache on `PATH`: yard starts its server before a check,
+/// the check's group is killed, and `sccache --show-stats` still answers.
+/// The server is the test's own: a port and cache dir under the test's root.
+/// Prints a skip line and passes when sccache is not installed.
+#[test]
+fn a_stopped_check_leaves_a_real_sccache_server_answering() {
+    let found = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("sccache"))
+            .find(|file| file.is_file())
+    });
+    let Some(found) = found else {
+        eprintln!("skipped: sccache is not on PATH");
+        return;
+    };
+    let setup = Setup::new("sccache-real");
+    // The machine-wrapper guard takes only a wrapper inside the test's root.
+    let wrapper = setup.bin("sccache");
+    fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+    fs::copy(&found, &wrapper).unwrap();
+    setup.cargo_config("worktree", "config.toml", "sccache");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dir = setup.root.join("sccache-dir");
+    let vars = [
+        ("SCCACHE_SERVER_PORT".to_string(), port.to_string()),
+        ("SCCACHE_DIR".to_string(), p(&dir).to_string()),
+        ("SCCACHE_IDLE_TIMEOUT".to_string(), "0".to_string()),
+    ];
+    let real = RealServer {
+        wrapper: wrapper.clone(),
+        env: vars
+            .iter()
+            .cloned()
+            .chain([("TMPDIR".to_string(), p(&setup.root.join("tmp")).to_string())])
+            .collect(),
+    };
+    fs::create_dir_all(setup.root.join("tmp")).unwrap();
+    let started = setup.root.join("started");
+    let mut config = setup.config();
+    config.check_env = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    config.check = format!(
+        "sccache --start-server; touch {}; sleep 30 & wait",
+        p(&started)
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    wait_for_file(&started);
+
+    runner.stop(key).unwrap();
+
+    assert_eq!(
+        runner.wait_for(&job, Duration::ZERO).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(
+        real.run("--show-stats").success(),
+        "the sccache server did not answer after the check's group was killed"
+    );
+}
