@@ -1163,7 +1163,7 @@ impl Runner {
     pub(crate) fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
         check_key(key)?;
         let dir = self.config.state.join(key);
-        let (lines, eof) = crate::ports::job_runner::builtin::read_events(&dir, from, max)
+        let (lines, eof) = crate::ports::job_runner::builtin::read_whole_events(&dir, from, max)
             .map_err(|error| failed(format!("events {key}: {error}")))?;
         let partial =
             fs::read(dir.join("events.jsonl")).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
