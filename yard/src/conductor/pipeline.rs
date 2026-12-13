@@ -539,25 +539,11 @@ impl Pipeline {
                     1
                 }
             };
-            // A lap that comes round a third time is not a round any rule
-            // knows: the merge guard names what is not done.
-            // A command that bounds its own cycle with a `limit` is not
-            // left: it is the step the limit is enforced at.
-            if count > 2 {
-                if at.kind == NodeType::Command && at.limit.is_some() {
-                    return (Step::Command, Some(at));
-                }
-                // A park's release is not skipped on a later round: it is
-                // given by an unpark, not read off the facts, so the walk
-                // holds there before the guard. (A command's loop is left to
-                // the guard: its stale `fail` would otherwise run it for
-                // ever.)
-                if at.kind == NodeType::Park {
-                    parks += 1;
-                    if facts.park_releases < parks {
-                        return (Step::Park, Some(at));
-                    }
-                }
+            // No cap on the laps: each visit uses up one record of its node,
+            // records are finite, and a visit with none left is the position
+            // (the node runs, its limit checked as that run starts). This
+            // bound is only a stop for a pipeline load should have refused.
+            if count > 10_000 {
                 return (self.guard(facts), None);
             }
             if at.kind == NodeType::Park {
@@ -618,6 +604,9 @@ impl Pipeline {
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
             NodeType::Job(Brief::Fix) if facts.fix_unverified => State::Done("done"),
             NodeType::Job(Brief::Fix) => State::Run(Step::Fix),
+            // A visit in a cycle is done by its own record: the k-th visit
+            // needs the k-th check that ended on the head.
+            NodeType::Check if facts.check_records < visit => State::Run(Step::Check),
             NodeType::Check if facts.checked.as_ref() == head => State::Done("pass"),
             NodeType::Check if facts.failed_here(None) => State::Done("fail"),
             NodeType::Check => State::Run(Step::Check),

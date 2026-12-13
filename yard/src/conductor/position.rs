@@ -291,6 +291,9 @@ pub struct Facts {
     /// node by its brief's name (`build`, `diagnose`, `questions`), a
     /// `command` node by its own name, counted when its command passed or failed.
     pub node_runs: std::collections::BTreeMap<String, u32>,
+    /// How many checks ended on the head, passed or failed: each visit of a
+    /// `check` node in a cycle uses up one.
+    pub check_records: u32,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
@@ -1434,6 +1437,16 @@ impl Facts {
             {
                 facts.lost.clear();
                 facts.token_lost.clear();
+            }
+            if facts.head != head {
+                facts.check_records = 0;
+            }
+            if matches!(
+                &event,
+                Event::Checked { commit, .. } | Event::CheckFailed { commit, .. }
+                    if Some(commit) == facts.head.as_ref()
+            ) {
+                facts.check_records += 1;
             }
         }
         facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
@@ -5006,6 +5019,94 @@ mod tests {
         assert_eq!(walked(&pipeline, &events), Step::Check);
         // The events keep their node through the store.
         assert_eq!(read(&rows(std::slice::from_ref(&failed))), vec![failed]);
+    }
+
+    /// A cycle through a `park` node released twice holds at the park on
+    /// the third lap: the walk goes round the cycle without a cap, each lap
+    /// using up one release.
+    #[test]
+    fn a_cycle_through_a_park_node_released_twice_holds_at_the_park_on_the_third_lap() {
+        use super::super::pipeline::{Node, NodeType};
+        let mut pipeline = edited("build", &[("done", "hold")]);
+        let mut hold = Node::new("hold", NodeType::Park, &[("released", "build")]);
+        hold.reason = Some(ParkReason::Environment);
+        pipeline.nodes.insert(3, hold);
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        let mut events = built_to("c1");
+        let release = |events: &mut Vec<Event>| {
+            events.push(Event::Parked(ParkReport {
+                step: Step::Park,
+                reason: ParkReason::Environment,
+                seen: "hold".to_string(),
+                logs: Vec::new(),
+            }));
+            events.push(unparked(None));
+        };
+        release(&mut events);
+        // One release: the second lap holds at the park.
+        assert_eq!(walked(pipeline, &events), Step::Park);
+        release(&mut events);
+        // Two: the third lap does.
+        assert_eq!(walked(pipeline, &events), Step::Park);
+        let at = pipeline.park_due(TicketKind::Task.into(), &Facts::fold(&events));
+        assert_eq!(at.map(|node| node.name.as_str()), Some("hold"));
+    }
+
+    /// With `limit = { park = 6 }` on the fix node, review and fix rounds 3
+    /// to 5 each run a configured command node in the cycle, round 6 parks
+    /// `round_limit`, and no head goes on to the merge without that
+    /// command's pass on it.
+    #[test]
+    fn a_command_in_a_review_and_fix_cycle_runs_each_round_and_the_limit_parks_round_six() {
+        let mut pipeline = with_format();
+        pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "fix")
+            .unwrap()
+            .edges = vec![("done".to_string(), "format".to_string())];
+        let task: Shape = TicketKind::Task.into();
+        let mut events = up_to_review(&[1]);
+        events.insert(
+            3,
+            Event::CommandPassed {
+                job: JobId(9),
+                commit: sha("c1"),
+                node: "format".to_string(),
+                receipt: None,
+            },
+        );
+        for n in 1..=5u32 {
+            let mut next = round(n);
+            let fixed = next.remove(0);
+            events.push(fixed);
+            // The new head has no pass of the command yet: it runs, and
+            // nothing goes on to the check, the review or the merge.
+            let facts = Facts::fold(&events);
+            assert_eq!(pipeline.walk(task, &facts), Step::Command, "round {n}");
+            assert_eq!(
+                pipeline.command_due(task, &facts).map(|n| n.name.as_str()),
+                Some("format"),
+                "round {n}"
+            );
+            events.push(Event::CommandPassed {
+                job: JobId(10 + i64::from(n)),
+                commit: sha(&format!("f{n}")),
+                node: "format".to_string(),
+                receipt: None,
+            });
+            events.extend(next);
+            let facts = Facts::fold(&events);
+            assert_ne!(pipeline.walk(task, &facts), Step::Merge, "round {n}");
+        }
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        match position(task.on(pipeline), &events, None).position {
+            Position::Park(report) => {
+                assert_eq!(report.step, Step::Fix);
+                assert_eq!(report.reason, ParkReason::RoundLimit);
+            }
+            other => panic!("expected the round limit's park, got {other:?}"),
+        }
     }
 
     /// A `command` with no `receipt` runs each time the walk reaches it,
