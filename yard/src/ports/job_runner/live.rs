@@ -543,6 +543,11 @@ pub struct Order {
     /// `None` for a job that runs no model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ending: Option<String>,
+    /// A model job's `every-job.md` brief: the supervisor ends the prompt
+    /// with it on every harness, after `ending`, whatever the prompt is
+    /// (a resume's included). `None` for a job that runs no model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_job: Option<String>,
     /// The most input plus output tokens a model job may use: a builtin
     /// job's supervisor stops it once its turns reach this. `None`: no
     /// limit.
@@ -1912,10 +1917,11 @@ impl LiveJobRunner {
     pub fn prepare_refusing(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
         let mut order = self.prepare_order(spec, refused)?;
         // Every model session yardd starts, on every harness, is told to
-        // run its commands in the foreground (harness.md, section 1).
-        if let Some(prompt) = &order.prompt {
-            let section = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
-            order.prompt = Some(format!("{}\n\n{}\n", prompt.trim_end(), section.trim_end()));
+        // run its commands in the foreground (harness.md, section 1). It
+        // rides beside the prompt, not in it: a resume replaces the prompt,
+        // and the supervisor puts the section last, after `ending`.
+        if order.prompt.is_some() {
+            order.every_job = Some(self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?);
         }
         if let Some(model) = &order.model {
             order.harness = self.config.harness.serving(model);
@@ -1951,6 +1957,7 @@ impl LiveJobRunner {
             permission: None,
             format: None,
             ending: None,
+            every_job: None,
             token_limit: spec.token_limit,
         };
         if spec.kind == JobKind::Check {
