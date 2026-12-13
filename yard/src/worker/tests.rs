@@ -8799,7 +8799,8 @@ fn serve_logs(yardd: &mut FakeYardd, store: &Store, mut done: impl FnMut(&Store)
                 true => store.log_next(&job).unwrap(),
                 false => store.log_append(&job, from, &events).unwrap(),
             };
-            yardd.send(&Message::LogNext { job, next });
+            let closed = store.job_ticket_closed(&job).unwrap();
+            yardd.send(&Message::LogNext { job, next, closed });
         }
     }
 }
@@ -8957,7 +8958,7 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
             stream.write_all(append.line().as_bytes()).unwrap();
             loop {
                 match read(&mut reader).unwrap().unwrap() {
-                    Message::LogNext { job: got, next } => break (got, next),
+                    Message::LogNext { job: got, next, .. } => break (got, next),
                     _ => continue,
                 }
             }
@@ -9065,6 +9066,7 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
 }
 
 mod fit_pick;
+mod job_dirs;
 mod park_bundle;
 mod rotation;
 mod serving;
