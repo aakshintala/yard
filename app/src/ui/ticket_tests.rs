@@ -484,42 +484,50 @@ fn the_taker_is_the_role_the_park_names_else_surveyor() {
 }
 
 #[test]
-fn answer_keeps_a_saved_draft_and_adds_the_tickets_reference_to_it() {
+fn answer_keeps_a_saved_draft_and_puts_the_tickets_reference_at_its_head() {
     let draft = |rt: &mut Runtime<State>| {
         read(rt, |st| match st.top() {
             Screen::Channel(c) => c.draft.text().to_owned(),
             _ => String::new(),
         })
     };
-    let fake = Arc::new(Fake::console());
-    let mut rt = home(&fake, PHONE);
-    let saved: crate::ui::compose::Saved =
-        serde_json::from_value(json!({"text": "@flywheel the second one", "picks": []})).unwrap();
-    rt.update(move |st, _| {
-        st.prefs.set("draft:role:flywheel", &saved).unwrap();
-        open(st, "t-38".into());
-    });
-    until(&mut rt, settled);
-    click(&mut rt, "ticket-answer");
-    assert_eq!(draft(&mut rt), "@flywheel the second one t-38: ");
-    // Pressing Answer again does not add it twice.
-    rt.update(|st, _| open(st, "t-38".into()));
-    until(&mut rt, settled);
-    click(&mut rt, "ticket-answer");
-    assert_eq!(draft(&mut rt), "@flywheel the second one t-38: ");
+    let answered = |saved: &str| {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        let saved: crate::ui::compose::Saved =
+            serde_json::from_value(json!({"text": saved, "picks": []})).unwrap();
+        rt.update(move |st, _| {
+            st.prefs.set("draft:role:flywheel", &saved).unwrap();
+            open(st, "t-38".into());
+        });
+        until(&mut rt, settled);
+        click(&mut rt, "ticket-answer");
+        let first = draft(&mut rt);
+        // Pressing Answer again does not add it twice.
+        rt.update(|st, _| open(st, "t-38".into()));
+        until(&mut rt, settled);
+        click(&mut rt, "ticket-answer");
+        assert_eq!(draft(&mut rt), first);
+        first
+    };
+    assert_eq!(answered("@flywheel hello"), "@flywheel t-38: hello");
+    assert_eq!(answered("hello"), "t-38: hello");
+    assert_eq!(answered("@flywheel t-38: hello"), "@flywheel t-38: hello");
+    assert_eq!(answered("t-38: hello"), "t-38: hello");
+    assert_eq!(answered("@flywheel"), "@flywheel t-38: ");
 }
 
 #[test]
-fn the_milestone_and_each_label_open_tickets_filtered_to_that_value() {
+fn the_milestone_and_each_label_are_plain_text() {
     let fake = Arc::new(Fake::console());
     served(&fake, "t-44", |d| d["milestone"] = json!("App"));
     let mut rt = opened(&fake, MAC, "t-44");
     assert!(shows(&rt, "App") && shows(&rt, "improve"));
+    let before = read(&mut rt, |st| st.screens.len());
     click(&mut rt, "ticket-milestone");
-    assert_eq!(stub_named(&mut rt).as_deref(), Some("Tickets: App"));
-    click(&mut rt, "back");
     click(&mut rt, "ticket-label-improve");
-    assert_eq!(stub_named(&mut rt).as_deref(), Some("Tickets: improve"));
+    assert_eq!(read(&mut rt, |st| st.screens.len()), before);
+    assert!(stub_named(&mut rt).is_none());
 }
 
 /// t-38 with one step of each kind that stands out.

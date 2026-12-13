@@ -161,15 +161,9 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         }
         let (taker, id) = (t.taker.clone(), t.id.clone());
         channel::open(st, Place::Role(taker));
-        let prefix = format!("{id}: ");
-        // A draft the owner left is kept; the ticket's reference is added after it if it lacks it.
-        if let Some((_, Screen::Channel(c))) = st.screens.last_mut()
-            && !c.draft.text().contains(&prefix)
-        {
-            if !c.draft.text().ends_with(char::is_whitespace) {
-                c.draft.append(" ");
-            }
-            c.draft.append(&prefix);
+        // A draft the owner left is kept; the ticket's reference is put at its head.
+        if let Some((_, Screen::Channel(c))) = st.screens.last_mut() {
+            c.draft.lead_with(&format!("{id}:"));
         }
         tx.focus_when_shown("compose-text", false);
     }
@@ -482,18 +476,9 @@ fn web(key: String, words: String, url: String, k: &Kit) -> El {
         .key(key)
 }
 
-/// A milestone or a label: it opens Tickets filtered to it. The app has no Tickets screen yet, so
-/// the press opens the "Not built yet" stub named for the filter, as other unbuilt screens do.
+/// A milestone or a label, as plain text: the app has no Tickets list to open it in yet (D-327-5).
 fn filter(value: String, key: String, k: &Kit) -> El {
-    let stub = format!("Tickets: {value}");
-    text(value.clone())
-        .font(k.ty.ui)
-        .color(k.c.text_base)
-        .wrap()
-        .role("link")
-        .label(value)
-        .on_press(move |st: &mut State| super::push(st, Screen::Stub(Stub::new(stub.clone()))))
-        .key(key)
+    text(value).font(k.ty.ui).color(k.c.text_base).wrap().key(key)
 }
 
 /// The facts in their order (State, Milestone, PR, Review, Cost, Labels, Threads, Filed), a
