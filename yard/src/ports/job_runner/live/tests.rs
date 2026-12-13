@@ -7034,3 +7034,26 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         assert!(yard.contains(rule), "{name}");
     }
 }
+
+/// A first pick is no fallback because a later entry's harness is refused:
+/// only an entry before the one chosen is passed over (models.md, section 3).
+#[test]
+fn a_refused_entry_after_the_one_chosen_is_not_passed_over() {
+    let setup = Setup::new("refused-after");
+    let list = vec![
+        harnessed_entry("example/a-1", "a", "fiber"),
+        harnessed_entry("example/b-1", "b", "claude"),
+    ];
+    let spec = setup.spec(JobKind::Build);
+    let refuses =
+        |e: &Model| (e.harness.as_deref() == Some("claude")).then(|| "claude".to_string());
+    let pick = pick_refused(&list, &spec, refuses);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+    assert_eq!(pick.skipped, vec![]);
+
+    // The refused entry first is a fallback.
+    let list = vec![list[1].clone(), list[0].clone()];
+    let pick = pick_refused(&list, &spec, refuses);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+    assert_eq!(pick.skipped.len(), 1);
+}
