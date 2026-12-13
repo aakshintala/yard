@@ -3137,9 +3137,14 @@ mod tests {
         // The newest read begun by the time the older read is out: a read
         // applied after it began after the older read (t-721).
         let begun = Arc::new(AtomicU64::new(0));
+        // Set by the older waiter's next read, which starts only after its
+        // slow read has applied or been dropped; it then waits for `check`.
+        let next_read = Arc::new(AtomicBool::new(false));
+        let check = Arc::new(AtomicBool::new(false));
         let older = {
             let (slots, in_read) = (slots.clone(), in_read.clone());
             let (go, begun) = (go.clone(), begun.clone());
+            let (next_read, check) = (next_read.clone(), check.clone());
             std::thread::spawn(move || {
                 let first = Need {
                     ticket: Some(TicketId(2)),
@@ -3165,6 +3170,14 @@ mod tests {
                             return false;
                         }
                         // Every later read sees the mark, as the newer does.
+                        if newer
+                            && go.load(Ordering::SeqCst)
+                            && !next_read.swap(true, Ordering::SeqCst)
+                        {
+                            while !check.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        }
                         newer
                     },
                 )
@@ -3202,16 +3215,18 @@ mod tests {
         }
         assert!(slots.lock().waiting.get("newer").is_some_and(|w| w.fix));
         go.store(true, Ordering::SeqCst);
-        // The older read applies now (well within the second before its next
-        // read); the newer mark must stand throughout.
-        let applying = Instant::now();
-        while applying.elapsed() < Duration::from_millis(400) {
-            assert!(
-                slots.lock().waiting.get("newer").is_some_and(|w| w.fix),
-                "an older read overwrote the newer mark"
-            );
+        // The older read's next read begins only after the slow read applied
+        // (or was dropped); the newer mark must stand at that point.
+        let began = Instant::now();
+        while !next_read.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(20), "no next read");
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(
+            slots.lock().waiting.get("newer").is_some_and(|w| w.fix),
+            "an older read overwrote the newer mark"
+        );
+        check.store(true, Ordering::SeqCst);
         slots.free_key("b1");
         slots.until(|taken| taken.keys.len() == 1);
         let held = slots.lock().keys.keys().next().cloned().unwrap();
