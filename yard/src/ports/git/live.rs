@@ -2909,26 +2909,19 @@ fn git_path(path: &str) -> String {
     names.join("/")
 }
 
-/// Delete the session files every harness keeps on this host for the
-/// sessions run in the worktree at `path`, as this process's user: a lane's
-/// author session is resumed only in its worktree, and after-merge removes
-/// both (`docs/design/pipeline.md`, section 4). The session log in the
-/// store is the record that is kept. None kept is nothing to delete.
-/// `var` reads the environment.
+/// Delete what every harness keeps on this host of the sessions run in the
+/// worktree at `path`, as this process's user: Claude Code's session files,
+/// and Fiber's sessions through its hub. A lane's author session is resumed
+/// only in its worktree, and after-merge removes both
+/// (`docs/design/pipeline.md`, section 4). The session log in the store is
+/// the record that is kept. None kept is nothing to delete. `var` reads the
+/// environment.
 fn forget_sessions(path: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), PortError> {
-    for name in harness::Driver::NAMES {
-        let Some(dir) = harness::Driver::named(name).and_then(|d| d.sessions_dir(path, var)) else {
-            continue;
-        };
-        match fs::remove_dir_all(&dir) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(failed(format!(
-                    "cannot remove the sessions at {}: {error}",
-                    dir.display()
-                )));
-            }
-            _ => {}
-        }
+    for driver in harness::Driver::NAMES
+        .iter()
+        .filter_map(|n| harness::Driver::named(n))
+    {
+        driver.forget_sessions(path, var).map_err(failed)?;
     }
     Ok(())
 }
