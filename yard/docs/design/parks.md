@@ -66,6 +66,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 |---|---|---|
 | `questions` | The role that filed the ticket; surveyor when no role did | The filer knows what was meant |
 | `question` (pipeline.md (A job ends through a tool)) | By the question's `kind`: `design` surveyor, `process` flywheel, `tools` switchyard | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
+| `pipeline_changed` (pipeline.md, P7) | flywheel | The ticket's last node is gone from its pipeline: a role places it at a node with `yard ticket place`, under a decision |
 | `spec_gap` (review-rounds.md) | The role that filed the ticket; when no role did, the repo's `import.triage` role, and surveyor when that is unset | The same |
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |
@@ -164,7 +165,7 @@ What a role does with a park, all of it existing commands:
 | Move | Command |
 |---|---|
 | Send the lane back with guidance | `yard unpark <ticket> --note <text>` (#109): the note reaches the next job's brief and the PR body |
-| Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left, a `spec_gap` park when no unanswered `spec_gap` finding is left), `yard unpark --ruling` |
+| Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left, a `spec_gap` park when no unanswered `spec_gap` finding is left), `yard unpark --ruling`. On a `spec_gap` park the one command that rules is `yard unpark <ticket> --ruling <text>`, and its alert names it: the ruling decides every gap the park names, a surveyor hold on one included, the findings stay open for the fix, and no `yard settle` follows (t-616) |
 | Send the lane to repair with a ruling | `yard unpark <ticket> --ruling <text>` on a park where a check ran and failed, or on a `merge_conflict` park; section 3a says what runs. A plain `yard unpark` runs as before |
 | Run a failed check again: the host failed it, not the change | `yard unpark <ticket> --recheck`, with or without `--ruling`, on a `job_failed` park at the check step: the check runs again before any repair; a pass goes on to push, a failure sends the lane to repair. Refused on any other park, naming its reason and step. Section 3a |
 | Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |

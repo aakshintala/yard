@@ -1587,6 +1587,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_five_calls() {
             merge_lock_lease: std::time::Duration::from_secs(60),
             pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
+            pipelines: Default::default(),
             pr_template: Default::default(),
             briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("briefs")

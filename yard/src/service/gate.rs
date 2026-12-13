@@ -2301,6 +2301,7 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -2429,6 +2430,7 @@ mod tests {
         gated(&jobs, &slots, FOREVER, |gate| {
             let head = crate::types::CommitSha("abc123".to_string());
             let review = JobSpec {
+                models: None,
                 head: Some(head.clone()),
                 ..spec(JobKind::Review)
             };
@@ -3147,6 +3149,7 @@ mod tests {
 
     fn model_job(ticket: TicketId) -> JobSpec {
         JobSpec {
+            models: None,
             ticket,
             ..spec(JobKind::Build)
         }
@@ -3186,6 +3189,7 @@ mod tests {
         // A second model job is held at once, not queued: the pass ends as a
         // wait on yardd and nothing starts.
         let review = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Review)
         };
@@ -3200,6 +3204,7 @@ mod tests {
         // A check takes a build slot and no job slot; the model job took
         // no build slot.
         let check = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Check)
         };
@@ -3382,6 +3387,7 @@ mod tests {
         let (store, ids) = claimed(1);
         let gate = gate(&jobs, &slots, &store, FOREVER);
         let activation = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Activation)
         };
@@ -3403,6 +3409,7 @@ mod tests {
         let (store, ids) = claimed(1);
         let gate = gate(&jobs, &slots, &store, FOREVER);
         let summary = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Summarise)
         };
@@ -3589,6 +3596,7 @@ mod tests {
         let (store, ids) = claimed(1);
         let gate = gate(&jobs, &slots, &store, Duration::ZERO);
         let check = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Check)
         };
@@ -3609,12 +3617,14 @@ mod tests {
         assert!(!try_job(&gate, first));
         slots.free_key("x");
         let check = JobSpec {
+            models: None,
             ticket: first,
             ..spec(JobKind::Check)
         };
         gate.start("c1", &check).unwrap();
         assert!(slots.job_waiting().is_empty());
         let review = JobSpec {
+            models: None,
             ticket: second,
             ..spec(JobKind::Review)
         };
@@ -3762,6 +3772,7 @@ mod tests {
         let run = store.start_run(ticket, "lane-host").unwrap();
         let job = store.new_job(run, ticket, JobKind::Review).unwrap();
         let spec = JobSpec {
+            models: None,
             ticket,
             ..spec(JobKind::Review)
         };
@@ -3800,6 +3811,7 @@ mod tests {
         match gate.start(
             key,
             &JobSpec {
+                models: None,
                 ticket,
                 ..spec(kind)
             },
@@ -4002,6 +4014,7 @@ mod tests {
         gate.start(
             "k",
             &JobSpec {
+                models: None,
                 ticket: id,
                 ..spec(kind)
             },
@@ -4205,6 +4218,65 @@ mod tests {
         }
     }
 
+    /// A job that wraps the one started under a gate, noting the `models`
+    /// override of each spec it is handed.
+    struct SeesModels<'a> {
+        held: &'a Held,
+        seen: Mutex<Vec<Option<JobKind>>>,
+    }
+
+    impl JobRunner for SeesModels<'_> {
+        fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+            self.seen.lock().unwrap().push(spec.models);
+            self.held.start(key, spec)
+        }
+        fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+            self.held.find(key)
+        }
+        fn stop(&self, key: &str) -> Result<(), PortError> {
+            self.held.stop(key)
+        }
+        fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+            self.held.wait(job)
+        }
+        fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+            self.held.result(job)
+        }
+    }
+
+    /// A node's `models` override reaches the runner through the gate, so
+    /// the job walks the configured list and not its kind's.
+    #[test]
+    fn the_gate_forwards_a_node_s_models_override_to_the_runner() {
+        let held = Held::default();
+        let slots = Arc::new(BuildSlots::new(1));
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        store.claim(id, HOLDER, LEASE).unwrap();
+        let peek = SeesModels {
+            held: &held,
+            seen: Mutex::new(Vec::new()),
+        };
+        let gated = Gated {
+            jobs: &peek,
+            ..gate(&held, &slots, &store, FOREVER)
+        };
+        gated
+            .start(
+                "k",
+                &JobSpec {
+                    models: Some(JobKind::Diagnose),
+                    ticket: id,
+                    ..spec(JobKind::Build)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            peek.seen.lock().unwrap().as_slice(),
+            [Some(JobKind::Diagnose)]
+        );
+    }
+
     /// worker.md 6b: the build slot's row ends when the slot is taken, not
     /// when the launch that follows returns.
     #[test]
@@ -4238,6 +4310,7 @@ mod tests {
             .start(
                 "k",
                 &JobSpec {
+                    models: None,
                     ticket: id,
                     ..spec(JobKind::Check)
                 },

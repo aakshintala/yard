@@ -841,6 +841,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         docs,
         merge,
         receipt_days: settings.map_or(0, |repo| repo.receipt_days),
+        pipelines: config.repo_pipelines(repo),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
         merge_lock_lease: config.merge_lock_lease(),
         pull_requests: settings
@@ -1733,6 +1734,7 @@ impl LiveLanes {
             None => &*jobs,
         };
         let spec = crate::ports::job_runner::JobSpec {
+            models: None,
             command: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
@@ -1959,6 +1961,13 @@ pub enum ServiceError {
     WorkerToken(String),
     #[error("review trust is on, and {0}")]
     ReviewTrust(String),
+    #[error(
+        "the configured pipelines would park {} open ticket(s) pipeline_changed; start with \
+         --accept-pipeline-parks to park them, or change the config first:\n{}",
+        .0.len(),
+        .0.join("\n")
+    )]
+    PipelineParks(Vec<String>),
     #[error("{0}")]
     TimeZone(String),
     #[error("{0}")]
@@ -2122,6 +2131,20 @@ struct Args {
     /// The config file.
     #[arg(long, env = "YARD_CONFIG")]
     config: PathBuf,
+    /// Start though the configured pipelines would park open tickets
+    /// `pipeline_changed`: each parks on its next pass, for a role to place
+    /// with `yard ticket place` (`docs/design/pipeline.md`).
+    #[arg(long)]
+    accept_pipeline_parks: bool,
+}
+
+/// The open tickets the configured pipelines would park `pipeline_changed`,
+/// one line each: `yardd` starts on none unless told to accept them.
+pub fn pipeline_parks(config: &Config, store: &Store) -> Result<Vec<String>, ServiceError> {
+    let parks = crate::conductor::pipeline_load::would_park(store, &|ticket| {
+        config.shape(ticket).pipeline
+    })?;
+    Ok(parks.iter().map(|park| park.line()).collect())
 }
 
 /// The slot holds kept in the store the config names.
@@ -2228,6 +2251,15 @@ pub fn main() -> Result<(), ServiceError> {
         && let Some(why) = config.review_trust_refusal()
     {
         return Err(ServiceError::ReviewTrust(why));
+    }
+    let parks = pipeline_parks(&config, &store)?;
+    if !parks.is_empty() {
+        if !args.accept_pipeline_parks {
+            return Err(ServiceError::PipelineParks(parks));
+        }
+        for park in &parks {
+            eprintln!("yardd: will park pipeline_changed: {park}");
+        }
     }
     // A stored value the file no longer allows is ignored, and yardd starts
     // (`docs/design/settings.md`); the file alone was checked by its load.

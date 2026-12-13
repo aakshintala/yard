@@ -179,6 +179,7 @@ fn start(
         slot: None,
         command: None,
         builds: None,
+        models: None,
         lane: Default::default(),
     };
     match jobs.start(&key, &spec) {
