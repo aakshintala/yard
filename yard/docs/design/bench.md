@@ -8,7 +8,7 @@ Status: proposal, 2026-12-10. Items marked UNVERIFIED are claims nobody has chec
 
 A benchmark answers one question at a time: for this step and tier, does model B do the work as well as model A, and at what cost? It runs the same tickets, from the same commit, through yard with only that one model changed.
 
-eval.md already builds what this needs: mirrors pinned at a commit (E2), the collection script and the blind strip (E3), the draw and the frozen text (E4), and a second `yardd` for the run (section 8.2). The benchmark reuses them. What differs:
+eval.md already builds what this needs: mirrors pinned at a commit (eval.md section 3), the collection script and the blind strip (eval.md section 7), the draw and the frozen text (eval.md section 4), and a second `yardd` for the run (eval.md section 8.2). The benchmark reuses them. What differs:
 
 | | eval.md | This design |
 |---|---|---|
@@ -66,15 +66,15 @@ model = { model = "<model-b>", family = "b", provider = "p2" }
 
 ## 4. The tickets
 
-The draw is E4's, with these changes:
+The draw is eval.md section 4's, with these changes:
 
 | Rule | Detail |
 |---|---|
 | Pool | Yard's own tickets closed as merged, each by one PR that closes only it, whose tier when it started was the suite's `tier` |
 | Size | 8 tickets for a `run` suite. 12 diffs for a `review` suite |
 | Strata | A `run` suite draws by the ticket's kind: at least 2 bugs and 2 tasks. A `review` suite draws by outcome: at least 4 diffs whose review found a finding later fixed, and at least 2 whose review found nothing |
-| Left out | E4's rules, plus: a ticket that touched `[models]`, a brief or the review rubric, since it changes the thing measured; a ticket parked for an owner answer |
-| Frozen text | E4's, read from yard's own store: the body at its first `claim.done`, and the rulings posted on it before then |
+| Left out | eval.md section 4's rules, plus: a ticket that touched `[models]`, a brief or the review rubric, since it changes the thing measured; a ticket parked for an owner answer |
+| Frozen text | eval.md section 4's, read from yard's own store: the body at its first `claim.done`, and the rulings posted on it before then |
 | Public | Yard's repo is public, and so are its tickets. The suite files pass the same private-string scan as any commit before they are pushed |
 
 A `review` suite's diff is the PR's head at its first review, and its known findings come from that review's round:
@@ -85,7 +85,7 @@ A `review` suite's diff is the PR's head at its first review, and its known find
 | False | the fix refuted without a code change, and the verify accepted the refutation |
 | Unknown | anything else: closed as older, held for surveyor, or never answered |
 
-UNVERIFIED: that the store links each finding to the fix commit that answered it. If it does not, B3 adds the link before the first `review` suite is drawn.
+UNVERIFIED: that the store links each finding to the fix commit that answered it. If it does not, the link is added before the first `review` suite is drawn.
 
 ## 5. Running it
 
@@ -125,7 +125,7 @@ The result is named before the run, so the report cannot move it.
 | Keep | Anything else | Anything else |
 | Not settled | Fewer than 6 tickets ran to an end in every configuration, or the run stopped at its quota cap | Fewer than 10 diffs ran in every configuration |
 
-Replace means the candidate may become the first entry for that step and tier. Fallback means it may sit behind the incumbent on the list. Keep means the list stays as it is. A role changing `[models]` links the report in the PR that changes it. The design role writes the report from the collected measures, in `bench/<suite>/results/`.
+Replace means the candidate may become the first entry for that step and tier. Fallback means it may sit behind the incumbent on the list. Keep means the list stays as it is. A role changing `[models]` links the report in the PR that changes it, or says in that PR why no bench was run. The design role writes the report from the collected measures, in `bench/<suite>/results/`.
 
 8 tickets show a large difference and hide a small one. The report says so, and gives no significance figure.
 
@@ -134,35 +134,3 @@ Replace means the candidate may become the first entry for that step and tier. F
 - The ladder as a whole: a suite varies one step and tier. Two steps' models interact, for example a weaker build model with a stronger fix model. A later suite can vary both, as two configurations of the pair.
 - Load: a run uses 2 lanes, not the real board's 11.
 - Rulings and roles: replay holds them equal, so the suite says nothing about how a model behaves in a role activation.
-
-## 9. Tickets
-
-### B1. Yard's own tickets as a pool
-
-Done when:
-- [ ] E4's draw and frozen text read yard's own store and repo as their source, for a suite's `kind`, `tier`, strata and left-out rules (section 4) (tests on a fixture store).
-- [ ] `bench/<suite>/tasks/` is written from a seed, and drawing again with the same seed writes the same files (test).
-- [ ] The private-string scan runs on the written files and fails the draw on a match (test).
-
-### B2. `yard bench run` for a `run` suite
-
-Depends on B1. Done when:
-- [ ] `suite.toml` loads and is checked as section 3 sets: configurations, review family, host and providers with subscriptions (tests for each refusal).
-- [ ] The run starts eval.md section 8.2's second `yardd` with one mirror per ticket per configuration, through E2's scripts, and gives each configuration's tickets its `[models]` (test on a scratch pair).
-- [ ] The run waits for the coordinator's slots, and stops at `quota_cap` with the tickets not run recorded (tests with a fake quota reading).
-- [ ] E3's collection script writes each ticket's measures per configuration.
-
-Whichever of B2 and E5 (t-189) lands first builds section 8.2's start and stop script; the other reuses it.
-
-### B3. A `review` suite
-
-Depends on B1. Done when:
-- [ ] Each drawn diff's first-review findings carry their label of section 4, read from the store (test on a fixture round with one finding of each label).
-- [ ] `yard bench run` runs one review job per diff per configuration against the frozen head, with no mirror and no merge, and E3's blind strip gives the judges each finding without its configuration (tests).
-- [ ] The section 6 measures are written per diff and configuration.
-
-### B4. The report
-
-Depends on B2 or B3. Done when:
-- [ ] A script turns a run's measures into the tables of sections 6 and 7, names the result by section 7's rules, and writes `bench/<suite>/results/<run>.md` (test on fixture measures for each result).
-- [ ] models.md section 1 gains one row: a change to a step's list links a bench report or says why none was run.

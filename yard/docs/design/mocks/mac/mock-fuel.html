@@ -1,0 +1,229 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway: System, the whole of yard at a glance: yardd, the machines, the work, and fuel. Never committed as an example. -->
+<html lang="en"><head><meta charset="utf-8"><title>System</title>
+<style>
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
+/* tokens: mock-mac.html's, plus state inks and label chips */
+:root { --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff;
+  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --tint: rgba(30,90,68,.05);
+  --good: #2E7D4F; --bad: #B4412F; --lamp-ink: #7A5A00;
+  --lb-bug: #9B2C1F; --lb-bug-bd: #E5B4AC; --lb-bug-bg: #FBEDEA; --lb-urg: #8A5A00; --lb-urg-bd: #E8CF94; --lb-urg-bg: #FCF4E1; --lb-free: #33503F; --lb-free-bd: #BFD0C4; --lb-free-bg: #EEF4EF; }
+@media (prefers-color-scheme: dark) { :root { --ballast: #111613; --sheet: #161c18; --ink: #EEF1EC; --quiet: #93A097; --rule: #2A332D; --card: #1B221E;
+  --lamp-soft: #3A3115; --owner: #7FC8A4; --owner-ink: #111613; --tick: #6F8FF0; --tint: rgba(127,200,164,.06); color-scheme: dark;
+  --good: #6CC48F; --bad: #EC8A78; --lamp-ink: #F2CE5C;
+  --lb-bug: #F2A799; --lb-bug-bd: #6A3229; --lb-bug-bg: #2B1915; --lb-urg: #F2CE5C; --lb-urg-bd: #5E4A16; --lb-urg-bg: #2A2312; --lb-free: #A9D3BA; --lb-free-bd: #34503F; --lb-free-bg: #18241D; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--ballast); color: var(--ink); font: 400 15px/1.45 "Atkinson Hyperlegible Next", system-ui, sans-serif; overflow: hidden; }
+button, textarea, input { font: inherit; color: inherit; } button { cursor: pointer; }
+time, .num { font-family: system-ui, -apple-system, sans-serif; font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--tick); outline-offset: 2px; }
+a { color: var(--owner); }
+/* system page */
+:root { --fine: #3E9A63; --limit: #D99A06; --over: var(--bad); --track: #E3E7E1; --hatch: #CDD3CB; }
+@media (prefers-color-scheme: dark) { :root { --fine: #5BC48A; --limit: #F2B33D; --track: #262E29; --hatch: #39433C; } }
+/* glyph colours; each inner mark is 4.5:1 or better against its fill */
+:root { --g-good: #2E7D4F; --g-watch: #F2B705; --g-bad: #B4412F; --g-in-good: #FFFFFF; --g-in-watch: #3A2B00; --g-in-bad: #FFFFFF; --g-pause: #5F6B63; --g-in-pause: #FFFFFF; }
+@media (prefers-color-scheme: dark) { :root { --g-good: #5BC48A; --g-watch: #F2B33D; --g-bad: #F0605A; --g-in-good: #0E1410; --g-in-watch: #2A1F00; --g-in-bad: #1A0B0A; --g-pause: #93A097; --g-in-pause: #111613; --bad: #F0605A; --good: #5BC48A; } }
+.sys { max-width: 860px; margin: 0 auto; padding: 22px 28px 56px; }
+/* glyphs: check, warning, bang; always with words beside */
+.g { flex: none; width: 16px; height: 16px; display: inline-grid; place-items: center; vertical-align: -3px; }
+.g svg { width: 16px; height: 16px; }
+.mk { flex: none; width: 22px; height: 22px; display: inline-grid; place-items: center; font-style: normal; }
+.mk svg { width: 22px; height: 22px; }
+/* status + vitals */
+.status { display: flex; align-items: flex-start; gap: 12px; }
+.status .mk { margin-top: 2px; }
+.status .say { flex: 1; font-size: 18px; font-weight: 500; line-height: 1.4; color: var(--ink); }
+.btn { border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 5px 14px; font-size: 14px; white-space: nowrap; }
+.btn.pri { background: var(--owner); color: var(--owner-ink); border-color: var(--owner); font-weight: 700; }
+.vitals { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; margin: 10px 0 0 0; font-size: 13px; font-weight: 400; color: var(--ink); }
+.vitals > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.vitals.stale > span { color: var(--quiet); }
+.todo { margin: 6px 0 0 0; font-size: 13px; color: var(--ink); }
+.todo code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: color-mix(in srgb, var(--ink) 8%, transparent); border-radius: 4px; padding: 1px 5px; }
+.plain { margin: 6px 0 0 0; font-size: 12px; color: var(--quiet); }
+/* needs attention */
+.att { margin-top: 24px; border: 1px solid var(--rule); border-radius: 12px; background: var(--card); overflow: hidden; }
+.att .row { display: grid; grid-template-columns: 22px minmax(0, 1fr) 16px; gap: 4px 12px; align-items: start; padding: 10px 14px; }
+.att .row + .row { border-top: 1px solid var(--rule); }
+.att .row b { font-weight: 500; display: block; } .att .row small { color: var(--quiet); font-size: 13px; display: block; margin-top: 1px; }
+.chev { color: var(--quiet); width: 16px; height: 16px; margin-top: 3px; }
+.calm { margin-top: 16px; color: var(--quiet); font-size: 14px; }
+/* sections */
+.sect { border-top: 1px solid var(--rule); margin-top: 28px; padding-top: 22px; }
+.sect h2 { font-size: 16px; font-weight: 600; margin: 0 0 8px; display: flex; align-items: center; gap: 10px; }
+.sect h2 small { font-size: 13px; font-weight: 400; color: var(--quiet); }
+.sect h2 .sp { flex: 1; }
+.stale > :not(h2) { opacity: .5; } .stale h2 small::after { content: ", as of 16:42"; }
+/* tables */
+.tb { display: grid; font-size: 13px; }
+.tb > .h { display: contents; } .tb > .h > span { color: var(--quiet); font-size: 12px; padding: 0 14px 6px 0; } .tb > .h > span:last-child, .tb > .r > *:last-child { padding-right: 0; }
+.tb > .r { display: contents; }
+.tb > .r > * { padding-right: 14px; border-top: 1px solid var(--rule); display: flex; align-items: center; gap: 6px; min-width: 0; }
+.num, .tb .n { font-family: system-ui, -apple-system, sans-serif; font-variant-numeric: tabular-nums; }
+.q { color: var(--quiet); }
+/* machines */
+.mt { grid-template-columns: 96px 168px 64px 88px 116px 108px auto; column-gap: 0; }
+.mt > .r > * { height: 40px; padding-right: 10px; } .mt > .h > span { padding-right: 10px; }
+.mt .q, .mt .r > span > .q { white-space: nowrap; }
+.mt .nm { font-weight: 700; font-size: 14px; }
+.cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--g-good); flex: none; }
+.dots { display: inline-flex; gap: 4px; }
+.dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--fine); }
+.dots i.free { background: none; box-shadow: inset 0 0 0 1.5px var(--hatch); }
+.dots.full i:not(.free) { background: var(--limit); }
+.mt .off { grid-column: 2 / -1; color: var(--bad); font-weight: 700; }
+.mt .r.down > *:not(.nm):not(.off) { display: none; }
+.mt .r.down .nm { color: var(--quiet); }
+/* work */
+.seg a { text-decoration: none; } .seg .c { margin-left: 4px; }
+.wt { grid-template-columns: 58px minmax(0, 1fr) auto auto auto; column-gap: 0; }
+.wt.w3 { grid-template-columns: 58px minmax(0, 1fr) auto; }
+.wt > .r > * { min-height: 30px; padding: 5px 14px 5px 0; }
+.wt .r:first-child > *, .ft .r:first-child > * { border-top: 0; }
+.wt a.id { color: var(--quiet); text-decoration: none; } .wt a.id:hover { text-decoration: underline; }
+.wt .ti { line-height: 1.4; } .wt a.id { white-space: nowrap; }
+.wt .e { justify-content: flex-end; }
+/* fuel: runway from now to reset */
+.ft { grid-template-columns: 112px 78px 236px minmax(0, 1fr) auto; column-gap: 0; }
+.ft > .r > * { height: 36px; }
+.ft > .r.first > * { height: 48px; } .ft > .r.first > .rw { padding-bottom: 12px; }
+.ft .nm { font-weight: 700; }
+.ft .lft.risk { font-weight: 700; } .ft .lft:not(.risk) { color: var(--ink); }
+.rway { position: relative; width: 220px; height: 6px; border-radius: 3px; background: var(--track); }
+.rway .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--fine); }
+.rway.short .fill { background: var(--limit); border-radius: 3px 0 0 3px; }
+.rway.short .gap { position: absolute; top: 0; bottom: 0; right: 0; border-radius: 0 3px 3px 0; background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 5px); }
+.rway .stop { position: absolute; top: 50%; transform: translate(-50%, -50%); }
+.rway .lab { position: absolute; top: 10px; font-size: 11px; color: var(--quiet); }
+.rway .lab.r { right: 0; } .rway .lab.l { left: 0; }
+.ft .out.risk { color: var(--lamp-ink); font-weight: 700; }
+</style>
+<meta http-equiv="Cache-Control" content="no-cache">
+</head><body><div id="app"></div>
+<script src="cards-shell.js"></script>
+<script>
+// System. ?sys=paused | down; ?work=parked | waiting.
+// Machine, lane, park and queue numbers are yard status --json's. Titles not in the ticket list, running steps, elapsed times,
+// yardd facts, disk floors' margins and fuel burn rates are made up for the mock.
+const Q = SHELL.QS, SYS = Q.get("sys") || "", DOWN = SYS === "down", PAUSED = SYS === "paused", WORK = Q.get("work") || "running"; const BOXDOWN = Q.get("box") === "down";
+const NOW = 1796865864275; // Wed 9 Dec, 17:24
+const SVG = {
+  good: `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7.5" fill="var(--g-good)"/><path d="M4.8 8.3 7 10.4l4.2-4.6" fill="none" stroke="var(--g-in-good)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  watch: `<svg viewBox="0 0 16 16"><path d="M8 1.3 15.2 14H.8z" fill="var(--g-watch)" stroke="var(--g-watch)" stroke-width="1.2" stroke-linejoin="round"/><path d="M8 6v3.6" stroke="var(--g-in-watch)" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="11.8" r="1" fill="var(--g-in-watch)"/></svg>`,
+  bad: `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7.5" fill="var(--g-bad)"/><path d="M8 4.2v4.6" stroke="var(--g-in-bad)" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="11.4" r="1.1" fill="var(--g-in-bad)"/></svg>`,
+  pause: `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7.5" fill="var(--g-pause)"/><rect x="5.4" y="4.8" width="1.7" height="6.4" rx=".5" fill="var(--g-in-pause)"/><rect x="8.9" y="4.8" width="1.7" height="6.4" rx=".5" fill="var(--g-in-pause)"/></svg>`,
+  stale: `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.9" fill="none" stroke="var(--quiet)" stroke-width="1.3"/><path d="M5.2 8.3 7 10l3.8-4.1" fill="none" stroke="var(--quiet)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+};
+const TIP = { good: "Fine", watch: "Watch", bad: "Down", pause: "Paused", stale: "Last known, not current" };
+const g = (k, tip) => `<i class="g" title="${tip}">${SVG[k]}</i>`;
+const PAUSE = `<svg viewBox="0 0 12 12" fill="currentColor"><rect x="3" y="2.5" width="2" height="7" rx=".6"/><rect x="7" y="2.5" width="2" height="7" rx=".6"/></svg>`;
+const CHEV = `<svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
+const tk = id => `<a class="id n" href="mock-ticket.html?t=${id.slice(2)}">${id}</a>`;
+const tl = id => `<a href="mock-ticket.html?t=${id.slice(2)}">${id}</a>`;
+const ago = ms => { const m = Math.round((NOW - ms) / 60000); return m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.floor(m / 60)} h${m % 60 ? " " + (m % 60) + " min" : ""}` : `${Math.round(m / 1440)} days`; };
+
+// yard status --json, trimmed to what this page reads.
+const ST = {
+  hosts: [
+    { name: "the Mac", connected: true, worker: "91e0d53", threads: 4, lanes: [6, 6, 5], builds: [2, 2], slots: [1, 6], disk: [37, 20], mem: [6514, 19327] },
+    { name: "the box", connected: !BOXDOWN, worker: "91e0d53", threads: 4, lanes: [5, 5, 0], builds: [0, 2], slots: [0, 5], disk: [129, 20], mem: [29504, 32780] }],
+  running: [["t-473", "One merge at a time per repo: check and merge under one lock", "fixing round 1", "42 min"], ["t-350", "Readiness audit: P3 findings, and what a second repo needs", "review round 2", "1 h 5 min"],
+    ["t-283", "Harness 12: a permission prompt is put to the owner", "building", "18 min"], ["t-467", "RR11: a diagnosis may write its reproduction", "checking", "9 min"],
+    ["t-480", "A wait that starts while yardd is down retries from the first attempt", "asking design", "2 h 10 min"], ["t-481", "Reviews name the round they close", "building", "4 min"]],
+  parks: [["t-178", "job_failed", 1796857998114, "coordinator"], ["t-189", "job_failed", 1796621422571, "coordinator"], ["t-196", "job_failed", 1796858000220, "coordinator"], ["t-320", "ci_failed", 1796861767561, "coordinator"],
+    ["t-364", "job_failed", 1796761593150, "coordinator"], ["t-391", "stopped", 1796771872625, "flywheel"], ["t-424", "job_failed", 1796861383569, "coordinator"], ["t-428", "job_failed", 1796862860069, "coordinator"],
+    ["t-468", "job_failed", 1796862087838, "coordinator"], ["t-470", "job_failed", 1796857999188, "coordinator"], ["t-479", "job_failed", 1796863628669, "coordinator"]],
+  unplaced: [["t-196", "stopped by its park: unpark it first"], ["t-300", "all lanes on the Mac are taken"], ["t-310", "all lanes on the Mac are taken"], ["t-317", "all lanes on the Mac are taken"], ["t-326", "all lanes on the Mac are taken"]],
+};
+const TITLE = { "t-178": "Repos S3: build directories and checkouts per slot", "t-189": "Eval E5: the run", "t-196": "Roles R11: an activation delegates", "t-320": "App 21: files on a post",
+  "t-364": "yard post --seen: refuse a reply written against a stale read of the thread", "t-391": "Console 59: spacing: headings, day lines, channel entries",
+  "t-424": "Flakes handle themselves: rerun failed tests once, record and file flakes", "t-428": "Hermetic tests: child processes and temp dirs get only what the test sets",
+  "t-468": "Host fails test: activity_merges_todays_events_and_posts_newest_first", "t-470": "Shrink main's largest stack frames so Linux tests stop overflowing",
+  "t-479": "The viewer test fails under load", "t-300": "App 7: cards", "t-310": "App 18: keeping up with Rune", "t-317": "App 20: search", "t-326": "App 22: Settings" };
+const REASON = { job_failed: "job failed", ci_failed: "CI failed", stopped: "stopped" };
+
+// 1. status sentence, vitals strip, plain facts
+const status = DOWN ? [`bad`, `yardd is not answering since 16:42. Nothing is running.`]
+  : PAUSED ? [`pause`, `Yard is paused: the owner paused it for a yardd deploy at 16:30. Nothing new starts; running jobs finish.`]
+  : [`watch`, `Yard is running, with one thing to watch: reviews cannot finish until ${tl("t-483")} merges.`];
+const smark = k => `<i class="mk" title="${TIP[k]}">${SVG[k]}</i>`;
+const conn = ST.hosts.filter(h => h.connected).length;
+// Down: yardd cannot vouch for anything now, so the strip shows the last known values, greyed.
+const vitals = DOWN ? [["stale", "main green"], ["stale", "backup at 16:30"], ["stale", `${ST.hosts.length} machines connected`]]
+  : [["good", "yardd up 3 h"], ["good", "main green"], ["good", "backup 12 min ago"],
+     conn === ST.hosts.length ? ["good", `${conn} machines connected`] : ["bad", `${conn} of ${ST.hosts.length} machines connected`],
+     ["watch", "flywheel silent 2 h 40 min"]];
+const head = `<div class="status">${smark(status[0])}<div class="say">${status[1]}</div>${PAUSED ? `<button class="btn pri">Resume</button>` : ""}</div>
+<div class="vitals num${DOWN ? " stale" : ""}">${DOWN ? `<span>Last known at 16:42</span>` : ""}${vitals.map(([k, t]) => `<span>${g(k, TIP[k])}${t}</span>`).join("")}</div>
+${DOWN ? `<div class="todo">Start it on the Mac with <code>yard up</code>. The 6 running jobs pick up where they left off.</div>` : ""}
+<div class="plain num">Version 91e0d53, deployed 13:50 by switchyard. Database 412 MB.</div>`;
+
+// 2. needs attention
+const att = DOWN ? [] : [...(BOXDOWN ? [["bad", "The box is not connected since 16:42", "Its 5 lanes are idle; their tickets wait."]] : []),
+  ["watch", "Reviews cannot finish", `${tl("t-483")} fixes it; the coordinator reviews and merges it by hand. 5 tickets are parked behind it.`],
+     ["watch", "Claude's weekly quota runs out Thursday evening, two days before it resets", "Yard is sending builds to Codex first."],
+     ["watch", "All 6 lanes on the Mac are taken; 5 tickets wait for one", `${tl("t-300")}, ${tl("t-310")}, ${tl("t-317")}, ${tl("t-326")} wait for a lane; ${tl("t-196")} waits on its park.`]];
+const attn = DOWN ? "" : att.length ? `<div class="att">${att.map(([k, b, s]) => `<div class="row">${smark(k)}<div><b>${b}</b><small>${s}</small></div>${CHEV}</div>`).join("")}</div>`
+  : `<p class="calm">Nothing needs attention.</p>`;
+
+const sect = (id, h, sum, body, right = "") => `<section class="sect${DOWN ? " stale" : ""}" id="${id}"><h2>${h} <small>${sum}</small><span class="sp"></span>${right}</h2>${body}</section>`;
+
+// 3. machines: one row each
+// Dots only; the count is in the tooltip. Amber only when tickets wait for this resource.
+const dots = ([u, c, w = 0], what) => {
+  const say = `${u} of ${c} ${what}${c === 1 ? "" : "s"} in use${w ? `, ${w} tickets waiting` : ""}`;
+  return `<span class="dots${w ? " full" : ""}" title="${say}" aria-label="${say}" role="img">${Array.from({ length: c }, (_, i) => `<i class="${i < u ? "" : "free"}"></i>`).join("")}</span>${w ? `<span class="q">+${w} waiting</span>` : ""}`;
+};
+const machine = h => {
+  const [free, floor] = h.disk, dk = free < floor ? "bad" : free < 2 * floor ? "watch" : "good";
+  const mp = h.mem[0] / h.mem[1], mk = mp < .1 ? "bad" : mp < .2 ? "watch" : "good";
+  const name = `<span class="nm">${h.connected ? `<span class="cdot" title="Connected"></span>` : g("bad", "Not connected")}${h.name}</span>`;
+  if (!h.connected) return `<div class="r down">${name}<span class="off">not connected since 16:42</span></div>`;
+  return `<div class="r">${name}<span>${dots(h.lanes, "lane")}</span><span>${dots(h.builds, "build")}</span><span>${dots(h.slots, "job slot")}</span>
+    <span class="n" title="Floor: ${floor} GB free">${g(dk, dk === "good" ? "Well above the floor" : dk === "watch" ? `Within twice the ${floor} GB floor` : `Under the ${floor} GB floor`)}${free} GB free</span>
+    <span class="n" title="${Math.round(mp * 100)}% free">${g(mk, mk === "good" ? "Fine" : "Low")}${Math.round(h.mem[0] / 1024)} GB free</span>
+    <span class="q n">${h.worker}, ${h.threads} threads</span></div>`;
+};
+const machines = sect("machines", "Machines", conn === ST.hosts.length ? `${conn} connected` : `${conn} of ${ST.hosts.length} connected`,
+  `<div class="tb mt"><div class="h"><span>Machine</span><span>Lanes</span><span>Builds</span><span>Jobs</span><span>Disk</span><span>Memory</span><span>Worker</span></div>${ST.hosts.map(machine).join("")}</div>`);
+
+// 4. work: one list at a time
+const seg = `<span class="seg">${[["running", "Running", ST.running.length], ["parked", "Parked", ST.parks.length], ["waiting", "Waiting", ST.unplaced.length]]
+  .map(([k, l, n]) => `<a href="?work=${k}${SYS ? "&sys=" + SYS : ""}${BOXDOWN ? "&box=down" : ""}" class="${WORK === k ? "on" : ""}">${l}<span class="c num">${n}</span></a>`).join("")}</span>`;
+const rows = WORK === "parked"
+  ? `<div class="tb wt">${[...ST.parks].sort((a, b) => b[2] - a[2]).map(([id, r, since, who]) => `<div class="r">${tk(id)}<span class="ti">${TITLE[id]}</span><span class="q">${REASON[r]}</span><span class="q">${who}</span><span class="q n e">${ago(since)}</span></div>`).join("")}</div>`
+  : WORK === "waiting"
+  ? `<div class="tb wt w3">${ST.unplaced.map(([id, why]) => `<div class="r">${tk(id)}<span class="ti">${TITLE[id]}</span><span class="q">${why}</span></div>`).join("")}</div>`
+  : `<div class="tb wt">${ST.running.map(([id, t, s, el]) => `<div class="r">${tk(id)}<span class="ti">${t}</span><span class="q">${s}</span><span class="q">the Mac</span><span class="q n e">${el}</span></div>`).join("")}</div>`;
+const work = sect("work", "Work", `${ST.running.length} running, ${ST.parks.length} parked, ${ST.unplaced.length} waiting`, rows, seg);
+
+// 5. fuel: the runway is now to reset; the fill is how long the quota lasts at the current rate.
+// left is QuotaBar's reading; burn per day and days to reset are illustrative.
+const DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const when = days => { const d = new Date(NOW + days * 864e5), h = d.getHours(); return `${DAY[d.getDay()]} ${h < 12 ? "morning" : h < 17 ? "afternoon" : h < 22 ? "evening" : "night"}`; };
+const FUEL = [["Claude", 39, 35, 3.1, "Sat"], ["Claude Fable", 84, 6, 3.1, "Sat"], ["Codex", 95, 2, 5.5, "Mon"],
+  ["Muse", 86, 4, 3.1, "Sat"], ["OpenCode Go", 58, 1.5, 21, "29 Dec"], ["Cursor", 98, 0.1, 17, "25 Dec"]]
+  .map(([n, left, burn, days, reset]) => ({ n, left, burn, days, reset, lasts: left / burn, spare: left - burn * days }))
+  .sort((a, b) => a.spare - b.spare);
+const fuelRow = (f, i) => {
+  const short = f.lasts < f.days, pct = Math.min(1, f.lasts / f.days) * 100, early = Math.round(f.days - f.lasts);
+  const tip = `${f.burn}% a day over the last 24 hours`;
+  return `<div class="r${i === 0 ? " first" : ""}" title="${tip}"><span class="nm">${f.n}</span><span class="n lft${short ? " risk" : ""}">${f.left}% left</span>
+    <span class="rw"><div class="rway${short ? " short" : ""}" title="${short ? `Runs out ${when(f.lasts)}, ${early} days before its reset` : `Lasts to its reset`}"><div class="fill" style="width:${pct}%"></div>${short ? `<div class="gap" style="width:${100 - pct}%"></div><span class="stop" style="left:${pct}%">${g("watch", "Runs out here")}</span>` : ""}
+    ${i === 0 ? `<span class="lab l">now</span><span class="lab r">reset</span>` : ""}</div></span>
+    <span class="out${short ? " risk" : " q"}">${short ? `${g("watch", "Runs out before its reset")}runs out ${when(f.lasts)}, ${early} days early` : `lasts, ${Math.round(f.spare)}% to spare`}</span>
+    <span class="q">resets ${f.reset}</span></div>`;
+};
+const risk = FUEL.filter(f => f.lasts < f.days).length;
+const fuel = sect("fuel", "Fuel", `${risk} of ${FUEL.length} runs out before its reset`, `<div class="tb ft">${FUEL.map(fuelRow).join("")}</div>`);
+
+const word = DOWN ? "down" : PAUSED ? "paused" : "running";
+document.getElementById("app").innerHTML = SHELL.side("system") + `
+<main class="pane"><div class="top"><span class="tl"><b>System</b><small>${word}</small></span></div><div class="scroll"><div class="sys">
+${head}${attn}${machines}${work}${fuel}
+</div></div></main>`;
+SHELL.shadow();
+</script></body></html>

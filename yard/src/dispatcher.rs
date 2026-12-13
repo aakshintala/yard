@@ -998,6 +998,7 @@ impl Dispatcher {
         if !self.shared.reads_local_gauges() {
             return;
         }
+        let _disk = self.shared.disk.lock().unwrap_or_else(|e| e.into_inner());
         for (name, host) in &self.config.hosts {
             if !self.config.remote(name) {
                 let gauges = host.guards().read(&self.config.worktrees);
