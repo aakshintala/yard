@@ -765,9 +765,15 @@ fn the_icon_file_holds_each_layer_in_each_look() {
         // highlight stays clipped to the Y, so a layer that spills outside the Y, or a missing
         // sleeper or arm, shows as a difference.
         let (b0, b1, i0, i1, io, hl, ho, sl) = [
-            ("#f4f8fc", "#cfdff0", "#3a4c60", "#141d27", ".92", "#fff", ".2", "#e6ebf0"),
-            ("#4a5566", "#262d38", "#ffffff", "#e3eaf2", "1", "#33445a", ".38", "#323a47"),
-            ("#2b2b2e", "#111113", "#f2f2f2", "#b8b8b8", ".92", "#fff", ".2", "#1a1a1c"),
+            (
+                "#f4f8fc", "#cfdff0", "#3a4c60", "#141d27", ".92", "#fff", ".2", "#e6ebf0",
+            ),
+            (
+                "#4a5566", "#262d38", "#ffffff", "#e3eaf2", "1", "#33445a", ".38", "#323a47",
+            ),
+            (
+                "#2b2b2e", "#111113", "#f2f2f2", "#b8b8b8", ".92", "#fff", ".2", "#1a1a1c",
+            ),
         ][i];
         let grad = |id: &str, c0: &str, c1: &str| {
             format!(
@@ -794,12 +800,18 @@ fn the_icon_file_holds_each_layer_in_each_look() {
             .zip(want.data())
             .filter(|(a, b)| a.abs_diff(**b) > 6)
             .count();
-        assert!(off < 200, "{look}: {off} channel values differ from the old drawing");
+        assert!(
+            off < 200,
+            "{look}: {off} channel values differ from the old drawing"
+        );
         if look == "tinted" {
             for p in pixmap.pixels() {
                 let c = p.demultiply();
                 let v = [c.red(), c.green(), c.blue()];
-                assert!(v.iter().max().unwrap() - v.iter().min().unwrap() <= 4, "{look}: {v:?}");
+                assert!(
+                    v.iter().max().unwrap() - v.iter().min().unwrap() <= 4,
+                    "{look}: {v:?}"
+                );
             }
         }
     }
