@@ -268,7 +268,8 @@ The change should not be made. The taker reads the workflow edit and rules that 
 
 | Unpark of a `workflow_edit` park | The remote branch's head | What happens |
 |---|---|---|
-| Plain, or with a ruling | Equals the head the park recorded | As identities.md: `yardd` records `Pushed` and goes on. A ruling is recorded as a decision |
+| Plain | Equals the head the park recorded | As identities.md: `yardd` records `Pushed` and goes on |
+| With `--ruling` | Equals the head the park recorded | Refused, and the park stays: the change is already pushed, so a send-back would not undo it and recording the push would go on against the ruling. The refusal names the plain unpark (t-618) |
 | With `--ruling` | Is what it was when the ticket parked (nothing pushed) | A fix job starts on the job that made the head, with the ruling and the park's `paths` in its brief. Its commit goes to the local check and then to the push step, which compares again: no workflow change pushes as any head does, and a workflow change parks `workflow_edit` again |
 | Plain | Is what it was when the ticket parked | Refused, naming both shas, as today |
 | Either | Anything else | Refused, naming the three shas: someone pushed a commit that is not the parked head |
