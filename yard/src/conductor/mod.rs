@@ -16,15 +16,15 @@ pub mod pipeline;
 pub mod pipeline_load;
 mod position;
 pub mod review_gate;
-mod rounds;
+pub(crate) mod rounds;
 mod step;
 mod supersede;
 mod workflow_edit;
 
 pub use adopt::adopt;
 pub use drive::{
-    Conductor, ConductorError, Config, EXISTING_WORK_BRIEF, Report, checks_queued,
-    ends_by_form, ends_only_through_tool, is_reviewer, run_outcome,
+    Conductor, ConductorError, Config, EXISTING_WORK_BRIEF, Report, checks_queued, ends_by_form,
+    ends_only_through_tool, is_reviewer, run_outcome,
 };
 pub(crate) use drive::{amendment_items, decision_amendment};
 pub use event::{Event, default_review_node};
