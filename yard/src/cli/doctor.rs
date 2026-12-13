@@ -16,7 +16,9 @@ use clap::Parser;
 use crate::config::{Config, Harness};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
-use crate::ports::job_runner::live::{MERGE_BRIEF, MERGE_REVIEW_BRIEF, TASK_QUESTIONS_BRIEF};
+use crate::ports::job_runner::live::{
+    MERGE_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, RESUMED_BRIEF, TASK_QUESTIONS_BRIEF,
+};
 
 /// One thing checked and what is wrong with it, if anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,8 +61,8 @@ fn job_api_check(config: &Config) -> Check {
 }
 
 /// The brief files `prepare` reads: one per model job kind, the merge
-/// repair brief, and the activation preamble
-/// `yard activation brief` reads.
+/// repair brief, the sections the runner and the conductor add, and the
+/// activation and stand-up files `yard activation brief` reads.
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
@@ -78,10 +80,15 @@ pub fn brief_files() -> Vec<String> {
             MERGE_BRIEF,
             MERGE_REVIEW_BRIEF,
             TASK_QUESTIONS_BRIEF,
+            REPAIR_BRIEF,
+            RESUMED_BRIEF,
+            crate::conductor::EXISTING_WORK_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
             crate::standup::BRIEF_FILE,
+            crate::standup::CHAIR_FILE,
+            crate::standup::READ_FILE,
         ]
         .map(str::to_string),
     );

@@ -182,6 +182,8 @@ key_path = "keys/reviewer.pem"
 # Where the job runner keeps one dir per job.
 state = "jobs"
 # The brief templates, one <kind>.md per model job kind (yard/briefs).
+# A repo may name its own directory with briefs in its table: a file there
+# wins over the same file here for that repo's jobs (docs/design/repos.md).
 briefs = "briefs"
 # The directory of ticket.md and pr.md, the parts a ticket opens with and the
 # PR body's shape (yard/templates; docs/design/descriptions.md, section 7).

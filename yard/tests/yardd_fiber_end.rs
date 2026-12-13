@@ -100,7 +100,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
         path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
-        briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
         models: Default::default(),
         check: "true".to_string(),
         check_tests: None,

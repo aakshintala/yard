@@ -2753,7 +2753,8 @@ fn activation_command(
     {
         let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
         let chair = role == store.standup_chair();
-        let part = crate::standup::part(&text, standup, id, chair).map_err(CliError::Usage)?;
+        let ask = read(&config.jobs.briefs.join(crate::standup::ask_file(chair)))?;
+        let part = crate::standup::part(&text, &ask, standup, id).map_err(CliError::Usage)?;
         crate::standup::into_brief(&mut brief, part);
     }
     let text = brief.text();
@@ -3606,6 +3607,7 @@ pub fn live_ports(
         receipt_days: 3,
         ticket_template: None,
         pr_template: None,
+        briefs: None,
         job_build_dir: crate::config::JobBuildDir::Slot,
         cache_max_gb: None,
     });
@@ -3620,7 +3622,7 @@ pub fn live_ports(
         yard: yard.to_path_buf(),
         path: config.jobs.path.clone().into(),
         state: config.jobs.state.clone(),
-        briefs: config.jobs.briefs.clone(),
+        briefs: crate::briefs::Briefs::new(&config.jobs.briefs, repo.briefs.as_deref()),
         models: models(&config.models),
         base_branch: repo.base_branch.clone(),
         clones: config.clones.clone(),
@@ -6874,6 +6876,7 @@ fn run_pass(
                 |repo| env.config.repo_check_timeout(repo),
             ),
             pr_template: env.config.templates.pr(&repo).clone(),
+            briefs: env.config.briefs_for(&repo),
             title_max: env.config.tickets.title_max,
             failed_test_pattern: env
                 .config
