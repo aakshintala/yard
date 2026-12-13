@@ -42,6 +42,15 @@ pub struct FakeGitHub {
     await_loss: Cell<bool>,
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
+    /// How the next merge call times out: the state it leaves the PR in,
+    /// and how many PR reads after it fail.
+    merge_times_out: Cell<Option<(PrState, u32)>>,
+    /// Run before every PR read, answered or not.
+    on_read: RefCell<Option<Box<dyn FnMut() + Send>>>,
+    /// How many of the next PR reads fail, as GitHub not answering does.
+    read_failures: Cell<u32>,
+    /// How many PR reads were asked, answered or not.
+    pr_reads: Cell<u32>,
     die_after_rerun: Cell<bool>,
     die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
@@ -128,6 +137,10 @@ impl FakeGitHub {
             await_loss: Cell::new(false),
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
+            merge_times_out: Cell::new(None),
+            on_read: RefCell::new(None),
+            read_failures: Cell::new(0),
+            pr_reads: Cell::new(0),
             die_after_rerun: Cell::new(false),
             die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
@@ -495,6 +508,30 @@ impl FakeGitHub {
         self.die_after_merge.set(true);
     }
 
+    /// Make the next `merge` time out with no answer, leaving the PR
+    /// `state`: merged (GitHub took it), open (it never arrived) or closed
+    /// (closed by hand meanwhile). The `failed_reads` PR reads after it
+    /// fail, as [`FakeGitHub::fail_next_reads`].
+    pub fn time_out_next_merge(&self, state: PrState, failed_reads: u32) {
+        self.merge_times_out.set(Some((state, failed_reads)));
+    }
+
+    /// Run `act` before every PR read from now on.
+    pub fn on_read(&self, act: impl FnMut() + Send + 'static) {
+        *self.on_read.borrow_mut() = Some(Box::new(act));
+    }
+
+    /// Make the next `reads` PR reads fail, as GitHub not answering does;
+    /// `u32::MAX` for every one.
+    pub fn fail_next_reads(&self, reads: u32) {
+        self.read_failures.set(reads);
+    }
+
+    /// How many PR reads were asked so far, answered or not.
+    pub fn pr_reads(&self) -> u32 {
+        self.pr_reads.get()
+    }
+
     /// Make the next `rerun_failed` ask for the rerun and then fail, as a
     /// pass that died after GitHub accepted it and before it was recorded.
     pub fn die_after_next_rerun(&self) {
@@ -680,6 +717,17 @@ impl GitHub for FakeGitHub {
     }
 
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        self.pr_reads.set(self.pr_reads.get() + 1);
+        if let Some(act) = self.on_read.borrow_mut().as_mut() {
+            act();
+        }
+        let failures = self.read_failures.get();
+        if failures > 0 {
+            if failures != u32::MAX {
+                self.read_failures.set(failures - 1);
+            }
+            return Err(failed(format!("reading #{pr} timed out")));
+        }
         let mut snapshot = self.prs.borrow()[self.index(pr)?].clone();
         snapshot.draft = self.is_draft(pr);
         Ok(snapshot)
@@ -779,6 +827,21 @@ impl GitHub for FakeGitHub {
         let index = self.index(pr)?;
         let mut prs = self.prs.borrow_mut();
         let snapshot = &mut prs[index];
+        let timed_out = || failed(format!("merging #{pr} timed out after 30s"));
+        match self.merge_times_out.get() {
+            Some((PrState::Open, reads)) => {
+                self.merge_times_out.set(None);
+                self.read_failures.set(reads);
+                return Err(timed_out());
+            }
+            Some((PrState::Closed, reads)) => {
+                self.merge_times_out.set(None);
+                self.read_failures.set(reads);
+                snapshot.state = PrState::Closed;
+                return Err(timed_out());
+            }
+            _ => {}
+        }
         let approved = self
             .statuses
             .borrow()
@@ -810,6 +873,10 @@ impl GitHub for FakeGitHub {
         self.squashes.borrow_mut().push((pr, squash.clone()));
         if self.die_after_merge.replace(false) {
             return Err(failed(format!("the pass died after merging #{pr}")));
+        }
+        if let Some((_, reads)) = self.merge_times_out.take() {
+            self.read_failures.set(reads);
+            return Err(timed_out());
         }
         Ok(commit)
     }

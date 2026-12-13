@@ -17655,3 +17655,157 @@ fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
     approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
 }
+
+/// t-565: a merge call that errors after GitHub took it is read back before
+/// the merge lock is released: the PR reads as merged, so the merge is
+/// recorded and the lock is not let go with the outcome unknown.
+#[test]
+fn a_merge_call_that_errors_but_merged_is_recorded_before_the_lock_is_released() {
+    let (world, _) = file_world("merge-timeout-readback");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.die_after_next_merge();
+
+    let _ = drive_with(&world, &merge_checked(&world), ticket);
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+}
+
+/// t-565: before each PR read, whether `repo`'s merge lock is held live by
+/// `ticket`, read through the database file: one entry per read.
+fn lock_at_reads(world: &World, repo: &str, ticket: TicketId) -> Arc<Mutex<Vec<bool>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (db, clock, repo) = (
+        world.passes.join("yard.db"),
+        world.clock.clone(),
+        repo.to_string(),
+    );
+    let (db, log) = (rusqlite::Connection::open(db).unwrap(), seen.clone());
+    let db = Mutex::new(db);
+    world.github.on_read(move || {
+        let held: Option<(i64, i64)> = db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT ticket_id, expires_at FROM merge_locks WHERE repo = ?1",
+                [&repo],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        let live = held.is_some_and(|(id, ends)| id == ticket.0 && ends > clock.now().0);
+        log.lock().unwrap().push(live);
+    });
+    seen
+}
+
+/// t-565 (D-565-1): a read-back that answers on its third try goes on, the
+/// lock held and live through the 5s and 10s waits, and the merge recorded.
+#[test]
+fn a_merge_read_back_that_answers_on_the_third_try_records_the_merge() {
+    let (world, _) = file_world("merge-readback-third");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.time_out_next_merge(PrState::Merged, 2);
+    let seen = lock_at_reads(&world, &repo, ticket);
+    let start = world.clock.now();
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+    assert_eq!(world.github.squashes().len(), 1);
+    assert!(world.clock.now().0 - start.0 >= 15_000);
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.ends_with(&[true, true, true]), "{seen:?}");
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+}
+
+/// t-565 (D-565-1): a read-back that never answers keeps the lock, renewed,
+/// for 10 minutes, then parks `job_failed` at the merge step and only then
+/// lets it go. The ticket's next pass reads the PR before anything else and
+/// makes no merge call until GitHub answers; then it records the merge.
+#[test]
+fn a_merge_read_back_that_never_answers_parks_and_then_reads_first() {
+    let (world, _) = file_world("merge-readback-never");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.time_out_next_merge(PrState::Merged, u32::MAX);
+    let seen = lock_at_reads(&world, &repo, ticket);
+    let start = world.clock.now();
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+
+    let Outcome::Park(report) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        (report.step, report.reason),
+        (Step::Merge, ParkReason::JobFailed)
+    );
+    assert!(
+        report.seen.contains("merge state unknown"),
+        "{}",
+        report.seen
+    );
+    assert!(world.clock.now().0 - start.0 >= 600_000);
+    // Reads at 0s, 5s, 15s, 35s, nine 60s on and at 600s: 14, all locked.
+    let at_reads = seen.lock().unwrap().clone();
+    assert!(
+        at_reads.len() >= 14 && at_reads.ends_with(&[true; 14]),
+        "{at_reads:?}"
+    );
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+
+    unpark(&world, ticket);
+    let reads = world.github.pr_reads();
+    assert!(merge_checked(&world).run(ticket).is_err());
+    assert_eq!(world.github.pr_reads(), reads + 1);
+    assert_eq!(world.github.squashes().len(), 1);
+
+    world.github.fail_next_reads(0);
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+    assert_eq!(world.github.squashes().len(), 1);
+}
+
+/// t-565: a merge call that errors with the PR still open releases the lock
+/// and fails the pass as before; the next pass merges. One closed meanwhile
+/// parks `pr_closed`, the lock released (D-565-1).
+#[test]
+fn a_merge_read_back_that_finds_the_pr_open_or_closed_lets_the_lock_go() {
+    let (world, _) = file_world("merge-readback-open");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.time_out_next_merge(PrState::Open, 0);
+    assert!(merge_checked(&world).run(ticket).is_err());
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    let (world, _) = file_world("merge-readback-closed");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.time_out_next_merge(PrState::Closed, 0);
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+    let Outcome::Park(report) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        (report.step, report.reason),
+        (Step::Merge, ParkReason::PrClosed)
+    );
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+}

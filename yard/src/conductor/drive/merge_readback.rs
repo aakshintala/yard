@@ -1,0 +1,146 @@
+//! A merge call that errors with no clear refusal (a timeout, a dropped
+//! connection, a 5xx) may still have merged: GitHub can take the request
+//! and finish it after the answer is lost. The PR's state is read back
+//! while the repo's merge lock is still held, so no other ticket checks and
+//! merges against a main that is about to move (t-565, D-565-1).
+//!
+//! - Merged: the merge is recorded, and only then is the lock released.
+//! - Open: nothing merged; the lock is released and the merge is tried
+//!   again as for any failed call.
+//! - Closed and not merged: the lock is released and the ticket parks
+//!   `pr_closed`, as any PR closed without merging does.
+//! - No answer: the lock is kept, its lease renewed, and the read tried
+//!   again after 5s, 10s, 20s, then every 60s. After 10 minutes the ticket
+//!   parks `job_failed` at the merge step with [`MERGE_UNKNOWN`], and the
+//!   lock is released only once that park is recorded. The ticket's next
+//!   pass reads the PR before any step, as every pass does, so it takes no
+//!   merge step until GitHub answers.
+
+use std::time::Duration;
+
+use super::{Conductor, Halt, MergeLock};
+use crate::conductor::step::{ParkReason, ParkReport, Step};
+use crate::ports::PortError;
+use crate::ports::github::{GitHub, PrSnapshot, PrState};
+use crate::store::Ticket;
+use crate::types::{CommitSha, PrNumber};
+
+/// The park's detail when GitHub never answered the read-back.
+pub const MERGE_UNKNOWN: &str = "merge state unknown: GitHub did not answer the read-back";
+
+/// The waits between read-backs that fail: then every 60s.
+const BACKOFF: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+];
+const EVERY: Duration = Duration::from_secs(60);
+
+/// How long the read-back is tried before the outcome is parked unknown.
+const BOUND: Duration = Duration::from_secs(10 * 60);
+
+/// Whether a merge call's error leaves its outcome unknown: GitHub refused
+/// nothing in words, so it may have merged.
+pub(super) fn unanswered(error: &PortError) -> bool {
+    matches!(
+        error,
+        PortError::Failed { .. } | PortError::RateLimited { .. }
+    )
+}
+
+impl Conductor<'_> {
+    /// Read `pr` back after its merge call failed with `error`, under
+    /// `lock`, which the caller releases when this returns. The merge
+    /// commit when the PR merged; otherwise the halt the pass ends with,
+    /// a park already recorded when the outcome is unknown.
+    pub(super) fn read_back_merge(
+        &self,
+        ticket: &Ticket,
+        pr: PrNumber,
+        lock: &MergeLock<'_>,
+        error: PortError,
+    ) -> Result<CommitSha, Halt> {
+        let github = self.github.for_ticket(ticket.id);
+        let mut waited = Duration::ZERO;
+        let mut tries = 0;
+        loop {
+            match github.fetch_pr(&ticket.repo, pr) {
+                Ok(PrSnapshot {
+                    state: PrState::Merged,
+                    merge_commit: Some(commit),
+                    ..
+                }) => return Ok(commit),
+                // Merged, with no merge commit shown yet: still unknown.
+                Ok(PrSnapshot {
+                    state: PrState::Merged,
+                    ..
+                }) => {}
+                Ok(PrSnapshot {
+                    state: PrState::Open,
+                    ..
+                }) => return Err(error.into()),
+                Ok(PrSnapshot {
+                    state: PrState::Closed,
+                    ..
+                }) => {
+                    return Err(Halt::Park(ParkReport {
+                        step: Step::Merge,
+                        reason: ParkReason::PrClosed,
+                        seen: "the pull request was closed without merging".to_string(),
+                        logs: Vec::new(),
+                    }));
+                }
+                Err(read) => eprintln!(
+                    "yardd: reading {}'s PR #{} back after its merge call failed ({error}): {read}",
+                    ticket.id, pr.0
+                ),
+            }
+            if waited >= BOUND {
+                break;
+            }
+            let wait = BACKOFF.get(tries).copied().unwrap_or(EVERY);
+            let wait = wait.min(BOUND - waited);
+            self.wait_holding(ticket, lock, wait)?;
+            waited += wait;
+            tries += 1;
+        }
+        let mut report = ParkReport {
+            step: Step::Merge,
+            reason: ParkReason::JobFailed,
+            seen: MERGE_UNKNOWN.to_string(),
+            logs: Vec::new(),
+        };
+        let (name, payload) = self.parked_row(&mut report)?;
+        self.store
+            .append_held(self.held(ticket.id), &name, &payload)?;
+        Err(Halt::Parked(report))
+    }
+
+    /// Let `wait` pass with the merge lock and the ticket's claim renewed
+    /// at a third of the shorter lease, as the lock's keeper does: the
+    /// keeper keeps it on a real clock, and these renewals on any clock.
+    fn wait_holding(
+        &self,
+        ticket: &Ticket,
+        lock: &MergeLock<'_>,
+        wait: Duration,
+    ) -> Result<(), Halt> {
+        let config = self.config();
+        let step = (lock.lease.min(config.lease) / 3).max(Duration::from_millis(1));
+        let mut left = wait;
+        while !left.is_zero() {
+            let now = step.min(left);
+            self.store.sleep(now);
+            left -= now;
+            if !lock.renew()? {
+                eprintln!(
+                    "yardd: {}'s merge lock on {} could not be renewed during the read-back",
+                    ticket.id, ticket.repo
+                );
+            }
+            self.store
+                .renew_claim(ticket.id, &config.holder, config.lease)?;
+        }
+        Ok(())
+    }
+}

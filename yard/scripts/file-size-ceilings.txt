@@ -220,3 +220,7 @@
 12606 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
 12635 yard/tests/service.rs
+# t-565: Store::sleep, so the merge read-back's backoff waits on the store's clock (a fake one in tests)
+1691 yard/src/store/mod.rs
+# t-565: tests that a merge call which times out is read back before the merge lock goes (merged, third try, never, open, closed); they need this file's World and merge helpers
+17811 yard/tests/end_to_end.rs

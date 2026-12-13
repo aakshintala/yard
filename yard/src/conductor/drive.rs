@@ -44,6 +44,7 @@ use crate::types::{
 };
 use serde_json::json;
 
+mod merge_readback;
 mod strays;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2466,10 +2467,18 @@ impl Conductor<'_> {
                         self.append(ticket.id, &event)?;
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
+                    // No clear refusal: GitHub may have merged. The PR is
+                    // read back, the lock held, before it is let go (t-565).
+                    Err(error) if merge_readback::unanswered(&error) => match &lock {
+                        Some(held) => self.read_back_merge(ticket, pr, held, error)?,
+                        None => return Err(error.into()),
+                    },
                     merged => merged?,
                 };
+                // Recorded before the lock goes (t-565).
+                self.append(ticket.id, &Event::Merged { pr, commit })?;
                 drop(lock);
-                Event::Merged { pr, commit }
+                return Ok(());
             }
             Step::AfterMerge => return self.after_merge(ticket, facts),
         };
