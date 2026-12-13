@@ -69,25 +69,24 @@ fn resolve(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use crate::testing::{TempDir, command};
 
-    /// A git checkout and a directory beside it, in a fresh temp dir.
-    fn checkout(name: &str) -> (PathBuf, PathBuf) {
-        let base =
-            std::env::temp_dir().join(format!("yard-form-path-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+    /// A git checkout and a directory beside it, in a fresh temp dir the
+    /// returned guard removes when the test ends.
+    fn checkout(name: &str) -> (TempDir, PathBuf, PathBuf) {
+        let base = TempDir::new("form-path", name);
         let tree = base.join("tree");
         let outside = base.join("tmp");
         std::fs::create_dir_all(tree.join("sub")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        let init = Command::new("git")
+        let init = command("git")
             .arg("init")
             .arg("-q")
             .arg(&tree)
             .status()
             .unwrap();
         assert!(init.success());
-        (tree, outside)
+        (base, tree, outside)
     }
 
     fn refusal(form: &Path, cwd: &Path, tree: &Path) -> String {
@@ -96,7 +95,7 @@ mod tests {
 
     #[test]
     fn a_form_inside_the_worktree_is_refused_naming_both_paths() {
-        let (tree, _) = checkout("inside");
+        let (_base, tree, _) = checkout("inside");
         let root = std::fs::canonicalize(&tree).unwrap();
         let typed = tree.join("x.json");
         let text = refusal(&typed, &tree, &tree);
@@ -123,7 +122,7 @@ mod tests {
 
     #[test]
     fn dot_dot_and_symlinks_into_the_worktree_are_refused() {
-        let (tree, outside) = checkout("links");
+        let (_base, tree, outside) = checkout("links");
         let root = std::fs::canonicalize(&tree).unwrap();
         // `..` that climbs out and back in.
         let climbed = tree.join("sub/../../tree/x.json");
@@ -143,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_form_outside_the_worktree_or_on_stdin_passes() {
-        let (tree, outside) = checkout("outside");
+        let (_base, tree, outside) = checkout("outside");
         assert!(refuse_in_worktree(&outside.join("x.json"), &tree, &tree).is_ok());
         assert!(refuse_in_worktree(Path::new("../tmp/x.json"), &tree, &tree).is_ok());
         assert!(refuse_in_worktree(Path::new("-"), &tree, &tree).is_ok());
@@ -156,7 +155,7 @@ mod tests {
     /// a job that `cd`s away still cannot hand in a form inside its tree.
     #[test]
     fn a_job_run_from_elsewhere_is_still_refused_for_a_form_in_its_worktree() {
-        let (tree, outside) = checkout("elsewhere");
+        let (_base, tree, outside) = checkout("elsewhere");
         let text = refusal(&tree.join("x.json"), &outside, &tree);
         assert!(text.contains("inside the job's worktree"), "{text}");
         let text = refusal(Path::new("../tree/x.json"), &outside, &tree);
@@ -167,7 +166,7 @@ mod tests {
     /// for a form in the worktree `YARD_WORKTREE` names; a job with no `YARD_WORKTREE` is not checked.
     #[test]
     fn job_end_with_a_form_in_the_worktree_is_refused() {
-        let (tree, _) = checkout("request");
+        let (_base, tree, _) = checkout("request");
         let form = tree.join("x.json");
         let form = form.to_str().unwrap();
         let cli = super::super::Cli::try_parse_from([

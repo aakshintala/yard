@@ -11,7 +11,8 @@
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 3024 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
-1656 app/src/ui_tests.rs
+# t-327 (D-327-2): the drawing leaves out the colours of what the floating bar covers, the bar's glyphs differing with the host's fonts
+1670 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 3882 yard/console/app.js
