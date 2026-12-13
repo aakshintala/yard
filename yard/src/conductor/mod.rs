@@ -31,6 +31,6 @@ pub use measure::{Full, Measured, measure};
 pub use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
-pub use supersede::LastReview;
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
+pub use supersede::LastReview;
 pub use workflow_edit::{WorkflowChange, WorkflowEdits, refused_for_workflows, workflow_edits};

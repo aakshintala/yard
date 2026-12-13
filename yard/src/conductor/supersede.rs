@@ -79,10 +79,7 @@ mod tests {
 
     #[test]
     fn a_later_review_of_the_same_head_and_node_with_no_findings_leaves_none_open() {
-        let events = [
-            review(3, "c1", None, &[1, 2]),
-            review(4, "c1", None, &[]),
-        ];
+        let events = [review(3, "c1", None, &[1, 2]), review(4, "c1", None, &[])];
         let facts = Facts::fold(&events);
         assert_eq!(facts.open_findings, Vec::new());
         assert_eq!(facts.settled, [FindingId(1), FindingId(2)]);

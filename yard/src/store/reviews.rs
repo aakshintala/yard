@@ -237,10 +237,7 @@ impl Store {
         if at != commit {
             return Ok(());
         }
-        let (open, superseded) = (
-            text(&FindingState::Open)?,
-            text(&FindingState::Superseded)?,
-        );
+        let (open, superseded) = (text(&FindingState::Open)?, text(&FindingState::Superseded)?);
         for id in raised.iter().filter(|id| !findings.contains(id)) {
             self.conn.execute(
                 "UPDATE findings SET state = ?2 WHERE id = ?1 AND state = ?3",
