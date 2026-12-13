@@ -34,6 +34,12 @@ yaml-rust2 = "0.11"
 rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 rsa = { version = "0.9", features = ["pem"] }
 
+# Builders read test output, panics and logs, which need only file and
+# line; no one steps through yard in a debugger. Line tables only makes
+# rebuilds link faster and target/ smaller (t-622).
+[profile.dev]
+debug = "line-tables-only"
+
 # Test-only: debug-built RSA key generation takes seconds.
 [profile.dev.package.num-bigint-dig]
 opt-level = 3
