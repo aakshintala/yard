@@ -698,12 +698,12 @@
 1608 yard/src/store/mod.rs
 # t-350: the parse_with lint allow and its reason line
 7144 yard/src/config.rs
-# t-350: grew with its D15-D28 fixes and the merge of main at 3f2668376 (D-350-24)
-7708 yard/src/dispatcher.rs
-# t-350: grew with its D15-D28 fixes and the merge of main at 9a6d0814e
-9434 yard/src/worker/tests.rs
-# t-350: grew with its D15-D28 fixes and the merge of main at 9a6d0814e
-12686 yard/tests/service.rs
+# t-350: readiness work (D15-D28) and the merge of main (D-350-27)
+7728 yard/src/dispatcher.rs
+# t-350: readiness work (D15-D28) and the merge of main (D-350-27)
+9437 yard/src/worker/tests.rs
+# t-350: readiness work (D15-D28) and the merge of main (D-350-27)
+12687 yard/tests/service.rs
 # t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture
 5555 yard/src/conductor/position.rs
 # t-639: Lanes::adopt gains a rewritten parameter, one line in each of the 20 test fakes here
@@ -741,5 +741,7 @@
 2112 yard/src/cli/tests/tickets.rs
 # t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
 2216 yard/src/cli.rs
+# t-350: readiness work (D15-D28), the D27 environment URL and token, on top of the merge of main (D-350-27)
+2240 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
 18407 yard/tests/end_to_end.rs
