@@ -463,6 +463,20 @@ pub enum HostCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// End a dispatch stop: yardd dispatches the step on the host again.
+    /// A step whose jobs failed there `dispatch_stop_after` times in a row
+    /// before any model turn, with the same error, was stopped
+    /// (models.md, amendment 2026-12-11); `yard status` lists the stops.
+    Resume {
+        host: String,
+        /// `<node>:<model>` as `yard status` names it, such as
+        /// `code_review:gpt-5:high`; `<node>` alone resumes every model of it.
+        step: String,
+        /// Who resumes it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
