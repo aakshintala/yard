@@ -67,8 +67,8 @@
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 6759 yard/src/config.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
-# t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-7512 yard/src/dispatcher.rs
+# t-548: placement reads a dispatch stop for the node of the ticket's current step (stop_target, stop_fit), under its configured pipeline
+7561 yard/src/dispatcher.rs
 # yard set and yard settings show the owner as holder and the file settings (t-324)
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
@@ -671,8 +671,8 @@
 # t-565: after merging main, Store::sleep sits on top of main's growth
 1591 yard/src/store/mod.rs
 # t-565: after merging main, the read-back tests sit on top of main's new tests
-# t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-19051 yard/tests/end_to_end.rs
+# t-548: tests of a stop under a renamed review node, of a verify under it, and of a build cut before a model turn
+19224 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of main's read-back tests
 18601 yard/tests/end_to_end.rs
 9813 yard/src/conductor/drive.rs

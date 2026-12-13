@@ -481,8 +481,7 @@ fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
 /// releases it at once whatever copies remain.
 struct PassLock(File);
 
-/// The pipeline node of the second review for named paths.
-const SECOND_REVIEW: &str = "second_review";
+use super::pipeline::SECOND_REVIEW;
 
 /// One call of [`Conductor::step`]: its arguments and the families that
 /// wrote the change, which the arms split out of it, and the jobs they
@@ -6859,7 +6858,8 @@ impl Conductor<'_> {
             }));
         }
         // A job that failed before any model turn counts toward a dispatch
-        // stop of its step where it ran; any other end resets the count.
+        // stop of its step where it ran; one cut before a turn leaves the count,
+        // any other end resets it.
         match self.instant_error(state, no_result, &result) {
             Some(error) => {
                 if let Counted::Stopped(halt) =
@@ -6877,6 +6877,9 @@ impl Conductor<'_> {
                     return Err(halt);
                 }
             }
+            // Cut before any model turn: neither a success nor a different
+            // error, so the run of failures stands.
+            None if result.cut && !reached_model(&result) => {}
             None => self.dispatch_went_on(spec, job, true)?,
         }
         let ended = (state, result.log.as_str(), result.tokens, &result.usage);

@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use crate::conductor::pipeline::NodeType;
 use crate::conductor::{
     ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Shape, Step,
     Wait, place,
@@ -944,19 +945,30 @@ impl Dispatcher {
         host: &str,
     ) -> Fit {
         let diagnoses = Shape::from(ticket).diagnoses();
+        // Dispatch stops are read for the step the ticket is at, under the
+        // node its pipeline runs it as; the others do not hold it.
+        let target = self.stop_target(ticket);
         for kind in PIPELINE
             .into_iter()
             .filter(|kind| *kind != JobKind::Diagnose || diagnoses)
         {
             let tier = tiers.of(kind);
+            let node = match &target {
+                Ok(Some((step, node))) if *step == kind => Some(node.as_str()),
+                _ => None,
+            };
             let key = format!(
-                "{host}\n{}\n{kind}\n{tier:?}\n{:?}",
+                "{host}\n{}\n{kind}\n{tier:?}\n{:?}\n{node:?}",
                 ticket.repo, ticket.not_harness
             );
             let fit = *fits.entry(key).or_insert_with(|| {
                 match self.lanes.harness_gap(ticket.id, host, kind, tier) {
                     Some(true) => Fit::Gap(kind),
-                    Some(false) => self.stop_fit(ticket, host, kind, tier),
+                    Some(false) if target.is_err() => Fit::Unread,
+                    Some(false) => match node {
+                        Some(node) => self.stop_fit(ticket, host, kind, tier, node),
+                        None => Fit::Fits,
+                    },
                     None => Fit::Unread,
                 }
             });
@@ -967,16 +979,57 @@ impl Dispatcher {
         Fit::Fits
     }
 
+    /// The kind and pipeline node of the model job `ticket` runs next, which
+    /// a dispatch stop is read for; `None` where its step runs no model job.
+    /// A review or verify is under the node its configured pipeline runs it
+    /// as, as the conductor records a stop (`Pipeline::reviewer_node`).
+    fn stop_target(&self, ticket: &Ticket) -> Result<Option<(JobKind, String)>, StoreError> {
+        let events: Vec<Event> = self
+            .store
+            .events(ticket.id)?
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect();
+        let facts = Facts::fold(&events);
+        let shape = self.config.shape(ticket);
+        let step = match place(shape, &facts, None).position {
+            Position::Run(step) | Position::Wait { step, .. } => step,
+            _ => return Ok(None),
+        };
+        Ok(match step {
+            Step::Review => {
+                let node = shape.pipeline.reviewer_node(shape, &facts, false);
+                let kind = match shape.pipeline.node(&node).map(|node| node.kind) {
+                    Some(NodeType::Review(crate::store::ReviewKind::Behaviour)) => {
+                        JobKind::Behaviour
+                    }
+                    _ => JobKind::Review,
+                };
+                Some((kind, node))
+            }
+            Step::Verify => Some((
+                JobKind::Verify,
+                shape.pipeline.verify_node(&facts).to_string(),
+            )),
+            Step::Claim | Step::Questions => Some((JobKind::Questions, "questions".to_string())),
+            Step::Diagnose => Some((JobKind::Diagnose, "diagnose".to_string())),
+            Step::Build => Some((JobKind::Build, "build".to_string())),
+            Step::Fix => Some((JobKind::Fix, "fix".to_string())),
+            _ => None,
+        })
+    }
+
     /// Whether dispatch stops on `host` (models.md, amendment 2026-12-11)
-    /// leave `ticket` an entry of its `kind` list at `tier` there:
-    /// [`Fit::Stopped`] when they keep every entry out that the host and
-    /// marks allow. Quota is not read, as for a harness gap.
+    /// leave `ticket` an entry of its `kind` list at `tier` there, under the
+    /// pipeline node `node`: [`Fit::Stopped`] when they keep every entry out
+    /// that the host and marks allow. Quota is not read, as for a harness gap.
     fn stop_fit(
         &self,
         ticket: &Ticket,
         host: &str,
         kind: JobKind,
         tier: crate::types::Tier,
+        node: &str,
     ) -> Fit {
         // A review, behaviour or verify that review trust sends to the review
         // worker runs there whichever host holds the ticket, so a stop of it
@@ -986,12 +1039,7 @@ impl Dispatcher {
         {
             return Fit::Fits;
         }
-        let node = match kind {
-            JobKind::Review | JobKind::Verify => "code_review".to_string(),
-            JobKind::Behaviour => "behaviour_review".to_string(),
-            kind => kind.to_string(),
-        };
-        let stopped = match self.store.dispatch_stopped(host, &node) {
+        let stopped = match self.store.dispatch_stopped(host, node) {
             Ok(stopped) if stopped.is_empty() => return Fit::Fits,
             Ok(stopped) => stopped,
             Err(_) => return Fit::Unread,
@@ -3448,6 +3496,7 @@ mod tests {
     mod builds;
     mod cpu;
     mod main_read;
+    mod stops;
     mod wait_rows;
 
     use super::*;

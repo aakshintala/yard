@@ -10732,6 +10732,179 @@ fn five_identical_instant_failures_stop_a_step_on_its_host_and_alert_once() {
     assert_eq!(host_alerts(&world).len(), 1);
 }
 
+/// A job cut before any model turn (a restart, a kill) is neither a success
+/// nor a different error: four identical instant failures, a cut build and
+/// one more identical failure stop the step at the fifth.
+#[test]
+fn a_build_cut_before_a_model_turn_leaves_the_run_of_instant_failures() {
+    let world = World::new();
+    let error = "hub rejected prompt: request 1 was refused";
+    for n in 0..4 {
+        world
+            .store
+            .dispatch_failed(
+                "test-host",
+                "build",
+                "b-1",
+                yard::types::JobId(2000 + n),
+                error,
+                5,
+            )
+            .unwrap();
+    }
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("b-1", "b")]);
+    world.jobs.use_tokens(None);
+    world.jobs.script_cut(JobKind::Build);
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::None,
+        &format!("{error}\n"),
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let outcome = world.run(ticket).outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::DispatchStopped(JobKind::Build, _),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let steps: Vec<String> = world
+        .store
+        .dispatch_stops()
+        .unwrap()
+        .iter()
+        .map(|stop| stop.step())
+        .collect();
+    assert_eq!(steps, ["build:b-1"]);
+}
+
+/// The format pipeline with its code review named `audit`.
+fn audit_pipelines() -> yard::conductor::pipeline_load::RepoPipelines {
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace("code_review", "audit");
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    }
+}
+
+/// A review that a pipeline names `audit` stops under that name, and
+/// nothing is counted for the built-in `code_review` (D-548-1: a stop is of
+/// the pipeline node and model).
+#[test]
+fn identical_instant_failures_of_a_renamed_review_stop_it_under_its_node() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    for n in 1..=5 {
+        let text = format!("hub rejected prompt: request {n}0{n} was refused\n");
+        world
+            .jobs
+            .script_text(JobKind::Review, JobState::Failed, JobOutput::None, &text);
+    }
+    for _ in 0..2 {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let Outcome::Park(report) = drive_on(&world, ticket, audit_pipelines(), &|_| {}) else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::JobFailed);
+    }
+    let third = world.ticket(TicketKind::Task, &[]);
+    let outcome = drive_on(&world, third, audit_pipelines(), &|_| {});
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Review,
+                on: Wait::DispatchStopped(JobKind::Review, _),
+            }
+        ),
+        "{outcome:?}"
+    );
+    let steps: Vec<String> = world
+        .store
+        .dispatch_stops()
+        .unwrap()
+        .iter()
+        .map(|stop| stop.step())
+        .collect();
+    assert_eq!(steps, ["audit:r-1"]);
+    assert_eq!(host_alerts(&world).len(), 1);
+}
+
+/// A verify of a renamed review's findings counts, and stops, under that
+/// review's node: four failures there and one verify failure stop
+/// `audit:v-1`, where the built-in `code_review` has none.
+#[test]
+fn identical_instant_failures_of_a_verify_stop_it_under_the_renamed_review() {
+    let world = World::new();
+    let error = "hub rejected prompt: request 1 was refused";
+    for n in 0..4 {
+        world
+            .store
+            .dispatch_failed(
+                "test-host",
+                "audit",
+                "v-1",
+                yard::types::JobId(2000 + n),
+                error,
+                5,
+            )
+            .unwrap();
+    }
+    world
+        .jobs
+        .use_list(JobKind::Verify, Tier::Normal, vec![entry("v-1", "b")]);
+    let review = JobOutput::Review {
+        blocks_main: Vec::new(),
+        findings: vec![(
+            "The parser splits on every comma.".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world.jobs.script_text(
+        JobKind::Verify,
+        JobState::Failed,
+        JobOutput::None,
+        &format!("{error}\n"),
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let outcome = drive_on(&world, ticket, audit_pipelines(), &|_| {});
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Verify,
+                on: Wait::DispatchStopped(JobKind::Verify, _),
+            }
+        ),
+        "{outcome:?}"
+    );
+    let steps: Vec<String> = world
+        .store
+        .dispatch_stops()
+        .unwrap()
+        .iter()
+        .map(|stop| stop.step())
+        .collect();
+    assert_eq!(steps, ["audit:v-1"]);
+    assert_eq!(host_alerts(&world).len(), 1);
+}
+
 /// The fake job runner, with its starts of `kind` refused `refuse` times, its
 /// reviews sent to the review worker when `routed`, and `on_pick` called
 /// after each pick of a review.
