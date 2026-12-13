@@ -108,6 +108,8 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         }],
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
+        max_cpu_pressure: None,
+        build_threads: None,
         clear_below_gb: 30,
         check_env: Vec::new(),
         test_threads: 4,
@@ -269,6 +271,7 @@ fn check_order(lane: &Path) -> Order {
         model: None,
         check: Some(CheckOrder {
             builds: None,
+            build_threads: None,
             check: "touch ran; sleep 30".to_string(),
             check_tests: None,
             base_branch: "main".to_string(),
@@ -278,6 +281,7 @@ fn check_order(lane: &Path) -> Order {
             failed_test_pattern: None,
             cache_max_gb: None,
             running_test_pattern: None,
+            test_report: None,
         }),
         job_timeout_ms: None,
         resume: None,
@@ -1933,6 +1937,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
     let mut order = check_order(&worktree);
     order.check = Some(CheckOrder {
         builds: None,
+        build_threads: None,
         check: command.clone(),
         check_tests: Some(command),
         base_branch: "main".to_string(),
@@ -1942,6 +1947,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
     });
 
     let key = "t-1-check-1000-1";
@@ -2012,6 +2018,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     let mut order = check_order(&worktree);
     order.check = Some(CheckOrder {
         builds: None,
+        build_threads: None,
         check: command.clone(),
         check_tests: Some(command),
         base_branch: "main".to_string(),
@@ -2021,6 +2028,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
         "yard_lane_w".to_string(),
@@ -2492,6 +2500,7 @@ fn runner_with_files(
                             running: Vec::new(),
                             base_timed_out: false,
                             token_lost: false,
+                            test_report: None,
                         },
                         files: files
                             .iter()
@@ -3284,6 +3293,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             running: Vec::new(),
                             base_timed_out: false,
                             token_lost: false,
+                            test_report: None,
                         },
                         files: Vec::new(),
                     };
@@ -9082,6 +9092,7 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
     let _ = fs::remove_file(&socket);
 }
 
+mod cpu;
 mod fit_pick;
 mod job_dirs;
 mod park_bundle;

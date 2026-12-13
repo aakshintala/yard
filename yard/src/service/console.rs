@@ -1123,6 +1123,14 @@ impl Console {
                 ),
             };
             let lanes = host_lanes(&store, &config, &self.shared, name)?;
+            // The host's CPU pressure over the window (repos.md, Amendment
+            // 2026-12-12); null with no sample, as on macOS.
+            let cpu_since =
+                Timestamp(self.clock.now().0 - crate::store::CPU_READING_DAYS * 86_400_000);
+            let cpu_pressure = store.cpu_pressure(name, cpu_since)?.map_or(
+                Value::Null,
+                |read| json!({"median": read.median, "p90": read.p90, "samples": read.samples}),
+            );
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
                 running.push(tickets::running(&store, *ticket, name)?);
@@ -1136,6 +1144,7 @@ impl Console {
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
                 "past": guards["past"],
+                "cpu_pressure": cpu_pressure,
                 "connected": connected,
                 "since": since,
                 "jobs": jobs.cap,

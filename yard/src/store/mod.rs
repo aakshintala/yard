@@ -13,6 +13,7 @@ pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
+mod cpu_readings;
 mod decision_life;
 pub use decision_life::{
     AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
@@ -130,6 +131,7 @@ pub use conditions::{
     OpenCondition, WaitStat, condition_roles, harness_condition, harness_host, release_cleared,
     release_condition, release_headline,
 };
+pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
 };
@@ -862,6 +864,11 @@ impl Store {
     /// The store's clock: the one time source a pass reads, so tests control it.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    /// Let `duration` pass on the store's clock (a fake one moves on).
+    pub fn sleep(&self, duration: Duration) {
+        self.clock.sleep(duration);
     }
 
     /// Milliseconds the store's clock's time zone is ahead of UTC at `at`.
