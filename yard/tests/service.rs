@@ -1003,6 +1003,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
                 Cause::Implementation,
@@ -5421,6 +5422,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
                 Cause::Implementation,
@@ -5496,6 +5498,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
                 Cause::Implementation,
