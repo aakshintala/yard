@@ -5808,6 +5808,14 @@ mod tests {
         let full = testing::text("yard.db");
         let config = Config::parse(&full, Path::new("")).unwrap();
         assert_eq!(config.parks.stale_hours, 4);
+        let omitted: String = full
+            .lines()
+            .filter(|line| !line.starts_with("stale_hours"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!omitted.contains("\nstale_hours"), "the key is removed");
+        let config = Config::parse(&omitted, Path::new("")).unwrap();
+        assert_eq!(config.parks.stale_hours, 4, "omitted key");
         let set = full.replace("stale_hours = 4", "stale_hours = 6");
         let config = Config::parse(&set, Path::new("")).unwrap();
         assert_eq!(config.parks.stale_hours, 6);

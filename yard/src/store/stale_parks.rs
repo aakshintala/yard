@@ -31,29 +31,47 @@ impl Store {
         stale_hours: u32,
         absent_minutes: u32,
     ) -> Result<Vec<Post>, StoreError> {
-        let running: Vec<String> = self
-            .running_activations()?
-            .into_iter()
-            .map(|activation| activation.role)
-            .collect();
-        let now = self.now().0;
         let mut written = Vec::new();
         for park in self.parks()? {
-            if park.taker == OWNER {
-                continue;
-            }
-            let there = running.contains(&park.taker) || self.connected(&park.taker, None)?;
-            let limit_ms = match there {
-                true => i64::from(stale_hours) * 3_600_000,
-                false => i64::from(absent_minutes) * 60_000,
-            };
-            let last = self.last_taker_action(&park)?;
-            if now - last < limit_ms {
-                continue;
-            }
-            written.extend(self.stale_park_alert(&park, there, now - last)?);
+            // Each park is decided and written in one transaction that takes
+            // the write lock first, so a taker's post, unpark or move cannot
+            // land between the reads and the alert.
+            let alert =
+                self.joined(|| self.alert_if_stale(park.topic, stale_hours, absent_minutes))?;
+            written.extend(alert);
         }
         Ok(written)
+    }
+
+    /// The alert for the park whose topic is `topic`, if it is still open
+    /// with the taker it had and is stale. Run inside one transaction.
+    fn alert_if_stale(
+        &self,
+        topic: i64,
+        stale_hours: u32,
+        absent_minutes: u32,
+    ) -> Result<Option<Post>, StoreError> {
+        let Some(park) = self.parks()?.into_iter().find(|park| park.topic == topic) else {
+            return Ok(None);
+        };
+        if park.taker == OWNER {
+            return Ok(None);
+        }
+        let running = self
+            .running_activations()?
+            .into_iter()
+            .any(|activation| activation.role == park.taker);
+        let now = self.now().0;
+        let there = running || self.connected(&park.taker, None)?;
+        let limit_ms = match there {
+            true => i64::from(stale_hours) * 3_600_000,
+            false => i64::from(absent_minutes) * 60_000,
+        };
+        let last = self.last_taker_action(&park)?;
+        if now - last < limit_ms {
+            return Ok(None);
+        }
+        self.stale_park_alert(&park, there, now - last)
     }
 
     /// When the taker last acted on `park`: the latest of the topic's
@@ -285,5 +303,52 @@ mod tests {
             .unwrap();
         clock.advance(HOUR * 5);
         assert!(alerts(&store).is_empty());
+    }
+
+    #[test]
+    fn an_event_the_taker_wrote_on_the_ticket_restarts_the_clock() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        store.waiter_opened("flywheel", None).unwrap();
+        clock.advance(HOUR * 3);
+        store
+            .append_event(id, "note", &json!({"by": "flywheel"}))
+            .unwrap();
+        clock.advance(HOUR);
+        assert!(alerts(&store).is_empty(), "the taker acted at 3 hours");
+        clock.advance(HOUR * 3);
+        assert_eq!(alerts(&store).len(), 1, "4 hours after its action");
+    }
+
+    #[test]
+    fn an_event_by_another_author_does_not_restart_the_clock() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        store.waiter_opened("flywheel", None).unwrap();
+        clock.advance(HOUR * 3);
+        store
+            .append_event(id, "note", &json!({"by": "surveyor"}))
+            .unwrap();
+        clock.advance(HOUR);
+        assert_eq!(alerts(&store).len(), 1, "4 hours from the opening");
+    }
+
+    #[test]
+    fn an_event_before_the_topic_opened_does_not_restart_the_clock() {
+        let (store, clock) = store();
+        let id = ticket(&store, "Fix the socket path", &[]).id;
+        store
+            .append_event(id, "note", &json!({"by": "flywheel"}))
+            .unwrap();
+        clock.advance(HOUR * 3);
+        let payload = json!({"step": "check", "reason": "ci_failed", "seen": "red", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        store.waiter_opened("flywheel", None).unwrap();
+        clock.advance(HOUR * 4);
+        assert_eq!(
+            alerts(&store).len(),
+            1,
+            "4 hours from the topic, not the note"
+        );
     }
 }
