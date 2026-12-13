@@ -66,6 +66,7 @@ fn spec(dir: &Path) -> Spec {
         prompt_tool: None,
         keep_days: None,
         compact_tokens: None,
+        status: true,
     }
 }
 
@@ -106,6 +107,28 @@ fn a_clean_run_reports_the_harness_cost_and_carries_the_env() {
     let stdin = prompt_of(&dir, 1);
     assert!(stdin.starts_with("do it"), "{stdin}");
     assert!(stdin.contains("STATUS: NEEDS_CONTEXT."), "{stdin}");
+}
+
+/// A run that ends through `yard job end` (`status` unset) is given no
+/// status instruction, and a `STATUS:` line it writes anyway is not read:
+/// a clean end is DONE whatever the line says. One that reports through the
+/// line reads it.
+#[test]
+fn a_run_with_no_status_line_gets_no_instruction_and_its_line_is_ignored() {
+    let _serial = serial();
+    let blocked = stream("clean-end").replace("STATUS: DONE", "STATUS: BLOCKED");
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), &blocked).unwrap();
+    let mut s = spec(&dir);
+    s.status = false;
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
+    assert_eq!(prompt_of(&dir, 1), "do it");
+
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), &blocked).unwrap();
+    let done = harness::run(&spec(&dir), &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "BLOCKED");
 }
 
 /// A run that reported no usage has no cost: its zero counts are not priced
