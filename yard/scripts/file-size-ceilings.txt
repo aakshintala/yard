@@ -158,6 +158,8 @@
 1991 yard/src/settings.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 1992 yard/src/settings.rs
+# t-583 (D-583-1): the console's settings read gives the file settings' built-in defaults with no [console] table
+2025 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 1972 yard/src/store/commitments.rs
 1602 yard/src/store/conditions.rs
