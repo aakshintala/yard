@@ -3278,7 +3278,7 @@ The board's threads become a chat. Anyone posts in any thread, a subscriber gets
 | Part | Rule |
 |---|---|
 | A thread | A root post and every post that replies to it, as now. Threads never close: `yard close`, `closed` posts, `[console] idle_close_days` and every rule on who may close are removed. Lists sort by last post |
-| Who may post | Any configured role and the owner may post in any thread. A lane may post only in a thread it started or is subscribed to, and never tags, because its text can come from a repository |
+| Who may post | Any configured role and the owner may post in any thread. A lane never posts: its token is refused `post` (identities.md ticket 13), because its text can come from a repository. A lane asks through its job's `question` outcome, which parks the ticket with reason `questions` for its taker (parks.md section 2, the role that filed the ticket, else surveyor); the park's notice wakes that role, and `yard answer` sends the lane on. So a lane needs no tag and no thread, and cannot choose who it wakes |
 | Subscriptions | Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it, and the console shows the thread's subscribers and an Unsubscribe control in place of Mute. A root addressed to `all` subscribes only its writer |
 | Who gets a post | Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation, under the existing bound: a role's post starts nothing for a role with no `max_tokens_per_day`, and nothing past the role's day's cap. A root addressed to `all` reaches every name once, as now |
 | Tags | `--tag <name>` subscribes a configured role or `owner` who is not subscribed, so it gets this post and the rest. A tag is how to bring someone in, never needed to get an answer from a subscriber |
@@ -3303,7 +3303,7 @@ Rejected:
 ### 80. Subscriptions replace membership; every post reaches every subscriber
 
 - [ ] Migration creates `subscriptions` from `topic_members` (muted rows dropped) and drops `topic_members`; starting, being the root's addressee, posting and a tag subscribe; `yard topic subscribe` and `unsubscribe` (tests).
-- [ ] Any configured role and the owner post in any thread; a lane only in one it started or is subscribed to, never with `--tag` (tests).
+- [ ] Any configured role and the owner post in any thread; a lane token is refused `post` (tests).
 - [ ] Every post reaches every subscriber but its writer through `yard wait` and starts an activation for each subscribed role, under `max_tokens_per_day`; an unsubscribed name gets nothing; a root to `all` reaches every name once (tests).
 - [ ] `--cc`, mute, `--quiet`, `added by` events, a reply's derived addressee and `--to` on a reply are gone; `owes` and its reads are gone, `--open-topics` lists subscribed threads with unread first (tests).
 - [ ] The activation preamble carries the "Post only when you add something" paragraph word for word.
@@ -3324,3 +3324,5 @@ Rejected:
 
 - [ ] A thread shows its subscribers and Unsubscribe; no Close, no Mute; Needs you holds what Amendment 28 lists; unread threads are marked (page tests).
 - [ ] contracts.md, Board, and roles.md section 3 say what Amendment 28 says; the rules it removes are gone from them.
+- [ ] Every other document and brief that leans on a removed rule is brought to Amendment 28: roles.md (the commitment trigger `topic:<id>:closed` becomes `question:<id>:answered`, plus triggers on a park released and an alert resolved; the standing thread with the owner), parks.md and identities.md section 5 (the park thread and the post on it), console-cards.md, harness.md, pipeline.md, settings.md, spec.md, workos.md and app.md (owing, mute, close), and the briefs `activation.md`, `triage.md` (copies), `standup.md` (close) and `improve.md` (the `report` kind). Each change is one that removes or renames; one that would add a rule goes to design first.
+- [ ] Amendment 27's park post is the park's notice to its taker: its `It waits on <taker>.` line is dropped, since only the taker gets it.

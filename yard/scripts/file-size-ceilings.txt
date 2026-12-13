@@ -21,6 +21,8 @@
 3272 yard/docs/design/console-api.md
 # raised for console-api Amendment 28 (the board as a chat)
 3325 yard/docs/design/console-api.md
+# raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
+3327 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 # t-649: briefs per repo; raised to the size after the change
 5844 yard/src/activations.rs
