@@ -101,6 +101,8 @@ The parser also reports a compaction when the stream shows one, and roles.md sec
 
 Every harness yard drives runs through the layer. A `[harness.<name>]` that names a harness yard has no driver for, or sets `via`, fails config load. Yard has no `[jobs] delegate`, no `worker.toml` `delegate`, no `doctor` check for it, and a tools version is a commit alone (worker.md section 9). A job directory that holds a `delegate` job id and no `session` is not resumable: `can_resume` is false and the caller starts a fresh session.
 
+Every model session yardd starts, whatever its job kind, activations and helpers among them, and on every harness whatever `carries_env` says, has its prompt end with the brief `every-job.md` (repos.md (A repo's own briefs)): run each command in the foreground in one call with a timeout long enough for it, read its result in the same turn, and never end a turn waiting on a background task or monitor, since a non-interactive session stops such a task 10 minutes after its last turn (t-730). Unlike `ending.md`, which only a harness that does not carry the environment gets, this section reaches every harness.
+
 `delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo. roles.md (An activation delegates) is built on the helper jobs below, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`.
 
 ### A role's helper jobs

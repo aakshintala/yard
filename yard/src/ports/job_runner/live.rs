@@ -1911,6 +1911,12 @@ impl LiveJobRunner {
     /// whose model runs on one is refused.
     pub fn prepare_refusing(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
         let mut order = self.prepare_order(spec, refused)?;
+        // Every model session yardd starts, on every harness, is told to
+        // run its commands in the foreground (harness.md, section 1).
+        if let Some(prompt) = &order.prompt {
+            let section = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
+            order.prompt = Some(format!("{}\n\n{}\n", prompt.trim_end(), section.trim_end()));
+        }
         if let Some(model) = &order.model {
             order.harness = self.config.harness.serving(model);
             harness_of(&order)?;
@@ -2869,6 +2875,11 @@ fn resumed_brief(briefs: &crate::briefs::Briefs, news: &str) -> Result<String, P
 /// can end its job, in the briefs dir: `{{facts}}`, `{{command}}` and
 /// `{{build}}` are filled in by the supervisor (`builtin.rs`).
 pub const ENDING_BRIEF: &str = "ending.md";
+
+/// What every model session's prompt ends with, in the briefs dir, on every
+/// harness: run each command in the foreground and never end a turn waiting
+/// on a background task, which a non-interactive session stops.
+pub const EVERY_JOB_BRIEF: &str = "every-job.md";
 
 /// The section a `task` ticket's question brief gets, in the briefs dir.
 pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";

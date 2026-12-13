@@ -22,6 +22,7 @@ use crate::testing::wait::{self, wait_until};
 use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
+mod every_job;
 mod pasted_text;
 mod sccache;
 mod test_report;
@@ -591,7 +592,11 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     let result = runner.result(&job).unwrap();
     assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
     let prompt = setup.root.join(format!("state/{key}/prompt.md"));
-    assert_eq!(fs::read_to_string(&prompt).unwrap(), spec.brief);
+    let every = fs::read_to_string(setup.config().briefs.shared.join(EVERY_JOB_BRIEF)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&prompt).unwrap(),
+        format!("{}\n\n{every}", spec.brief.trim_end())
+    );
     let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
     assert!(
         argv.contains("--model\nexample/role\n--permission-mode\nauto\n--effort\nhigh\n"),
@@ -1511,9 +1516,13 @@ fn a_timed_out_check_reads_its_running_tests_with_the_repos_pattern() {
 /// check again, and under 220 for a `bug` or `sweep`. The description check
 /// (`docs/design/descriptions.md`, section 3) is about 90 of them. The
 /// `## How to end` section, the form every author brief ends with, is counted
-/// on its own: under 280 words.
+/// on its own: under 280 words. The `every-job.md` section every model
+/// session gets is not the question brief's, and is not counted.
 #[test]
 fn the_question_brief_is_short() {
+    let every =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/every-job.md"))
+            .unwrap();
     for (kind, limit) in [
         (TicketKind::Task, 360),
         (TicketKind::Bug, 220),
@@ -1522,7 +1531,7 @@ fn the_question_brief_is_short() {
         let prompt = question_prompt(kind);
         let ticket = "Add the widget\n\nIt should hold three items.";
         assert!(prompt.contains(ticket), "{prompt}");
-        let prompt = prompt.replace(ticket, "");
+        let prompt = prompt.replace(ticket, "").replace(every.trim_end(), "");
         let (body, end) = prompt
             .split_once("## How to end")
             .expect("the question brief ends through the tool");
