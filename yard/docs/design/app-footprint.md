@@ -16,7 +16,14 @@ Every step runs from a terminal on the Mac with no extra permission, against the
    - `top -l 31 -s 2 -pid $P -stats pid,cpu,power,idlew,mem,threads`: CPU and energy impact, every 2 seconds for a minute. Drop the first sample (it has no interval) and average the rest.
 4. Repeat step 3 with the window hidden (Command-H), minimised (Command-M), while scrolling a long channel from its foot to its top, and after an hour of normal use. These states need a hand on the keyboard, or Accessibility permission for a script to press the keys, which a job does not have.
 
-For where malloc memory goes by caller, start the app with `MallocStackLogging=1 /Applications/Yard.app/Contents/MacOS/yard-app` and use `heap -addresses` or Instruments' Allocations template. For GPU memory by resource, Instruments' Metal System Trace (`xctrace record --template 'Metal System Trace' --attach $P`).
+For where malloc memory goes by caller, quit the app and start it with stack logging on, so every allocation from launch carries its stack: `MallocStackLogging=full /Applications/Yard.app/Contents/MacOS/yard-app &`. Then, with `P=$(pgrep -x yard-app)`:
+
+- `malloc_history $P -callTree -invert -consolidateAllBySymbol > $TMPDIR/callers.txt`: live bytes by calling function, largest first. (`-invert` puts the allocating function at the top; `-highWaterMark` shows the peak instead of now.)
+- `heap $P --addresses=all > $TMPDIR/addrs.txt` lists live objects by address and size; `malloc_history $P <address>` then gives the stack that allocated one.
+
+Both commands were run against a test process started with `MallocStackLogging=full`, where `malloc_history -callTree` showed the allocating callers with their byte totals. They have not yet been run against the app; UNVERIFIED: that the app's own signing lets them attach (`heap` printed its readonly-memory notice against a system binary, and the installed app's `heap -s` works). `MallocStackLogging=1` is the lite mode: it records no stacks for what was allocated before it started and cannot show the high-water mark, so use `full`.
+
+For GPU memory by resource (glyph atlas, images, avatars), record in Instruments' Metal System Trace, with the output kept out of the checkout: `xctrace record --template 'Metal System Trace' --attach $P --time-limit 30s --output "$TMPDIR/metal.trace"`, then open the trace and read its resource list. UNVERIFIED: the trace's resource list names the atlas apart from images; until it has been taken, the category table below holds them together as "GPU, other".
 
 ## At rest, window open
 
@@ -52,6 +59,7 @@ Idle with the window open, over 30 samples of 2 seconds: CPU averages 0.3%, neve
 
 - OPEN: hidden and minimised. A job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
 - OPEN: scrolling a long channel, CPU and energy.
+- OPEN: the split of "GPU, other" and the heap into glyph atlas, images, avatars and the store of posts. It needs the malloc-caller and Metal System Trace steps above, run against a fresh start of the app; a job cannot do that while the owner's copy is running, since a second copy shares its settings file.
 - OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
 
 Each is step 4 above, taken by the owner or by a job once a script may press keys. The largest cause found then gets a ticket with a target, as the swap chain does below.
