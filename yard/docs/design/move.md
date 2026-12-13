@@ -482,7 +482,7 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 | F6 | The charters for flywheel and surveyor on yard: what each decides and which parks it takes | Each role, ratified by the other |
 | F7 | The old tools' figure for hands per merged ticket, for the batch's kind of ticket. Counted on 2026-12-12 over 7 merged `ready-for-agent` tickets: a median of 1 flywheel ruling and a mean of 2.3, or 2 and 3.3 counting the mark-ready step. `needs-plan` tickets take 6 to 15 | Done |
 | F8 | t-350's findings that a second repo needs | Yard tickets |
-| F9 | Draft pull requests (below) | Yard ticket |
+| F9 | Draft pull requests (below) | Done (t-631) |
 
 ### A second review for named paths
 
@@ -525,9 +525,16 @@ labels = ["mutants"]
 draft_checks = ["CI (draft)"]
 ```
 
-With `draft` set, yard opens the PR as a draft carrying `labels`. While it is a draft, CI on a pushed head is judged against `draft_checks` in place of `required_checks`, so the review rounds and their fix pushes go on as today. When the last review round ends with no open finding, yard marks the PR ready and the head waits for `required_checks` as usual. A head pushed after that, by a fix for a failed check, keeps the PR ready. Marking ready is yard's own GitHub call, made with yardd's credentials, so a lane needs no new permission. It needs the same pull request write access yard already uses to open PRs; if the App's installation on a repo lacks it, widening the installation is the owner's decision, not part of this ticket.
+With `draft` set, yard opens the PR as a draft carrying `labels`. While GitHub shows the PR as a draft, CI on a pushed head is judged against `draft_checks` in place of `required_checks` (a PR that is already ready, marked by hand or adopted ready, is judged against `required_checks`), so the review rounds and their fix pushes go on as today. When the last review round ends with no open finding, yard marks the PR ready and the head waits for `required_checks` as usual. A head pushed after that, by a fix for a failed check, keeps the PR ready. Marking ready is yard's own GitHub call, made with yardd's credentials, so a lane needs no new permission. It needs the same pull request write access yard already uses to open PRs; if the App's installation on a repo lacks it, widening the installation is the owner's decision, not part of this ticket.
 
-Until F9 merges, Fiber's flywheel marks each batch PR ready by hand when its review is done, as it does for the old tools. That counts as a hand in the batch's measures.
+As built (t-631):
+
+- `draft` defaults to false, so a repo without the table opens PRs ready as before. Config load refuses `draft = true` with no `draft_checks`, and an empty name in either list.
+- The PR is marked ready at the merge step, after a merge hold is read, through GitHub's GraphQL `markPullRequestReadyForReview`; REST has no call for it. The record gets `pr.ready`, and from then on every head waits for `required_checks`, as does the CI wait clock.
+- An error that may clear (a 5xx, a timeout, a rate limit) is waited out once, as other GitHub calls are, and recorded as `pr.ready_retry`. A refusal (403, 404, 422), or a second such error, parks with cause `ready_failed`, with GitHub's status and message in `seen`. The park goes to the repo's tools role, by default switchyard (parks.md, section 2).
+- `yard doctor` reads the agents App's installation on each repo with `draft = true` and fails when it lacks `pull_requests: write`. When it cannot read the installation, for example because the key is readable only by yardd, it says so in a note. Yard never widens the installation.
+
+Before F9 merged, Fiber's flywheel marked each batch PR ready by hand when its review was done, as it does for the old tools, and that counted as a hand in the batch's measures.
 
 ### Not in the batch
 

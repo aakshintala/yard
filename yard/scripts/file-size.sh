@@ -22,6 +22,10 @@
 #     changes. <base> is $FILE_SIZE_BASE, else origin/main, else HEAD^1 under
 #     GITHUB_EVENT_NAME=pull_request; with none of these every file is judged.
 #     A file the PR did not change never fails it, whatever main grew it to.
+#     A touched file is judged against the larger of its limit and its size
+#     at `git merge-base <base> HEAD` (0 if it did not exist there), so it
+#     fails only when it grows past both: growth main made since the PR
+#     branched never fails the PR.
 #   - On main (GITHUB_EVENT_NAME=push, or FILE_SIZE_MODE=main) a file over its
 #     ceiling is reported as a warning and the script exits 0, so main is
 #     never red from growth a PR already recorded or that merged before the
@@ -55,9 +59,10 @@ if [ "${FILE_SIZE_MODE:-}" = main ] || { [ -z "${FILE_SIZE_MODE:-}" ] && [ "${GI
 fi
 
 # The files this change touched, one per line; empty with judge_all=1 when no
-# base can be found.
+# base can be found. mb is the merge-base of the base and HEAD.
 changed=""
 judge_all=0
+mb=""
 if [ "$mode" = pr ]; then
   base="${FILE_SIZE_BASE:-}"
   if [ -z "$base" ]; then
@@ -73,6 +78,7 @@ if [ "$mode" = pr ]; then
     else
       changed=$(git diff --name-only "$base"...HEAD 2>/dev/null || git diff --name-only "$base" HEAD)
     fi
+    mb=$(git merge-base "$base" HEAD 2>/dev/null || true)
     if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
       changed=$(printf '%s\n%s\n' "$changed" "$(git diff --name-only HEAD)")
     fi
@@ -100,13 +106,35 @@ fi
 
 [ -f "$ceilings" ] || ceilings=/dev/null
 
+# Each touched, counted file's size at the merge-base, `<lines> <path>` per
+# line; 0 for a file that did not exist there. One git show per file.
+base_sizes=""
+if [ -n "$mb" ]; then
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    n=$( (git show "$mb:$path" 2>/dev/null || true) | wc -l | tr -d ' ')
+    base_sizes=$(printf '%s\n%s %s' "$base_sizes" "$n" "$path")
+  done <<EOF
+$(printf '%s\n' "$changed" | grep -xF -f <(printf '%s\n' "$counted") | sort -u || true)
+EOF
+fi
+
 # wc prints `<lines> <path>` per file, then a total line, which awk skips
 # (xargs may split a long list into several runs, each with its own total).
-printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | awk \
-  -v mode="$mode" -v judge_all="$judge_all" -v changed="$changed" -v warn_at="$warn_at" -v fail_at="$fail_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
+printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | changed="$changed" base_sizes="$base_sizes" awk \
+  -v mode="$mode" -v judge_all="$judge_all" -v warn_at="$warn_at" -v fail_at="$fail_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
   BEGIN {
-    m = split(changed, parts, "\n")
+    # changed comes through the environment: BSD awk refuses a newline in -v.
+    m = split(ENVIRON["changed"], parts, "\n")
     for (i = 1; i <= m; i++) if (parts[i] != "") touched[parts[i]] = 1
+    m = split(ENVIRON["base_sizes"], parts, "\n")
+    for (i = 1; i <= m; i++) {
+      if (parts[i] == "") continue
+      p = parts[i]
+      sub(/^[0-9]+ /, "", p)
+      split(parts[i], f, " ")
+      at_base[p] = f[1] + 0
+    }
   }
   FILENAME != "-" {
     if ($0 ~ /^[[:space:]]*(#|$)/) next
@@ -130,12 +158,18 @@ printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | awk \
     files++
     limit = fail_at
     if (path in ceiling && ceiling[path] > limit) limit = ceiling[path]
+    # A touched file is held to the larger of its limit and its size at the
+    # merge-base, so growth main already made does not fail this PR.
+    held = limit
+    if (path in at_base && at_base[path] > held) held = at_base[path]
     if (n > limit) {
       if (path in ceiling && ceiling[path] > fail_at)
         what = sprintf("%d lines, past its ceiling of %d in %s; raise the ceiling with a reason in this PR", n, ceiling[path], ceilings_name)
       else
         what = sprintf("%d lines, over %d; split it, or add a ceiling with a reason in %s", n, fail_at, ceilings_name)
-      if (mode == "pr" && (judge_all || path in touched)) {
+      if (mode == "pr" && (judge_all || path in touched) && n > held) {
+        if (held > limit)
+          what = sprintf("%d lines, grew past max(its limit of %d, its %d lines at the merge-base); raise the ceiling with a reason in %s in this PR", n, limit, held, ceilings_name)
         printf "FAIL %s: %s\n", path, what
         failed++
       } else {
