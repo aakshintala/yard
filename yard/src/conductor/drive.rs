@@ -241,6 +241,10 @@ impl<E: Into<ConductorError>> From<E> for Halt {
     }
 }
 
+/// How long a merge lock is kept when the merge's outcome is unknown and
+/// no park recorded it.
+const KEPT_UNKNOWN: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// A repo's merge lock, held by this pass from before the merge check until
 /// the merge call returns or fails (contracts.md, the merge step; t-473).
 /// Its keeper renews the lease from the take until the drop, whatever the
@@ -300,6 +304,18 @@ impl Drop for MergeLock<'_> {
         // The keeper stops first, so no renewal follows the release.
         drop(self.keeper.take());
         if self.keep_to_lease.get() {
+            // The outcome is unknown and unrecorded: the lock is not
+            // released but kept for a day, for a role to look at (t-565).
+            match self
+                .store
+                .renew_merge_lock(self.repo, self.ticket, self.holder, KEPT_UNKNOWN)
+            {
+                Ok(true) => {}
+                other => eprintln!(
+                    "yardd: keeping {}'s merge lock on {}: {other:?}",
+                    self.ticket, self.repo
+                ),
+            }
             return;
         }
         if let Err(error) = self

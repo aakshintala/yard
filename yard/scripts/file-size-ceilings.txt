@@ -504,3 +504,9 @@
 18217 yard/tests/end_to_end.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 12641 yard/tests/service.rs
+# t-565: the merge lock is kept a day when the unknown-outcome park cannot be recorded
+9791 yard/src/conductor/drive.rs
+# t-565: a bounded PR read (fetch_pr_within) cuts each request to the time left
+2673 yard/src/ports/github/live.rs
+# t-565: tests for the bounded read-back and the kept lock
+18535 yard/tests/end_to_end.rs

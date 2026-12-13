@@ -103,7 +103,13 @@ impl Conductor<'_> {
         let deadline = self.store.now().plus(BOUND);
         let mut tries = 0;
         loop {
-            match github.fetch_pr(&ticket.repo, pr) {
+            // Each read gets what is left of the bound, no more.
+            let now = self.store.now();
+            if now >= deadline {
+                break;
+            }
+            let left = Duration::from_millis((deadline.0 - now.0).max(0) as u64);
+            match github.fetch_pr_within(&ticket.repo, pr, left) {
                 Ok(PrSnapshot {
                     state: PrState::Merged,
                     merge_commit: Some(commit),

@@ -51,6 +51,11 @@ pub struct FakeGitHub {
     read_failures: Cell<u32>,
     /// How many PR reads were asked, answered or not.
     pr_reads: Cell<u32>,
+    /// What each PR read costs on `read_clock`, set by `reads_take`.
+    read_cost: Cell<std::time::Duration>,
+    read_clock: RefCell<Option<std::sync::Arc<dyn crate::ports::clock::Clock>>>,
+    /// The `within` of each bounded PR read, oldest first.
+    read_limits: RefCell<Vec<std::time::Duration>>,
     die_after_rerun: Cell<bool>,
     die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
@@ -141,6 +146,9 @@ impl FakeGitHub {
             on_read: RefCell::new(None),
             read_failures: Cell::new(0),
             pr_reads: Cell::new(0),
+            read_cost: Cell::new(std::time::Duration::ZERO),
+            read_clock: RefCell::new(None),
+            read_limits: RefCell::new(Vec::new()),
             die_after_rerun: Cell::new(false),
             die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
@@ -527,6 +535,23 @@ impl FakeGitHub {
         self.read_failures.set(reads);
     }
 
+    /// Make each PR read take `each` on `clock`, which moves on by it. A
+    /// bounded read (`fetch_pr_within`) that would take longer than its
+    /// limit takes the limit and then times out.
+    pub fn reads_take(
+        &self,
+        clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
+        each: std::time::Duration,
+    ) {
+        *self.read_clock.borrow_mut() = Some(clock);
+        self.read_cost.set(each);
+    }
+
+    /// The limit of each bounded PR read so far, oldest first.
+    pub fn read_limits(&self) -> Vec<std::time::Duration> {
+        self.read_limits.borrow().clone()
+    }
+
     /// How many PR reads were asked so far, answered or not.
     pub fn pr_reads(&self) -> u32 {
         self.pr_reads.get()
@@ -716,10 +741,34 @@ impl GitHub for FakeGitHub {
         Ok(found.map(|index| PrNumber(index as i64 + 1)))
     }
 
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.read_limits.borrow_mut().push(within);
+        let cost = self.read_cost.get();
+        if cost > within {
+            self.pr_reads.set(self.pr_reads.get() + 1);
+            if let Some(act) = self.on_read.borrow_mut().as_mut() {
+                act();
+            }
+            if let Some(clock) = self.read_clock.borrow().as_ref() {
+                clock.sleep(within);
+            }
+            return Err(failed(format!("reading #{pr} timed out")));
+        }
+        self.fetch_pr(repo, pr)
+    }
+
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         self.pr_reads.set(self.pr_reads.get() + 1);
         if let Some(act) = self.on_read.borrow_mut().as_mut() {
             act();
+        }
+        if let Some(clock) = self.read_clock.borrow().as_ref() {
+            clock.sleep(self.read_cost.get());
         }
         let failures = self.read_failures.get();
         if failures > 0 {

@@ -18353,42 +18353,49 @@ fn an_unknown_merge_outcome_is_parked_before_the_lock_is_released() {
     assert_eq!((done, parked), (0, 1));
 }
 
-/// t-565: the ten minutes count the time reads take: reads that each take
-/// 45s end the wait at the bound, and none starts at or after it.
+/// t-565 (D-565-2): the ten minutes are wall time from the first read, reads
+/// included. Each read takes 30s on the clock; each is given what is left,
+/// the last is cut to it, and the park is made by the bound.
 #[test]
-fn slow_read_backs_count_against_the_ten_minute_bound() {
+fn slow_read_backs_are_cut_to_the_time_left_and_park_by_ten_minutes() {
     let (world, _) = file_world("merge-readback-slow");
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.time_out_next_merge(PrState::Merged, u32::MAX);
-    let clock = world.clock.clone();
-    let first_locked = Arc::new(Mutex::new(Vec::new()));
-    let at = first_locked.clone();
+    world
+        .github
+        .reads_take(world.clock.clone(), Duration::from_secs(30));
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let (at, clock) = (starts.clone(), world.clock.clone());
     let reader = Store::open(&world.passes.join("yard.db"), world.clock.clone()).unwrap();
     let repo = repo_of(&world, ticket);
     world.github.on_read(move || {
         if reader.merge_lock_holder(&repo).unwrap().is_some() {
             at.lock().unwrap().push(clock.now().0);
         }
-        clock.sleep(Duration::from_secs(45));
     });
 
     let outcome = drive_with(&world, &merge_checked(&world), ticket);
 
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
-    let starts = first_locked.lock().unwrap().clone();
-    let began = starts[0];
-    // No read starts at or after the bound; the last may run its length.
-    assert!(starts.iter().all(|at| at - began < 600_000), "{starts:?}");
+    let began = starts.lock().unwrap()[0];
     let took = world.clock.now().0 - began;
-    assert!((600_000..=645_000).contains(&took), "{took}");
+    assert!(took <= 600_000, "parked after {took}ms");
+    let limits = world.github.read_limits();
+    assert!(limits.iter().all(|left| *left <= Duration::from_secs(600)));
+    assert!(
+        limits.last().unwrap() < &Duration::from_secs(30),
+        "{limits:?}"
+    );
 }
 
-/// t-565: a park that cannot be written is tried again with the lock kept,
-/// and when it still fails the lock is left to its lease, not released.
+/// t-565 (D-565-2): a park that cannot be written is tried again, and when
+/// it still fails the pass errors with the merge lock still held: it stays
+/// held, renewed, past its lease, so a second ticket cannot take it.
 #[test]
 fn an_unrecorded_unknown_merge_outcome_does_not_release_the_lock() {
     let (world, _) = file_world("merge-readback-park-fails");
     let ticket = world.ticket(TicketKind::Task, &[]);
+    let second = world.ticket(TicketKind::Task, &[]);
     let repo = repo_of(&world, ticket);
     world.github.time_out_next_merge(PrState::Merged, u32::MAX);
     let db = rusqlite::Connection::open(world.passes.join("yard.db")).unwrap();
@@ -18399,9 +18406,17 @@ fn an_unrecorded_unknown_merge_outcome_does_not_release_the_lock() {
     .unwrap();
 
     assert!(merge_checked(&world).run(ticket).is_err());
-
-    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), Some(ticket));
     assert!(!world.record(ticket).contains(&"parked".to_string()));
+
+    // Hours past the lease, the lock is still the first ticket's.
+    world.clock.advance(Duration::from_secs(3 * 3600));
+    assert_eq!(
+        world
+            .store
+            .take_merge_lock(&repo, second, "lane-b", MERGE_LOCK)
+            .unwrap(),
+        Some(ticket)
+    );
 }
 
 /// t-565: a merge call that errors with the PR still open releases the lock
