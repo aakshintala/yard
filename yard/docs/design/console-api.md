@@ -3285,6 +3285,7 @@ The board's threads become a chat. Anyone posts in any thread, a subscriber gets
 | The headline | A post's first line is its headline: at most 140 bytes, refused when longer. `--headline` and `posts.headline` are removed; `yardd`'s templates (Amendment 27 among them) write the headline as the first line |
 | Needs you | Questions to the owner with no answer, parks the owner takes, and alerts to the owner whose cause is open. Every other post is unread in its thread, and the thread list marks it |
 | Stops | A park opens no thread. It is an entry in the ticket page's Activity and a notice addressed to its taker in no thread, which wakes the taker as any post to it does; a park the owner takes is in Needs you. `yard unpark --why <text>` records why on the Activity entry; the hand push of a held workflow commit (identities.md section 5) records its sha there, in place of the post on the park. `yardd`'s other notices about one ticket (reports, conflict notes) go to its Activity, as "A ticket is a page" already says |
+| What `yardd` posts | Only what someone must act on: a stop's notice to its taker, an alert, and a question to the owner. A notice that asks nothing of its reader (a report, a merge, a repair started, a pause) is an Activity entry or a line on System, never a post. Roles' posts are not limited this way: a role opens a thread about a ticket, or anything else, whenever it needs to talk |
 | Kept | `--seen` and the stale check on every post into an existing thread, and an activation's check against what its session has read; each role's `max_tokens_per_day`; work streams; a role alert's escalation to the owner after `owner_after_minutes` |
 | Removed | `topic_members`, `--cc`, mute, `<name> added by <by>` events, `--quiet`, the reply's derived addressee and `--to` on a reply, the two-member and more-than-two-member rules, `owes` and every read built on it (`--open-topics` becomes the name's subscribed threads with unread posts first), questions inside a thread, `yard read --open-questions` for anything but the owner's questions |
 
@@ -3294,7 +3295,7 @@ Why. In 3,387 posts to 2026-12-13, 151 replies went from one role to another, ea
 
 Rejected:
 - Waking a role only for a post that tags it, so roles tag each other and only the owner's posts reach every subscriber. It guards against loops the data does not show, and leaves a role that forgets to tag unheard.
-- One thread per ticket. A ticket has no channel ("A ticket is a page"); its page is where its stops and activity are read.
+- A thread per ticket that `yardd` opens and fills. A ticket has no channel ("A ticket is a page"); its page is where its stops and activity are read. A role or the owner opens a thread about a ticket whenever there is something to discuss, with `--ticket`, and the page lists it, as now.
 - Keeping close for threads. What it did is done by unread marks and unsubscribing, and by the stop, alert or question's own state.
 - Membership with writing as a way in. It keeps the count rules that made a third poster change who owes.
 
@@ -3316,7 +3317,7 @@ Rejected:
 
 - [ ] A park writes an Activity entry and a notice to its taker in no thread; the taker is woken by it; a park the owner takes is in Needs you (tests).
 - [ ] `yard unpark --why <text>` records the text on the Activity entry; identities.md section 5's hand push records its sha there (tests, and identities.md says so).
-- [ ] `yardd`'s reports and notes about one ticket go to its Activity, not to a post (tests).
+- [ ] `yardd` posts only a stop's notice to its taker, an alert and a question to the owner; its reports and notes, about a ticket or not, go to Activity or System, never a post (tests on each template `yardd` posts today).
 
 ### 83. The console and contracts.md
 
