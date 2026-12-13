@@ -60,9 +60,9 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
-18552 yard/src/cli.rs
+18553 yard/src/cli.rs
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
-18552 yard/src/cli.rs
+18553 yard/src/cli.rs
 # t-645: one `mod form_path;` line; the form-path check itself lives in src/cli/form_path.rs
 17909 yard/src/cli.rs
 # t-606: a refused --seen drops the post's files; its test drives yard post through the cli test World; the stale-id and yardd-upload test adds more
@@ -77,18 +77,18 @@
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-9766 yard/src/conductor/drive.rs
+9768 yard/src/conductor/drive.rs
 # t-644: plus this ticket's lines (squash commit_title/commit_message, and the merge-time rewrite of the PR title and body)
 # t-644: review fix: the squash is built before the base is read
 # t-644: after merging main (origin/main grew the file too)
 # t-644: after merging main (D-644-4)
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-9766 yard/src/conductor/drive.rs
+9768 yard/src/conductor/drive.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-9766 yard/src/conductor/drive.rs
+9768 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -96,19 +96,19 @@
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-9766 yard/src/conductor/drive.rs
+9768 yard/src/conductor/drive.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: walk rewrite and its tests
-5536 yard/src/conductor/position.rs
+5553 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: walk rewrite and its tests
-5536 yard/src/conductor/position.rs
+5553 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
@@ -166,7 +166,7 @@
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-3606 yard/src/ports/job_runner/live.rs
+3589 yard/src/ports/job_runner/live.rs
 # t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
@@ -182,16 +182,16 @@
 7015 yard/src/ports/job_runner/live/tests.rs
 # t-184: a refused entry after the one chosen is no fallback
 # t-232 pipelines load from config: grew again after main moved under the branch
-3606 yard/src/ports/job_runner/live.rs
+3589 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-7086 yard/src/ports/job_runner/live/tests.rs
+7091 yard/src/ports/job_runner/live/tests.rs
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-7086 yard/src/ports/job_runner/live/tests.rs
+7091 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
@@ -201,10 +201,10 @@
 2876 yard/src/ports/github/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-3606 yard/src/ports/job_runner/live.rs
+3589 yard/src/ports/job_runner/live.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-7086 yard/src/ports/job_runner/live/tests.rs
+7091 yard/src/ports/job_runner/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2242 yard/src/service/authz.rs
 1683 yard/src/service/console.rs
@@ -287,7 +287,7 @@
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-1693 yard/src/store/mod.rs
+1694 yard/src/store/mod.rs
 # t-149: declares the new store module stale_parks
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 1687 yard/src/store/mod.rs
@@ -300,7 +300,8 @@
 2315 yard/src/store/parks.rs
 # t-618: the park card takes its owner controls from the park's state, and the diagnosis's test of it
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
-2355 yard/src/store/parks.rs
+# t-232 pipelines load from config: this file grew with the pipeline_changed park and merges of main
+2366 yard/src/store/parks.rs
 2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
@@ -336,7 +337,7 @@
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-18206 yard/tests/end_to_end.rs
+18210 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: briefs per repo; raised to the size after the change
@@ -348,16 +349,16 @@
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-18206 yard/tests/end_to_end.rs
+18210 yard/tests/end_to_end.rs
 # t-644: plus this ticket's lines (the merge call's new squash argument in the end-to-end fakes)
 # t-644: review fix: two title writes in two tests, and the base-read order test
 # t-644: after merging main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-18206 yard/tests/end_to_end.rs
+18210 yard/tests/end_to_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-644: after merging main (D-644-4)
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-18206 yard/tests/end_to_end.rs
+18210 yard/tests/end_to_end.rs
 17599 yard/tests/end_to_end.rs
 # t-660 (D7): tests that a closed ticket's decisions, console posts and close reason reach neither the issue nor the PR
 17650 yard/tests/end_to_end.rs
@@ -375,7 +376,7 @@
 2566 yard/tests/job_end.rs
 # t-701: lane-session tests (stderr refusal, stray byte, spent retry, reset by command), which share this file's lane helpers
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-2780 yard/tests/job_end.rs
+2781 yard/tests/job_end.rs
 2778 yard/tests/job_end.rs
 # t-633: the live runner's root keeps jobs from starting the machine's sccache server, after merging main
 2779 yard/tests/job_end.rs
