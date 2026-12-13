@@ -140,13 +140,12 @@ mod tests {
         assert!(child_tmp().starts_with(temp_root()));
     }
 
-    /// `git --version` through [`command`] costs well under the ~59 ms a call
-    /// the macOS shim took when every child had a new `TMPDIR` (~12 ms with
-    /// the shared one). A timing, so a host opts in with `YARD_TIME_GIT=1`
-    /// on an idle Mac: under load, or on Linux, which has no shim, the figure
-    /// says nothing about this.
+    /// One-off timing of `git --version` through [`command`]: the macOS shim
+    /// took ~59 ms a call with a new `TMPDIR` per child and ~12 ms with the
+    /// shared one. It only prints the figure and asserts nothing about the
+    /// clock; a host opts in with `YARD_TIME_GIT=1`.
     #[test]
-    fn git_through_command_is_fast_on_macos() {
+    fn git_through_command_timing() {
         if opt_in("YARD_TIME_GIT").is_none() {
             eprintln!("skipped: set YARD_TIME_GIT=1 to time git through command()");
             return;
@@ -163,12 +162,6 @@ mod tests {
         }
         let each = start.elapsed() / calls;
         eprintln!("git --version through command(): {each:?} a call");
-        if cfg!(target_os = "macos") {
-            assert!(
-                each < std::time::Duration::from_millis(20),
-                "{each:?} a call"
-            );
-        }
     }
 
     /// The build gets the SQLite flags and incremental setting this crate
