@@ -1,43 +1,39 @@
 //! Starting a test's worker in a thread of its own, so a worker that fails
-//! before it registers fails the test at once with its error, and the test of
+//! fails the test at once with its error, and the test of
 //! that.
 
 use super::*;
 
 thread_local! {
     /// The error of a worker this test's thread started with
-    /// [`serve_in_thread`] that failed before it registered.
+    /// [`serve_in_thread`] that failed.
     static SETUP_FAILED: Arc<Mutex<Option<String>>> = Arc::default();
 }
 
 /// Serve `worker` once in a thread of its own, as [`Worker::connect_once`]
-/// does. A connection that fails before the worker registers is printed and
+/// does. A connection that ends in an error is printed and
 /// kept for this test's thread, so the test's next [`wait_until`], a wait for
 /// the worker to connect among them, fails at once with the error, not at the
-/// wait bound with no cause. What the connection returns after it registered
-/// is dropped.
+/// wait bound with no cause.
 pub(super) fn serve_in_thread(worker: Arc<Worker>) -> std::thread::JoinHandle<()> {
-    serve_and(worker, drop)
+    serve_and(move || worker.connect_once(), drop)
 }
 
 /// [`serve_in_thread`], where the connection must also end `Ok` after it
 /// registered: the thread panics otherwise, for the test that joins it.
 pub(super) fn serve_in_thread_ok(worker: Arc<Worker>) -> std::thread::JoinHandle<()> {
-    serve_and(worker, |served| served.unwrap())
+    serve_and(move || worker.connect_once(), |served| served.unwrap())
 }
 
 fn serve_and(
-    worker: Arc<Worker>,
+    connect: impl FnOnce() -> Result<(), WorkerError> + Send + 'static,
     then: impl FnOnce(Result<(), WorkerError>) + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
     let failed = SETUP_FAILED.with(Arc::clone);
     std::thread::spawn(move || {
-        let before = worker.registered.load(Ordering::SeqCst);
-        let served = worker.connect_once();
-        if let Err(error) = &served
-            && worker.registered.load(Ordering::SeqCst) == before
-        {
-            eprintln!("the worker failed before it registered: {error}");
+        let served = connect();
+        if let Err(error) = &served {
+            eprintln!("the worker failed: {error}");
             *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
             return;
         }
@@ -46,7 +42,7 @@ fn serve_and(
 }
 
 /// Fail the test at once if a worker it started with [`serve_in_thread`]
-/// failed before it registered.
+/// failed.
 fn no_setup_failure() {
     let failed = SETUP_FAILED.with(|failed| {
         failed
@@ -55,12 +51,12 @@ fn no_setup_failure() {
             .clone()
     });
     if let Some(error) = failed {
-        panic!("the worker failed before it registered: {error}");
+        panic!("the worker failed: {error}");
     }
 }
 
 /// [`wait::wait_until`], failing at once when a worker this test started
-/// with [`serve_in_thread`] failed before it registered.
+/// with [`serve_in_thread`] failed.
 pub(super) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     wait::wait_until(what, || {
         no_setup_failure();
@@ -98,7 +94,28 @@ fn a_worker_that_fails_to_start_fails_the_tests_wait_at_once_with_its_error() {
     );
     let named = fs::canonicalize(&tools).unwrap().display().to_string();
     assert!(
-        message.starts_with("the worker failed before it registered: ") && message.contains(&named),
+        message.starts_with("the worker failed: ") && message.contains(&named),
         "{message}"
     );
+}
+
+/// A connection that ends in an error after the worker registered fails the
+/// test's next wait too, with that error.
+#[test]
+fn a_connection_that_errs_after_registering_fails_the_tests_wait_with_its_error() {
+    serve_and(
+        || {
+            Err(WorkerError::ToolsWritable(PathBuf::from(
+                "after-registering",
+            )))
+        },
+        drop,
+    );
+    let waited = std::panic::catch_unwind(|| wait_until("never", || false));
+    let message = waited
+        .expect_err("the wait passed")
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(message.contains("after-registering"), "{message}");
 }

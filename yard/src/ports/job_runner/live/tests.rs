@@ -969,6 +969,30 @@ fn no_live_check_test_starts_the_machines_sccache_server() {
     let nowhere = super::machine_sccache::refuse("sccache", &cwd, path(&[&cwd]).as_ref());
     assert!(nowhere.is_ok(), "{nowhere:?}");
 
+    // A non-executable file ahead of the machine's wrapper is skipped by the
+    // shell, so it does not make the lookup the test's.
+    let dead = setup.root.join("dead");
+    fs::create_dir_all(&dead).unwrap();
+    fs::write(dead.join("sh"), "").unwrap();
+    let skipped =
+        super::machine_sccache::refuse("sh", &cwd, path(&[&dead, Path::new("/bin")]).as_ref());
+    assert!(skipped.is_err(), "{skipped:?}");
+    // A symlink under the test's root to the machine's wrapper, and a path
+    // that climbs out of the root, are the machine's.
+    let link = setup.root.join("bin").join("sh");
+    std::os::unix::fs::symlink(std::fs::canonicalize("/bin/sh").unwrap(), &link).unwrap();
+    let linked = super::machine_sccache::refuse("sh", &cwd, path(&[&bin]).as_ref());
+    assert!(linked.is_err(), "{linked:?}");
+    let climbing = setup
+        .root
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("bin")
+        .join("sh");
+    let climbed = super::machine_sccache::refuse(&climbing.display().to_string(), &cwd, None);
+    assert!(climbed.is_err(), "{climbed:?}");
+
     // The test's own stub, named the same ways, starts the server.
     let stub = setup.bin("sccache").display().to_string();
     assert_eq!(
