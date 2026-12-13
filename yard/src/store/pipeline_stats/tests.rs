@@ -62,7 +62,12 @@ fn merged(store: &Store, repo: &str, rounds: u32, tokens: u64, session: Option<&
     job(store, ticket, JobKind::Build, tokens, build);
     for round in 1..=rounds {
         let fix = job(store, ticket, JobKind::Fix, 0, session.map(|s| (s, None)));
-        event(store, ticket, "fix.done", json!({"job": fix, "commit": "c", "round": round}));
+        event(
+            store,
+            ticket,
+            "fix.done",
+            json!({"job": fix, "commit": "c", "round": round}),
+        );
     }
     event(store, ticket, "merge.done", json!({"pr": 1, "commit": "c"}));
     ticket
@@ -90,14 +95,23 @@ fn the_split_follows_the_fix_jobs_sessions_and_repeated_findings_are_fixed_claim
     job(&store, resumed, JobKind::Build, 100, Some(("new", None)));
     let fix = job(&store, resumed, JobKind::Fix, 50, Some(("resumed", None)));
     job(&store, resumed, JobKind::Check, 10_000, None);
-    let claims = json!([[1, "fixed: did it"], [2, "fixed: also"], [3, "not_a_defect: no"]]);
+    let claims = json!([
+        [1, "fixed: did it"],
+        [2, "fixed: also"],
+        [3, "not_a_defect: no"]
+    ]);
     event(
         &store,
         resumed,
         "fix.done",
         json!({"job": fix, "commit": "c", "round": 1, "findings": [1, 2, 3], "claims": claims}),
     );
-    event(&store, resumed, "verify.done", json!({"job": 9, "commit": "c", "open": [1, 3]}));
+    event(
+        &store,
+        resumed,
+        "verify.done",
+        json!({"job": 9, "commit": "c", "open": [1, 3]}),
+    );
     // A fix that ended asking a question is no round.
     event(
         &store,
@@ -105,7 +119,12 @@ fn the_split_follows_the_fix_jobs_sessions_and_repeated_findings_are_fixed_claim
         "fix.done",
         json!({"job": fix, "commit": "c", "round": 2, "outcome": "question"}),
     );
-    event(&store, resumed, "merge.done", json!({"pr": 1, "commit": "c"}));
+    event(
+        &store,
+        resumed,
+        "merge.done",
+        json!({"pr": 1, "commit": "c"}),
+    );
     // A ticket whose fix started a new session after a reset; its form-less
     // fix claimed fixed every finding but the unclaimed one.
     let new = ticket_in(&store, "example/widgets");
@@ -117,7 +136,12 @@ fn the_split_follows_the_fix_jobs_sessions_and_repeated_findings_are_fixed_claim
         "fix.done",
         json!({"job": fix, "commit": "c", "round": 1, "findings": [4, 5], "unclaimed": [5]}),
     );
-    event(&store, new, "verify.done", json!({"job": 9, "commit": "c", "open": [4, 5]}));
+    event(
+        &store,
+        new,
+        "verify.done",
+        json!({"job": 9, "commit": "c", "open": [4, 5]}),
+    );
     event(&store, new, "merge.done", json!({"pr": 2, "commit": "c"}));
     // Not merged: not counted.
     let open = ticket_in(&store, "example/widgets");
@@ -125,17 +149,26 @@ fn the_split_follows_the_fix_jobs_sessions_and_repeated_findings_are_fixed_claim
 
     let stats = store.pipeline_stats(None, since).unwrap();
     let trial = &stats.trial;
-    assert_eq!((trial.all.tickets, trial.resumed.tickets, trial.new.tickets), (2, 1, 1));
+    assert_eq!(
+        (trial.all.tickets, trial.resumed.tickets, trial.new.tickets),
+        (2, 1, 1)
+    );
     assert_eq!(trial.unrecorded.tickets, 0);
     // The check's tokens are left out.
     assert_eq!(trial.resumed.tokens, 150.0);
     assert_eq!(trial.resumed.fix_rounds, 1.0);
     assert_eq!(trial.resumed.repeated_findings, 1.0);
     assert_eq!(trial.all.repeated_findings, 1.0);
-    assert_eq!((trial.new.repeated_findings, trial.new.session_resets), (1.0, 1));
+    assert_eq!(
+        (trial.new.repeated_findings, trial.new.session_resets),
+        (1.0, 1)
+    );
     assert_eq!(trial.all.session_resets, 1);
     let base = &stats.baseline.all;
-    assert_eq!((base.tickets, base.fix_rounds, base.tokens), (1, 2.0, 900.0));
+    assert_eq!(
+        (base.tickets, base.fix_rounds, base.tokens),
+        (1, 2.0, 900.0)
+    );
     assert_eq!(stats.baseline.unrecorded.tickets, 1);
     assert_eq!(stats.verdict, "too few tickets to judge");
 }
@@ -162,7 +195,10 @@ fn the_rule_is_kept_only_when_all_three_tests_hold_and_judged_only_on_five_ticke
     let stats = store.pipeline_stats(None, since).unwrap();
     assert_eq!(stats.verdict, "kept");
     let tokens = &stats.tests[2];
-    assert_eq!((tokens.name, tokens.resumed, tokens.limit), ("tokens", 1_500.0, 1_500.0));
+    assert_eq!(
+        (tokens.name, tokens.resumed, tokens.limit),
+        ("tokens", 1_500.0, 1_500.0)
+    );
 
     // One more costly resumed ticket takes tokens over 1.5 times.
     merged(&store, "example/widgets", 0, 3_000, Some("resumed"));
@@ -192,11 +228,19 @@ fn the_windows_are_the_four_weeks_before_the_start_and_the_start_to_now_for_the_
     event(&store, first, "merge.done", json!({"pr": 1, "commit": "d"}));
 
     let stats = store.pipeline_stats(None, since).unwrap();
-    assert_eq!((stats.baseline.all.tickets, stats.trial.all.tickets), (2, 1));
+    assert_eq!(
+        (stats.baseline.all.tickets, stats.trial.all.tickets),
+        (2, 1)
+    );
     assert_eq!(stats.baseline.from, Timestamp(since.0 - 28 * day));
     assert_eq!((stats.trial.from, stats.trial.to), (since, start));
-    let widgets = store.pipeline_stats(Some("example/widgets"), since).unwrap();
-    assert_eq!((widgets.baseline.all.tickets, widgets.trial.all.tickets), (1, 1));
+    let widgets = store
+        .pipeline_stats(Some("example/widgets"), since)
+        .unwrap();
+    assert_eq!(
+        (widgets.baseline.all.tickets, widgets.trial.all.tickets),
+        (1, 1)
+    );
     assert_eq!(widgets.repo.as_deref(), Some("example/widgets"));
 }
 
@@ -213,9 +257,19 @@ fn job_endings_questions_claim_to_merge_receipts_and_ci_failures_after_a_passed_
         .unwrap();
 
     let ticket = ticket_in(&store, "example/widgets");
-    event(&store, ticket, "claim.done", json!({"holder": "lane", "worktree": "w"}));
+    event(
+        &store,
+        ticket,
+        "claim.done",
+        json!({"holder": "lane", "worktree": "w"}),
+    );
     let build = job(&store, ticket, JobKind::Build, 0, Some(("new", None)));
-    event(&store, ticket, "job.retried", json!({"job": build, "kind": "build", "rule": "no_result"}));
+    event(
+        &store,
+        ticket,
+        "job.retried",
+        json!({"job": build, "kind": "build", "rule": "no_result"}),
+    );
     event(
         &store,
         ticket,
@@ -224,23 +278,56 @@ fn job_endings_questions_claim_to_merge_receipts_and_ci_failures_after_a_passed_
                "seen": "the build job ended its turn twice with no result recorded"}),
     );
     event(&store, ticket, "unparked", json!({"by": "owner"}));
-    event(&store, ticket, "parked", json!({"step": "fix", "reason": "question", "seen": "?"}));
+    event(
+        &store,
+        ticket,
+        "parked",
+        json!({"step": "fix", "reason": "question", "seen": "?"}),
+    );
     clock.advance(Duration::from_secs(600));
     event(&store, ticket, "question.answered", json!({"by": "owner"}));
     // c1 passed its check, by the receipt, and failed CI twice: one
     // failure. c2 failed CI with no check of its own: none.
     event(&store, ticket, "push.done", json!({"commit": "c1"}));
-    event(&store, ticket, "check.done", json!({"job": 5, "commit": "c1", "receipt": check}));
-    event(&store, ticket, "wait_ci.rerun", json!({"commit": "c1", "tests": []}));
-    event(&store, ticket, "parked", json!({"step": "wait_ci", "reason": "ci_failed", "seen": "x"}));
+    event(
+        &store,
+        ticket,
+        "check.done",
+        json!({"job": 5, "commit": "c1", "receipt": check}),
+    );
+    event(
+        &store,
+        ticket,
+        "wait_ci.rerun",
+        json!({"commit": "c1", "tests": []}),
+    );
+    event(
+        &store,
+        ticket,
+        "parked",
+        json!({"step": "wait_ci", "reason": "ci_failed", "seen": "x"}),
+    );
     event(&store, ticket, "push.done", json!({"commit": "c2"}));
-    event(&store, ticket, "parked", json!({"step": "wait_ci", "reason": "ci_failed", "seen": "x"}));
+    event(
+        &store,
+        ticket,
+        "parked",
+        json!({"step": "wait_ci", "reason": "ci_failed", "seen": "x"}),
+    );
     clock.advance(Duration::from_secs(400));
-    event(&store, ticket, "merge.done", json!({"pr": 1, "commit": "c2"}));
+    event(
+        &store,
+        ticket,
+        "merge.done",
+        json!({"pr": 1, "commit": "c2"}),
+    );
 
     let stats = store.pipeline_stats(None, since).unwrap();
     let all = &stats.trial.all;
-    assert_eq!((all.model_jobs, all.no_result_retries, all.no_result_parks), (1, 1, 1));
+    assert_eq!(
+        (all.model_jobs, all.no_result_retries, all.no_result_parks),
+        (1, 1, 1)
+    );
     assert_eq!((all.questions, all.question_median_secs), (1.0, Some(600)));
     assert_eq!(all.claim_to_merge_median_secs, Some(1_000));
     assert_eq!((all.receipts, all.receipt_saved_secs), (1, 90));

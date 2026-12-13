@@ -228,14 +228,24 @@ impl Store {
             held: resumed <= limit,
         };
         let tests = vec![
-            test("fix rounds", resumed.fix_rounds, base.fix_rounds, base.fix_rounds),
+            test(
+                "fix rounds",
+                resumed.fix_rounds,
+                base.fix_rounds,
+                base.fix_rounds,
+            ),
             test(
                 "repeated findings",
                 resumed.repeated_findings,
                 base.repeated_findings,
                 base.repeated_findings,
             ),
-            test("tokens", resumed.tokens, base.tokens, base.tokens * TOKEN_LIMIT),
+            test(
+                "tokens",
+                resumed.tokens,
+                base.tokens,
+                base.tokens * TOKEN_LIMIT,
+            ),
         ];
         let verdict = if resumed.tickets < FEWEST_TO_JUDGE || base.tickets < FEWEST_TO_JUDGE {
             "too few tickets to judge"
@@ -271,7 +281,9 @@ impl Store {
              ORDER BY events.ticket_id",
         )?;
         let tickets: Vec<(i64, String)> = statement
-            .query_map(params![from.0, before.0, repo], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map(params![from.0, before.0, repo], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
             .collect::<Result<_, _>>()?;
         let mut facts = Vec::new();
         for (ticket, repo) in tickets {
@@ -319,7 +331,10 @@ impl Store {
                 usage.cache_write_tokens,
             ];
             let tokens = match given.iter().any(Option::is_some) {
-                true => given.iter().flatten().fold(0u64, |sum, n| sum.saturating_add(*n)),
+                true => given
+                    .iter()
+                    .flatten()
+                    .fold(0u64, |sum, n| sum.saturating_add(*n)),
                 false => job.tokens.map_or(0, |tokens| tokens.max(0) as u64),
             };
             facts.tokens = facts.tokens.saturating_add(tokens);
@@ -409,9 +424,7 @@ impl Store {
                         facts.receipt_ms += self.check_run_ms(receipt)?;
                     }
                 }
-                "wait_ci.rerun" => {
-                    ci_failed(text("commit"), at, &checked, &mut failed, &mut facts)
-                }
+                "wait_ci.rerun" => ci_failed(text("commit"), at, &checked, &mut failed, &mut facts),
                 "wait_ci.merged_main_before_rerun" => {
                     ci_failed(head.clone(), at, &checked, &mut failed, &mut facts)
                 }

@@ -306,7 +306,10 @@ fn yard_stats_pipeline_names_both_windows_and_prints_the_rule() {
         ],
         "{shown}"
     );
-    assert!(shown.contains("\nform refusals: not recorded in the store\n"), "{shown}");
+    assert!(
+        shown.contains("\nform refusals: not recorded in the store\n"),
+        "{shown}"
+    );
     assert_eq!(
         lines[lines.len() - 4..],
         [
@@ -321,9 +324,18 @@ fn yard_stats_pipeline_names_both_windows_and_prints_the_rule() {
     // Two days on, a start a day after the merge leaves it in the baseline.
     world.clock.advance(DAY * 2);
     let value = world.value(&[
-        "stats", "pipeline", "--since", "1970-03-03", "--repo", "example/widgets", "--json",
+        "stats",
+        "pipeline",
+        "--since",
+        "1970-03-03",
+        "--repo",
+        "example/widgets",
+        "--json",
     ]);
-    assert_eq!(value["windows"]["trial"], serde_json::json!(["1970-03-03", "1970-03-04"]));
+    assert_eq!(
+        value["windows"]["trial"],
+        serde_json::json!(["1970-03-03", "1970-03-04"])
+    );
     assert_eq!(value["windows"]["baseline"][0], "1970-02-03");
     assert_eq!(value["trial"]["all"]["tickets"], 0);
     assert_eq!(value["baseline"]["all"]["tickets"], 1);

@@ -38,7 +38,9 @@ fn date(at: Timestamp) -> String {
 }
 
 fn hours(secs: Option<i64>) -> String {
-    secs.map_or("-".to_string(), |secs| format!("{:.1}h", secs as f64 / 3600.0))
+    secs.map_or("-".to_string(), |secs| {
+        format!("{:.1}h", secs as f64 / 3600.0)
+    })
 }
 
 /// One measure's line: the trial's figure, by split when `split`, beside the
@@ -85,7 +87,9 @@ pub(super) fn stats_command(
     if let Some(repo) = repo
         && !config.repos.contains_key(repo)
     {
-        return Err(CliError::Usage(format!("{repo} is not a repo of the config")));
+        return Err(CliError::Usage(format!(
+            "{repo} is not a repo of the config"
+        )));
     }
     let now = store.now();
     let since = since.unwrap_or(Timestamp(now.0 - 28 * 24 * 60 * 60 * 1000));
@@ -113,12 +117,22 @@ pub(super) fn stats_command(
         trial.unrecorded.tickets,
         baseline.all.tickets,
     );
-    line(&mut text, "fix rounds per ticket", &stats, true, |f| format!("{:.2}", f.fix_rounds));
-    line(&mut text, "tokens per ticket", &stats, true, |f| format!("{:.0}", f.tokens));
-    line(&mut text, "repeated findings per ticket", &stats, true, |f| {
-        format!("{:.2}", f.repeated_findings)
+    line(&mut text, "fix rounds per ticket", &stats, true, |f| {
+        format!("{:.2}", f.fix_rounds)
     });
-    line(&mut text, "session resets", &stats, false, |f| f.session_resets.to_string());
+    line(&mut text, "tokens per ticket", &stats, true, |f| {
+        format!("{:.0}", f.tokens)
+    });
+    line(
+        &mut text,
+        "repeated findings per ticket",
+        &stats,
+        true,
+        |f| format!("{:.2}", f.repeated_findings),
+    );
+    line(&mut text, "session resets", &stats, false, |f| {
+        f.session_resets.to_string()
+    });
     line(&mut text, "job ends", &stats, false, |f| {
         format!(
             "{} model jobs, {} retried for no result, {} parked with no result",
@@ -127,14 +141,28 @@ pub(super) fn stats_command(
     });
     text += "\nform refusals: not recorded in the store";
     line(&mut text, "question parks per ticket", &stats, false, |f| {
-        format!("{:.2}, median {} parked", f.questions, hours(f.question_median_secs))
+        format!(
+            "{:.2}, median {} parked",
+            f.questions,
+            hours(f.question_median_secs)
+        )
     });
     line(&mut text, "claim to merge, median", &stats, false, |f| {
         hours(f.claim_to_merge_median_secs)
     });
-    line(&mut text, "checks answered by a receipt", &stats, false, |f| {
-        format!("{}, {} of check saved", f.receipts, hours(Some(f.receipt_saved_secs)))
-    });
+    line(
+        &mut text,
+        "checks answered by a receipt",
+        &stats,
+        false,
+        |f| {
+            format!(
+                "{}, {} of check saved",
+                f.receipts,
+                hours(Some(f.receipt_saved_secs))
+            )
+        },
+    );
     text += &format!(
         "\nCI failures on a head whose local check passed: {}; baseline {}",
         ci_weeks(trial),
