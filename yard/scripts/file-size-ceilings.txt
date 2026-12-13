@@ -501,7 +501,7 @@
 # t-711: a failed check on a merge-made head records check.failed and parks, so a ruling starts a fix; the arm sits in check_failed's match
 9806 yard/src/conductor/drive.rs
 # t-711: the reproduction test of a ruling on a failed check after the CI wait merged main
-18258 yard/tests/end_to_end.rs
+18262 yard/tests/end_to_end.rs
 # t-638: test_report setting and its fields, on top of merges of main
 18557 yard/src/cli.rs
 # t-638: test_report setting and its fields, on top of merges of main
