@@ -156,7 +156,8 @@
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): [hosts.<name>] max_cpu_pressure and build_threads live beside the host's other guard keys
-7087 yard/src/config.rs
+# t-301: the four [console] apns_* settings (Apple push key file, key id, team, topic) beside push_contact, their path resolution, and parse_with's deserializing in its own frame; set to the size after merging main
+7117 yard/src/config.rs
 # t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
 7407 yard/src/dispatcher.rs
 2603 yard/src/import.rs
