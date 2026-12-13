@@ -87,6 +87,7 @@ pub use settings::{ADMIN, SettingEvent, SettingRow};
 mod slots;
 mod stale_parks;
 mod standup;
+mod stop_notice;
 mod summaries;
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,

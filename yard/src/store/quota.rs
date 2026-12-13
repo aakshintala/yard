@@ -393,7 +393,7 @@ mod tests {
             .append_event(
                 id,
                 "job.retried",
-                &json!({"job": failed, "kind": "build", "rule": "no_block"}),
+                &json!({"job": failed, "kind": "build", "rule": "no_result"}),
             )
             .unwrap();
         // p2: the build retried after the limit, a fallback, and a fix that

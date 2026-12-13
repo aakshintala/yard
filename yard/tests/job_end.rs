@@ -282,6 +282,43 @@ fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {
     );
     assert!(second.contains(" M src/lib.rs"), "{second}");
     assert!(second.contains("yard job end done"), "{second}");
+    // sy#2471: the ask waits for the tests before the job ends.
+    assert!(
+        second.contains("Run the tests in the foreground and wait for them to exit"),
+        "{second}"
+    );
+    assert!(
+        second.contains("Only after they have exited, end with `yard job end done`"),
+        "{second}"
+    );
+}
+
+/// D-642-1: a job that ends through `yard job end` and exits clean with no
+/// form recorded is `no_result`, never done, whatever its text says: a
+/// `STATUS: DONE` line is not its result.
+#[test]
+fn a_clean_exit_with_no_form_is_no_result_even_with_status_done_in_its_text() {
+    let world = World::new("statusdone");
+    let ticket = world.ticket();
+    for _ in 0..2 {
+        let (ended, none) = (JobState::Succeeded, JobOutput::None);
+        world
+            .jobs
+            .script_text(JobKind::Build, ended, none, "All done.\nSTATUS: DONE\n");
+    }
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    let rules: Vec<_> = retries(&world, ticket)
+        .into_iter()
+        .map(|(_, rule)| rule)
+        .collect();
+    assert_eq!(rules, ["no_result"]);
+    assert!(world.named(ticket, "build.done").is_empty());
 }
 
 #[test]
@@ -558,6 +595,7 @@ fn a_build_that_asks_a_question_parks_with_it() {
         "question": "Should a full widget refuse or evict?",
         "kind": "design",
         "checked": "widgets.md says nothing of a full widget.",
+        "summary": "whether a full widget refuses or evicts",
     });
     world.ends_with(JobKind::Build, ticket, "question", form.to_string());
 
@@ -1742,6 +1780,7 @@ fn a_question_parks_for_the_role_its_kind_names() {
             "question": "Refuse or evict? Refuse keeps the API.",
             "kind": kind,
             "checked": "docs/widgets.md, all of it",
+            "summary": "whether to refuse or evict",
         });
         world.ends_with(JobKind::Build, ticket, "question", form.to_string());
 
@@ -1773,7 +1812,8 @@ fn an_answered_question_build_is_not_adopted_as_done() {
         JobOutput::None,
         "Asking.\n",
     );
-    let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+    let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs",
+                      "summary": "refuse or evict"});
     world.ends_with(JobKind::Build, ticket, "question", form.to_string());
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -1821,7 +1861,8 @@ fn an_answered_question_check_repair_is_not_adopted_as_done() {
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The build ends done, its repair asks, the repair again ends done.
-    let question = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+    let question = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs",
+                      "summary": "refuse or evict"});
     world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
     world.ends_with(JobKind::Build, ticket, "question", question.to_string());
     world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
@@ -1854,7 +1895,8 @@ fn an_answer_runs_the_node_again_or_the_one_then_names() {
         let world = World::new(&format!("answer-{}", then.unwrap_or("same")));
         let ticket = world.ticket();
         world.reviews_approve(ticket);
-        let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+        let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs",
+                      "summary": "refuse or evict"});
         world.ends_with(JobKind::Build, ticket, "question", form.to_string());
         let Outcome::Park(park) = world.run(ticket).outcome else {
             panic!("expected a park");
@@ -1913,7 +1955,7 @@ fn a_blocked_job_raises_todays_parks() {
         let world = World::new(&format!("blocked-{n}"));
         let ticket = world.ticket();
         let details = blocked["details"].as_str().unwrap().to_string();
-        let form = json!({"blocked": blocked});
+        let form = json!({"blocked": blocked, "summary": "the job could not go on"});
         world.ends_with(JobKind::Build, ticket, "blocked", form.to_string());
 
         let report = world.run(ticket);
