@@ -20,12 +20,15 @@ use std::time::{Duration, Instant};
 
 use crate::ports::PortError;
 
-use super::{CHECK_ENV, LiveJobRunner, POLL, check_env_values, sccache_wrapper};
+use super::{CHECK_ENV, LiveJobRunner, POLL, check_env_values, failed, sccache_wrapper};
 
 /// How long a job's launch waits for `sccache --start-server` to answer.
 /// sccache waits for its server to come up and gives up on its own; this is
 /// the bound should it hang.
+#[cfg(not(test))]
 const START_WAIT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const START_WAIT: Duration = Duration::from_secs(3);
 
 /// The environment a job's cargo runs with, by name.
 pub(super) type JobEnv = HashMap<OsString, OsString>;
@@ -60,9 +63,11 @@ impl LiveJobRunner {
     /// with the environment `env` uses sccache: start it, outside every job's
     /// group, with that environment, from `cwd`. Its `TMPDIR` is the parent
     /// of every check run's own, which no run removes. A server already
-    /// running refuses to start again, and that is fine. Nothing here fails a
-    /// job: a server that does not start leaves the job's cargo to build as
-    /// before.
+    /// running refuses to start again, and that is fine. Then `--show-stats`
+    /// must answer: it connects to the server, or starts one itself, and a
+    /// server that does not answer in time, or a wrapper that cannot run,
+    /// fails the job's start, since the job's cargo would otherwise reach
+    /// sccache first and start the server inside the job's group.
     ///
     /// Tests must not reach the real wrapper: a test's `check_tmp` is inside
     /// a temp dir it deletes, so a server started here would break every
@@ -75,11 +80,17 @@ impl LiveJobRunner {
             #[cfg(test)]
             super::machine_sccache::refuse(&wrapper, cwd, env.get(OsStr::new("PATH")))?;
             // `--start-server` is refused when a server runs, and may fail
-            // for other reasons; `--show-stats` then connects to the server,
-            // or starts one itself. Both run detached, so whichever starts
+            // for other reasons, so its result is not read; `--show-stats`
+            // then connects to the server, or starts one itself, and its
+            // answer is the proof. Both run detached, so whichever starts
             // the server leaves it outside the job's group.
-            start_detached(&wrapper, "--start-server", cwd, &self.config.check_tmp, env);
-            start_detached(&wrapper, "--show-stats", cwd, &self.config.check_tmp, env);
+            let tmp = &self.config.check_tmp;
+            let _ = run_detached(&wrapper, "--start-server", cwd, tmp, env);
+            run_detached(&wrapper, "--show-stats", cwd, tmp, env).map_err(|why| {
+                failed(format!(
+                    "the shared sccache server does not answer through {wrapper}: {why}"
+                ))
+            })?;
         }
         Ok(())
     }
@@ -87,8 +98,16 @@ impl LiveJobRunner {
 
 /// Run `wrapper <arg>` from `cwd` with `env` and `TMPDIR` at `tmp`, as the
 /// leader of a new session, and wait for it. A server it spawns inherits
-/// that session and group, which no job's stop reaches.
-fn start_detached(wrapper: &str, arg: &str, cwd: &Path, tmp: &Path, env: &JobEnv) {
+/// that session and group, which no job's stop reaches. An error says the
+/// command could not run, exited unsuccessfully, or was still running at
+/// [`START_WAIT`] and was killed.
+fn run_detached(
+    wrapper: &str,
+    arg: &str,
+    cwd: &Path,
+    tmp: &Path,
+    env: &JobEnv,
+) -> Result<(), String> {
     let _ = fs::create_dir_all(tmp);
     let mut command = Command::new(wrapper);
     command
@@ -108,20 +127,21 @@ fn start_detached(wrapper: &str, arg: &str, cwd: &Path, tmp: &Path, env: &JobEnv
             _ => Ok(()),
         });
     }
-    let Ok(mut child) = command.spawn() else {
-        return;
-    };
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("{arg} could not run: {error}"))?;
     let deadline = Instant::now() + START_WAIT;
     loop {
         match child.try_wait() {
             Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
-            // Still starting at the bound: the job goes on, and the start is
-            // reaped whenever it ends.
             Ok(None) => {
-                thread::spawn(move || child.wait());
-                return;
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{arg} took over {} s", START_WAIT.as_secs()));
             }
-            _ => return,
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{arg} {status}")),
+            Err(error) => return Err(format!("{arg} could not be waited on: {error}")),
         }
     }
 }

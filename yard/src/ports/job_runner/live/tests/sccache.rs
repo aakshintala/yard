@@ -8,9 +8,22 @@ use std::process::Command;
 
 use super::*;
 
+/// The stub's server: listen on a free local port, write the port to the file
+/// named by its argument, and send `pong` to whoever connects.
+const SERVER: &str = "import socket, sys\n\
+s = socket.socket()\n\
+s.bind((\"127.0.0.1\", 0))\n\
+s.listen(8)\n\
+open(sys.argv[1] + \".tmp\", \"w\").write(str(s.getsockname()[1]))\n\
+import os\n\
+os.rename(sys.argv[1] + \".tmp\", sys.argv[1])\n\
+while True: c = s.accept()[0]; c.sendall(b\"pong\"); c.close()\n";
+
 /// A stub `sccache` whose `--start-server` refuses when its server is alive,
-/// as sccache's does, and otherwise leaves a background `sleep` as the
-/// server and writes its pid to `server.pid` under the root.
+/// as sccache's does, and otherwise leaves a background server and writes
+/// its pid to `server.pid` under the root. The server listens on
+/// `server.port` and answers every connection `pong`, so a test reaches it
+/// as a client does.
 fn server_stub(setup: &Setup) {
     stub_with(setup, "[ \"$1\" = --start-server ] || exit 0\n");
 }
@@ -20,13 +33,18 @@ fn server_stub(setup: &Setup) {
 fn stub_with(setup: &Setup, gate: &str) {
     let pid = setup.root.join("server.pid");
     let pid = p(&pid);
+    let sock_path = setup.root.join("server.port");
+    let sock = p(&sock_path);
     let body = format!(
         "#!/bin/sh\n\
          {gate}\
          if [ -f {pid} ] && kill -0 \"$(cat {pid})\" 2>/dev/null; then exit 2; fi\n\
-         sleep 600 </dev/null >/dev/null 2>&1 &\n\
-         echo $! > {pid}.tmp && mv {pid}.tmp {pid}\n"
+         rm -f {sock}\n\
+         python3 -I -c \"$SERVER\" {sock} </dev/null >/dev/null 2>&1 &\n\
+         echo $! > {pid}.tmp && mv {pid}.tmp {pid}\n\
+         n=0; while [ ! -s {sock} ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\n"
     );
+    let body = body.replacen("#!/bin/sh\n", &format!("#!/bin/sh\nSERVER='{SERVER}'\n"), 1);
     let path = setup.bin("sccache");
     fs::write(&path, body).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -43,17 +61,22 @@ impl Server {
             .map(|pid| pid.trim().to_string())
     }
 
-    /// Whether the server's process is there and not a zombie.
+    /// Whether the server answers a connection on its socket.
     fn answers(&self) -> bool {
-        let Some(pid) = self.pid() else {
+        use std::io::Read;
+        use std::net::{Ipv4Addr, TcpStream};
+        let Some(port) = fs::read_to_string(self.0.with_file_name("server.port"))
+            .ok()
+            .and_then(|port| port.trim().parse::<u16>().ok())
+        else {
             return false;
         };
-        let out = Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid])
-            .output()
-            .unwrap();
-        let stat = String::from_utf8_lossy(&out.stdout);
-        out.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+        let Ok(mut stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).is_ok() && reply == "pong"
     }
 }
 
@@ -183,11 +206,13 @@ fn a_model_jobs_order_env_naming_the_wrapper_has_the_server_started() {
 #[test]
 fn a_relative_wrapper_is_started_from_the_checks_directory() {
     let setup = Setup::new("sccache-relative");
-    let pid_file = setup.root.join("server.pid");
-    let pid = p(&pid_file);
+    let port_path = setup.root.join("server.port");
+    let port = p(&port_path);
     let body = format!(
-        "#!/bin/sh\n[ \"$1\" = --start-server ] || exit 0\n\
-         sleep 600 </dev/null >/dev/null 2>&1 &\necho $! > {pid}\n"
+        "#!/bin/sh\nSERVER='{SERVER}'\n[ \"$1\" = --start-server ] || exit 0\n\
+         python3 -I -c \"$SERVER\" {port} </dev/null >/dev/null 2>&1 &\n\
+         echo $! > {port}.pid\n\
+         n=0; while [ ! -s {port} ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\n"
     );
     let worktree = setup.root.join("worktree");
     fs::create_dir_all(worktree.join("tools")).unwrap();
@@ -195,7 +220,7 @@ fn a_relative_wrapper_is_started_from_the_checks_directory() {
     fs::write(&path, body).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     setup.cargo_config("worktree", "config.toml", "tools/sccache");
-    let server = Server(setup.root.join("server.pid"));
+    let server = Server(setup.root.join("server.port.pid"));
     let runner = setup.runner();
     let job = runner
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
@@ -219,4 +244,38 @@ fn a_failed_start_is_followed_by_a_detached_probe_that_starts_the_server() {
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
     assert!(server.answers(), "no server after a failed start");
     let _ = runner.wait(&job);
+}
+
+/// A probe that never answers: the job does not start, with an error naming
+/// the wrapper, rather than race its own cargo to the server.
+#[test]
+fn a_probe_that_hangs_fails_the_jobs_start() {
+    let setup = Setup::new("sccache-hang");
+    stub_with(
+        &setup,
+        "[ \"$1\" = --show-stats ] && exec sleep 600\n[ \"$1\" = --start-server ] && exit 1\nexit 0\n",
+    );
+    let runner = LiveJobRunner::new(setup.config());
+    let error = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("does not answer") && error.contains("took over"),
+        "{error}"
+    );
+}
+
+/// Both the start and the probe failing leaves no server, and the job does
+/// not start.
+#[test]
+fn a_start_and_a_probe_that_both_fail_fail_the_jobs_start() {
+    let setup = Setup::new("sccache-both-fail");
+    stub_with(&setup, "exit 1\n");
+    let runner = LiveJobRunner::new(setup.config());
+    let error = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("does not answer"), "{error}");
 }
