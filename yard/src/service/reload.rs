@@ -208,6 +208,7 @@ pub(crate) mod tests {
                 _: crate::types::TicketId,
                 _: &str,
                 _: &str,
+                _: bool,
             ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
                 unreachable!("no adoption")
             }
@@ -485,6 +486,7 @@ pub(crate) mod tests {
             _: crate::types::TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
             unreachable!("no adoption")
         }

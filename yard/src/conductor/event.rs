@@ -197,9 +197,11 @@ pub enum Event {
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
     /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
-    /// park, with `note` saying why. `commit` descends from `from`, the last
-    /// commit the record pushed, and is the PR's head on GitHub. It is the
-    /// pushed head from here on, made by no job: the local check, the CI
+    /// park, with `note` saying why. `commit` is the PR's head on GitHub and
+    /// descends from `from`, the last commit the record pushed, unless
+    /// `rewritten`: then `yard adopt --rewritten` took a head that does not,
+    /// and `abandoned` is `from`, the commit the rewrite left behind. It is
+    /// the pushed head from here on, made by no job: the local check, the CI
     /// wait and the first review run on it again.
     #[serde(rename = "head.adopted")]
     HeadAdopted {
@@ -207,6 +209,10 @@ pub enum Event {
         commit: CommitSha,
         by: String,
         note: String,
+        #[serde(default)]
+        rewritten: bool,
+        #[serde(default)]
+        abandoned: Option<CommitSha>,
     },
     #[serde(rename = "open_pr.done")]
     PrOpened { pr: PrNumber },

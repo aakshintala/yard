@@ -532,10 +532,6 @@
 1589 yard/src/store/mod.rs
 # t-565: after merging main (main's new tests joined this ticket's read-back tests)
 18364 yard/tests/end_to_end.rs
-# t-565: tests for the merge read-back lock ordering and the clock-measured bound
-18489 yard/tests/end_to_end.rs
-# t-565: tests for the read bound and the unrecorded park
-18520 yard/tests/end_to_end.rs
 # t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12638 yard/tests/service.rs
@@ -580,8 +576,6 @@
 9791 yard/src/conductor/drive.rs
 # t-565: a bounded PR read (fetch_pr_within) cuts each request to the time left
 2673 yard/src/ports/github/live.rs
-# t-565: tests for the bounded read-back and the kept lock
-18535 yard/tests/end_to_end.rs
 # t-711: a failed check on a merge-made head records check.failed and parks, so a ruling starts a fix; the arm sits in check_failed's match
 9806 yard/src/conductor/drive.rs
 # t-711: the reproduction test of a ruling on a failed check after the CI wait merged main
@@ -620,18 +614,34 @@
 9813 yard/src/conductor/drive.rs
 # t-565: after merging main, Store::sleep sits on top of main's growth; t-682 raised to the head count (D-682-3)
 1592 yard/src/store/mod.rs
-# t-565: after merging main, the read-back tests sit on top of main's new tests; t-682 raised to the head count (D-682-3)
-18610 yard/tests/end_to_end.rs
 # t-565: after merging main, this ticket's read-back changes sit on top of main's growth
 9813 yard/src/conductor/drive.rs
 # t-565: after merging main, Store::sleep sits on top of main's growth
 1591 yard/src/store/mod.rs
-# t-642: after merging main; this ticket removed the no_block tests, so the head count is lower than the union of ceilings
-18412 yard/tests/end_to_end.rs
 # t-714: the check's YARD_WORKTREE is made canonical where it is set, beside the other check env
 3662 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
+# t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture
+5555 yard/src/conductor/position.rs
+# t-639: Lanes::adopt gains a rewritten parameter, one line in each of the 20 test fakes here
+7428 yard/src/dispatcher.rs
+# t-639: Lanes::adopt gains a rewritten parameter, passed through to the conductor and its two tests' calls
+2762 yard/src/service/mod.rs
+# t-639: Command::Adopt's rewritten flag reaches Lanes::adopt and the output, and the test fake takes it
+3390 yard/src/service/server.rs
+# t-639: Lanes::adopt gains a rewritten parameter, one line in the test fake here
+1582 yard/src/service/tools.rs
+# t-639: Lanes::adopt gains a rewritten parameter, one line in each test fake here
+9423 yard/src/worker/tests.rs
+# t-639: head.adopted gains rewritten and abandoned, named in the fold fixture's HeadAdopted
+1943 yard/tests/position_fold.rs
+# t-639: Lanes::adopt gains a rewritten parameter, passed through by the test fake
+12644 yard/tests/service.rs
+# t-639: after merging main, the rewritten parameter in the test fakes sits on top of main's growth
+7470 yard/src/dispatcher.rs
+# t-639: after merging main, the rewritten parameter sits on top of main's growth
+12647 yard/tests/service.rs
 # t-642: the no_result ask that waits for tests, and a clean exit with STATUS: DONE but no form being no_result, are pinned beside the no_result retry test
 2828 yard/tests/job_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
@@ -653,3 +663,7 @@
 1598 yard/src/store/mod.rs
 # t-208 (roles.md R17): an owner's plain note becomes a reply in the standing topic, which is never closed or idle-closed
 5768 yard/src/store/posts.rs
+# t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
+2216 yard/src/cli.rs
+# t-639: after merging main, the head count of the file
+18407 yard/tests/end_to_end.rs
