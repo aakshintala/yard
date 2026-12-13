@@ -1,5 +1,7 @@
 {
   "after": "The notice fades.",
+  "blocked_by": [],
+  "blocks": [],
   "decisions": [
     {
       "at": 1796216280000,
