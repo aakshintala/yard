@@ -335,8 +335,9 @@ fn raise_on_two_branches(name: &str, with_attributes: bool) -> (Repo, bool) {
         .ceilings("# header\n# one grew a\n1650 yard/src/a.rs\n1600 yard/src/b.rs\n");
     repo.commit("one raises a");
     git(&repo.0, &["checkout", "-q", "main"]);
-    repo.file("yard/src/b.rs", 1700, true)
-        .ceilings("# header\n# main grew a\n1620 yard/src/a.rs\n# main grew b\n1700 yard/src/b.rs\n");
+    repo.file("yard/src/b.rs", 1700, true).ceilings(
+        "# header\n# main grew a\n1620 yard/src/a.rs\n# main grew b\n1700 yard/src/b.rs\n",
+    );
     repo.commit("main raises a and b");
     let merged = hermetic::command("git")
         .args([
