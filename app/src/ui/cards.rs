@@ -624,6 +624,7 @@ pub fn owed(thread: &client::Thread) -> Option<u64> {
 fn md(words: &str, key: String, k: &Kit) -> El {
     let m = Markdown::new(words)
         .html_as_text(true)
+        .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
@@ -736,7 +737,8 @@ fn option(p: &Post, q: &Question, o: &QuestionOption, a: Option<&Answer>, k: &Ki
         body = body.child(
             text(format!("{} recommends this.", home::name(&p.sender)))
                 .font(k.ty.ui_medium)
-                .color(k.c.text_base),
+                .color(k.c.text_base)
+                .wrap(),
         );
         if !rec.is_empty() {
             body = body.child(md(rec, format!("rec-{}", p.id), k));
@@ -797,10 +799,14 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     .py(2.0)
                     .radius(10.0)
                     .fill(k.c.success.bg)
+                    .min_w(0.0)
+                    .shrink()
                     .child(
                         text(format!("{}. {}", o.key, o.label))
                             .font(k.ty.small)
-                            .color(k.c.success.fg),
+                            .color(k.c.success.fg)
+                            .wrap()
+                            .min_w(0.0),
                     )
                     .key(format!("chip-{}", p.id)),
             );
@@ -982,21 +988,22 @@ fn form_card(t: &Thread, thread: &client::Thread, p: &Post, card: &Value, k: &Ki
     for f in &card.fields {
         out = out.child(field(f, form, on, id, post, k));
     }
-    let mut buttons = row().w_full().gap(8.0).wrap();
+    let mut buttons = row().w_full().gap(8.0).flex_wrap();
     for b in &card.buttons {
         let source = b.id.clone();
-        let mut button = Button::new(b.label.clone())
-            .variant(if b.primary {
+        let button = super::wrapping(b.label.clone(), k, |button| {
+            let button = button.variant(if b.primary {
                 ButtonVariant::Neutral
             } else {
                 ButtonVariant::Outline
-            })
-            .disabled(!on);
-        if on {
-            button =
-                button.on_press(move |st: &mut State| press_button(st, id, post, source.clone()));
-        }
-        buttons = buttons.child(button.build(k).key(format!("button-{post}-{}", b.id)));
+            });
+            match on {
+                true => button
+                    .on_press(move |st: &mut State| press_button(st, id, post, source.clone())),
+                false => button.disabled(true),
+            }
+        });
+        buttons = buttons.child(button.key(format!("button-{post}-{}", b.id)));
     }
     out = out.child(buttons);
     if let Some(b) = sent.and_then(|s| card.buttons.iter().find(|b| b.id == s.source)) {
@@ -1074,16 +1081,14 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
         ),
         Field::Check { .. } => {
             let key = key.to_owned();
-            let mut c = Checkbox::new(form.value(&key) == Value::Bool(true))
-                .label(label)
-                .disabled(!on);
+            let mut c = Checkbox::new(form.value(&key) == Value::Bool(true)).disabled(!on);
             if on {
                 c = c.on_toggle(move |st: &mut State| {
                     let now = value_of(st, id, post, &key) == Value::Bool(true);
                     set_value(st, id, post, &key, Value::Bool(!now));
                 });
             }
-            c.build(k)
+            super::check(c, label.to_owned(), k)
         }
         Field::Pick {
             options,
@@ -1107,7 +1112,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
             for o in options {
                 let ticked = now.as_array().is_some_and(|a| a.contains(&o.value));
                 let (key, v) = (key.to_owned(), o.value.clone());
-                let mut c = Checkbox::new(ticked).label(o.label.clone()).disabled(!on);
+                let mut c = Checkbox::new(ticked).disabled(!on);
                 if on {
                     c = c.on_toggle(move |st: &mut State| {
                         let mut list = value_of(st, id, post, &key)
@@ -1121,7 +1126,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
                         set_value(st, id, post, &key, Value::Array(list));
                     });
                 }
-                list = list.child(c.build(k));
+                list = list.child(super::check(c, o.label.clone(), k));
             }
             list
         }
@@ -1232,6 +1237,8 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     let allow = key.clone();
                     out = out.child(
                         row()
+                            .w_full()
+                            .flex_wrap()
                             .gap(8.0)
                             .child(
                                 Button::new("Allow once")
@@ -1529,6 +1536,38 @@ mod tests {
                 "day": "2026-12-10", "warn": true, "host": "mac", "hosts": ["box"]}})
             ]
         );
+    }
+
+    /// Presses the words `words` drawn inside the field `field`, in the middle of the text.
+    fn press_words(rt: &mut Runtime<State>, field: &str, words: &str) {
+        let at = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.contains(field) && e.text.as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("no {words:?} in {field}"))
+            .rect;
+        let (x, y) = (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        until(rt, settled);
+    }
+
+    #[test]
+    fn pressing_the_words_of_a_check_or_a_pick_option_toggles_it() {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, with_card(every_field()));
+        let mut rt = opened(&fake, TALL, 10);
+        let value = |rt: &mut Runtime<State>, key: &str| {
+            let mut v = Value::Null;
+            rt.update(|st, _| v = value_of(st, 10, 18, key));
+            v
+        };
+        press_words(&mut rt, "field-18-warn", "Warn the roles first");
+        assert_eq!(value(&mut rt, "warn"), json!(true));
+        press_words(&mut rt, "field-18-hosts", "The Mac");
+        assert_eq!(value(&mut rt, "hosts"), json!(["box"]));
     }
 
     #[test]
