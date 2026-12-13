@@ -87,8 +87,6 @@ system-list "" 300 48 900 752 bg=#c0c0c0 ink=#202020
 - "Fuel" 336 391 28 21 bg=#c0c0c0 ink=#202020
 - "0 of 2 run out before their reset" 372 396 792 12 bg=#c0c0c0 ink=#202020
 - "Codex" 336 420 90 20 bg=#c0c0c0 ink=#202020
-- "44% left" 436 424 64 12 bg=#e0e0e0 ink=#202020
-- "resets Fri 00:00" 510 424 82 12 bg=#e0e0e0 ink=#202020
 - "Claude" 336 448 90 20 bg=#c0c0c0 ink=#202020
 - "58% left" 436 452 64 12 bg=#e0e0e0 ink=#202020
 - "resets Mon 09:00" 510 452 92 12 bg=#e0e0e0 ink=#404040

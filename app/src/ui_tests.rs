@@ -335,20 +335,23 @@ fn drawing(rt: &mut Runtime<State>) -> String {
     let scale = w as f32 / screen[2];
     let mut out = String::new();
     let all = rt.elements();
-    // Under 1100 points the rail covers the main column: what is drawn before it and inside it
-    // is hidden, and the pixels at its places are the thread's, which differ with the host's
-    // text measure. Its words are left out; its keyed elements stay.
-    let covered = all
+    // What a panel covers is hidden: under 1100 points the rail covers the main column, and a
+    // dialog covers the screen behind it. What is drawn before the panel and inside it is not
+    // seen, and the pixels at its places are the panel's, which differ with the host's text
+    // measure and rasteriser. Its words are left out; its keyed elements stay.
+    let covers: Vec<(usize, [f32; 4])> = all
         .iter()
-        .find(|e| e.key.as_deref() == Some("rail"))
-        .map(|rail| {
-            let [rx, ry, rw, rh] = rail.rect;
-            let at = all
-                .iter()
-                .position(|e| e.key.as_deref() == Some("rail"))
-                .unwrap();
+        .enumerate()
+        .filter(|(_, e)| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k == "rail" || k.ends_with("-dialog"))
+        })
+        .map(|(at, e)| {
+            let [rx, ry, rw, rh] = e.rect;
             (at, [rx, ry, rx + rw, ry + rh])
-        });
+        })
+        .collect();
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
@@ -356,7 +359,7 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             continue;
         }
         if key.is_none()
-            && covered.is_some_and(|(at, [x0, y0, x1, y1])| {
+            && covers.iter().any(|&(at, [x0, y0, x1, y1])| {
                 let [x, y, w, h] = e.rect;
                 i < at && x >= x0 && y >= y0 && x + w <= x1 && y + h <= y1
             })
