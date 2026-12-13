@@ -108,6 +108,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("home", home_ready(size)));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::act::open(st, crate::ui::act::Stopping::Workers));
+    settled(&mut rt);
     out.push(("act", rt));
     let fake = Arc::new(Fake::console());
     let mut rt =
@@ -393,11 +394,12 @@ fn the_phone_has_no_band() {
     );
 }
 
-/// The position, size and text of every text and control of a screen, one per line.
+/// The position, size and text of every text, control and keyed element (the image among them)
+/// of a screen, one per line.
 fn layout_of(name: &str, rt: &Runtime<State>) -> String {
     let mut out = String::new();
     for e in rt.elements() {
-        if e.exiting || !(e.text.is_some() || e.focusable) {
+        if e.exiting || !(e.text.is_some() || e.focusable || e.key.is_some()) {
             continue;
         }
         let [x, y, w, h] = e.rect;
