@@ -90,7 +90,8 @@
 1564 yard/src/store/handoffs.rs
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1683 yard/src/store/mod.rs
+# t-634: the supersede module and the migration's data step add two lines
+1685 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2301 yard/src/store/parks.rs

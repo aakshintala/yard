@@ -5,7 +5,7 @@ use super::position::Facts;
 use crate::store::ReviewKind;
 use crate::types::{CommitSha, FindingId};
 
-/// The newest review of one kind and `review` node ([`Facts::last_reviews`]):
+/// The newest review of one kind, `review` node and head ([`Facts::last_reviews`]):
 /// the head it read and the findings it raised.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastReview {
@@ -32,10 +32,8 @@ impl Facts {
         let at = self
             .last_reviews
             .iter()
-            .position(|last| last.kind == kind && last.node == node);
-        if let Some(last) = at.map(|at| self.last_reviews.remove(at))
-            && &last.commit == commit
-        {
+            .position(|last| last.kind == kind && last.node == node && &last.commit == commit);
+        if let Some(last) = at.map(|at| self.last_reviews.remove(at)) {
             let gone: Vec<FindingId> = last
                 .findings
                 .into_iter()
@@ -92,6 +90,18 @@ mod tests {
             review(4, "c1", None, &[3]),
         ];
         assert_eq!(Facts::fold(&events).open_findings, [FindingId(3)]);
+    }
+
+    #[test]
+    fn returning_to_an_earlier_head_supersedes_that_heads_review_not_the_newer_ones() {
+        let events = [
+            review(3, "c1", None, &[1]),
+            review(4, "c2", None, &[2]),
+            review(5, "c1", None, &[]),
+        ];
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.open_findings, [FindingId(2)]);
+        assert_eq!(facts.settled, [FindingId(1)]);
     }
 
     #[test]

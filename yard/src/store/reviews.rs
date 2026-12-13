@@ -200,53 +200,16 @@ impl Store {
     /// this review did not (review-rounds.md, section 1i). The fold reads
     /// the same rule from the events (`Facts::supersede`).
     fn supersede(&self, ticket: TicketId, name: &str, payload: &Value) -> Result<(), StoreError> {
-        use crate::conductor::Event;
-        let review = |event: &Event| match event {
-            Event::Reviewed {
-                kind,
-                node,
-                commit,
-                findings,
-                ..
-            } => Some((
-                *kind,
-                node.clone()
-                    .unwrap_or_else(|| crate::conductor::default_review_node(*kind).to_string()),
-                commit.clone(),
-                findings.clone(),
-            )),
-            _ => None,
-        };
-        let row = serde_json::json!({ "name": name, "payload": payload });
-        let Some((kind, node, commit, findings)) = serde_json::from_value::<Event>(row)
-            .ok()
-            .as_ref()
-            .and_then(review)
-        else {
+        let Some(now) = super::supersede::review_of(name, payload) else {
             return Ok(());
         };
-        let earlier = self
+        let earlier: Vec<super::supersede::Raised> = self
             .events(ticket)?
             .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .filter_map(|event| review(&event))
-            .rfind(|(k, n, ..)| *k == kind && *n == node);
-        let Some((.., at, raised)) = earlier else {
-            return Ok(());
-        };
-        if at != commit {
-            return Ok(());
-        }
-        let (open, superseded) = (text(&FindingState::Open)?, text(&FindingState::Superseded)?);
-        for id in raised.iter().filter(|id| !findings.contains(id)) {
-            self.conn.execute(
-                "UPDATE findings SET state = ?2 WHERE id = ?1 AND state = ?3",
-                params![id.0, superseded, open],
-            )?;
-        }
-        Ok(())
+            .filter_map(|row| super::supersede::review_of(&row.name, &row.payload))
+            .collect();
+        super::supersede::close_superseded(&self.conn, &earlier, &now)
     }
-
     /// A ticket's open findings, oldest first.
     pub fn open_findings(&self, ticket: TicketId) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
@@ -394,7 +357,7 @@ impl Store {
                     .collect();
                 kept.extend(deferred);
             }
-            for finding in sent.iter().filter(|id| !kept.contains(id)) {
+            for finding in sent.iter().filter(|id| !kept.contains(id) && is_open(id)) {
                 self.conn.execute(
                     "UPDATE findings SET state = ?2 WHERE id = ?1",
                     params![finding.0, state],
@@ -767,6 +730,115 @@ mod tests {
             .map(|finding| finding.id)
             .collect();
         assert_eq!(open, kept);
+    }
+
+    fn record_at(
+        store: &Store,
+        id: TicketId,
+        job: JobId,
+        commit: &str,
+        bodies: &[&str],
+    ) -> Vec<FindingId> {
+        let commit = CommitSha(commit.to_string());
+        store
+            .record_review(
+                held(id),
+                ReviewKind::Code,
+                &commit,
+                job,
+                &causeless(bodies),
+                |review, ids| {
+                    crate::conductor::Event::Reviewed {
+                        job,
+                        review,
+                        commit: commit.clone(),
+                        findings: ids.to_vec(),
+                        kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
+                        node: None,
+                    }
+                    .to_row()
+                },
+            )
+            .unwrap()
+            .1
+    }
+
+    fn open_ids(store: &Store, id: TicketId) -> Vec<FindingId> {
+        let open = store.open_findings(id).unwrap();
+        open.iter().map(|finding| finding.id).collect()
+    }
+
+    /// Reviews A (c1, finding), B (c2), C (c1, none): C supersedes A's
+    /// finding although B came between; B's findings stay open.
+    #[test]
+    fn returning_to_an_earlier_head_supersedes_that_heads_review() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        record_at(&store, id, job, "c1", &["a"]);
+        let b = record_at(&store, id, job, "c2", &["b"]);
+        record_at(&store, id, job, "c1", &[]);
+        assert_eq!(open_ids(&store, id), b);
+    }
+
+    /// A verify sent a finding a clean re-review then superseded leaves it
+    /// `superseded`, not `closed`.
+    #[test]
+    fn a_verify_completing_after_supersession_keeps_the_superseded_state() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let sent = record_at(&store, id, job, "c1", &["a"]);
+        record_at(&store, id, job, "c1", &[]);
+        let commit = CommitSha("c1".to_string());
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &sent,
+            open: &[],
+            surveyor: &[],
+            new: &[],
+            preexisting: &[],
+            causes: &[],
+            elsewhere: &[],
+        };
+        store.record_verify(held(id), verdict, verified).unwrap();
+        let state = store.findings_named(id, &sent).unwrap()[0].state;
+        assert_eq!(state, FindingState::Superseded);
+    }
+
+    /// Reviews recorded before the rule existed are superseded by the
+    /// migration's data step.
+    #[test]
+    fn the_history_backfill_supersedes_earlier_reviews_of_one_head() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let a = record_at(&store, id, job, "c1", &["a"]);
+        let b = record_at(&store, id, job, "c2", &["b"]);
+        record_at(&store, id, job, "c1", &[]);
+        let all = [a.clone(), b.clone()].concat();
+        for finding in &all {
+            store
+                .conn
+                .execute(
+                    "UPDATE findings SET state = 'open' WHERE id = ?1",
+                    [finding.0],
+                )
+                .unwrap();
+        }
+        assert_eq!(open_ids(&store, id), all);
+        let tx = store.conn.unchecked_transaction().unwrap();
+        super::super::supersede::supersede_history(&tx).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(open_ids(&store, id), b);
     }
 
     /// Each finding keeps the cause its review gave it; a verify's new
