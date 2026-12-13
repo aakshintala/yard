@@ -5373,7 +5373,7 @@ impl Conductor<'_> {
     ) -> Result<NewPost, ConductorError> {
         let stat = self.git.diff_stat(worktree)?;
         let mut body = format!(
-            "{} has had {} conflicts with main repaired. Its diff against main: {stat}. The \
+            "{} has had {} conflicts with main repaired\n\nIts diff against main: {stat}. The \
              files that conflicted, per repair:\n",
             ticket.id,
             repairs.len()
@@ -5389,6 +5389,11 @@ impl Conductor<'_> {
         body.push_str(
             "\n\nNothing is stopped. A wide branch that keeps conflicting may be one to split.",
         );
+        // The title last and whole (console-api.md, "A stop's notice").
+        body.push_str(&format!(
+            "\n\nTicket: {}",
+            ticket.title.replace(['\r', '\n'], " ").trim()
+        ));
         Ok(NewPost {
             sender: REPORT_SENDER.to_string(),
             addressee: Some(self.store.park_taker("merge_conflict", ticket.id)?),
@@ -7450,7 +7455,7 @@ fn main_red_note(repo: &str, red: &RedMain) -> String {
         "\n\n## Main is red\n\nMain of {repo} is red at {commit}: {} fail there. \
          When the local check fails only for what fails on main, change nothing and \
          end with `yard job end blocked`, `blocked` of kind `main_red` with what fails as \
-         its `details`; the ticket waits for main \
+         its `details` and a one-line `summary`; the ticket waits for main \
          and its check runs again once main is green.\n",
         red.what()
     )
