@@ -1473,7 +1473,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use rune::{Key, Runtime};
@@ -1487,7 +1487,7 @@ mod tests {
     };
 
     /// Home read from `fake`, with thread `id` opened over it and read.
-    fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
+    pub(crate) fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
         let mut rt = runtime(fake, kept(KEPT), size);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
@@ -2791,7 +2791,7 @@ mod tests {
     }
 
     /// Thread 500: one post with an image, a document, and a removed and a missing file.
-    fn with_files(fake: &Fake) {
+    pub(crate) fn with_files(fake: &Fake) {
         fake.serve(
             "/api/topics/500",
             serde_json::json!({"id": 500, "title": "Files", "state": "open",
@@ -2840,7 +2840,7 @@ mod tests {
     }
 
     /// Opens image 7 by a press and waits for its pixels.
-    fn image_open(rt: &mut Runtime<State>) {
+    pub(crate) fn image_open(rt: &mut Runtime<State>) {
         rt.click("file-7");
         until(rt, |st| matches!(st.top(), Screen::Image(i) if image::full_loaded(&i.origin, i.id)));
         for _ in 0..30 {
