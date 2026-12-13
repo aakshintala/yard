@@ -6,15 +6,15 @@ use serde_json::Value;
 pub const THREADS: &str = fixture!("threads.json");
 pub const TOPICS: &str = fixture!("topics.json");
 
-/// `?role=<name>`: the role's open threads with the owner, newest last post first, as the
-/// page's fixtures mode filters `topics.json`.
-fn with_role(role: &str) -> String {
-    let all: Value = serde_json::from_str(TOPICS).expect("the fixture is JSON");
+/// `?role=<name>`: the open threads the role is a member of, newest last post first, as the
+/// server filters (a role added by a tag is a member, whoever the root was from and to).
+fn with_role(topics: &str, role: &str) -> String {
+    let all: Value = serde_json::from_str(topics).expect("the fixture is JSON");
     let mut rows: Vec<Value> = all["topics"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|t| t["state"] == "open" && (t["from"] == role || t["to"] == role))
+        .filter(|t| t["state"] == "open" && t["members"].as_array().is_some_and(|m| m.iter().any(|r| r == role)))
         .cloned()
         .collect();
     rows.sort_by_key(|t| std::cmp::Reverse(t["last_at"].as_i64()));
@@ -62,9 +62,30 @@ pub fn page(threads: &str, query: &str) -> String {
 pub fn serve(path: &str) -> Option<&'static str> {
     let query = path.strip_prefix("/api/topics?")?;
     if let Some(role) = query.strip_prefix("role=") {
-        return Some(Box::leak(with_role(role).into_boxed_str()));
+        return Some(Box::leak(with_role(TOPICS, role).into_boxed_str()));
     }
     query
         .contains("order=started")
         .then(|| &*Box::leak(page(THREADS, query).into_boxed_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_role_added_by_a_tag_is_a_member_whoever_the_root_was_from_and_to() {
+        let topics = serde_json::json!({"topics": [
+            {"id": 1, "state": "open", "from": "owner", "to": "flywheel", "members": ["flywheel", "owner", "surveyor"], "last_at": 5},
+            {"id": 2, "state": "open", "from": "owner", "to": "flywheel", "members": ["flywheel", "owner"], "last_at": 9},
+            {"id": 3, "state": "closed", "from": "owner", "to": "surveyor", "members": ["owner", "surveyor"], "last_at": 7},
+        ]})
+        .to_string();
+        let ids = |role| {
+            let page: Value = serde_json::from_str(&with_role(&topics, role)).unwrap();
+            page["topics"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids("surveyor"), [1]);
+        assert_eq!(ids("flywheel"), [2, 1]);
+    }
 }

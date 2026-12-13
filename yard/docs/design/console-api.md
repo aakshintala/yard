@@ -1621,7 +1621,7 @@ Each row opens a screen of its own.
 | Group | Rows |
 |---|---|
 | This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
-| What you see | "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels"; it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
+| What you see | "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
 | How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet ([A role's sheet](#a-roles-sheet)) |
 | The record | "Answers recorded for you": the list, with "Not what I said". "Backups": the last one, the nightly one, and where they go |
 | Stopping things | "Restart a role", "Stop a lane", "Restart the workers", each with its sheet. The last two are drawn in red |
@@ -1645,17 +1645,17 @@ Opened from a role under "Roles". It shows everything `GET /api/roles/{name}` re
 
 | Part | What it shows |
 |---|---|
-| Head | The role's mark and name; then "Doing: <doing>" and "since <time>"; then "Waiting on", one line per entry of `waiting` |
+| Head | The role's mark and name; then "Doing: <doing>" and "since <how long ago>"; then "Waiting on", one line per entry of `waiting` |
 | Threads with you | `GET /api/topics?role=<name>`, newest first, each opening its thread |
 | Today | Today's decision and alert posts, newest first. A decision shows its id, and "ratified by <role>" when ratified |
-| Commitments | Trigger and text; "fired <time>" when fired; for a repeating one its fire count and tokens |
+| Commitments | Trigger and text; "fired <how long ago>" when fired; for a repeating one its fire count and tokens |
 | Repo decisions | Text, repo and doc, with "lapsed" marked |
 | Lessons (<n> changed this week) | Kind, scopes and text, oldest first; `<n>` is `lessons_changed_7d` |
 
 | Item | Rule |
 |---|---|
 | An empty part | Keeps its heading and reads "None" |
-| A time | As "Times" says |
+| A time | "since" and "fired" read as how long ago, never as a date: "just now" under a minute, then whole minutes, hours and days ("2 hours ago", "1 day ago") (D-584-1). Any other time on the sheet is as "Times" says |
 | The foot | "Message <role>" opens the role's Direct conversation |
 
 ## Reports

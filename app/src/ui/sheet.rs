@@ -90,12 +90,12 @@ fn part(out: El, title: &str, lines: Vec<El>, k: &Kit) -> El {
     out.children(lines)
 }
 
-fn body(s: &Sheet, role: &Role, threads: Option<&Page>, k: &Kit) -> El {
+fn body(s: &Sheet, role: &Role, threads: Option<&Page>, now: i64, k: &Kit) -> El {
     let mut out = col().w_full().pb(16.0);
     let doing = role.doing.as_deref().unwrap_or("None");
     out = out.child(item(
         format!("Doing: {doing}"),
-        role.since.map(|at| format!("since {}", super::when(at))),
+        role.since.map(|at| format!("since {}", crate::time::ago(at, now))),
         k,
     ));
     let waiting = role
@@ -170,7 +170,7 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, k: &Kit) -> El {
         .map(|c| {
             let mut detail = Vec::new();
             if let Some(at) = c.fired_at {
-                detail.push(format!("fired {}", super::when(at)));
+                detail.push(format!("fired {}", crate::time::ago(at, now)));
             }
             if c.repeat {
                 let fires = if c.fires == 1 { "fire" } else { "fires" };
@@ -211,7 +211,7 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, k: &Kit) -> El {
     part(out, &title, lessons, k)
 }
 
-pub fn view(s: &Sheet, k: &Kit, back: bool, _device: &Device) -> El {
+pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
     let shown = home::name(&s.role);
     let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
     if back {
@@ -243,7 +243,7 @@ pub fn view(s: &Sheet, k: &Kit, back: bool, _device: &Device) -> El {
     let content = match &s.read {
         Read::Loading => col().w_full(),
         Read::Failed => note("Could not read it", k),
-        Read::Ready(role, threads) => body(s, role, threads.as_ref(), k),
+        Read::Ready(role, threads) => body(s, role, threads.as_ref(), (device.now)(), k),
     };
     let role = s.role.clone();
     let foot = row().w_full().px(16.0).py(8.0).child(
@@ -311,19 +311,22 @@ mod tests {
     #[test]
     fn a_role_sheet_shows_each_part_in_order_with_its_words() {
         let fake = Arc::new(Fake::console());
-        let rt = sheet(&fake, "flywheel");
+        let mut rt = sheet(&fake, "flywheel");
+        // Two hours and a half minute after the role began its work.
+        rt.update(|st, _| st.device.now = || 1796219760000 + 7_230_000);
+        rt.frame(1.0 / 60.0);
         let decided = format!(
             "{} · Decision · D-56-1 · ratified by Surveyor",
             when(1796219880000)
         );
-        let fired = format!("fired {}", when(1796220600000));
-        let repeated = format!("fired {} · 1 fire, 0 tokens", when(1796220600000));
+        let fired = "fired 1 hour ago".to_owned();
+        let repeated = "fired 1 hour ago · 1 fire, 0 tokens".to_owned();
         let at = places(
             &rt,
             &[
                 "Flywheel",
                 "Doing: holding t-56 until t-38 lands",
-                &format!("since {}", when(1796219760000)),
+                "since 2 hours ago",
                 "Waiting on",
                 "CI on t-41",
                 "t-58's plan",
