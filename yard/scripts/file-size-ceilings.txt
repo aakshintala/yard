@@ -43,7 +43,8 @@
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # `yard work hide` and `show`, and their test (t-313)
-18153 yard/src/cli.rs
+# t-645: after merging main; one `mod form_path;` line
+18154 yard/src/cli.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-645: one `mod form_path;` line; the form-path check itself lives in src/cli/form_path.rs
 17909 yard/src/cli.rs
@@ -105,12 +106,12 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-645: a model job's environment names its worktree, YARD_WORKTREE (3 lines)
 # t-645: a check is told its checkout, YARD_WORKTREE (3 lines)
-3592 yard/src/ports/job_runner/live.rs
+3599 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
 # t-645: a check is told its worktree (test) and the hermetic-env list names YARD_WORKTREE
-6987 yard/src/ports/job_runner/live/tests.rs
+7010 yard/src/ports/job_runner/live/tests.rs
 # t-184: a refused entry after the one chosen is no fallback
 3593 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
