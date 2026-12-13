@@ -224,7 +224,7 @@ pub struct Model {
 
 impl Model {
     /// The entry as an order carries it: `<model>:<effort>`.
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         match &self.effort {
             Some(effort) => format!("{}:{effort}", self.model),
             None => self.model.clone(),
@@ -1057,11 +1057,10 @@ impl LiveJobRunner {
     /// whose harness it refuses is passed over, with that reason.
     pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
         // A pipeline node's `models` names the step whose list the job walks.
-        let list = self
-            .config
-            .models
-            .get(&(spec.models.unwrap_or(spec.kind), spec.tier))?;
-        Some(pick_refused(list, spec, |entry| {
+        let key = spec.models.unwrap_or(spec.kind);
+        let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
+        let (list, spec) = super::pin::walked(spec, lists)?;
+        Some(pick_refused(&list, &spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
         }))

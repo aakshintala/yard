@@ -45,6 +45,8 @@ use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
 mod merge_readback;
+mod model_pin;
+use model_pin::{chosen_by, pinned_why};
 mod red_main_brief;
 mod strays;
 
@@ -6053,7 +6055,7 @@ impl Conductor<'_> {
                 let wait = match (stopped.is_empty(), out.is_empty()) {
                     (false, _) => Wait::DispatchStopped(spec.kind, stopped),
                     (true, true) => Wait::NoModel(why),
-                    (true, false) => Wait::Quota(spec.kind, out),
+                    (true, false) => Wait::Quota(spec.kind, pinned_why(&spec.quota, out)),
                 };
                 return Err(Halt::Wait(step, wait));
             }
@@ -6109,6 +6111,7 @@ impl Conductor<'_> {
                 }
                 let event = match model {
                     Some((model, skipped, list)) => Event::JobModelPicked {
+                        chosen_by: chosen_by(&spec.quota, &model.model),
                         job: job.id,
                         model: model.model,
                         provider: model.provider,
@@ -6253,6 +6256,7 @@ impl Conductor<'_> {
             skipped,
             revision,
             list,
+            chosen_by,
             ..
         }) = picked
         {
@@ -6265,6 +6269,7 @@ impl Conductor<'_> {
                     skipped,
                     revision,
                     list,
+                    chosen_by,
                     session: Some("new".to_string()),
                     why: Some("refused".to_string()),
                 },
@@ -6510,17 +6515,7 @@ impl Conductor<'_> {
             })?;
         }
         let mut filled = spec.clone();
-        // A fix prefers the family of the ticket's build.
-        if kind == JobKind::Fix {
-            filled.builder = self.store.build_family(spec.ticket)?;
-        }
-        if kind != JobKind::Check {
-            filled.docs = self.docs(spec.ticket, kind)?;
-            filled.quota = self.store.quota_view()?;
-            (filled.quota.tried, filled.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
-        }
-        // The model list a job node of the pipeline names.
-        filled.models = self.node_models(spec, step)?;
+        self.fill_pick(&mut filled, step, run)?;
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
         // A `command` node runs in the lane's worktree, the tree whose

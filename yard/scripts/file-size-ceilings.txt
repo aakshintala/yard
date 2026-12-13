@@ -714,3 +714,11 @@
 18407 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
+# t-185: the `unpark --model` dispatch arm; the command itself lives in cli/park/model.rs
+2233 yard/src/cli.rs
+# t-185: the explicit UnparkArgs gains `model: None`
+2304 yard/src/cli/tests/parks.rs
+# t-185: the `unpark --model` arm (a lane is refused) and its table row
+2252 yard/src/service/authz.rs
+# t-185: registering model_pins.rs and its ModelPin
+1599 yard/src/store/mod.rs
