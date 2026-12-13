@@ -281,12 +281,6 @@ Two larger designs were weighed and left until the data asks for them:
 | console-api.md | `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` and `fixes_main` on a ticket; `mains[].note` names the release hold |
 | The `GitHub` port | Two reads: a workflow's runs on a branch, and a run's jobs with their conclusions |
 
-## Build tickets not yet filed
-
-### O11. The triage post names the upkeep milestone
-
-- [ ] O8's post to the triage role names section 7, "Every bug leaves triage with a milestone", and lists the outcomes as section 7's table gives them (test on the post text).
-
 ## Old amendment numbers
 
 | Old amendment | Now in |

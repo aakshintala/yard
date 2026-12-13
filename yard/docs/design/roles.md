@@ -980,31 +980,6 @@ What the test also showed:
 - A resumed job's reported cost looks cumulative over the session. Every sum in this design is of token usage, except the cost column of `yard activation cost`, which takes one reported cost per session, never one per run (section 6).
 - The harness deletes a session's log after a number of days set in the role's account, 30 unless raised at install. A session idle for longer cannot be resumed and starts fresh, as any failed resume does.
 
-## Build tickets not yet filed
-
-### R2. Lessons, misses, session usage and the role sheet
-
-Done when:
-- [ ] A migration adds `lessons`, `lesson_scopes`, `misses` and `session_days` (columns as in sections 2c, 9 and 6).
-- [ ] `yard lesson add|rescope|retire|list` and `yard miss` exist with the flags of sections 2c and 9; `--kind`, `--scope` and `--evidence` are required on `add`; an unknown scope form, `always` combined with another scope, evidence that does not exist, and a `command` lesson with no code span are each refused.
-- [ ] `add` or `rescope` to `always` past `lessons_always_max_bytes` is refused with an error naming the budget, its value and the current size; a test shows the refused write leaves the store unchanged.
-- [ ] `--replaces` and `rescope` retire the old lesson in the same transaction, with a test of two concurrent replaces of one lesson.
-- [ ] `yard lesson list --subject <kind>:<id>` shows the matched lessons in the order and cut of section 2c.
-- [ ] `yard session record` exists (section 6); recording a day twice replaces the row.
-- [ ] `[roles.<name>]` config exists with `commitments_cap`, `lessons_always_max_bytes` and `lessons_matched_max_bytes`; unknown keys are a config error.
-- [ ] `GET /api/roles/{name}` returns `lessons` (fields as in section 2c), `lessons_changed_7d` and `commitments`; the fixtures and `console/check.sh` are updated.
-
-Depends on: R1 (commitments in the sheet), filed.
-
-### R3. Post, topic and time triggers
-
-Done when:
-- [ ] Triggers `post:<kind>`, `post:<kind>:<ticket>`, `topic:<id>:closed`, `at:` and `in:` are parsed; `in:` is stored as `at:`.
-- [ ] Post and topic triggers fire in the store call that writes the post; time triggers fire on the dispatcher's tick, each once, with a test using the fake clock.
-- [ ] `add` with a past time or on a closed topic is refused.
-
-Depends on: R1 (filed), issue #66.
-
 ## Old amendment numbers
 
 | Old amendment | Now in |

@@ -200,18 +200,6 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | spec.md 4.4 | Each job's model is picked from the step's list, by the rules of this document |
 | console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5 |
 
-## Build tickets not yet filed
-
-### M6. A host must fit a ticket's steps
-
-Done when:
-- [ ] Placement offers a ticket only to a host with a usable entry for every step its pipeline can reach at its tier, by `refuse_harness` and `not-harness` (tests: a host refusing the only review harness is offered nothing; a second host is offered the ticket).
-- [ ] With no host fitting, the ticket stays ready, `fit:<step>` opens, and one alert naming the step, the hosts and the harnesses goes out within one tick; it closes when a host fits (test).
-- [ ] A pass with no entry left, every entry passed over for a refusal or a mark, parks the ticket with cause `host_fit` and frees its lane; with one entry out of quota it waits instead (tests for both).
-- [ ] A `host:` mark to a host that fits, or a config change that makes the host fit, ends the park (tests).
-- [ ] A section 4 wait holds no lane: a ticket waiting `no_model` does not count against its host's lane cap (test).
-- [ ] contracts.md names the condition, the park cause and the rule.
-
 ## Old amendment numbers
 
 | Old amendment | Now in |

@@ -546,44 +546,6 @@ Answers recorded in session before lives (section 4a, A record has a life) read 
 
 Credentials and settings this design needs, all on the keep list: create `yard`, `yard-worker`, `yard-lane`, `yard-review`, `yard-review-run` and one `yard-role-<name>` per role on the box, and the socket group; log the lane, review-runner and role users in to each harness they use; move both App keys to the root-owned credentials directory and delete them elsewhere; grant the agents App `workflows` write; set each role's `may` grants in the config; issue the role tokens and the first worker tokens as admin, and again after migration step 5; run `yard review trust-on`; `tailscale serve` for the console; enrol the passkey; while `signed_writes` is off, sign in to the console only from a browser or profile that no agent tool drives; the force-push and deletion ruleset.
 
-## Build tickets not yet filed
-
-In build order. No ticket flips `enforce` to `on` or turns review trust on; the owner does at migration steps 6 and 7. `yardd` refuses `on` before migration step 5's lanes leave its uid, and refuses review trust before `on`.
-
-### 2. The actor decides: the table
-
-Done when:
-- [ ] One function `authorize(actor, &Command) -> Result<(), Refusal>` in `src/service/authz.rs` encodes the table in section 1, with a test per row and column. Under `off` and `warn` its refusals are logged, not applied, except for the commands this design adds, which are always applied.
-- [ ] Under `enforce = "on"`: no token from a non-admin uid is refused; `--by` that differs from the actor is refused; when `--by` is absent, `yardd` fills `by` from the actor for `ack`, `unpark`, `answer`, `settle`, `ticket close`, `ticket tier`.
-- [ ] `enforce = "on"` is a config error while `yardd` runs jobs or checks as its own children. Test: a config with in-process jobs and `on` fails to load.
-- [ ] Lane `unpark` succeeds only on its own ticket and only when the last park reason is `job_failed`, `merge_conflict`, `ci_failed`, `head_moved` or `pass_failed`.
-- [ ] `claim --holder` and `run --holder` only from admin.
-- [ ] `--direct` writes carry `by: "direct:<uid>"`.
-- [ ] `--by` stays parseable; its help text says it is checked against the token.
-
-Depends on: tokens and actors on the socket (filed).
-
-### 14. An owner answer recorded from a role's session
-
-Depends on: the owner's passkey and roles from config (both filed); parks.md P1.
-
-Done when:
-- [ ] Decision kind `owner_session` with `recorded_by`; `yard answer --owner-said` and `yard decision record --owner-said` write it for a role token and are refused for a lane, a worker and admin.
-- [ ] It counts as an owner answer, keep-list items included, with the same weight as a console answer; the later holds, by `--said-at`.
-- [ ] `GET /api/system` gains `recorded_answers` (console-api.md, the system read); this ticket moves it into that read's field table and adds a live and a retracted row to `console/fixtures/system.json`, with a test of the 30-day edge and of a retracted row.
-- [ ] `yardd` writes the owner a `report` per record; `POST /api/decisions/{id}/retract` is a session write that appends `decision.retracted`, stops the decision counting, parks again an unmerged ticket it unparked, and sends the recording role an `alert`. The button and the list are console-api.md ticket 19.
-- [ ] Tests: each refusal; a retracted decision is absent from the next brief and from `yard read --decisions`'s live set; an answer in session given later than a console answer holds over it, and the console answer holds over an earlier one.
-
-### 15. The signed tier behind a setting
-
-Done when:
-- [ ] `[console] signed_writes` (bool, default `false`) is read at start and shown by `yard doctor`.
-- [ ] With it off, an answer to a question with `keep_list` set, `pause`, `resume` and each action button run with a live session and a one-use challenge for that action, sent as `X-Yard-Challenge` and consumed in the write's transaction; no assertion is asked for. `POST /auth/challenge` answers `{"id", "assertion": false}` with the setting off and the WebAuthn options with `"assertion": true` with it on, and the app prompts for the passkey only on `true`, so the page holds no copy of the setting. Such an answer is stored `signed: false` with the session's credential label and counts as approval of the keep-list item it answers; `yard read --decisions` prints `session` for it, and `signed` or `unsigned` as before for the rest.
-- [ ] With it on, behaviour is as section 4's signed tier describes it.
-- [ ] Between a console answer and one recorded in a role's session on the same subject, the later holds, by the time the owner said it: `--said-at <time>` on `yard answer --owner-said` and `yard decision record --owner-said`, refused when it is in the future `<time>` is RFC 3339 with an offset, or Unix milliseconds; a time with no offset, or a relative one, is refused, and "the future" allows 60 seconds for clocks that differ. `yard read --decisions --ticket <id>` and `--topic <post>` print every owner answer on that subject, whoever asked and whoever recorded, with each record's time and a mark on the one that holds; a test has a role read a reversal that another role recorded. The console lists every answer recorded in the owner's name, newest first.
-- [ ] `resume` answers 409 `confirm` with the reason when the pause has a recorded reason or a base branch is red, and unpark when a ticket the parked one is blocked on is still open, unless the body carries `"confirm": true`. The check is made against the record at the press, not against what the page last loaded. `pause` and park-move are single presses.
-- [ ] Tests: with the setting off, a session alone answers a `keep_list` question and presses a button, and the answer counts; with it on, both are refused without an assertion; a request with no session is refused under both; with it off, one challenge sent twice runs the action once, an answer to a question without `keep_list` approves nothing, a later answer in session replaces a console one and an earlier-said one recorded later does not, and `resume` on a red base runs only with `confirm`.
-
 ## Old amendment numbers
 
 | Old amendment | Now in |
