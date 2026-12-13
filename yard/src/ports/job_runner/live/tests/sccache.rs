@@ -87,7 +87,11 @@ fn a_stopped_check_leaves_the_shared_sccache_server_running() {
         Some(JobState::Failed)
     );
     assert!(server.answers(), "the server died with the check");
-    assert_eq!(server.pid(), before, "the check started a server of its own");
+    assert_eq!(
+        server.pid(),
+        before,
+        "the check started a server of its own"
+    );
 }
 
 /// A model job's tool run whose cargo would start the shared server is

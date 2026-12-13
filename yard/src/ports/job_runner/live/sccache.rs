@@ -18,6 +18,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::ports::PortError;
+
 use super::{CHECK_ENV, LiveJobRunner, POLL, check_env_values, sccache_wrapper};
 
 /// How long a job's launch waits for `sccache --start-server` to answer.
@@ -37,7 +39,7 @@ impl LiveJobRunner {
     /// a temp dir it deletes, so a server started here would break every
     /// later build on the machine. Each test that runs a job puts
     /// `no_rustc_wrapper` at the root of its temp dir.
-    pub(super) fn start_sccache(&self, cwd: &Path, check_env: &[String]) {
+    pub(super) fn start_sccache(&self, cwd: &Path, check_env: &[String]) -> Result<(), PortError> {
         let names = CHECK_ENV
             .into_iter()
             .chain(check_env.iter().map(String::as_str));
@@ -45,8 +47,12 @@ impl LiveJobRunner {
             .into_iter()
             .collect();
         if let Some(wrapper) = sccache_wrapper(cwd, &|name| env.get(name).cloned()) {
+            // A test build refuses the machine's own wrapper outright.
+            #[cfg(test)]
+            super::machine_sccache::refuse(&wrapper, cwd, env.get("PATH"))?;
             start_server(&wrapper, &self.config.check_tmp, &env);
         }
+        Ok(())
     }
 }
 

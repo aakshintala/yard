@@ -294,8 +294,10 @@ pub struct LiveConfig {
     pub session_keep_days: u64,
     /// The host's lease file, which each supervisor holds its job to
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
-    /// `yardd`, whose own jobs hold no lease.
-    pub lease: Option<PathBuf>,
+    /// `yardd`, whose own jobs hold no lease. Beside it, how often each
+    /// supervisor reads it: [`supervise::LEASE_CHECK`] but in tests, which
+    /// shorten it to see a lease end in milliseconds.
+    pub lease: Option<(PathBuf, Duration)>,
     /// The harnesses model jobs run in, and the ones this host refuses.
     pub harness: Harnesses,
     /// The yard config the git credential helper reads: on `yardd`'s own
@@ -1082,8 +1084,12 @@ impl LiveJobRunner {
     /// the config names one.
     fn supervisor(&self, dir: &Path) -> Command {
         let mut command = supervise::command(&self.config.yard, dir);
-        if let Some(lease) = &self.config.lease {
+        if let Some((lease, every)) = &self.config.lease {
             command.arg("--lease").arg(lease);
+            if *every != supervise::LEASE_CHECK {
+                let ms = every.as_millis().max(1);
+                command.arg("--lease-check-ms").arg(ms.to_string());
+            }
         }
         command
     }
@@ -1208,7 +1214,7 @@ impl LiveJobRunner {
         // group, which a stop kills, and with this run's `TMPDIR`, which is
         // removed when it ends: so the shared server is started first,
         // outside the run (`sccache.rs`).
-        self.start_sccache(cwd, &check.check_env);
+        self.start_sccache(cwd, &check.check_env)?;
         command.args(shell);
         Ok(command)
     }
@@ -2036,7 +2042,7 @@ impl LiveJobRunner {
             _ => {
                 // A model job's tool runs build too: the shared sccache server
                 // is started outside its group first, as for a check.
-                self.start_sccache(&order.worktree, &self.config.check_env);
+                self.start_sccache(&order.worktree, &self.config.check_env)?;
                 self.model_command(kind, &dir, order)?
             }
         };
@@ -3556,6 +3562,8 @@ impl JobRunner for LiveJobRunner {
     }
 }
 
+#[cfg(test)]
+mod machine_sccache;
 mod sccache;
 #[cfg(test)]
 mod tests;

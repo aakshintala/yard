@@ -180,7 +180,11 @@ pub(crate) fn temp_path(name: &str) -> PathBuf {
 /// a `TMPDIR` the test deletes.
 pub(crate) fn no_rustc_wrapper(root: &Path) {
     std::fs::create_dir_all(root.join(".cargo")).unwrap();
-    std::fs::write(root.join(".cargo/config.toml"), "[build]\nrustc-wrapper = \"\"\n").unwrap();
+    std::fs::write(
+        root.join(".cargo/config.toml"),
+        "[build]\nrustc-wrapper = \"\"\n",
+    )
+    .unwrap();
 }
 
 /// [`temp_path`] under [`shared_root`], for the fixtures of a test that runs
