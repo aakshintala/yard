@@ -4904,6 +4904,28 @@ impl Conductor<'_> {
                 };
                 Ok(self.append(ticket.id, &event)?)
             }
+            // A head no build or fix made (a merge of main, at the CI wait
+            // too) has no job to send back unasked: the failure is recorded,
+            // so a ruling on the park starts a fix job carrying it, and the
+            // ticket parks (t-711).
+            Some((tests, running)) if facts.head_job.is_none() && !facts.repaired => {
+                let seen = self.check_failed_seen(&result.output, false);
+                let log = result.log;
+                let event = Event::CheckFailed {
+                    job,
+                    commit,
+                    tests,
+                    running,
+                    log: log.clone(),
+                };
+                self.append(ticket.id, &event)?;
+                Err(Halt::Park(ParkReport {
+                    step: Step::Check,
+                    reason: ParkReason::JobFailed,
+                    seen,
+                    logs: vec![log],
+                }))
+            }
             _ => self.host_failure(ticket, job, commit, result, facts.repaired),
         }
     }
@@ -4931,7 +4953,16 @@ impl Conductor<'_> {
         let kind = match (facts.head_job, &facts.answering) {
             (Some(kind), _) => kind,
             (None, Some(_)) => JobKind::Fix,
-            (None, None) => *need(&facts.head_job, "a build or fix that made the head")?,
+            // Its failure recorded, with no ruling yet (the park after it
+            // was not recorded): park on it, so a ruling can start the fix.
+            (None, None) => {
+                return Err(Halt::Park(ParkReport {
+                    step: Step::Check,
+                    reason: ParkReason::JobFailed,
+                    seen: format!("the {} job failed", JobKind::Check),
+                    logs: vec![failure.log.clone()],
+                }));
+            }
         };
         // A repair job of an earlier pass: still running, or finished with its
         // event not yet recorded. Either way it is this failure's one repair,

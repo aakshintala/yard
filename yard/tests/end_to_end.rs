@@ -6989,7 +6989,13 @@ fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::JobFailed);
-    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+    // The failure is recorded for a ruling to repair (t-711), and the
+    // ticket parks on it with no repair job.
+    let record = world.record(ticket);
+    assert!(
+        record.ends_with(&["check.failed".to_string(), "parked".to_string()]),
+        "{record:?}"
+    );
     assert_eq!(world.job_kinds(), [JobKind::Check]);
 }
 
@@ -18240,4 +18246,47 @@ fn a_renamed_continue_node_keeps_its_session_and_a_command_runs_in_the_lane() {
         .collect();
     assert!(!commands.is_empty());
     assert!(commands.iter().all(|spec| spec.head.is_none()));
+}
+
+/// t-711: the check of a head made by a merge of main at the CI wait fails
+/// and parks; an unpark with a ruling and no `--recheck` starts a fix job
+/// carrying the ruling, and the check runs only after it.
+#[test]
+fn a_ruling_on_a_failed_check_after_the_ci_wait_merged_main_starts_a_fix_with_the_ruling() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    conflict_on(&world, "c1");
+    world.clock.advance(Duration::from_secs(60 * 60));
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    // The merged tree's check fails on a test the base passes.
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main".to_string())
+    );
+
+    let before = world.jobs.started().len();
+    unpark_ruling(&world, ticket, "raise that entry");
+    world.run(ticket);
+
+    // The first job after the unpark is the fix; a check follows it.
+    let after: Vec<JobKind> = world.jobs.started()[before..]
+        .iter()
+        .map(|spec| spec.kind)
+        .collect();
+    assert_eq!(after.first(), Some(&JobKind::Fix), "{after:?}");
+    assert!(after[1..].contains(&JobKind::Check), "{after:?}");
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1, "{:?}", world.record(ticket));
+    assert!(
+        fixes[0].brief.contains("raise that entry"),
+        "{}",
+        fixes[0].brief
+    );
 }

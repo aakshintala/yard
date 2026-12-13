@@ -50,6 +50,7 @@ use crate::store::{
 use crate::types::{TicketId, Timestamp};
 
 pub mod builds;
+mod cpu;
 pub mod release;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
@@ -1019,14 +1020,16 @@ impl Dispatcher {
         }
     }
 
-    /// Keep `host:<name>:disk` and `host:<name>:memory` (repos.md section
-    /// 5; D-180-1): open once work waited on a limit the host is past, with
-    /// the tickets placed on the host that it held; closed once the host is
-    /// back within the limit. A host past a limit that nothing waited on
-    /// opens no record.
+    /// Keep `host:<name>:disk`, `host:<name>:memory` and `host:<name>:cpu`
+    /// (repos.md section 5 and Amendment 2026-12-12; D-180-1): open once
+    /// work waited on a limit the host is past, with the tickets placed on
+    /// the host that it held; closed once the host is back within the
+    /// limit. A host past a limit that nothing waited on opens no record.
+    /// Each host's CPU pressure is sampled for `GET /api/system`.
     fn read_guards(&self) {
         for name in self.config.hosts.keys() {
             let slots = self.shared.slots(name);
+            self.sample_cpu_pressure(name);
             for limit in Limit::ALL {
                 let condition = limit.condition(name);
                 let kept = match slots.passed(limit) {
@@ -3363,6 +3366,7 @@ mod tests {
     use std::sync::Mutex;
 
     mod builds;
+    mod cpu;
     mod wait_rows;
 
     use super::*;
