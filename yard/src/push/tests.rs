@@ -1246,3 +1246,50 @@ fn the_live_transport_reads_retry_after_in_both_forms() {
     assert_eq!(later.status, 429);
     assert!(later.retry_after.unwrap() > Duration::from_secs(365 * 86_400));
 }
+
+/// A thread in a hidden channel that the owner owes sends its notification,
+/// as from any channel (console-api.md, Amendment 2026-12-06 (10)).
+#[test]
+fn a_question_in_a_hidden_channel_is_sent() {
+    let mut bench = bench("hidden");
+    let phone = bench.device(1);
+    bench
+        .store
+        .open_work(&crate::store::NewWork {
+            slug: "design".to_string(),
+            name: "Design".to_string(),
+            scope: "The look".to_string(),
+            keeper: None,
+            by: OWNER.to_string(),
+        })
+        .unwrap();
+    bench.store.set_hidden("design", true, OWNER).unwrap();
+    let root = bench
+        .store
+        .new_post_placed(
+            &NewPost {
+                sender: "surveyor".to_string(),
+                addressee: Some(OWNER.to_string()),
+                kind: PostKind::Question,
+                ticket: None,
+                reply_to: None,
+                body: "Ship the docs today?".to_string(),
+            },
+            &[],
+            &[],
+            Some("design"),
+            None,
+        )
+        .unwrap()
+        .id;
+    let got = bench.tick();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "surveyor", "title": "Ship the docs today?", "thread": root })
+    );
+    assert!(
+        bench.store.work("design").unwrap().hidden,
+        "the post does not show it"
+    );
+}

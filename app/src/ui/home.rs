@@ -1,8 +1,9 @@
 //! Home (console-api.md Amendment (5), with Amendment 2026-12-06 (10)): the header, the Needs you
-//! card, Roles and Channels. Under 900 points it is a screen with the bottom bar; from 900 the
-//! same parts are the left column. Search opens from the bar's tab and the column's foot. A new
-//! thread opens as a stub until its ticket merges; System, a channel and a thread open as
-//! themselves.
+//! card, Roles and Channels. Under 900 points it is a screen with the bottom bar, the Settings
+//! gear at its top right, a "Yard" list holding System, and the floating "+" for a new thread
+//! (console-api.md, "The phone, under 900px"); from 900 the same parts are the left column.
+//! Search opens from the bar's tab and the column's foot. A new thread opens as a stub until its
+//! ticket merges; System, a channel and a thread open as themselves.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -39,6 +40,9 @@ pub struct Home {
     armed: bool,
     /// The list's height, as last laid out.
     height: f32,
+    /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
+    /// It outlives a read that kept the last lists, and the Loading of a retry.
+    down: bool,
 }
 
 // Home holds one; its size does not matter.
@@ -66,6 +70,7 @@ impl Home {
             pull: Rc::default(),
             armed: true,
             height: 0.0,
+            down: false,
         }
     }
 
@@ -185,6 +190,7 @@ fn reread(st: &mut State) {
             return;
         };
         home.reading = None;
+        home.down = answer.is_err();
         match answer {
             Ok(mut lists) => {
                 let origin = home.origin.clone();
@@ -676,6 +682,96 @@ fn list(home: &Home, body: El) -> El {
         .child(body.min_h(home.height + 1.0))
 }
 
+/// Yard paused or not answering: what the health dot shows beside Home's tab and the System row
+/// (console-api.md, "The health dot"). Nothing is shown while yard runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Health {
+    Paused,
+    Down,
+}
+
+impl Health {
+    /// The colour of the dot and the word, wherever they are drawn.
+    pub fn colour(self, k: &Kit) -> rune::Color {
+        match self {
+            Health::Paused => k.c.warning.fg,
+            Health::Down => k.c.danger.fg,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Health::Paused => "paused",
+            Health::Down => "down",
+        }
+    }
+}
+
+/// Down while Home has no answer from `yardd`, paused while the nav says so, else `None`, for
+/// Home wherever it is in the stack.
+pub(super) fn health(st: &State) -> Option<Health> {
+    st.screens.iter().find_map(|(_, s)| match s {
+        Screen::Home(home) => health_of(home),
+        _ => None,
+    })
+}
+
+/// [`health`] for one Home.
+fn health_of(home: &Home) -> Option<Health> {
+    match &home.read {
+        _ if home.down => Some(Health::Down),
+        Read::Ready(lists) if lists.nav.system.state == "paused" => Some(Health::Paused),
+        _ => None,
+    }
+}
+
+/// Home's "Yard" list under 900 points: System, with the dot and its word while yard is paused
+/// or down.
+fn yard(health: Option<Health>, k: &Kit) -> El {
+    let label = match health {
+        Some(h) => format!("System, {}", h.word()),
+        None => "System".to_owned(),
+    };
+    let mut line = press_row("home-system".into(), label, super::system::open).child(
+        text("System")
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .grow(1.0),
+    );
+    if let Some(h) = health {
+        let colour = h.colour(k);
+        line = line
+            .child(el().w(8.0).h(8.0).radius(4.0).fill(colour).a11y_hidden())
+            .child(text(h.word()).font(k.ty.small).color(colour).a11y_hidden());
+    }
+    col().w_full().child(heading("Yard", k)).child(line)
+}
+
+/// New thread under 900 points: a round 52 point "+" floating above the bar at the right, on
+/// home only (console-api.md, "A new thread"). It opens a stub until its screen is built.
+fn new_thread(k: &Kit) -> El {
+    col()
+        .key("home-new")
+        .w(52.0)
+        .h(52.0)
+        .radius(26.0)
+        .items_center()
+        .justify_center()
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_muted)
+        .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
+        .role("button")
+        .label("New thread")
+        .on_press(open_stub("New thread".into()))
+        .child(
+            text("+")
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .a11y_hidden(),
+        )
+        .pin(None, None, Some(16.0), Some(8.0))
+}
+
 pub(super) fn go_home(st: &mut State) {
     drop(st.nav.pop_to_root_at(st.clock));
 }
@@ -695,18 +791,27 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
     )
 }
 
-/// Home under 900 points: the header and the list of the card, Roles and Channels. The bar under
-/// it is [`super::bar`]'s.
+/// Home under 900 points: the header with the Settings gear, the list of the card, Roles,
+/// Channels and "Yard", and the floating "+". The bar under it is [`super::bar`]'s.
 pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
-    let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
-        Read::Ready(lists) => col()
+    let health = health_of(home);
+    // The foot keeps the last row clear of the "+" floating over it.
+    let foot = 16.0 + 52.0 + 8.0;
+    let body = match (not_ready(home, k), &home.read) {
+        (None, Read::Ready(lists)) => col()
             .w_full()
-            .pb(16.0)
+            .pb(foot)
             .child(col().w_full().px(12.0).pt(4.0).child(card(lists, k)))
             .child(roles(&lists.nav, k))
-            .child(channels(&lists.nav, k)),
+            .child(channels(&lists.nav, k))
+            .child(yard(health, k)),
+        // Down, with no lists to draw: the System row stays the way to System.
+        (Some(note), _) if health.is_some() => {
+            col().w_full().pb(foot).child(note).child(yard(health, k))
+        }
+        (Some(note), _) => note,
         _ => unreachable!("not_ready covers the other reads"),
-    });
+    };
     col()
         .key("home")
         .w_full()
@@ -714,6 +819,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .child(header(home, true, k))
         .children(warning(device, k))
         .child(list(home, body))
+        .child(new_thread(k))
 }
 
 /// The search capsule under "Yard" and its health line in the left column (console-api.md,

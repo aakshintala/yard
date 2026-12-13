@@ -2424,6 +2424,220 @@ fn a_resume_the_harness_refuses_after_it_starts_is_retried_as_a_new_session() {
     assert!(fix.brief.contains("APPROACH-7f1"), "{}", fix.brief);
 }
 
+/// t-701: Claude prints its refusal to resume on `stderr`, with an empty
+/// final text. The job is still retried once as a new session.
+#[test]
+fn a_resume_refused_on_stderr_with_empty_text_is_retried_as_a_new_session() {
+    let world = World::new("lane-refused-stderr");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world
+            .jobs
+            .script_text(JobKind::Fix, JobState::Failed, JobOutput::None, "");
+        world.jobs.script_errors(
+            JobKind::Fix,
+            "No conversation found with session ID: s-1\nthe harness reported an error\n",
+        );
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+
+    let retries = world.named(ticket, "job.retried");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["rule"], "session_refused");
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+    // The dead session is given up: the lane now holds the retry's, and the
+    // old id is resumed no more.
+    assert_eq!(world.jobs.resumed().len(), 1);
+    let retry = world.store.jobs(ticket).unwrap();
+    let retry = retry.iter().rfind(|job| job.kind == JobKind::Fix).unwrap();
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(lane.job, retry.handle);
+}
+
+/// `args` of `yard`, run against `store` as the command line runs them.
+fn yard_command(dir: &std::path::Path, store: &Store, args: &[&str]) -> yard::cli::Output {
+    let example = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
+    let path = dir.join("yard.toml");
+    std::fs::write(&path, example).unwrap();
+    let config = yard::config::Config::load(&path).unwrap();
+    let cli =
+        yard::cli::Cli::try_parse_from(["yard", "--config", "unused.toml"].iter().chain(args))
+            .unwrap();
+    yard::cli::execute_store(&cli.command, store, &config, &mut "".as_bytes()).unwrap()
+}
+
+/// t-701: stderr that holds the refusal beside a byte that is not UTF-8 is
+/// still the refusal: the job is retried once as a new session.
+#[test]
+fn a_refusal_beside_a_stray_byte_on_stderr_is_still_a_refusal() {
+    let world = World::new("lane-refused-bytes");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    let errors = world.dir.join("fix-stderr.log");
+    std::fs::write(
+        &errors,
+        b"\xff\xfe No conversation found with session ID: s-1\n",
+    )
+    .unwrap();
+    build_then_fix_after(&world, ticket, || {
+        world
+            .jobs
+            .script_text(JobKind::Fix, JobState::Failed, JobOutput::None, "");
+        world
+            .jobs
+            .script_errors_at(JobKind::Fix, errors.to_str().unwrap());
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+
+    let retries = world.named(ticket, "job.retried");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["rule"], "session_refused");
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+}
+
+/// t-701: a resume refused after the kind's one `session_refused` retry on
+/// this head is spent gets no second retry, and the dead session is still
+/// given up: the lane holds no job for the next one to resume.
+#[test]
+fn a_refused_resume_with_its_retry_spent_still_drops_the_lane_session() {
+    let world = World::new("lane-refused-twice");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
+    let finding = json!({"findings": [
+        {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", finding.to_string());
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+    let refused = |world: &World| {
+        world
+            .jobs
+            .script_text(JobKind::Fix, JobState::Failed, JobOutput::None, "");
+        world.jobs.script_errors(
+            JobKind::Fix,
+            "No conversation found with session ID: s-1\nthe harness reported an error\n",
+        );
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    };
+    // The resume is refused; its retry, a new session, fails for another
+    // reason and parks the ticket.
+    refused(&world);
+    world
+        .jobs
+        .script_text(JobKind::Fix, JobState::Failed, JobOutput::None, "boom\n");
+    world.jobs.script_errors(JobKind::Fix, "");
+    world.jobs.on_start(JobKind::Fix, |_| {});
+    let run = || {
+        let mut report = world.run(ticket);
+        for _ in 0..6 {
+            let Outcome::Wait {
+                on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+                ..
+            } = &report.outcome
+            else {
+                break;
+            };
+            let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+            world.github.set_pr(PR, green).unwrap();
+            report = world.run(ticket);
+        }
+        report
+    };
+    let parked = run();
+    assert!(matches!(parked.outcome, Outcome::Park(_)), "{parked:?}");
+    // Unparked, the next fix resumes the retry's session at the same head;
+    // that resume is refused too, and the retry is spent.
+    world
+        .store
+        .append_event(ticket, "unparked", &json!({"by": "surveyor"}))
+        .unwrap();
+    refused(&world);
+    let report = run();
+
+    let picked = sessions_picked(&world, ticket, JobKind::Fix);
+    assert_eq!(world.jobs.resumed().len(), 2, "{report:?} {picked:?}");
+    let retries = world.named(ticket, "job.retried");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(lane.job, None, "{lane:?}");
+}
+
+/// t-701: `yard session reset` on a lane's author session makes the lane's
+/// next `continue` job start new, with why `reset`.
+#[test]
+fn a_reset_lane_session_starts_the_next_author_job_new() {
+    let world = World::new("lane-reset");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    // A role runs `yard session reset` on the lane's session while the code
+    // review runs, after the build and before the fix.
+    let open = world.opener();
+    let dir = world.dir.clone();
+    world.jobs.on_start(JobKind::Review, move |key| {
+        let store = open();
+        let lane = store.lane_session(ticket).unwrap().unwrap();
+        let reset = yard_command(
+            &dir,
+            &store,
+            &[
+                "session",
+                "reset",
+                &format!("S-{}", lane.id),
+                "--by",
+                "flywheel",
+                "--why",
+                "keeps a wrong idea",
+            ],
+        );
+        assert!(
+            reset.text.contains("starts its next activation"),
+            "{}",
+            reset.text
+        );
+        let finding = json!({"findings": [
+            {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}
+        ]});
+        store
+            .end_job_with_form(ticket, Some(key), key, "findings", &finding.to_string())
+            .unwrap();
+    });
+    build_then_fix(&world, ticket);
+
+    assert_eq!(world.jobs.resumed(), Vec::new());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("new".to_string(), Some("reset".to_string()))]
+    );
+}
+
 /// pipeline.md section 4: Fiber's hub refuses a resume of a session it does
 /// not hold with its own text; it is retried as a new session too.
 #[test]

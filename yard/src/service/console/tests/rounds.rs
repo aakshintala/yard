@@ -91,6 +91,11 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             "held_from": 1_000_000 + DAY,
             "blocked": [],
             "blocked_from": 1_000_000 + DAY,
+            // Its two fixes name no job: no model is known for either.
+            "round_models": [
+                {"ticket": merged, "round": 1, "model": null, "provider": null, "fallback": false},
+                {"ticket": merged, "round": 2, "model": null, "provider": null, "fallback": false},
+            ],
         })
     );
     // A wider window takes in the old ticket's note.
@@ -118,6 +123,10 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             // The blocked record starts when its table was added.
             "blocked": [],
             "blocked_from": 1_000_000,
+            "round_models": [
+                {"ticket": merged, "round": 1, "model": null, "provider": null, "fallback": false},
+                {"ticket": merged, "round": 2, "model": null, "provider": null, "fallback": false},
+            ],
         })
     );
     for bad in ["days=0", "days=91", "days=x"] {

@@ -230,14 +230,16 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "home-list",
         "home-bar",
         "bar-home",
-        "bar-system",
-        "bar-new",
+        "bar-home-dot",
+        "bar-inbox",
+        "bar-tickets",
+        "home-new",
+        "home-system",
         "needs-more",
         "needs",
         "main",
         "rail",
         "side-system",
-        "bar-settings",
         "side-settings",
         "settings",
         "settings-picture",
@@ -787,9 +789,9 @@ fn commit_line() -> String {
     "Commit abc123def456".to_owned()
 }
 
-/// Settings, opened from the bottom bar, with its reads landed.
+/// Settings, opened from home's gear, with its reads landed.
 pub(crate) fn settings_open(rt: &mut Runtime<State>) {
-    rt.click("bar-settings");
+    rt.click("home-settings");
     rt.frame(1.0 / 60.0);
     until(
         rt,
@@ -1088,8 +1090,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         ("channel-general", "General", false),
         ("channel-eval", "eval", false),
         ("role-surveyor", "Surveyor", false),
-        ("bar-system", "System", false),
-        ("bar-new", "New thread", true),
+        ("home-new", "New thread", true),
     ] {
         rt.click(key);
         rt.frame(1.0 / 60.0);
@@ -1098,7 +1099,6 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         } else {
             read(&mut rt, |st| match st.top() {
                 Screen::Channel(c) => c.place.title(),
-                Screen::System(_) => "System".into(),
                 _ => String::new(),
             })
         };
