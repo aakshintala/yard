@@ -1216,6 +1216,9 @@ impl LiveJobRunner {
             command.env(name, value);
         }
         command.env("TMPDIR", &tmp);
+        // The checkout the check runs in (a slot's, not the lane's), for
+        // the form check of a `yard job end` it runs.
+        command.env("YARD_WORKTREE", cwd);
         self.git_env(&mut command)?;
         command.args(["--", "/bin/sh"]);
         // A cargo that finds no sccache server starts one, and the server
