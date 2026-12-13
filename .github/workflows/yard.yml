@@ -61,6 +61,11 @@ jobs:
       # The file-size ratchet over yard/ and app/ (its rule is in the script's
       # header). Markdown counts too, so it runs on a docs-only PR as well.
       - run: bash scripts/file-size.sh
+      # The console's fixture contract (its rule is in console/contract.sh's
+      # header), python3 alone: on every PR that changes console-api.md,
+      # app.md or console/fixtures/, docs-only ones included (t-709). HEAD^1
+      # is the base the PR merges into; on main, the commit before it.
+      - run: bash console/contract.sh --if-changed HEAD^1
       # Installs the toolchain pinned in yard/rust-toolchain.toml.
       - if: steps.scope.outputs.docs_only != 'true'
         run: rustup toolchain install && cargo --version
