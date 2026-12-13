@@ -12,7 +12,7 @@
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
 3030 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
-1653 app/src/ui_tests.rs
+1656 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 3882 yard/console/app.js
