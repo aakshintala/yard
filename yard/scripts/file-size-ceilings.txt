@@ -609,3 +609,7 @@
 3662 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
+# t-659: park_clean keys and the boxed read_config, as merged with main again
+7106 yard/src/config.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
+2767 yard/src/service/mod.rs
