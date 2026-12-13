@@ -499,7 +499,8 @@ mod tests {
         );
     }
 
-    /// A jobs row whose tokens cannot be read is the store's error, not zero.
+    /// A jobs row whose tokens cannot be read as a number (the statement
+    /// prepares; the row read fails) is the store's error, not zero.
     #[test]
     fn an_unreadable_tokens_column_is_an_error_not_zero_tokens() {
         use crate::ports::job_runner::JobKind;
@@ -519,7 +520,12 @@ mod tests {
             .unwrap();
         store
             .conn
-            .execute("ALTER TABLE jobs RENAME COLUMN tokens TO tokens_gone", [])
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 PRAGMA legacy_alter_table = ON;
+                 ALTER TABLE jobs RENAME TO jobs_kept;
+                 CREATE VIEW jobs AS SELECT id, provider, 'many' AS tokens FROM jobs_kept;",
+            )
             .unwrap();
         assert!(store.provider_measures(Timestamp(0)).is_err());
     }
