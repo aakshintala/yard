@@ -75,7 +75,7 @@ One interface for every harness. A harness is named in config and chosen by the 
 | Resume | The same, continuing a session by id |
 | Events | The run's stream, parsed into the event kinds of section 3 as it arrives |
 | Send | Give the running session a message. The answer is one of `sent` (the harness confirmed the model was given it), `held` (not given mid-run: this harness takes none, or it took the request and did not confirm it; it is given when the turn ends, below) or `ended` (the run is over) |
-| Stop | Stop the process group: a signal, a grace period, then a kill |
+| Stop | Stop the process group: a signal, a grace period, then a kill. The shared sccache server is started by yard outside any job's group, so a group kill never reaches it: sccache's own `--start-server` does not detach, so a server a job's cargo started would die with the job |
 | Result | The final text, the usage of this run and whether the harness reported an error or a limit |
 
 Usage is per run. The parser adds up the usage of the run's own turns from the stream. A cost the harness reports at the end is stored beside it and never summed, since on a resumed session it can cover the session's earlier runs (roles.md section 10).

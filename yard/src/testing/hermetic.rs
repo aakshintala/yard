@@ -174,6 +174,15 @@ pub(crate) fn temp_path(name: &str) -> PathBuf {
     unique_path(temp_root(), name)
 }
 
+/// Write a cargo config with an empty rustc wrapper into `root`. Every cargo
+/// config search from a directory under `root` stops there, so no job a test
+/// runs there finds the machine's sccache and starts the shared server under
+/// a `TMPDIR` the test deletes.
+pub(crate) fn no_rustc_wrapper(root: &Path) {
+    std::fs::create_dir_all(root.join(".cargo")).unwrap();
+    std::fs::write(root.join(".cargo/config.toml"), "[build]\nrustc-wrapper = \"\"\n").unwrap();
+}
+
 /// [`temp_path`] under [`shared_root`], for the fixtures of a test that runs
 /// another user's process in them.
 pub(crate) fn shared_path(name: &str) -> PathBuf {
