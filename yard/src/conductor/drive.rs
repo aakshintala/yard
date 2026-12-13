@@ -6289,6 +6289,9 @@ impl Conductor<'_> {
                         // for a later pass to adopt.
                         Err(StoreError::Refused { ticket, reason }) => {
                             self.jobs.stop(&key)?;
+                            if is_reviewer(kind) {
+                                self.reset_strays(spec.ticket, job, on)?;
+                            }
                             let log = format!("stopped: {reason}");
                             self.finish_stopped(job, &key, &log)?;
                             return Err(StoreError::Refused { ticket, reason }.into());

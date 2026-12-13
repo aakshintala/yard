@@ -41,7 +41,9 @@ impl LiveGit {
             return Ok(strays);
         }
         self.git(path, &["reset", "--quiet", "--hard", to.0.as_str()])?;
-        self.git(path, &["clean", "--quiet", "-f", "-d"])?;
+        // `-f` twice: git refuses to delete an untracked nested repository
+        // with one.
+        self.git(path, &["clean", "--quiet", "-f", "-f", "-d"])?;
         Ok(strays)
     }
 }
@@ -106,6 +108,44 @@ mod tests {
         );
         assert!(dir.join("target/cache").exists());
         assert_eq!(live.current_head(&worktree).unwrap(), head);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A reviewer's untracked nested repository is deleted too: one `-f`
+    /// would leave it and the worktree dirty.
+    #[test]
+    fn a_stray_nested_repository_is_deleted() {
+        let root = crate::testing::temp_path("live-git-strays-nested");
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("t-1");
+        fs::create_dir_all(&dir).unwrap();
+        let live = LiveGit::new(root.join("clones"), root.join("worktrees"));
+        git(&live, &dir, &["init", "--quiet", "-b", "yard/t-1"]);
+        git(&live, &dir, &["config", "user.name", "yard test"]);
+        git(
+            &live,
+            &dir,
+            &["config", "user.email", "yard-test@example.invalid"],
+        );
+        git(&live, &dir, &["config", "commit.gpgsign", "false"]);
+        fs::write(dir.join("lib.rs"), "fn widget() {}\n").unwrap();
+        git(&live, &dir, &["add", "lib.rs"]);
+        git(&live, &dir, &["commit", "--quiet", "-m", "first"]);
+        let head = CommitSha(git(&live, &dir, &["rev-parse", "HEAD"]));
+        let worktree = Worktree {
+            path: dir.clone(),
+            branch: "yard/t-1".to_string(),
+        };
+        let nested = dir.join("scratch");
+        fs::create_dir_all(&nested).unwrap();
+        git(&live, &nested, &["init", "--quiet"]);
+        fs::write(nested.join("a"), "x\n").unwrap();
+
+        let strays = live.discard_strays(&worktree, &head).unwrap();
+
+        assert_eq!(strays.len(), 1, "{strays:?}");
+        assert!(!nested.exists());
+        assert!(!live.changed(&worktree).unwrap());
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -1538,6 +1538,89 @@ fn a_reviewers_stray_files_are_discarded_and_named() {
     );
 }
 
+/// D-640-1: whatever its end, a review, behaviour review or verify job that
+/// writes a stray file leaves the worktree clean, `worktree.reset` names the
+/// file, and nothing of it is saved to the wip ref. Here the job ends with no
+/// result, so it fails.
+fn a_failed_reviewer_leaves_a_clean_tree(kind: JobKind) {
+    let world = World::new(&format!("failed-{kind}-strays"));
+    let ticket = world.ticket_of(TicketKind::Task);
+    world.no_questions(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let (checkout, _remote) = real_worktree(&world);
+    let one = json!({"findings": [{"text": "a.rs:1: one", "cause": "implementation"}]});
+    let none = json!({"findings": []}).to_string();
+    match kind {
+        JobKind::Review => {}
+        JobKind::Behaviour => world.ends_with(JobKind::Review, ticket, "approved", none),
+        _ => {
+            world.ends_with(JobKind::Review, ticket, "findings", one.to_string());
+            world.ends_with(JobKind::Behaviour, ticket, "approved", none);
+            let claims = json!({"F-1": {"claim": "fixed", "line": "a.rs:1 one_holds"}});
+            let fix = json!({
+                "changed": "- One.", "check": "- `cargo test one`: passes",
+                "left_out": "", "weakened": "none", "claims": claims,
+            });
+            world.ends_with(JobKind::Fix, ticket, "done", fix.to_string());
+        }
+    }
+    let file = checkout.clone();
+    world.jobs.on_start(kind, move |_| {
+        std::fs::write(file.join("lib.rs"), "fn widget() { todo!() }\n").unwrap();
+        std::fs::write(file.join("stray.md"), "stray\n").unwrap();
+    });
+
+    let mut ran = world.try_run(ticket, &world.jobs);
+    for _ in 0..4 {
+        let Ok(Report {
+            outcome:
+                Outcome::Wait {
+                    on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+                    ..
+                },
+            ..
+        }) = &ran
+        else {
+            break;
+        };
+        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PR, green).unwrap();
+        ran = world.try_run(ticket, &world.jobs);
+    }
+    let kinds: Vec<_> = world.jobs.started().iter().map(|s| s.kind).collect();
+
+    assert_eq!(git_in(&checkout, &["status", "--porcelain"]), "");
+    let resets = world.named(ticket, "worktree.reset");
+    assert!(
+        !resets.is_empty(),
+        "no worktree.reset for {kind:?}: {kinds:?} {ran:?}"
+    );
+    let reset = &resets[0];
+    let mut paths: Vec<_> = reset["paths"].as_array().unwrap().clone();
+    paths.sort_by_key(|path| path.to_string());
+    assert_eq!(paths, [json!("lib.rs"), json!("stray.md")]);
+    let saved = world.named(ticket, "wip.saved");
+    assert!(
+        !saved.iter().any(|wip| wip["after_job"] == reset["job"]),
+        "{saved:?}"
+    );
+}
+
+#[test]
+fn a_failed_review_leaves_a_clean_tree() {
+    a_failed_reviewer_leaves_a_clean_tree(JobKind::Review);
+}
+
+#[test]
+fn a_failed_behaviour_review_leaves_a_clean_tree() {
+    a_failed_reviewer_leaves_a_clean_tree(JobKind::Behaviour);
+}
+
+#[test]
+fn a_failed_verify_leaves_a_clean_tree() {
+    a_failed_reviewer_leaves_a_clean_tree(JobKind::Verify);
+}
+
 /// Section 2e: a diff of exactly 200 lines is one test's.
 #[test]
 fn a_written_test_of_200_lines_is_recorded() {

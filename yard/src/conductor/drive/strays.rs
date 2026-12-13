@@ -45,8 +45,11 @@ impl Conductor<'_> {
             Ok((_, paths)) if paths.is_empty() => {}
             Ok((head, paths)) => {
                 let payload = reset_payload(job, &head, &paths);
+                // Written at once, not held for the job's end: a pass that
+                // stops here (a refused renewal) drops what it holds, and
+                // the paths cannot be found again once discarded.
                 self.store
-                    .append_with_next_write(ticket, WORKTREE_RESET, &payload);
+                    .append_held(self.held(ticket), WORKTREE_RESET, &payload)?;
             }
             Err(error) => eprintln!(
                 "yardd: {ticket}: putting the worktree back after job {}: {error}",
