@@ -398,7 +398,7 @@ The System tab reads `days=7` of this endpoint for each role (not `owner`) and s
 
 ### GET /api/activity
 
-Today's record: yardd's events and every role's posts, newest first, without pushes and CI results; `?all=1` returns those too, for debugging. Fixture: `fixtures/activity.json`.
+Today's record: yardd's events and roles' decisions and alerts, newest first, without pushes and CI results; `?all=1` returns those too, for debugging. Fixture: `fixtures/activity.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -411,7 +411,7 @@ Today's record: yardd's events and every role's posts, newest first, without pus
 
 yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `push.done`, `wait_ci.done`, `wait_ci.rerun` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
 
-A role's row is one of its `decision` or `alert` posts, and yardd's own alert posts to `owner` show the same way, with source `yardd`; other posts by roles are not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
+A role's row is one of its `decision` or `alert` posts, and yardd's own alert posts to `owner` show the same way, with source `yardd`; other posts by roles are on the board, not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
 ### GET /api/status
 
@@ -419,7 +419,7 @@ The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`
 
 ### GET /api/system
 
-Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose tickets wait for a lane, `system-quiet.json` nothing wrong, `system-paused.json` paused, `system-trouble.json` every trouble System names, a host not connected and a silent role among them, and `system-quota.json` a subscription under `[console] quota_warn_pct`.
+Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose tickets wait for a lane, `system-quiet.json` nothing wrong, `system-paused.json` paused, `system-trouble.json` every trouble System names, a host not connected and a silent role among them, and `system-quota.json` a subscription that runs out before its reset (Fuel).
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -460,9 +460,9 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `conditions[].tickets` | string[] | The tickets waiting on it | condition_holders |
 | `conditions[].alerted` | bool | Its alert is written | conditions.alert |
 | `conditions[].detail` | string or null | What the alert names: a red main's failed checks, the runs a CI wait is stuck on | conditions.detail |
-| `quota[].name` | string | Subscription | not stored yet |
-| `quota[].left` | integer | Percent left | not stored yet |
-| `quota[].reset` | string | When it resets, in words | not stored yet |
+| `quota[].name` | string | Subscription | `quota_readings` (Fuel) |
+| `quota[].left` | integer | Percent left | `quota_readings` (Fuel) |
+| `quota[].reset` | string | When it resets, in words | `quota_readings` (Fuel) |
 | `backup.last_at` | ms or null | Newest `VACUUM INTO` copy | the backup directory's newest file |
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push | not stored yet |
@@ -1160,7 +1160,7 @@ Every channel is one kind. A role's page is a channel of the same shape, holding
 | Needs you | An entry that needs the owner carries a yellow "needs you" tag beside the name |
 | New replies | When an entry with unread posts is off screen, a button reads "<n> threads with new replies" and steps to each in turn |
 | An unsubscribed thread | Stays where it started, drawn as any other entry, with a small glyph after the name |
-| Writing | The box at the foot starts a new thread in that channel, or a Direct thread with that role |
+| Writing | The box at the foot starts a new thread in that channel; on a role's page it posts as the Direct composer does |
 | Row actions | Rows in lists have no swipe; a long press on one opens that thread's ⋯ menu |
 
 ### Inbox
@@ -1482,7 +1482,7 @@ The console is installed on the owner's phone from the browser, and an installed
 | Sent | Not sent |
 |---|---|
 | A permission card starts waiting | A post that adds nothing to Needs you |
-| A thread enters Needs you: a question to the owner, a post that tags the owner, a record to confirm | Anything in a thread the owner has unsubscribed from, except a permission card |
+| A thread enters Needs you (a question to the owner, a record to confirm), or a post tags the owner | Anything in a thread the owner has unsubscribed from, except a permission card |
 | A post of kind `alert` to the owner or to all | An `event` line |
 | | A post the owner wrote |
 
