@@ -227,7 +227,9 @@ impl Clearing<'_> {
             if !low() {
                 break;
             }
-            self.clear_one(worktree.ticket, |_| Some("low disk"));
+            // Asked again under the disk lock, so a clear on a host sharing
+            // the disk that finished meanwhile counts.
+            self.clear_one(worktree.ticket, |_| low().then_some("low disk"));
         }
     }
 
@@ -236,6 +238,7 @@ impl Clearing<'_> {
     /// failure is logged and tried again next time.
     fn clear_one(&self, ticket: TicketId, why: impl Fn(&IdleWorktree) -> Option<&'static str>) {
         let _fence = self.shared.starts.stop(ticket);
+        let _disk = self.shared.disk.lock().unwrap_or_else(|e| e.into_inner());
         let now = self
             .store
             .ticket(ticket)
