@@ -127,6 +127,8 @@
 1615 yard/src/settings.rs
 # the owner hold, one-way keys moved either way by the owner, and the three file settings with their bounds (t-324)
 1991 yard/src/settings.rs
+# t-583 (D-583-1): the console's settings read gives the file settings' built-in defaults with no [console] table
+2025 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 1972 yard/src/store/commitments.rs
 1602 yard/src/store/conditions.rs
