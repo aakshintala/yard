@@ -2210,7 +2210,7 @@ mod tests {
     use std::collections::HashSet;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     use super::*;
     use crate::ports::job_runner::{JobModel, JobOutput};
@@ -3134,36 +3134,43 @@ mod tests {
         assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
         let in_read = Arc::new(AtomicBool::new(false));
         let go = Arc::new(AtomicBool::new(false));
+        // The newest read begun by the time the older read is out: a read
+        // applied after it began after the older read (t-721).
+        let begun = Arc::new(AtomicU64::new(0));
         let older = {
-            let (slots, in_read, go) = (slots.clone(), in_read.clone(), go.clone());
+            let (slots, in_read) = (slots.clone(), in_read.clone());
+            let (go, begun) = (go.clone(), begun.clone());
             std::thread::spawn(move || {
                 let first = Need {
                     ticket: Some(TicketId(2)),
                     ..need("r", 0, 0)
                 };
+                let inner = slots.clone();
                 slots.take_refreshing(
                     "older",
                     FOREVER,
                     &first,
                     &|_| {},
                     &mut || false,
-                    &mut |_| {
-                        // Reads the mark unset and returns it late.
-                        in_read.store(true, Ordering::SeqCst);
-                        while !go.load(Ordering::SeqCst) {
-                            std::thread::sleep(Duration::from_millis(5));
+                    &mut |asked| {
+                        let newer = asked.ticket == Some(TicketId(1));
+                        if newer && !in_read.load(Ordering::SeqCst) {
+                            // Its first read of the newer waiter reads the
+                            // mark unset and returns it late.
+                            begun.store(inner.lock().reads_begun, Ordering::SeqCst);
+                            in_read.store(true, Ordering::SeqCst);
+                            while !go.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            return false;
                         }
-                        false
+                        // Every later read sees the mark, as the newer does.
+                        newer
                     },
                 )
             })
         };
-        let began = Instant::now();
-        while !in_read.load(Ordering::SeqCst) {
-            assert!(began.elapsed() < Duration::from_secs(20), "no read");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // The newer read begins after the older one and sees the mark.
+        slots.until(|taken| taken.queued == 1);
         let newer = {
             let slots = slots.clone();
             std::thread::spawn(move || {
@@ -3182,10 +3189,18 @@ mod tests {
             })
         };
         let began = Instant::now();
-        while !slots.lock().waiting.get("newer").is_some_and(|w| w.fix) {
+        while !in_read.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(20), "no read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The newer waiter's read that began after the older one applies.
+        let after = begun.load(Ordering::SeqCst);
+        let began = Instant::now();
+        while slots.lock().reads_applied <= after {
             assert!(began.elapsed() < Duration::from_secs(20), "no newer read");
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(slots.lock().waiting.get("newer").is_some_and(|w| w.fix));
         go.store(true, Ordering::SeqCst);
         // The older read applies now (well within the second before its next
         // read); the newer mark must stand throughout.
