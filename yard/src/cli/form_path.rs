@@ -17,11 +17,11 @@ const WORKTREE_ENV: &str = "YARD_WORKTREE";
 pub(super) fn checked(
     form: &mut Option<PathBuf>,
 ) -> Result<Option<&mut Option<PathBuf>>, CliError> {
-    if let (Some(path), Some(root)) = (form.as_deref(), std::env::var_os(WORKTREE_ENV)) {
-        if !root.is_empty() {
-            let cwd = std::env::current_dir().map_err(CliError::Body)?;
-            refuse_in_worktree(path, &cwd, Path::new(&root))?;
-        }
+    if let (Some(path), Some(root)) = (form.as_deref(), std::env::var_os(WORKTREE_ENV))
+        && !root.is_empty()
+    {
+        let cwd = std::env::current_dir().map_err(CliError::Body)?;
+        refuse_in_worktree(path, &cwd, Path::new(&root))?;
     }
     Ok(Some(form))
 }
