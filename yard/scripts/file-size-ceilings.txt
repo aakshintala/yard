@@ -82,8 +82,8 @@
 1807 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2740 yard/src/worker/mod.rs
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1734 yard/src/worker/runner.rs
+# t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
+1740 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 9345 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
