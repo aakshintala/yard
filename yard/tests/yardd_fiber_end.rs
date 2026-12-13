@@ -86,6 +86,7 @@ fn hub(home: &Path, token_file: PathBuf) -> mpsc::Receiver<(String, Option<u32>)
 /// A live runner over the job dirs under `root/state`, wired as yardd
 /// wires it: its supervisors are `yardd supervise`.
 fn runner(root: &Path) -> LiveJobRunner {
+    hermetic::no_rustc_wrapper(root);
     LiveJobRunner::new(LiveConfig {
         builds: None,
         lease: None,
@@ -303,6 +304,7 @@ fn a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api() {
     for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
         fs::create_dir_all(root.join(sub)).unwrap();
     }
+    hermetic::no_rustc_wrapper(&root);
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

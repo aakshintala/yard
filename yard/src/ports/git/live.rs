@@ -2439,16 +2439,32 @@ impl Git for LiveGit {
     }
 
     fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
-        // Intent-to-add puts each untracked file in the index with no
+        // Intent-to-add puts each untracked file in an index with no
         // content, so the diff shows it as a new file; ignored files stay
-        // out.
-        self.git(&worktree.path, &["add", "--intent-to-add", "--", "."])?;
-        let args = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
-        let output = self.run(&worktree.path, &args)?;
-        if !output.success {
-            return Err(output.failure(&args));
-        }
-        Ok(output.stdout)
+        // out. The index is a copy: the worktree's own is not touched.
+        let index = self.git(&worktree.path, &["rev-parse", "--git-path", "index"])?;
+        let index = worktree.path.join(index);
+        let mut copy = index.clone().into_os_string();
+        // One copy per call: two calls on a worktree must not share an
+        // index, or one removes it under the other.
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        copy.push(format!(".yard-diff-{}-{call}", std::process::id()));
+        let copy = PathBuf::from(copy);
+        // No index yet: git starts the copy empty.
+        let _ = fs::copy(&index, &copy);
+        let env = [("GIT_INDEX_FILE", copy.as_os_str())];
+        let result = (|| {
+            self.git_env(&worktree.path, &["add", "--intent-to-add", "--", "."], &env)?;
+            let args = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
+            let output = self.run_env(&worktree.path, &args, &env)?;
+            if !output.success {
+                return Err(output.failure(&args));
+            }
+            Ok(output.stdout)
+        })();
+        let _ = fs::remove_file(&copy);
+        result
     }
 
     fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
@@ -6180,6 +6196,43 @@ mod tests {
         git
     }
 
+    /// A binary file already dirty that changes again shows in the diff: the
+    /// patch's `index` line carries the file's new hash, so a command that
+    /// rewrites it is seen (F-2734).
+    #[test]
+    fn the_worktree_diff_differs_when_a_dirty_binary_file_changes_again() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "a.bin", "\0one");
+        sandbox.git.commit(&worktree, "t-7: bin").unwrap();
+        sandbox.write(&worktree.path, "a.bin", "\0two");
+        let before = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(before.contains("Binary files"), "{before}");
+        sandbox.write(&worktree.path, "a.bin", "\0three");
+        let after = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(after.contains("Binary files"), "{after}");
+        assert_ne!(before, after);
+    }
+
+    /// Two reads of one worktree at once each get the whole diff.
+    #[test]
+    fn concurrent_worktree_diffs_of_one_worktree_each_see_the_new_file() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "lib.rs", "fn one() {}\n");
+        sandbox.git.commit(&worktree, "t-7: lib").unwrap();
+        sandbox.write(&worktree.path, "new.rs", "fn new() {}\n");
+        std::thread::scope(|scope| {
+            let reads: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| sandbox.git.worktree_diff(&worktree)))
+                .collect();
+            for read in reads {
+                let diff = read.join().unwrap().unwrap();
+                assert!(diff.contains("+++ b/new.rs"), "{diff}");
+            }
+        });
+    }
+
     /// review-rounds.md section 2e: the worktree's diff against its head
     /// holds a change to a tracked file and a new untracked file whole, and
     /// is empty with nothing changed. Reading it leaves the head and the
@@ -6204,6 +6257,9 @@ mod tests {
         assert!(diff.contains("+fn two() {}"), "{diff}");
         assert!(diff.contains("+++ b/tests/drops.rs"), "{diff}");
         assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
+        // The read leaves the real index as it was: no intent-to-add entry.
+        let staged = sandbox.run(&worktree.path, &["ls-files", "--", "tests/drops.rs"]);
+        assert_eq!(staged, "", "the real index was changed");
         // A save after the read holds the new file.
         let saved = sandbox.git.save_wip(&worktree).unwrap();
         let file = format!("{}:tests/drops.rs", saved.0);

@@ -84,12 +84,6 @@ const CHECK_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUS
 /// fail with `from_session` when they run inside one.
 pub(crate) const SLOT_RUN_DROPPED_ENV: [&str; 2] = ["FIBER_SESSION_ID", "FIBER_HUB_SESSION"];
 
-/// The prelude of a check run whose rustc wrapper is sccache: start the shared
-/// server with `TMPDIR` set to `$1`, then run the check's own shell from `$3`
-/// on. A server already running makes the start fail, which is ignored.
-const START_SCCACHE: &str =
-    r#"TMPDIR="$1" "$2" --start-server >/dev/null 2>&1 || true; shift 2; exec "$@""#;
-
 /// The rustc wrapper cargo uses in `cwd`, from the environment `env` gives
 /// and then the cargo config files, nearest first: those in `cwd` and its
 /// ancestors, then the one in cargo's home. In each `.cargo` directory cargo
@@ -1025,7 +1019,11 @@ impl LiveJobRunner {
     /// The pick as on a host that refuses the harnesses `refused`: an entry
     /// whose harness it refuses is passed over, with that reason.
     pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
-        let list = self.config.models.get(&(spec.kind, spec.tier))?;
+        // A pipeline node's `models` names the step whose list the job walks.
+        let list = self
+            .config
+            .models
+            .get(&(spec.models.unwrap_or(spec.kind), spec.tier))?;
         Some(pick_refused(list, spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
@@ -1206,10 +1204,8 @@ impl LiveJobRunner {
         let names = CHECK_ENV
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
-        let mut env = HashMap::new();
         for (name, value) in check_env_values(names, &self.config.path) {
-            command.env(name, &value);
-            env.insert(name, value);
+            command.env(name, value);
         }
         let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
         for (name, value) in build_share(check, cores) {
@@ -1221,26 +1217,11 @@ impl LiveJobRunner {
         command.env("YARD_WORKTREE", cwd);
         self.git_env(&mut command)?;
         command.args(["--", "/bin/sh"]);
-        // A cargo that finds no sccache server starts one, and the server
-        // keeps that cargo's `TMPDIR`. The run's own `TMPDIR` is removed when
-        // it ends, which would break every later build on the machine, so the
-        // shared server is started first under the parent of every run's
-        // `TMPDIR`. One already running refuses, and the run's cargo uses it.
-        // The server is shared: it is never stopped here. Tests must not use
-        // the real wrapper: a test's `check_tmp` is inside a temp dir it
-        // deletes, so a test that starts the server here breaks every later
-        // build on the machine. Each test that runs a check puts
-        // `no_rustc_wrapper` at the root of its temp dir, and a test build
-        // refuses the machine's wrapper outright.
-        if let Some(wrapper) = sccache_wrapper(cwd, &|name| env.get(name).cloned()) {
-            #[cfg(test)]
-            machine_sccache::refuse(&wrapper, cwd, env.get("PATH"))?;
-            command
-                .args(["-c", START_SCCACHE, "sh"])
-                .arg(&self.config.check_tmp)
-                .arg(wrapper)
-                .arg("/bin/sh");
-        }
+        // A cargo that finds no sccache server starts one inside this run's
+        // group, which a stop kills, and with this run's `TMPDIR`, which is
+        // removed when it ends: so the shared server is started first,
+        // outside the run (`sccache.rs`).
+        self.start_sccache(cwd, &self.check_job_env(&check.check_env))?;
         command.args(shell);
         Ok(command)
     }
@@ -1903,8 +1884,11 @@ impl LiveJobRunner {
             // check's timeout and environment; it names no test, so it has
             // no base run.
             if let Some(command) = &spec.command {
-                check.check = command.clone();
+                check.check = command.run.clone();
                 check.check_tests = None;
+                if let Some(timeout) = command.timeout {
+                    check.check_timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+                }
             }
             order.check = Some(check);
             order.slot = spec.slot;
@@ -2065,7 +2049,12 @@ impl LiveJobRunner {
             (JobKind::Check, None) => {
                 return Err(failed(format!("the order for check {key} has no check")));
             }
-            _ => self.model_command(kind, &dir, order)?,
+            _ => {
+                // A model job's tool runs build too: the shared sccache server
+                // is started outside its group first, as for a check.
+                self.start_sccache(&order.worktree, &self.model_job_env(&order.env))?;
+                self.model_command(kind, &dir, order)?
+            }
         };
         // Only a check's token is kept, for its base run; a model job's runs
         // with it in its environment and nothing remembers it.
@@ -3595,5 +3584,6 @@ impl JobRunner for LiveJobRunner {
 
 #[cfg(test)]
 mod machine_sccache;
+mod sccache;
 #[cfg(test)]
 mod tests;
