@@ -2400,7 +2400,13 @@ then = { park = "owner" }
         fn mark_ready(&self, _: &str, _: PrNumber) -> Result<(), PortError> {
             wrote("mark_ready")
         }
-        fn merge(&self, _: &str, _: PrNumber, _: &CommitSha) -> Result<CommitSha, PortError> {
+        fn merge(
+            &self,
+            _: &str,
+            _: PrNumber,
+            _: &CommitSha,
+            _: &crate::ports::github::Squash,
+        ) -> Result<CommitSha, PortError> {
             wrote("merge")
         }
         fn post_resolution(
