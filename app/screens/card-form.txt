@@ -1,9 +1,9 @@
-thread "" 0 0 390 2334 bg=#e0e0e0 ink=#202020
-thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-thread-title "Touch ID on every answer" 79 14 295 21 bg=#e0e0e0 ink=#202020
-thread-posts "" 0 48 390 2214 bg=#e0e0e0 ink=#202020
+thread "" 0 28 390 2306 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
+thread-title "Touch ID on every answer" 79 42 295 21 bg=#e0e0e0 ink=#202020
+thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -320 358 53 empty
 thread-whole-title "Touch ID on every answer" 16 -308 358 21 empty
 thread-members "You, Surveyor, Design, Switchyard, Flywheel, Coordinator" 16 -283 358 12 empty
@@ -104,7 +104,7 @@ bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
 bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#202020 label="Search"
 - "⌕" 325 2348 9 21 bg=#e0e0e0 ink=#202020
 - "Search" 311 2369 37 12 bg=#e0e0e0 ink=#606060
-- "https://example.invalid/x.png" 90 43 192 23 bg=#e0e0e0 ink=#2080e0 label="https://example.invalid/x.png"
+- "https://example.invalid/x.png" 90 43 192 23 bg=#e0e0e0 ink=#202020 label="https://example.invalid/x.png"
 - "run it" 62 180 34 23 bg=#e0e0e0 ink=#2080e0 label="run it"
 - "open it" 117 180 45 23 bg=#e0e0e0 ink=#2080e0 label="open it"
 - "https://example.com/pull/118" 141 1338 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"

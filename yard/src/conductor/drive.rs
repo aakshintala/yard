@@ -5878,47 +5878,15 @@ impl Conductor<'_> {
         let kind = spec.kind;
         let facts = Facts::fold(&self.events(spec.ticket)?);
         let cut = result.cut;
-        let mut logs = vec![result.log];
+        let logs = vec![result.log];
         let retried = facts
             .retried
             .into_iter()
             .filter(|(k, c, rule)| *k == kind && *c == facts.head && rule != QUOTA)
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();
-        let no_block = match retried.iter().any(|rule| rule == NO_BLOCK) {
-            true => self.no_block_retried(spec)?,
-            false => None,
-        };
-        let first_tail = no_block.map(|first| {
-            let text = std::fs::read_to_string(&first.log).unwrap_or_default();
-            let tail = tail(&text, NO_BLOCK_SEEN).to_string();
-            // The first job's own parse error, when its result still reads.
-            let error = first
-                .handle
-                .and_then(|handle| self.jobs.result(&JobHandle(handle)).ok())
-                .and_then(|first| match first.output {
-                    JobOutput::NoBlock { error } => Some(error),
-                    _ => None,
-                });
-            logs.push(first.log);
-            (error, tail)
-        });
-        let seen = match (&result.output, first_tail, retried.first()) {
-            (JobOutput::NoBlock { error }, Some((_, tail)), _) => format!(
-                "the {kind} job failed its parse twice, retried once ({NO_BLOCK}): \
-                 {error}. The first job's last message, its last {NO_BLOCK_SEEN} \
-                 bytes:\n\n{tail}"
-            ),
-            (_, Some((error, tail)), _) => {
-                let error = error.unwrap_or_else(|| "no parse error recorded".to_string());
-                format!(
-                    "the {kind} job failed, retried once after its first run's output \
-                     failed its parse ({NO_BLOCK}: {error}), and the retry failed for \
-                     another reason (its log is attached). The first job's last message, \
-                     its last {NO_BLOCK_SEEN} bytes:\n\n{tail}"
-                )
-            }
-            (_, None, Some(rule)) if rule == CUT => format!(
+        let seen = match retried.first() {
+            Some(rule) if rule == CUT => format!(
                 "the {kind} job was cut short with no end recorded (a restart, a kill or \
                  a lost worker), retried once ({CUT}) with the same input, and the retry \
                  {}",
@@ -5928,20 +5896,20 @@ impl Conductor<'_> {
                     "failed too"
                 }
             ),
-            (_, None, Some(rule)) if rule == NO_RESULT && cut => format!(
+            Some(rule) if rule == NO_RESULT && cut => format!(
                 "the {kind} job ended its turn with no result recorded, retried once \
                  ({NO_RESULT}) with the same input, and the retry was cut short with no \
                  end recorded (a restart, a kill or a lost worker)"
             ),
-            (_, None, Some(rule)) if rule == NO_RESULT => format!(
+            Some(rule) if rule == NO_RESULT => format!(
                 "the {kind} job ended its turn twice with no result recorded: \
                  retried once ({NO_RESULT})"
             ),
-            (_, None, Some(rule)) => format!(
+            Some(rule) => format!(
                 "the {kind} job failed, retried once after its first run never reached a \
                  model ({rule})"
             ),
-            (_, None, None) => format!("the {kind} job failed"),
+            None => format!("the {kind} job failed"),
         };
         Ok(Halt::Park(ParkReport {
             step,
@@ -6441,8 +6409,7 @@ impl Conductor<'_> {
     /// that run as a build or fix), or a review or verify, on a runner whose
     /// jobs can run the tool.
     fn ends_through_tool(&self, spec: &JobSpec) -> bool {
-        (author_node(spec).is_some() || is_reviewer(spec.kind))
-            && self.jobs.ends_through_tool(spec.kind)
+        ends_by_form(spec.kind) && self.jobs.ends_through_tool(spec.kind)
     }
 
     /// Stop before `step` when it starts a job whose result this runner
@@ -6553,11 +6520,10 @@ impl Conductor<'_> {
             };
             // A runner whose jobs do not end through the tool is told no
             // way to end: it ends as it always does.
+            // A turn that ends while its tests still run in the background
+            // records nothing: the retry is told to wait for them (sy#2471).
             let (why, ending) = match self.ends_through_tool(spec) {
-                true => (
-                    "ended its turn without `yard job end`",
-                    ", and end with `yard job end done`, `question` or `blocked` and its form",
-                ),
+                true => ("ended its turn without `yard job end`", NO_RESULT_ENDING),
                 false => ("did not finish: it was cut short", ""),
             };
             filled.brief.push_str(&format!(
@@ -6758,7 +6724,9 @@ impl Conductor<'_> {
         }
         // An author's job whose turn the harness ended well, with no result
         // recorded through the tool, whatever its text says: it did not
-        // finish.
+        // finish. A final `STATUS: DONE` does not make it done: such a job
+        // is given no status instruction, and its harness reads no line, so
+        // a clean end with no form is `no_result` (D-642-1).
         let no_result = self.ends_through_tool(spec)
             && state == JobState::Succeeded
             && handoff_park.is_none()
@@ -7124,9 +7092,8 @@ impl Conductor<'_> {
     }
 
     /// The `job.retried` event for a job that ended in `state` with `result`:
-    /// `None` unless it failed without reaching a model, or failed only in
-    /// delivering its block ([`JobOutput::NoBlock`], rule `no_block`), or
-    /// ended its turn with no result recorded (`no_result`), or was cut
+    /// `None` unless it failed without reaching a model, or ended its turn
+    /// with no result recorded (`no_result`), or was cut
     /// short with no end recorded (`cut`), and its kind has had no retry
     /// under that rule on this head. Each rule counts its own retry, but
     /// `no_result` and `cut` share one: either spends it.
@@ -7151,16 +7118,15 @@ impl Conductor<'_> {
                 commit: facts.head,
             }));
         }
-        let rule = match &result.output {
-            JobOutput::NoBlock { .. } => NO_BLOCK,
+        let rule = match (no_result, cut) {
             // A build whose turn ended well with no result recorded gets one
             // more turn (`docs/design/pipeline.md`). A harness failure or a
             // timeout is no ended turn: it follows the rules below.
-            _ if no_result => NO_RESULT,
+            (true, _) => NO_RESULT,
             // A job cut short gets one more turn with the same input
             // (`docs/design/parks.md`, section 1).
-            _ if cut => CUT,
-            _ => {
+            (false, true) => CUT,
+            (false, false) => {
                 let text = std::fs::read_to_string(&result.log).unwrap_or_default();
                 // Claude prints its refusal to resume on stderr, with an
                 // empty final text: the harness's error output counts too.
@@ -7234,11 +7200,10 @@ impl Conductor<'_> {
             .finish_job_using(job, JobState::Failed, log, tokens, &usage)
     }
 
-    /// Start `job`, or, when it is the `no_block` retry of a job the runner
-    /// can resume, resume that job's session with [`NO_BLOCK_ASK`]. A resume
-    /// that cannot start falls back to a fresh start: still the one retry.
-    /// The gate mints each start's lane token once the start is let through,
-    /// so a start it queues or refuses leaves no token behind.
+    /// Start `job`, or resume the lane's session for an author's job of a
+    /// `continue` node. The gate mints each start's lane token once the
+    /// start is let through, so a start it queues or refuses leaves no token
+    /// behind.
     fn start_or_resume(
         &self,
         step: Step,
@@ -7287,36 +7252,6 @@ impl Conductor<'_> {
                 }
             };
         }
-        let from = self
-            .store
-            .jobs(spec.ticket)?
-            .into_iter()
-            .rev()
-            .find(|earlier| earlier.kind == spec.kind && earlier.id < job.id);
-        // A resume carries only the short ask, so the session must already
-        // hold the brief this job would start with: an edit since it began
-        // starts a fresh job on the new text.
-        let resumable = match from {
-            Some(from)
-                if self.retried_for_no_block(spec.ticket, from.id)?
-                    && started_at(&self.store.events(spec.ticket)?, from.id)
-                        .is_none_or(|had| had == spec.revision) =>
-            {
-                from.handle.map(JobHandle)
-            }
-            _ => None,
-        };
-        if let Some(from) = resumable.filter(|from| self.jobs.can_resume(from)) {
-            match self.jobs.resume(&job.key, &from, spec, NO_BLOCK_ASK) {
-                Ok(handle) => return Ok((handle, false)),
-                // A resume runs with the tools its session started with: when
-                // they are gone and could not be installed again, a fresh
-                // start would change them under the session's history.
-                Err(error) if tools_lost(&error) => return Err(tools_halt(step, error)),
-                Err(PortError::Failed { .. } | PortError::NotImplemented { .. }) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
         // A start whose version is gone for good fails the job the same way:
         // `job_failed`, naming it, never an anonymous `pass_failed`.
         match self.jobs.start(&job.key, spec) {
@@ -7353,42 +7288,6 @@ impl Conductor<'_> {
         Ok(self.events(spec.ticket)?.iter().any(|event| {
             matches!(event, Event::JobRetried { job, rule: r, .. } if *job == last.id && r == rule)
         }))
-    }
-
-    /// Whether `job` ended with a `job.retried` under rule `no_block`.
-    fn retried_for_no_block(&self, ticket: TicketId, job: JobId) -> Result<bool, Halt> {
-        Ok(self.events(ticket)?.iter().any(|event| {
-            matches!(event, Event::JobRetried { job: id, rule, .. } if *id == job && rule == NO_BLOCK)
-        }))
-    }
-
-    /// The log of the job of `spec`'s kind whose `no_block` retry is recorded
-    /// on the present head, when there is one.
-    fn no_block_retried(&self, spec: &JobSpec) -> Result<Option<FirstJob>, Halt> {
-        let facts = Facts::fold(&self.events(spec.ticket)?);
-        let first = self
-            .events(spec.ticket)?
-            .into_iter()
-            .find_map(|event| match event {
-                Event::JobRetried {
-                    job,
-                    kind,
-                    rule,
-                    commit,
-                } if kind == spec.kind && rule == NO_BLOCK && commit == facts.head => Some(job),
-                _ => None,
-            });
-        let Some(first) = first else {
-            return Ok(None);
-        };
-        let jobs = self.store.jobs(spec.ticket)?;
-        Ok(jobs
-            .into_iter()
-            .find(|job| job.id == first)
-            .map(|job| FirstJob {
-                log: job.log.unwrap_or_default(),
-                handle: job.handle,
-            }))
     }
 }
 
@@ -7484,14 +7383,6 @@ fn known_failures_note(known: &[(String, Option<TicketId>)]) -> String {
     text
 }
 
-/// The job whose `no_block` retry is recorded: its log and runner handle.
-struct FirstJob {
-    log: String,
-    handle: Option<String>,
-}
-
-/// The retry rule for a job that ended done but whose last message held no
-/// block, or one that did not parse.
 /// What a `ci_failed` park says when GitHub refused to rerun the failed jobs:
 /// the alert to the owner reads it as no rerun left.
 const RERUN_REFUSED: &str = "rerun refused";
@@ -7500,7 +7391,6 @@ const RERUN_REFUSED: &str = "rerun refused";
 const QUEUED_SEEN: &str = "ci.queued_seen";
 const QUEUED_GONE: &str = "ci.queued_gone";
 
-const NO_BLOCK: &str = "no_block";
 /// The paragraph a brief gets when work on its ticket exists on the branch
 /// (move.md section 4), in the briefs dir; `{{pr}}` is ` (PR #<n>)` for an
 /// open PR, else empty.
@@ -7508,6 +7398,11 @@ pub const EXISTING_WORK_BRIEF: &str = "existing-work.md";
 
 /// The retry rule for a build that ended its turn with no `yard job end`.
 const NO_RESULT: &str = "no_result";
+/// How the `no_result` retry of an author's job is asked to end, after
+/// "Carry on from there".
+const NO_RESULT_ENDING: &str = ". Run the tests in the foreground and wait for them to exit: \
+do not leave them running in the background. Only after they have exited, end with `yard job \
+end done`, `question` or `blocked` and its form";
 /// The retry rule for a model job cut short: its process or host went with
 /// no end recorded. It shares [`NO_RESULT`]'s one retry per kind and commit.
 const CUT: &str = "cut";
@@ -7536,13 +7431,6 @@ fn session_refused(text: &str) -> bool {
 /// section 3). It is counted apart from the one retry of the other rules,
 /// and bounded by the list: each such failure marks a provider out.
 const QUOTA: &str = "quota";
-
-/// What a `no_block` retry that resumes the job's session asks of it.
-const NO_BLOCK_ASK: &str = "Your last message did not end with the one block the brief asks \
-for; reply with that block and the `STATUS:` line only.";
-
-/// How many bytes of the first job's last message a `no_block` park shows.
-const NO_BLOCK_SEEN: usize = 2000;
 
 /// The `seen` of an `environment` or `denied` park: what the job said, and
 /// what yard knows of it. An `environment` park adds a reading of the host,
@@ -7622,15 +7510,6 @@ fn job_model(row: Option<&crate::store::Job>) -> String {
             None => "none (no model ran)".to_string(),
         },
     )
-}
-
-/// The last `bytes` bytes of `text` at most, starting on a char boundary.
-fn tail(text: &str, bytes: usize) -> &str {
-    let mut start = text.len().saturating_sub(bytes);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    &text[start..]
 }
 
 /// A test on a failed job's final text.
@@ -8172,8 +8051,20 @@ fn recorded_by(
     (name, payload)
 }
 
-/// Whether a `kind` job's result comes only through `yard job end`: a
-/// review, behaviour review, verify or diagnose has no other reading.
+/// Whether a `kind` job ends through `yard job end`, where its runner's jobs
+/// can run it: an author's job (build, fix, diagnose, questions, and the
+/// check and merge repairs that run as a build or fix) or a reviewer's. Its
+/// form is its result; its text is never read for a `STATUS:` line.
+pub fn ends_by_form(kind: JobKind) -> bool {
+    is_reviewer(kind)
+        || matches!(
+            kind,
+            JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions
+        )
+}
+
+/// Whether a `kind` job gives its result only through `yard job end`, so a
+/// runner whose jobs cannot run it cannot give one.
 pub fn ends_only_through_tool(kind: JobKind) -> bool {
     is_reviewer(kind) || kind == JobKind::Diagnose
 }
