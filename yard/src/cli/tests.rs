@@ -14,12 +14,14 @@ use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobStat
 use crate::store::Cause;
 use crate::testing::TempDir;
 use crate::types::Timestamp;
+use parks::red_main_fix;
 
 mod basics;
 mod board;
 mod commands;
 mod decisions;
 mod parks;
+mod red_main_verify;
 mod spec_gap_ruling;
 mod tickets;
 
@@ -299,6 +301,7 @@ fn parked_on_round_limit(name: &str, bodies: &[&str]) -> (World, Vec<i64>) {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: findings.clone(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -333,6 +336,7 @@ fn parked_on_surveyor(name: &str) -> World {
         quotes: quoted(&[FindingId(1)]),
         reading: None,
         open: vec![FindingId(1)],
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
         preexisting: Vec::new(),
@@ -602,6 +606,15 @@ fn open_pr_router(line: &str) -> Reply {
         ),
         "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => {
             reply("", 200, r#"{"state": "success", "statuses": []}"#)
+        }
+        // Main's head, and its push runs: none unfinished (t-717).
+        "GET /repos/example/widgets/commits/main/status?per_page=1" => reply(
+            "",
+            200,
+            r#"{"sha": "m1", "state": "success", "statuses": []}"#,
+        ),
+        "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha=m1&per_page=100&page=1" => {
+            reply("", 200, r#"{"total_count": 0, "workflow_runs": []}"#)
         }
         other => reply("", 404, &format!("unexpected `{other}`")),
     }

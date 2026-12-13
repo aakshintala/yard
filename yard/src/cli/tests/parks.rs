@@ -80,6 +80,7 @@ fn a_finding_two_verifies_leave_open_parks_with_its_first_line() {
             quotes: quoted(&[FindingId(1)]),
             reading: None,
             open: vec![FindingId(1)],
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -107,7 +108,7 @@ fn a_finding_two_verifies_leave_open_parks_with_its_first_line() {
 /// A ticket marked `fixes_main` on a red main, in milestone `v1`, whose
 /// review gives `findings`, with those at the places in `blocks_main`
 /// marked as leaving main red.
-fn red_main_fix(name: &str, findings: &[(&str, Cause)], blocks_main: &[usize]) -> World {
+pub(super) fn red_main_fix(name: &str, findings: &[(&str, Cause)], blocks_main: &[usize]) -> World {
     let world = World::new(name);
     world.new_ticket(
         "Fix main",
@@ -220,7 +221,8 @@ fn main_turning_red_after_an_ordinary_review_does_not_defer_its_findings() {
 
 /// A finding marked `blocks_main` still gets a fix round, and is the only
 /// one sent to it; the others are deferred. The verify after the fix
-/// splits its findings the same way: a new finding it adds is deferred.
+/// splits its findings the same way: a new finding it adds without
+/// `blocks_main` is deferred.
 #[test]
 fn a_finding_that_leaves_main_red_gets_a_fix_round() {
     let world = red_main_fix(
@@ -235,6 +237,7 @@ fn a_finding_that_leaves_main_red_gets_a_fix_round() {
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: vec!["src/b.rs:10: the fix leaks a handle".to_string()],
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -284,6 +287,7 @@ fn with_main_green_or_the_mark_cleared_the_normal_rounds_apply() {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -593,6 +597,7 @@ fn settling_one_of_two_stuck_findings_leaves_a_finding_stuck_park() {
             quotes: quoted(&[FindingId(1), FindingId(2)]),
             reading: None,
             open: vec![FindingId(1), FindingId(2)],
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -646,6 +651,7 @@ fn settling_after_a_tier_change_lifts_a_finding_stuck_park() {
             quotes: quoted(&[FindingId(1)]),
             reading: None,
             open: vec![FindingId(1)],
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -709,6 +715,7 @@ fn settling_the_last_stuck_finding_lifts_a_finding_stuck_park() {
             quotes: quoted(&open),
             reading: None,
             open,
+            blocks_main: Vec::new(),
             new,
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -776,6 +783,7 @@ fn a_noted_unpark_of_a_round_limit_park_runs_one_fix_with_the_note() {
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -1455,6 +1463,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -1498,6 +1507,7 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
         quotes: quoted(&open),
         reading,
         open,
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -1579,6 +1589,7 @@ fn a_ruling_on_an_environment_park_does_not_answer_a_spec_gap() {
         quotes: quoted(&open),
         reading: None,
         open,
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -1806,6 +1817,7 @@ fn a_not_a_gap_ruling_needs_a_document_on_the_base_branch() {
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -1889,6 +1901,7 @@ fn a_bare_unpark_of_a_round_limit_park_runs_every_later_round() {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: vec!["off by one".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -1904,6 +1917,7 @@ fn a_bare_unpark_of_a_round_limit_park_runs_every_later_round() {
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: Vec::new(),

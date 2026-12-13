@@ -2471,9 +2471,35 @@ impl Worker {
                 let to = forced(closed_ref(ticket));
                 json(serde_json::to_value(pushed(&repo, Outgoing::Closed, &to)?))
             }
-            GitCall::DeleteBranch { repo, imported } => json(serde_json::to_value(
-                bare.delete_bare_branch(&repo, ticket, imported.as_deref())?,
-            )),
+            GitCall::DeleteBranch { repo, imported } => {
+                // The runner first records the close, under the ticket's
+                // lock, so no late call from a dead pass brings the branch
+                // or its worktree back. Only a close deletes the branch.
+                let close = Message::Git {
+                    id: 0,
+                    ticket,
+                    base_branch: base_branch.to_string(),
+                    call: GitCall::DeleteBranch {
+                        repo: repo.clone(),
+                        imported: imported.clone(),
+                    },
+                    token: None,
+                };
+                match link.call(close)? {
+                    Message::Reply { .. } => {}
+                    Message::Error { error, .. } => return Err(error.into_port("git")),
+                    other => {
+                        return Err(git_failed(format!(
+                            "unexpected reply from the runner: {other:?}"
+                        )));
+                    }
+                }
+                json(serde_json::to_value(bare.delete_bare_branch(
+                    &repo,
+                    ticket,
+                    imported.as_deref(),
+                )?))
+            }
             GitCall::DeleteClosed { repo } => json(serde_json::to_value(
                 bare.delete_bare_closed(&repo, ticket)?,
             )),
@@ -2586,15 +2612,18 @@ fn stop_named(link: &Link, key: &str) -> Result<(), PortError> {
     }
 }
 
-/// Create the empty file `path` and its missing directories, then sync the
+/// Create the file `path` holding `contents`, and its missing directories,
+/// then sync the
 /// file and every directory above it, so the file survives a crash whichever
 /// of those directories were just made, here or by an earlier call such as
 /// [`ticket_lock`]. Returns the directories synced, innermost first.
-pub(crate) fn write_tombstone(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+pub(crate) fn write_tombstone(path: &Path, contents: &[u8]) -> std::io::Result<Vec<PathBuf>> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::File::create(path)?.sync_all()?;
+    let mut file = fs::File::create(path)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
     let mut synced = Vec::new();
     for dir in path.ancestors().skip(1) {
         if dir.as_os_str().is_empty() {

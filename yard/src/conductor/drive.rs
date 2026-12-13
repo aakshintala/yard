@@ -41,9 +41,11 @@ use crate::store::{
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
 };
+use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
 mod merge_readback;
+mod red_main_brief;
 mod strays;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3515,6 +3517,12 @@ impl Conductor<'_> {
             unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
             self.config().title_max,
         );
+        // A verify of a red main's fix may mark a new finding that leaves
+        // main red, as a review may (t-683).
+        let brief = match self.fixing_red_main(ticket)? {
+            Some(red) => format!("{brief}\n\n{}", red_main_verify(&ticket.repo, &red)),
+            None => brief,
+        };
         // A verify left behind by a pass that died judged the fix on
         // the commit it started on: on another head, such as one
         // adopted since, it is discarded and a fresh one runs.
@@ -3529,6 +3537,7 @@ impl Conductor<'_> {
         let JobOutput::Verify {
             open,
             new,
+            blocks_main,
             surveyor,
             preexisting,
             mut causes,
@@ -3657,6 +3666,7 @@ impl Conductor<'_> {
             open: &open,
             surveyor: &surveyor,
             new: &new,
+            blocks_main: &blocks_main,
             preexisting: &preexisting,
             causes: &causes,
             elsewhere: &elsewhere,
@@ -7000,6 +7010,7 @@ impl Conductor<'_> {
                 Ok(JobOutput::Verify {
                     open,
                     new,
+                    blocks_main,
                     surveyor,
                     preexisting,
                     causes,
@@ -7011,6 +7022,7 @@ impl Conductor<'_> {
                     reading: reading.filter(|_| !open.is_empty()),
                     open,
                     new,
+                    blocks_main,
                     surveyor,
                     preexisting,
                     causes,
@@ -8474,32 +8486,6 @@ fn follow_up_ticket(from: &Ticket, finding: &Finding, max: usize) -> NewTicket {
         finding.body, from.id, finding.id, from.repo
     );
     filed(from, filed_title(None, &finding.body, max), body)
-}
-
-/// The section a review of a red main's fix is given: main's failing
-/// checks, and how to mark a finding that says the change does not fix
-/// them.
-fn red_main_review(repo: &str, red: &RedMain) -> String {
-    let checks = match red.failed.is_empty() {
-        true => "no check named".to_string(),
-        false => red
-            .failed
-            .iter()
-            .map(|name| format!("`{name}`"))
-            .collect::<Vec<_>>()
-            .join(", "),
-    };
-    let at = red
-        .commit
-        .as_ref()
-        .map_or(String::new(), |commit| format!(" at {}", commit.0));
-    format!(
-        "## Main is red\n\nThis ticket is marked as the fix for {repo}'s red main. \
-         Main fails{at}: {checks}. While main is red, only a finding that says this change \
-         does not fix that failure goes back to a fix round; every other finding is filed \
-         as a follow-up ticket. Set `\"blocks_main\": true` on each finding that says \
-         the change does not fix that failure, and on no other."
-    )
 }
 
 /// The ticket for a defect a verify saw in code the fix did not touch,
