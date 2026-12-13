@@ -303,7 +303,7 @@
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 # t-232 pipelines load from config: this file grew with the pipeline_changed park and merges of main
 # t-652: a spec_gap park on an unfiled ticket goes to its repo's import.triage role; the routing and its test live beside the other park takers
-2447 yard/src/store/parks.rs
+2457 yard/src/store/parks.rs
 2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main

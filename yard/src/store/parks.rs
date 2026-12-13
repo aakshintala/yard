@@ -1559,6 +1559,9 @@ mod tests {
         routed
             .repo_triage
             .insert("example/widgets".to_string(), "surveyor".to_string());
+        routed
+            .repo_triage
+            .insert("example/ghost".to_string(), "nonexistent".to_string());
         let (store, _) = store();
         let store = store.with_routing(routed);
         let mut yard = crate::store::testing::new_ticket("yard gap", &[]);
@@ -1577,6 +1580,13 @@ mod tests {
         other.repo = "example/other".to_string();
         let admin = store.new_ticket_by(Some("admin"), &other).unwrap().id;
         assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "surveyor");
+
+        // A repo whose triage role is not configured falls back to surveyor.
+        let mut ghost = crate::store::testing::new_ticket("ghost gap", &[]);
+        ghost.repo = "example/ghost".to_string();
+        let admin = store.new_ticket_by(Some("admin"), &ghost).unwrap().id;
+        let row = park(&store, admin, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, admin, &row), "surveyor");
 
         let filed = store.new_ticket_by(Some("flywheel"), &yard).unwrap().id;
         let row = park(&store, filed, "spec_gap", "spec gap");
