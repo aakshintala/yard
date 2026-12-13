@@ -121,7 +121,9 @@ mod tests {
             started.elapsed() >= Duration::from_millis(250),
             "the switch could not have succeeded before the blocker released"
         );
-        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(mode, "wal");
     }
 
