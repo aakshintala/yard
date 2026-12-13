@@ -284,9 +284,9 @@ fn the_squash_commit_closes_only_through_the_link_line() {
     assert_eq!(
         squash.message,
         "Closes #7\n\n\
-         What changed:\n\
+         ## What changed\n\n\
          - A full widget refuses a fourth item; fixes `#12`.\n\n\
-         How to check:\n\
+         ## How to check\n\n\
          - `cargo test widget_full`: passes, and closes `#13`"
     );
     // Neither the ticket's problem nor its Done when goes into main's log.
@@ -352,6 +352,45 @@ fn the_squash_title_is_the_title_the_pr_shows_after_a_ticket_edit() {
     assert_eq!(squash.title, "A full widget refuses more (#1)");
     let (_, shown) = world.github.titles().pop().unwrap();
     assert_eq!(shown, "A full widget refuses more");
+}
+
+#[test]
+fn a_ticket_body_edit_while_ci_runs_reaches_the_pr_before_it_merges() {
+    let world = World::new("rebody");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+    world.fix_says(ticket, CHANGED, CHECK);
+
+    // The first pass opens the PR and waits on the fix's head.
+    world.run(ticket);
+    assert!(world.body().contains("- [ ] a test"), "{}", world.body());
+    let at = world.store.ticket(ticket).unwrap().revision;
+    let edited = TICKET.replace("- [ ] a test", "- [ ] a different test");
+    world
+        .store
+        .edit_ticket(
+            ticket,
+            &yard::store::TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some(&edited),
+                by: "owner",
+                running: false,
+            },
+        )
+        .unwrap();
+    // No push follows: the merge pass alone writes the PR again.
+    let caught_up = FakeGitHub::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
+    world.github.set_pr(PR, caught_up).unwrap();
+    world.run(ticket);
+
+    let body = world.body();
+    assert!(body.contains("- [ ] a different test"), "{body}");
+    let squashes = world.github.squashes();
+    let (_, squash) = &squashes[0];
+    assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
+    assert!(squash.message.contains(CHANGED), "{squash:?}");
+    assert!(!squash.message.contains("different test"), "{squash:?}");
 }
 
 #[test]

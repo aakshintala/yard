@@ -2336,6 +2336,13 @@ impl Conductor<'_> {
                     Some(_) => Some(self.merge_lock(ticket)?),
                     None => None,
                 };
+                // The PR's title and body are written, and the commit read,
+                // before the base is read for the check: the two writes can
+                // wait on GitHub, and the base must not move after the read
+                // that the check and the merge are guarded by. Read before
+                // the merge record is begun, so a failed read leaves no
+                // record open.
+                let squash = self.squash(ticket, pr, facts)?;
                 let mut checked_base = None;
                 if let Some(command) = &self.config().merge_check {
                     // The merge call guards the PR head only, not the base the
@@ -2407,9 +2414,6 @@ impl Conductor<'_> {
                         lease,
                     ));
                 }
-                // Read before the merge record is begun, so a failed read
-                // leaves no record open.
-                let squash = self.squash(ticket, pr, facts)?;
                 // The merge check can run for minutes: a hold set while it
                 // ran is read again here. The read and a record that the call
                 // is under way are one transaction, and a hold set after it
@@ -3886,7 +3890,7 @@ impl Conductor<'_> {
                 (
                     ticket.title.clone(),
                     describe::render(&self.config.pr_template, parts),
-                    describe::squash_message(parts),
+                    describe::squash_message(&self.config.pr_template, parts),
                 )
             })?;
         let github = self.github.for_ticket(ticket.id);

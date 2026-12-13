@@ -1506,6 +1506,8 @@ fn one_ticket_router(line: &str) -> Reply {
         "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1" => ok("[]"),
         "POST /repos/example/widgets/pulls" => reply("", 201, &pull(1, "open", "null", "c1")),
         "GET /repos/example/widgets/pulls/1" => ok(&pull(1, "open", "null", "c1")),
+        // The merge step writes the PR's title and body again (t-644).
+        "PATCH /repos/example/widgets/pulls/1" => ok(&pull(1, "open", "null", "c1")),
         "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1" => {
             ok(&check_runs(&[("ci", "completed", r#""success""#)]))
         }
@@ -1530,7 +1532,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_five_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -1593,7 +1595,8 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
     // The behaviour review is a second pass at the review step: one more PR read.
     // Green CI with no rerun recorded lists the commit's Actions runs once.
     // The build brief reads main's CI once for its known failing tests: two more.
-    assert_eq!(for_ticket, 23, "{:?}", stub.lines());
+    // The merge step writes the PR's title and body again: two more.
+    assert_eq!(for_ticket, 25, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 

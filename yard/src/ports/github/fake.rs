@@ -24,6 +24,9 @@ pub struct FakeGitHub {
     bodies: RefCell<Vec<(PrNumber, String)>>,
     titles: RefCell<Vec<(PrNumber, String)>>,
     squashes: RefCell<Vec<(PrNumber, Squash)>>,
+    /// `"write"` for each PR title or body set and `"base"` for each base
+    /// read, in call order.
+    order: RefCell<Vec<&'static str>>,
     prs: RefCell<Vec<PrSnapshot>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
     comments: RefCell<Vec<(IssueNumber, String)>>,
@@ -111,6 +114,7 @@ impl FakeGitHub {
             bodies: RefCell::new(Vec::new()),
             titles: RefCell::new(Vec::new()),
             squashes: RefCell::new(Vec::new()),
+            order: RefCell::new(Vec::new()),
             prs: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
             comments: RefCell::new(Vec::new()),
@@ -375,6 +379,12 @@ impl FakeGitHub {
     /// Every title set on a PR after it opened, oldest first.
     pub fn titles(&self) -> Vec<(PrNumber, String)> {
         self.titles.borrow().clone()
+    }
+
+    /// The PR title and body writes and the base reads, in call order, as
+    /// `"write"` and `"base"`.
+    pub fn write_and_base_order(&self) -> Vec<&'static str> {
+        self.order.borrow().clone()
     }
 
     /// The squash title and message of every merge that went through,
@@ -680,12 +690,14 @@ impl GitHub for FakeGitHub {
         if self.fail_body.replace(false) {
             return Err(failed("rate limited".to_string()));
         }
+        self.order.borrow_mut().push("write");
         self.bodies.borrow_mut().push((pr, body.to_string()));
         Ok(())
     }
 
     fn set_pr_title(&self, _repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
         self.index(pr)?;
+        self.order.borrow_mut().push("write");
         self.titles.borrow_mut().push((pr, title.to_string()));
         Ok(())
     }
@@ -1009,6 +1021,7 @@ impl GitHub for FakeGitHub {
 
     /// The head [`FakeGitHub::set_main_red`] gave.
     fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        self.order.borrow_mut().push("base");
         if let Some(head) = self.base_heads.borrow_mut().pop_front() {
             return Ok(head);
         }

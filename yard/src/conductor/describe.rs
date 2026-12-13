@@ -100,22 +100,27 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
     )
 }
 
-/// The squash commit's message (descriptions.md, section 4a): the link
-/// line, then the `CHANGED:` and `CHECK:` blocks as the PR body shows them,
-/// each under a plain label. Closing keywords in the blocks are made plain
+/// The squash commit's message (descriptions.md, section 4a): `template`
+/// filled with the link line and the `CHANGED:` and `CHECK:` blocks only,
+/// so it shows them where and under what text the PR body does, and
+/// nothing else of the body. Closing keywords in the blocks are made plain
 /// as in the body, so only the link line closes an issue, and no branch
 /// commit's message reaches main's log.
-pub fn squash_message(parts: &Parts<'_>) -> String {
-    let mut out: Vec<String> = parts.link.iter().cloned().collect();
-    for (label, lines) in [
-        ("What changed:", &parts.changed),
-        ("How to check:", &parts.check),
-    ] {
-        if let Some(lines) = lines.as_deref().filter(|lines| !lines.is_empty()) {
-            out.push(format!("{label}\n{}", unlink_closing(&list(lines))));
-        }
-    }
-    out.join("\n\n")
+pub fn squash_message(template: &PrTemplate, parts: &Parts<'_>) -> String {
+    let block = |lines: &Option<Vec<String>>| lines.as_deref().map(list).unwrap_or_default();
+    let text = |text: String| Part {
+        text,
+        headless: false,
+    };
+    template.fill(
+        |name| match name {
+            "link" => text(parts.link.clone().unwrap_or_default()),
+            "changed" => text(block(&parts.changed)),
+            "check" => text(block(&parts.check)),
+            _ => Part::default(),
+        },
+        unlink_closing,
+    )
 }
 
 /// `text` as a Markdown quote, each line after `indent`.
@@ -383,6 +388,32 @@ mod tests {
         assert_eq!(
             render(&shipped, &headless),
             "It breaks when full.\n\n## Done when\n\n- [ ] a test"
+        );
+    }
+
+    #[test]
+    fn the_squash_message_shows_the_blocks_as_the_template_shows_them() {
+        let shipped = PrTemplate::default();
+        assert_eq!(
+            squash_message(&shipped, &full_parts()),
+            "Closes #4\n\n## What changed\n\n- The widget holds three.\n- It fixes `#9`.\n\n\
+             ## How to check\n\n- `cargo test widget`: 3 pass"
+        );
+        // A template that leaves the check block out has none in the commit.
+        let no_check = PrTemplate::parse("{link}\n\n## Changes\n\n{changed}\n").unwrap();
+        assert_eq!(
+            squash_message(&no_check, &full_parts()),
+            "Closes #4\n\n## Changes\n\n- The widget holds three.\n- It fixes `#9`."
+        );
+        assert!(!render(&no_check, &full_parts()).contains("cargo test"));
+        // A template with only the link has only the link, and one with
+        // text around a block keeps that text, as the body does.
+        let only_link = PrTemplate::parse("{link}\n").unwrap();
+        assert_eq!(squash_message(&only_link, &full_parts()), "Closes #4");
+        let around = PrTemplate::parse("{link}\n\nChecked by: {check} done\n").unwrap();
+        assert_eq!(
+            squash_message(&around, &full_parts()),
+            "Closes #4\n\nChecked by: - `cargo test widget`: 3 pass done"
         );
     }
 
