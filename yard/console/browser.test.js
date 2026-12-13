@@ -510,6 +510,38 @@ wait("the page", () => D().getElementById("attach-input") && (!reply || D().quer
 }, done));
 </script>`;
 
+/* The left column at 1280px (t-279), as Chrome draws it: the rows' visible order, that Inbox and System open, the weights of
+   names and the colours of the column. The scheme is the device's, set by the flags the test passes. */
+const navHarness = `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:1280px;height:900px;border:0" src="index.html?fixtures=1#w/eval"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+const hash = () => f.contentWindow.location.hash;
+wait("the column", () => D().querySelector('#nav [data-go="system"]') && D().querySelector('#nav [data-go="dm/coordinator"]'), () => { f.contentWindow.eval('Object.assign(data.nav.direct[0], { reading: true, activity: "working" }); renderNav()');   // the fixtures run no session
+ settled(f.contentWindow, () => {
+  const d = D(), nav = d.querySelector("#nav"), cs = e => f.contentWindow.getComputedStyle(e), box = nav.getBoundingClientRect();
+  out.rows = [...nav.querySelectorAll("h2, button")].map(e => { const r = e.getBoundingClientRect();
+    return { key: e.dataset.go || e.textContent.trim(), top: r.top, height: r.height, shown: r.height > 0 && r.top >= box.top && r.bottom <= box.bottom + 1 && cs(e).visibility === "visible" && r.left >= box.left && r.right <= box.right + 1 }; });
+  const name = go => nav.querySelector('[data-go="' + go + '"]');
+  out.weight = { coordinator: cs(name("dm/coordinator")).fontWeight, flywheel: cs(name("dm/flywheel")).fontWeight, eval: cs(name("w/eval")).fontWeight, fiber: cs(name("w/fiber-cutover")).fontWeight };
+  out.ink = cs(name("dm/flywheel")).color; out.quiet = cs(nav.querySelector("h2")).color;
+  out.base = cs(d.body).backgroundColor; out.scheme = f.contentWindow.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  out.live = cs(nav.querySelector(".dot.live")).boxShadow; out.ind = cs(nav.querySelector(".activity .ind")).backgroundColor;
+  name("inbox").click();
+  const cur = go => name(go).getAttribute("aria-current") === "true";
+  wait("Inbox", () => hash() === "#inbox" && cur("inbox"), () => {
+    out.inboxCurrent = true;
+    name("system").click();
+    wait("System", () => hash() === "#system" && cur("system"), () => { out.system = true; done(); });
+  });
+}, done); });
+</script>`;
+
 /* The thread's column at one width (Amendment 2026-12-07 (18)): the edges of the header's title and controls, a post, a
    day line, an event line, the owed question's card and the box, against the pane's. */
 const columnHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
@@ -1095,6 +1127,7 @@ function olderPage(d) {
     if (url.pathname === "/cards.html") return res.writeHead(200, { "content-type": "text/html" }).end(cardsHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/spacing.html") return res.writeHead(200, { "content-type": "text/html" }).end(spacingHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/confirm.html") return res.writeHead(200, { "content-type": "text/html" }).end(confirmHarness);
+    if (url.pathname === "/nav.html") return res.writeHead(200, { "content-type": "text/html" }).end(navHarness);
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
@@ -1323,6 +1356,32 @@ function olderPage(d) {
         }
       }
     }
+    // The left column at 1280px (t-279), in both device schemes: the rows are on screen in order, Inbox and System open,
+    // names are bold exactly while their row holds an unread thread, and the colours follow the device and stay legible.
+    const lum = c => { const [r, g, b] = c.match(/[\d.]+/g).slice(0, 3).map(x => { x /= 255; return x <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+    const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+    for (const [scheme, flags] of [["light", ["--blink-settings=preferredColorScheme=1"]], ["dark", ["--force-dark-mode", "--blink-settings=preferredColorScheme=0"]]]) {
+      const o = await dump(`${base}/nav.html`, BUDGET, ...flags);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m, `${scheme}: the left column harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${scheme}: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.equal(v.scheme, scheme, at + "the page follows the device" + show);
+      const keys = v.rows.map(r => r.key), want = ["inbox", "Channels", "w/eval", "w/identities", "w/fiber-cutover", "w/release-notes", "w/flaky-tests", "general", "new-work", "new-stream", "Direct", "dm/surveyor", "dm/flywheel", "dm/switchyard", "dm/coordinator", "dm/design", "Yard", "system"];
+      const inOrder = want.map(k => keys.indexOf(k));
+      assert.ok(inOrder.every((i, n) => i >= 0 && (n === 0 || i > inOrder[n - 1])), at + "the rows are in order: " + keys.join(", ") + show);
+      for (const k of want) { const r = v.rows[keys.indexOf(k)]; assert.ok(r.shown, at + k + " is on screen" + show); }
+      for (let i = 1; i < v.rows.length; i++) assert.ok(v.rows[i].top >= v.rows[i - 1].top + v.rows[i - 1].height - 1, at + "no row sits over another: " + v.rows[i].key + show);
+      assert.ok(v.inboxCurrent, at + "Inbox opens Inbox and is current" + show);
+      assert.ok(v.system, at + "System opens System and is current" + show);
+      assert.ok(Number(v.weight.coordinator) >= 700 && Number(v.weight.eval) >= 700, at + "an unread row's name is bold" + show);
+      assert.ok(Number(v.weight.flywheel) < 700 && Number(v.weight.fiber) < 700, at + "a row with nothing unread is not bold" + show);
+      assert.ok(contrast(v.ink, v.base) >= 4.5, at + "names read against the base" + show);
+      assert.ok(contrast(v.quiet, v.base) >= 4.5, at + "headings read against the base" + show);
+      assert.equal(lum(v.base) < .2, scheme === "dark", at + "the base is " + (scheme === "dark" ? "dark" : "light") + show);
+      assert.notEqual(v.live, "none", at + "the session dot has its ring" + show);
+      assert.notEqual(v.ind, "rgba(0, 0, 0, 0)", at + "a working role's indicator is drawn" + show);
+    }
     // The thread's column (Amendment 2026-12-07 (18)): at 2,400px every part spans the same 1,000px, centred in the pane;
     // at 1,280px the pane less 28px at each side. An event line starts at the posts' text; the owed question spans the column.
     for (const w of [2400, 1280]) {
@@ -1462,7 +1521,7 @@ function olderPage(d) {
       assert.ok(m && m[1], `${hash} at ${w}px: the spacing harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${hash} at ${w}px: `, show = " " + m[1];
       assert.ok(!v.error, at + v.error + show);
-      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Standing", "Direct"], at + "the left column's headings" + show);
+      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Direct", "Yard"], at + "the left column's headings" + show);
       else assert.equal(v.left.length, 0, at + "the left column is a row of chips, with no headings" + show);
       if (hash === "needs") assert.deepEqual(v.list.map(h => h.text), ["Yours, nothing needed", "Muted"], at + "the list's headings" + show);
       for (const h of v.left.concat(v.list)) {
@@ -1847,7 +1906,7 @@ function olderPage(d) {
         assert.deepEqual(seq, ["Copy text", "Copy link", "Reply", "Copy link", "Copy link", "Reply"], "the arrows move through the menu and wrap; Home and End go to its ends");
         await press("End", "End"); await press("Enter", "Enter", { text: "\r" });
         await until(`copied.length === 1`, "Copy link by Enter");
-        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#needs/topic/10/post/14`, "Enter on Copy link copies the post's address");
+        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#inbox/topic/10/post/14`, "Enter on Copy link copies the post's address");
         m = await menu();
         assert.ok(!m.open && m.active === "post-14", "the menu closes and focus goes back to the post " + JSON.stringify(m));
         // Escape, a click outside and scrolling the thread close it.
@@ -1932,7 +1991,7 @@ function olderPage(d) {
         await click(cl.x, cl.y);
         await until(`copied.length === 3`, "Copy link from the bar");
         const link = await ev(`copied[2]`);
-        assert.equal(link, `${base}/index.html?fixtures=1#needs/topic/10/post/12`);
+        assert.equal(link, `${base}/index.html?fixtures=1#inbox/topic/10/post/12`);
         await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
         await send("Page.navigate", { url: "about:blank" });
         await until(`location.href === "about:blank"`, "a blank page");

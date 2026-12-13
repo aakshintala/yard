@@ -461,7 +461,7 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 | `check` | `scripts/check`. Its last line is `scripts/check: PASS` or `scripts/check: FAIL (exit N)` |
 | `failed_test_pattern` | cargo-nextest's failure line, measured from a real failing run before the batch starts |
 | `required_checks` | `["CI"]` |
-| `main_checks` | `["CI"]` |
+| `main_checks` | `["CI"]`, with `red_main_holds_merges = false` (order.md, Amendment 2026-12-12). Fiber's workflow says a red post-merge run never holds merges: `main` is fixed forward, and each failure is a red `main` bug that the next ticket choice takes first. So a red `CI` on `main` holds no merge, while a ticket that fails only on main's break waits `main_red` and is not sent to a fix round. Until O10 merges, `main_checks` is `["no-check-holds-merges"]`, which loses that wait |
 | Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md, Amendment 2026-12-09). Today the old tools hold this by hand. A ticket marked `fixes_main` merges through the hold, as order.md section 4 gives it, which carries Fiber's rule that the nightly's fix merges |
 | `lanes` | 2 for the batch. The old tools keep their lanes on the same host and the same subscriptions |
 | Docs | `always`: `AGENTS.md`, `docs/workflow.md`, `GLOSSARY.md`. `by_step` build: `docs/code-quality.md`, `docs/code-quality/lints.md`, `docs/testing.md`. `by_label` `area:tui`: `docs/testing/screens.md`, `docs/testing/fakes.md`. `rule`: "When code and a doc disagree, the doc wins." |
@@ -482,7 +482,7 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 | F6 | The charters for flywheel and surveyor on yard: what each decides and which parks it takes | Each role, ratified by the other |
 | F7 | The old tools' figure for hands per merged ticket, for the batch's kind of ticket. Counted on 2026-12-12 over 7 merged `ready-for-agent` tickets: a median of 1 flywheel ruling and a mean of 2.3, or 2 and 3.3 counting the mark-ready step. `needs-plan` tickets take 6 to 15 | Done |
 | F8 | t-350's findings that a second repo needs | Yard tickets |
-| F9 | Draft pull requests (below) | Yard ticket |
+| F9 | Draft pull requests (below) | Done (t-631) |
 
 ### A second review for named paths
 
@@ -506,7 +506,9 @@ role = "surveyor"
 
 The paths are prefixes, so a test file beside the code matches too: weakening a test there is the same regression. The list is Fiber's, as its surveyor settled it: the reviewer, the sandbox and permission rules, the record of what the reviewer allowed, provider login, and the release and update channels of Fiber and its extensions.
 
-When a pushed head's diff touches a named path, the merge waits for one more review, from a model family neither the builder nor the first reviewer used, or for an approval by `role` on the PR. The wait is a merge wait with cause `second_review`, not a park. Its findings go through the usual fix rounds. A diff that changes what a required check does needs `role`'s approval whatever the paths, as Fiber's workflow already says.
+When a pushed head's diff touches a named path, the merge waits for one more review, from a model family neither the builder nor the first reviewer used, or for `role`'s approval of that head, given with `yard approve <ticket> --head <sha>` (D-630-1). The wait is a merge wait with cause `second_review`, not a park; `yard ticket show` and `yard status` show it and what it waits for. The merge step records what the head touches as `second_review.due`, and the pipeline's `second_review` node, after `behaviour_review`, runs the review once the findings already open are fixed. It takes the `review` list and skips every family on the ticket's build, fix and first review jobs, a first review attempt that failed included. A fix that later runs on the second reviewer's family voids that review: the merge waits for `role`. An approval counts only while its role is the repo's current `role`; after the role changes, an old approval neither merges the head nor stops the review. With none left the cause stays `second_review` and its detail says no third family is configured, until `role` approves. Its findings go through the usual fix rounds, and their verifies are that node's. An approval counts only for the head being merged: a new head needs a new one.
+
+A diff that changes what a required check does needs `role`'s approval whatever the paths, as Fiber's workflow already says; no review stands in for it. The files that change a required check are anything under `.github/workflows/`, whether or not `check_paths` lists it, those the repo's `check`, `check_tests`, `format` and `merge_check` commands name as a path (a command's first word, when it holds a `/`), and the prefixes of the key's `check_paths`. Yard guesses no further.
 
 Until F5 merges, the batch carries no ticket that touches a named path.
 
@@ -523,9 +525,16 @@ labels = ["mutants"]
 draft_checks = ["CI (draft)"]
 ```
 
-With `draft` set, yard opens the PR as a draft carrying `labels`. While it is a draft, CI on a pushed head is judged against `draft_checks` in place of `required_checks`, so the review rounds and their fix pushes go on as today. When the last review round ends with no open finding, yard marks the PR ready and the head waits for `required_checks` as usual. A head pushed after that, by a fix for a failed check, keeps the PR ready. Marking ready is yard's own GitHub call, made with yardd's credentials, so a lane needs no new permission. It needs the same pull request write access yard already uses to open PRs; if the App's installation on a repo lacks it, widening the installation is the owner's decision, not part of this ticket.
+With `draft` set, yard opens the PR as a draft carrying `labels`. While GitHub shows the PR as a draft, CI on a pushed head is judged against `draft_checks` in place of `required_checks` (a PR that is already ready, marked by hand or adopted ready, is judged against `required_checks`), so the review rounds and their fix pushes go on as today. When the last review round ends with no open finding, yard marks the PR ready and the head waits for `required_checks` as usual. A head pushed after that, by a fix for a failed check, keeps the PR ready. Marking ready is yard's own GitHub call, made with yardd's credentials, so a lane needs no new permission. It needs the same pull request write access yard already uses to open PRs; if the App's installation on a repo lacks it, widening the installation is the owner's decision, not part of this ticket.
 
-Until F9 merges, Fiber's flywheel marks each batch PR ready by hand when its review is done, as it does for the old tools. That counts as a hand in the batch's measures.
+As built (t-631):
+
+- `draft` defaults to false, so a repo without the table opens PRs ready as before. Config load refuses `draft = true` with no `draft_checks`, and an empty name in either list.
+- The PR is marked ready at the merge step, after a merge hold is read, through GitHub's GraphQL `markPullRequestReadyForReview`; REST has no call for it. The record gets `pr.ready`, and from then on every head waits for `required_checks`, as does the CI wait clock.
+- An error that may clear (a 5xx, a timeout, a rate limit) is waited out once, as other GitHub calls are, and recorded as `pr.ready_retry`. A refusal (403, 404, 422), or a second such error, parks with cause `ready_failed`, with GitHub's status and message in `seen`. The park goes to the repo's tools role, by default switchyard (parks.md, section 2).
+- `yard doctor` reads the agents App's installation on each repo with `draft = true` and fails when it lacks `pull_requests: write`. When it cannot read the installation, for example because the key is readable only by yardd, it says so in a note. Yard never widens the installation.
+
+Before F9 merged, Fiber's flywheel marked each batch PR ready by hand when its review was done, as it does for the old tools, and that counted as a hand in the batch's measures.
 
 ### Not in the batch
 

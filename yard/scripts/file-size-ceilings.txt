@@ -1,0 +1,86 @@
+# File-size ceilings: see the header of file-size.sh. One line per file over 1,500
+# lines, `<ceiling> <path>`. A file may shrink under its ceiling, never grow past it.
+2214 app/src/ui/cards.rs
+2000 app/src/ui/channel.rs
+2003 app/src/ui/search.rs
+2786 app/src/ui/thread.rs
+1654 app/src/ui_tests.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+3647 yard/console/app.js
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+5950 yard/console/app.test.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2050 yard/console/browser.test.js
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+3197 yard/docs/design/console-api.md
+3200 yard/harness/src/fiber/hub.rs
+5841 yard/src/activations.rs
+4964 yard/src/brief.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+17850 yard/src/cli.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+9105 yard/src/conductor/drive.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+4740 yard/src/conductor/position.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+6403 yard/src/config.rs
+7393 yard/src/dispatcher.rs
+2603 yard/src/import.rs
+6636 yard/src/ports/git/live.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2464 yard/src/ports/github/live.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2723 yard/src/ports/github/live/tests.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3572 yard/src/ports/job_runner/live.rs
+6849 yard/src/ports/job_runner/live/tests.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+2208 yard/src/service/authz.rs
+1678 yard/src/service/console.rs
+1694 yard/src/service/console/tests/passkey.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+2785 yard/src/service/console/tests/threads.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+2410 yard/src/service/console/tests/writes.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+1833 yard/src/service/console/topics.rs
+3838 yard/src/service/gate.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2653 yard/src/service/mod.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+3318 yard/src/service/server.rs
+1581 yard/src/service/tools.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3025 yard/src/service/workers.rs
+1615 yard/src/settings.rs
+1671 yard/src/store/activations.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+1975 yard/src/store/commitments.rs
+1602 yard/src/store/conditions.rs
+1539 yard/src/store/experiment.rs
+1564 yard/src/store/handoffs.rs
+1530 yard/src/store/improve.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+1685 yard/src/store/mod.rs
+1517 yard/src/store/owner_said.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+2307 yard/src/store/parks.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+6146 yard/src/store/posts.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+1870 yard/src/store/standup.rs
+2716 yard/src/store/tickets.rs
+1807 yard/src/sync/tests.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2740 yard/src/worker/mod.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+1734 yard/src/worker/runner.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+9345 yard/src/worker/tests.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+17267 yard/tests/end_to_end.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2418 yard/tests/job_end.rs
+1929 yard/tests/position_fold.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+12546 yard/tests/service.rs

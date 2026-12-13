@@ -455,6 +455,10 @@ pub struct Ended {
     #[serde(default)]
     pub usage: Usage,
     pub output: JobOutput,
+    /// The job was cut short ([`crate::ports::job_runner::JobResult::cut`]).
+    /// Absent from a worker that predates it.
+    #[serde(default)]
+    pub cut: bool,
     /// The [`FILES`] the job dir holds.
     pub files: Vec<JobFile>,
 }
@@ -569,6 +573,14 @@ pub enum Message {
         /// The tools the job runs with; none when it is unpinned.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tools: Option<JobTools>,
+        /// From the review worker: the nonce and the head of the order the
+        /// job dir keeps, which `yardd` checks against its job row before it
+        /// writes the job's receipt (identities.md, the amendment of
+        /// 2026-12-06). Absent from a lane host's worker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
     },
     /// yardd: the job started under `key`, if there is one.
     Find { id: u64, key: String },
@@ -846,6 +858,7 @@ mod tests {
             log: "stdout".to_string(),
             tokens: None,
             usage: Usage::default(),
+            cut: false,
             output: JobOutput::Check {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
@@ -1048,6 +1061,8 @@ mod tests {
                 key,
                 handle,
                 tools,
+                nonce: Some("00ff".to_string()),
+                head: Some("c1".to_string()),
             },
             "started",
         );

@@ -3,6 +3,7 @@
 //! checks those and the rest: the App keys, each repo's clone, and the
 //! programs jobs run.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -240,9 +241,16 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     if config.database.exists() {
         checks.push(files_check(&config.database));
     }
+    checks.extend(auto_merge_live(config));
     for (name, repo) in &config.repos {
         if !repo.milestones.is_empty() {
             checks.push(milestones_check(name));
+        }
+        if repo.pull_requests.draft {
+            checks.push(ready_access_check(
+                name,
+                installation_permissions(config, name),
+            ));
         }
         let clone = git.check_clone(name).map_err(|error| error.to_string());
         checks.push(Check::new(format!("clone {name}"), clone));
@@ -260,6 +268,146 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         }
     }
     checks
+}
+
+/// Whether the agents App's installation on `repo` may mark its draft PRs
+/// ready: GitHub asks for `pull_requests: write`. Yard reports a missing
+/// grant and never widens the installation (move.md, "Draft pull
+/// requests"). `permissions` is the installation's grant, or why it could
+/// not be read: that is a note, not a failure.
+fn ready_access_check(
+    repo: &str,
+    permissions: Result<std::collections::BTreeMap<String, String>, String>,
+) -> Check {
+    let name = format!("[repos.{repo:?}.pull_requests] draft: marking PRs ready");
+    match permissions {
+        Ok(permissions) => {
+            let granted = permissions.get("pull_requests").map(String::as_str);
+            let result = match granted {
+                Some("write" | "admin") => Ok(()),
+                other => Err(format!(
+                    "the agents App's installation has pull_requests: {}; marking a draft                      ready needs write, granted on the App's installation",
+                    other.unwrap_or("none")
+                )),
+            };
+            Check::new(name, result)
+        }
+        Err(why) => Check {
+            note: Some(format!("cannot check: {why}")),
+            ..Check::new(name, Ok(()))
+        },
+    }
+}
+
+/// The auto-merge check of each configured repo, read through `yardd`,
+/// which holds the agents App's key (the CLI need not); with `yardd` not
+/// answering, each repo's line says it cannot check.
+fn auto_merge_live(config: &Config) -> Vec<Check> {
+    let asked = ask_auto_merge(config);
+    config
+        .repos
+        .keys()
+        .map(|name| {
+            let answer = match &asked {
+                Ok(answers) => answers
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| Err("yardd gave no answer for it".to_string())),
+                Err(why) => Err(why.clone()),
+            };
+            auto_merge_check(name, answer)
+        })
+        .collect()
+}
+
+/// `yardd`'s answer, per configured repo, to whether it allows auto-merge.
+fn ask_auto_merge(config: &Config) -> Result<BTreeMap<String, Result<bool, String>>, String> {
+    let request = crate::service::server::Request {
+        command: crate::cli::Command::Review {
+            command: crate::cli::ReviewCommand::AutoMerge,
+        },
+        stdin: String::new(),
+        token: None,
+    };
+    let output = crate::service::server::ask(&config.service.socket, &request)
+        .map_err(|_| "yardd is not answering".to_string())?;
+    let repos = output.value["repos"]
+        .as_object()
+        .ok_or_else(|| "yardd's answer names no repos".to_string())?;
+    Ok(repos
+        .iter()
+        .map(|(name, answer)| {
+            let answer = match answer["allows"].as_bool() {
+                Some(allows) => Ok(allows),
+                None => Err(answer["error"].as_str().unwrap_or("no answer").to_string()),
+            };
+            (name.clone(), answer)
+        })
+        .collect())
+}
+
+fn auto_merge_name(repo: &str) -> String {
+    format!("{repo} auto-merge off")
+}
+
+/// One line per repo: a repo that allows GitHub's auto-merge fails, since
+/// GitHub could merge on a `yard/review` status `yardd` did not act on, and
+/// `yard review trust-on` is refused while one does (identities.md, the
+/// amendment of 2026-12-06). A repo whose setting cannot be read says so.
+pub fn auto_merge_checks(repos: &[(String, &dyn crate::ports::github::GitHub)]) -> Vec<Check> {
+    repos
+        .iter()
+        .map(|(repo, github)| {
+            auto_merge_check(
+                repo,
+                github.allows_auto_merge(repo).map_err(|e| e.to_string()),
+            )
+        })
+        .collect()
+}
+
+/// The check line for `repo`, given what was read of its setting.
+pub fn auto_merge_check(repo: &str, read: Result<bool, String>) -> Check {
+    match read {
+        Ok(false) => Check::new(auto_merge_name(repo), Ok(())),
+        Ok(true) => Check::new(
+            auto_merge_name(repo),
+            Err(format!(
+                "{repo} allows auto-merge: GitHub could merge on a yard/review status \
+                 yardd did not act on, and `yard review trust-on` is refused; turn it \
+                 off in the repo's settings"
+            )),
+        ),
+        Err(error) => Check {
+            note: Some(format!("cannot check: {error}")),
+            ..Check::new(auto_merge_name(repo), Ok(()))
+        },
+    }
+}
+
+/// The agents App's installation grant on `repo`, read with the App's key.
+fn installation_permissions(
+    config: &Config,
+    repo: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    use crate::ports::github::live::{AppConfig, LiveConfig, LiveGitHub, TokenSource};
+    let app = |app: &crate::config::App| AppConfig {
+        app_id: app.app_id,
+        key_path: app.key_file(),
+    };
+    let github = LiveGitHub::new(
+        LiveConfig {
+            api: config.github.api.clone(),
+            base_branch: String::new(),
+            agents: TokenSource::Key(app(&config.github.agents)),
+            reviewer: app(&config.github.reviewer),
+        },
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+        Box::new(|_| Ok(())),
+    );
+    github
+        .installation_permissions(repo)
+        .map_err(|error| error.to_string())
 }
 
 /// `[repos.<repo>] milestones` is set: it is no longer read. The store's

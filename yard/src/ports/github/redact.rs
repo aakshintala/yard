@@ -437,6 +437,10 @@ impl GitHub for Redacting<'_> {
         self.github.merge(repo, pr, head)
     }
 
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.github.mark_ready(repo, pr)
+    }
+
     fn merge_unless_lost(
         &self,
         repo: &str,
@@ -600,6 +604,10 @@ impl GitHub for Redacting<'_> {
 
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
         self.github.base_head(repo)
+    }
+
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        self.github.allows_auto_merge(repo)
     }
 
     fn merged_pr(

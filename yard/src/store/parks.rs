@@ -38,6 +38,10 @@ fn pushed(events: &[EventRow]) -> bool {
         .any(|event| event.name == "push.done" || event.name == "head.adopted")
 }
 
+/// A role's approval of a head for merge (`yard approve`): it is no act of
+/// the ticket, so it leaves a park the last record.
+pub const SECOND_REVIEW_APPROVED: &str = "second_review.approved";
+
 /// Whether `name` is a wip save's event.
 pub fn is_wip(name: &str) -> bool {
     name == WIP_SAVED || name == WIP_FAILED
@@ -78,7 +82,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// (`ticket.marked`) names where it runs, a placement move
 /// (`placement.moved`) moves it there, a harness mark
 /// (`ticket.not_harness`) names where it does not, a run mark
-/// (`ticket.run_marked`) says roles work it by hand, a wip save records
+/// (`ticket.run_marked`) says roles work it by hand, an approval
+/// (`second_review.approved`) says a role accepts a head, a wip save records
 /// where a job's work is kept, and a clear (`build.cleared`) deleted its
 /// build output; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
@@ -94,12 +99,17 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_FIXES_MAIN,
         super::TICKET_MERGE_HOLD,
         super::TICKET_MARKED,
+        SECOND_REVIEW_APPROVED,
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         super::TICKET_RUN_MARKED,
         WIP_SAVED,
         WIP_FAILED,
         BUILD_CLEARED,
+        super::REVIEW_RECEIPT,
+        super::REVIEW_RECEIPT_REFUSED,
+        super::REVIEW_PASS_FENCED,
+        super::REVIEW_ASKED_AGAIN,
     ]
     .contains(&name)
 }
@@ -206,7 +216,8 @@ impl ParkRouting {
             "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => {
                 "surveyor"
             }
-            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
+            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost"
+            | "ready_failed" => "switchyard",
             // models.md M6: the host's harness refusals are the host
             // role's to cure.
             "host_fit" => self.alerts.host.as_str(),
@@ -1117,6 +1128,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "denied" => "A permission guard refused a command the job needed",
         "pass_failed" => "Yard itself failed three times on this",
         "host_lost" => "A host failed, not the change",
+        "ready_failed" => "GitHub would not mark the draft pull request ready",
         "host_fit" => "Its host can run no model entry of the next step",
         "workflow_edit" => "The change edits a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
@@ -1336,6 +1348,7 @@ mod tests {
             ("denied", "switchyard"),
             ("pass_failed", "switchyard"),
             ("host_lost", "switchyard"),
+            ("ready_failed", "switchyard"),
             ("workflow_edit", "switchyard"),
             // `[alerts] host`, whose default is switchyard (models.md M6).
             ("host_fit", "switchyard"),
@@ -1772,6 +1785,25 @@ mod tests {
         assert_eq!(last_record(&events).unwrap().name, "parked");
     }
 
+    /// A role's approval of a head leaves a park the last record, so
+    /// `yard answer` still finds the question.
+    #[test]
+    fn the_last_record_looks_past_a_second_review_approval() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "questions", "q");
+        store
+            .append_event(
+                id,
+                SECOND_REVIEW_APPROVED,
+                &json!({"role": "surveyor", "head": "c1"}),
+            )
+            .unwrap();
+        let events = store.events(id).unwrap();
+        assert_eq!(events.last().unwrap().name, SECOND_REVIEW_APPROVED);
+        assert_eq!(last_record(&events).unwrap().name, "parked");
+    }
+
     #[test]
     fn a_repeated_park_keeps_its_first_time_as_since() {
         let (store, clock) = store();
@@ -1807,6 +1839,7 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let store = Store {
             conn,
+            instance: crate::store::next_instance(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
@@ -1915,6 +1948,7 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let store = Store {
             conn,
+            instance: crate::store::next_instance(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),

@@ -250,6 +250,8 @@ fn read(pull_json: String, runs: String, statuses_json: String) -> Vec<Reply> {
 
 fn open_pr_request() -> OpenPr {
     OpenPr {
+        draft: false,
+        labels: Vec::new(),
         repo: REPO.to_string(),
         branch: "yard/t-1".to_string(),
         head: CommitSha("c1".to_string()),
@@ -363,7 +365,7 @@ fn the_jwt_is_signed_with_the_time_taken_after_the_key_is_read() {
 #[test]
 fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
     let status = "POST /repos/example/widgets/statuses/c1";
-    // The clock moves ten minutes between the refused JWT and its retry, as a
+    // The clock moves ten seconds between the refused JWT and its retry, as a
     // slow key read or a slow answer would move it.
     let (store, clock) = store();
     let moved = clock.clone();
@@ -373,7 +375,7 @@ fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
             401,
             r#"{"message": "A JSON web token could not be decoded"}"#,
         )
-        .before_send(move || moved.advance(Duration::from_secs(600))),
+        .before_send(move || moved.advance(Duration::from_secs(10))),
         installation(),
         token(1),
         reply(status, 201, "{}"),
@@ -388,15 +390,15 @@ fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
     let sent = stub.sent();
     assert_eq!(sent.len(), 4, "{:?}", stub.lines());
     // Times in seconds: the store's clock starts at 1 s, and the retry comes
-    // at 601 s. Each claim is 60 s before `iat` and 540 s after it.
+    // at 11 s. Each claim is 60 s before `iat` and 540 s after it.
     let refused = jwt_claims(&sent[0].authorization);
     assert_eq!(refused["iss"], REVIEWER_APP.to_string());
     assert_eq!(refused["iat"], 1 - 60);
     for retried in [1, 2] {
         let claims = jwt_claims(&sent[retried].authorization);
         assert_eq!(claims["iss"], REVIEWER_APP.to_string());
-        assert_eq!(claims["iat"], 601 - 60, "call {retried}");
-        assert_eq!(claims["exp"], 601 + 540, "call {retried}");
+        assert_eq!(claims["iat"], 11 - 60, "call {retried}");
+        assert_eq!(claims["exp"], 11 + 540, "call {retried}");
     }
     assert_eq!(sent[3].authorization, "Bearer tok-1");
 }
@@ -681,6 +683,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
             conflicting: false,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
@@ -1002,6 +1005,92 @@ fn a_secondary_rate_limit_with_no_wait_given_is_waited_out_for_a_minute() {
     );
 }
 
+const DRAFT_PULL: &str = r#"{"number": 7, "state": "open", "merged_at": null, "draft": true,
+    "node_id": "PR_7", "head": {"sha": "c1", "ref": "yard/t-1"}, "base": {"ref": "main"}}"#;
+
+fn graphql_limited() -> Reply {
+    reply(
+        "POST /graphql",
+        200,
+        r#"{"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]}"#,
+    )
+}
+
+#[test]
+fn a_graphql_rate_limit_answered_with_200_is_waited_out_and_retried() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, DRAFT_PULL),
+        graphql_limited().header("retry-after", "9"),
+        reply(
+            "POST /graphql",
+            200,
+            r#"{"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": false}}}}"#,
+        ),
+    ]);
+    let h = harness(&stub, "graphql-limit");
+
+    h.github.mark_ready(REPO, PrNumber(7)).unwrap();
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(9)]);
+}
+
+#[test]
+fn a_graphql_rate_limit_that_outlasts_the_retries_is_a_rate_limit_not_a_failure() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, DRAFT_PULL),
+        // No headers: GitHub's minimum, then the repeat goes to the conductor.
+        graphql_limited(),
+        graphql_limited(),
+    ]);
+    let h = harness(&stub, "graphql-limit-twice");
+
+    let error = h.github.mark_ready(REPO, PrNumber(7)).unwrap_err();
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(60)]);
+    assert!(
+        matches!(&error, PortError::RateLimited { message, .. }
+            if message.contains("200") && message.contains("API rate limit exceeded")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_graphql_refusal_that_is_no_rate_limit_is_a_failure() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, DRAFT_PULL),
+        reply(
+            "POST /graphql",
+            200,
+            r#"{"errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]}"#,
+        ),
+    ]);
+    let h = harness(&stub, "graphql-refused");
+
+    let error = h.github.mark_ready(REPO, PrNumber(7)).unwrap_err();
+    assert!(matches!(error, PortError::Failed { .. }), "{error}");
+    assert!(error.to_string().contains("not accessible"), "{error}");
+    assert!(h.slept.borrow().is_empty());
+}
+
+#[test]
+fn the_read_of_a_pr_shows_whether_it_is_a_draft() {
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(DRAFT_PULL.to_string(), check_runs(&[]), statuses(&[])));
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        check_runs(&[]),
+        statuses(&[]),
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "draft-read");
+    assert!(h.github.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
+    assert!(!h.github.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
+}
+
 #[test]
 fn retries_stop_after_a_bound_and_a_plain_403_is_not_retried() {
     let get = "GET /repos/example/widgets/pulls/7";
@@ -1257,6 +1346,8 @@ fn a_branch_name_with_an_ampersand_is_searched_whole() {
     ]);
     let h = harness(&stub, "encoded");
     let request = OpenPr {
+        draft: false,
+        labels: Vec::new(),
         branch: "fix/a&b".to_string(),
         ..open_pr_request()
     };
@@ -1405,6 +1496,11 @@ fn one_ticket_router(line: &str) -> Reply {
             ok(&check_runs(&[("ci", "completed", r#""success""#)]))
         }
         "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1" => ok(&statuses(&[])),
+        // The build brief reads main's CI for its known failing tests.
+        "GET /repos/example/widgets/commits/main/check-runs?per_page=100&page=1" => {
+            ok(&check_runs(&[("ci", "completed", r#""success""#)]))
+        }
+        "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => ok(&statuses(&[])),
         "POST /repos/example/widgets/statuses/c1" => reply("", 201, "{}"),
         "PUT /repos/example/widgets/pulls/1/merge" => ok(r#"{"sha": "m1", "merged": true}"#),
         // Green CI with no rerun recorded asks whether a rerun was lost.
@@ -1420,7 +1516,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -1463,9 +1559,12 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             merge: Default::default(),
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
+            pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
             title_max: 80,
+            failed_test_pattern: None,
+            second_review: None,
         },
     };
 
@@ -1479,7 +1578,8 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
         .count();
     // The behaviour review is a second pass at the review step: one more PR read.
     // Green CI with no rerun recorded lists the commit's Actions runs once.
-    assert_eq!(for_ticket, 21, "{:?}", stub.lines());
+    // The build brief reads main's CI once for its known failing tests: two more.
+    assert_eq!(for_ticket, 23, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 
@@ -1610,6 +1710,32 @@ fn a_merge_is_not_sent_again_when_the_wait_leaves_the_lease_short() {
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
     assert_eq!(merge_puts(&stub), 1, "{:?}", stub.lines());
+}
+
+/// A post or merge under the review gate is bounded as a whole: a retry whose
+/// start would come after the gated call used its time is not sent.
+#[test]
+fn a_status_post_is_not_sent_again_after_the_gated_call_used_its_time() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "gated-deadline");
+    let clock = h.clock.clone();
+    let github = h
+        .github
+        .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(25))));
+
+    let error = github
+        .post_status(REPO, &CommitSha("c1".to_string()), ReviewStatus::Approved)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::RateLimited { .. }), "{error:?}");
+    let posts = stub.lines().into_iter().filter(|l| l == status).count();
+    assert_eq!(posts, 1, "{:?}", stub.lines());
 }
 
 /// A lease with more than the timeout left lets the merge go.

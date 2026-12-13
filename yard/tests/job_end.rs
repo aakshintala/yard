@@ -149,9 +149,12 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 0,
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
                 title_max: 80,
+                failed_test_pattern: None,
+                second_review: None,
             },
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
@@ -300,6 +303,240 @@ fn a_build_that_ends_with_no_result_then_records_done_goes_on() {
 
     assert_eq!(report.outcome, Outcome::Done, "{report:?}");
     assert_eq!(world.started(JobKind::Build), 2);
+}
+
+/// The `job.retried` events on `ticket`: the job each names and its rule.
+fn retries(world: &World, ticket: TicketId) -> Vec<(i64, String)> {
+    world
+        .store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .filter_map(|row| match Event::from_row(row).ok()? {
+            Event::JobRetried { job, rule, .. } => Some((job.0, rule)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_build_cut_short_is_retried_once_then_a_second_cut_parks() {
+    let world = World::new("cut");
+    let ticket = world.ticket();
+    world.jobs.script_cut(JobKind::Build);
+    world.jobs.script_cut(JobKind::Build);
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert!(park.seen.contains("cut short"), "{}", park.seen);
+    let builds: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Build)
+        .collect();
+    assert_eq!(builds.len(), 2);
+    // The retry is the same input, with what the first left uncommitted.
+    assert!(
+        builds[1].brief.starts_with(&builds[0].brief),
+        "{}",
+        builds[1].brief
+    );
+    assert!(
+        builds[1].brief.contains(" M src/lib.rs"),
+        "{}",
+        builds[1].brief
+    );
+    // One retry, logged with the first job's id.
+    let first = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .iter()
+        .find(|job| job.kind == JobKind::Build)
+        .unwrap()
+        .id
+        .0;
+    assert_eq!(retries(&world, ticket), vec![(first, "cut".to_string())]);
+}
+
+#[test]
+fn a_build_cut_short_then_done_goes_on() {
+    let world = World::new("cutdone");
+    let ticket = world.ticket();
+    world.reviews_approve(ticket);
+    world.jobs.script_cut(JobKind::Build);
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Done.\n",
+    );
+    world.jobs.on_start(JobKind::Build, |_| {});
+    world.ends_with(
+        JobKind::Build,
+        ticket,
+        "done",
+        done_form("- The fourth item."),
+    );
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.started(JobKind::Build), 2);
+}
+
+#[test]
+fn a_cut_after_a_no_result_retry_parks_the_retry_is_shared() {
+    let world = World::new("cutshared");
+    let ticket = world.ticket();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "I stopped.\n",
+    );
+    world.jobs.script_cut(JobKind::Build);
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(world.started(JobKind::Build), 2);
+    assert_eq!(retries(&world, ticket).len(), 1);
+    // The park names the sequence as it ran: no result first, then a cut.
+    assert!(
+        park.seen.contains("ended its turn with no result recorded")
+            && park.seen.contains("(no_result)")
+            && park.seen.contains("the retry was cut short"),
+        "{}",
+        park.seen
+    );
+    assert!(!park.seen.contains("(cut)"), "{}", park.seen);
+}
+
+#[test]
+fn a_no_result_after_a_cut_retry_parks_naming_the_cut_first() {
+    let world = World::new("cutthennoresult");
+    let ticket = world.ticket();
+    world.jobs.script_cut(JobKind::Build);
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "I stopped.\n",
+    );
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert!(
+        park.seen.contains("was cut short") && park.seen.contains("(cut)"),
+        "{}",
+        park.seen
+    );
+    assert!(
+        park.seen.ends_with("and the retry failed too"),
+        "{}",
+        park.seen
+    );
+}
+
+/// D-546-1 covers every supported model build: one on a runner whose jobs
+/// do not end through `yard job end` is retried with the note about what the
+/// first left uncommitted too, and the note tells it no way to end.
+#[test]
+fn a_build_cut_short_on_a_runner_without_the_tool_gets_the_uncommitted_note() {
+    let world = World::new("cut-direct");
+    let ticket = world.ticket();
+    world.jobs.through_tool_for(&[JobKind::Questions]);
+    world.jobs.script_cut(JobKind::Build);
+    world.jobs.script_cut(JobKind::Build);
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    let builds: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Build)
+        .collect();
+    assert_eq!(builds.len(), 2);
+    assert!(builds[1].brief.starts_with(&builds[0].brief));
+    assert!(
+        builds[1].brief.contains(" M src/lib.rs"),
+        "{}",
+        builds[1].brief
+    );
+    let note = &builds[1].brief[builds[0].brief.len()..];
+    assert!(!note.contains("yard job end"), "{note}");
+}
+
+/// D-546-1: the retry of a cut job is a fresh job with the full brief. A fix
+/// is a `continue` node, which would otherwise resume the lane's session and
+/// be sent only what is new.
+#[test]
+fn a_fix_cut_short_is_retried_in_a_new_session_with_the_full_brief() {
+    let world = World::new("lane-cut");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world.jobs.script_cut(JobKind::Fix);
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("cut".to_string()))
+        ]
+    );
+    let fixes: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Fix)
+        .collect();
+    assert_eq!(fixes.len(), 2);
+    assert!(fixes[0].lane.resume.is_some());
+    assert!(fixes[1].lane.resume.is_none() && fixes[1].lane.news.is_none());
+    assert!(
+        fixes[1]
+            .brief
+            .starts_with(fixes[0].brief.split("\n\n## Earlier work").next().unwrap())
+    );
+}
+
+#[test]
+fn a_failed_build_that_was_not_cut_is_not_retried() {
+    let world = World::new("notcut");
+    let ticket = world.ticket();
+    world
+        .jobs
+        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, "boom\n");
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(world.started(JobKind::Build), 1);
+    assert!(retries(&world, ticket).is_empty());
 }
 
 #[test]

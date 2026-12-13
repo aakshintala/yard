@@ -94,10 +94,19 @@ pub enum Wait {
     /// and the merge waits until the hold is cleared. Holds who set it and
     /// why (`docs/design/move.md`, section 3).
     MergeHeld(String),
+    /// The head's diff touches the repo's `second_review` paths, or changes
+    /// what a required check does, and the review or approval it needs is
+    /// not recorded: holds what it waits for. A merge wait, not a park
+    /// (`docs/design/move.md`, "A second review for named paths").
+    SecondReview(String),
     /// A ruling's merge of main found main already in the branch and the
     /// check passed on it, yet GitHub still reports the PR as conflicting:
     /// its read is stale, so the PR is read again, not parked on.
     StaleConflict,
+    /// `yard review trust-on` ran after this pass read its events and before
+    /// it posted `yard/review` or merged: it did neither, and the next pass
+    /// reads afresh (identities.md, the amendment of 2026-12-06).
+    Fenced,
 }
 
 /// Why the conductor left the common path.
@@ -192,12 +201,18 @@ pub enum ParkReason {
     /// a host that fits, or a config change after which the host fits,
     /// ends it at the dispatcher's next tick.
     HostFit,
+    /// Yard could not mark the draft PR ready after its last review round:
+    /// GitHub refused (403, 404, 422), or an error that may clear failed
+    /// again after one retry. `seen` holds GitHub's status and message; the
+    /// repo's tools role mends the App's access (move.md, "Draft pull
+    /// requests").
+    ReadyFailed,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 26] = [
+    pub const ALL: [ParkReason; 27] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -224,6 +239,7 @@ impl ParkReason {
         ParkReason::NoCiJob,
         ParkReason::Question,
         ParkReason::HostFit,
+        ParkReason::ReadyFailed,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it
