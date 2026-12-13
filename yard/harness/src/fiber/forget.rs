@@ -302,7 +302,10 @@ mod tests {
         let fiber_home = home.display().to_string();
         let var = |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
         let error = forget(Path::new("/w/t-7"), &var).unwrap_err();
-        assert!(error.contains("s_fork") && error.contains("s_elsewhere"), "{error}");
+        assert!(
+            error.contains("s_fork") && error.contains("s_elsewhere"),
+            "{error}"
+        );
         let sent = deleted.lock().unwrap().clone();
         assert_eq!(
             sent,
