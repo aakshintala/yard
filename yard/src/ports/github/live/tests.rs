@@ -1563,6 +1563,9 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
             check_timeout: std::time::Duration::from_secs(1800),
             pipelines: Default::default(),
             pr_template: Default::default(),
+            briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .into(),
             title_max: 80,
             failed_test_pattern: None,
             second_review: None,

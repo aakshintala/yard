@@ -1,5 +1,9 @@
 # File-size ceilings: see the header of file-size.sh. One line per file over 1,500
 # lines, `<ceiling> <path>`. A file may shrink under its ceiling, never grow past it.
+# This file merges by union (.gitattributes), so two branches raising lines never
+# conflict: duplicate lines for one path are expected after merges, and the
+# largest ceiling wins. The reseed after the split window (t-668 to t-680)
+# removes them.
 2214 app/src/ui/cards.rs
 2000 app/src/ui/channel.rs
 2003 app/src/ui/search.rs
@@ -16,13 +20,19 @@
 3271 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-5843 yard/src/activations.rs
+# t-649: briefs per repo; raised to the size after the change
+5846 yard/src/activations.rs
 4964 yard/src/brief.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-18243 yard/src/cli.rs
+# t-649: briefs per repo; raised to the size after the change
+18301 yard/src/cli.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-649: briefs per repo; raised to the size after the change
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+9701 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -35,20 +45,24 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-6911 yard/src/config.rs
+# t-649: briefs per repo; raised to the size after the change
+6948 yard/src/config.rs
 7393 yard/src/dispatcher.rs
-2603 yard/src/import.rs
+2606 yard/src/import.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests; review fixes added a concurrency test and a pick test
 6692 yard/src/ports/git/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2464 yard/src/ports/github/live.rs
+# t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
+2612 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2816 yard/src/ports/github/live/tests.rs
+# t-649: briefs per repo; raised to the size after the change
+2819 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 3584 yard/src/ports/job_runner/live.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
-6940 yard/src/ports/job_runner/live/tests.rs
+# t-649: briefs per repo; raised to the size after the change
+7031 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
@@ -67,9 +81,10 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 4257 yard/src/service/gate.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-2701 yard/src/service/mod.rs
+2702 yard/src/service/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 3379 yard/src/service/server.rs
@@ -106,15 +121,18 @@
 1734 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-9353 yard/src/worker/tests.rs
+# t-649: the Order literal gains the order's ending brief field
+9354 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-232 pipelines load from config: end-to-end tests of command nodes and configured job nodes
-18045 yard/tests/end_to_end.rs
+# t-649: briefs per repo; raised to the size after the change
+18051 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-2421 yard/tests/job_end.rs
+# t-649: briefs per repo; raised to the size after the change
+2426 yard/tests/job_end.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 1934 yard/tests/position_fold.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran

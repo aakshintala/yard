@@ -252,10 +252,13 @@ fn activation_brief(
     if let Some(standup) = row.standup
         && subject.kind == SubjectKind::Topic
     {
-        let text = std::fs::read_to_string(config.jobs.briefs.join(crate::standup::BRIEF_FILE))
-            .map_err(|error| error.to_string())?;
-        let chair = row.role == store.standup_chair();
-        let part = crate::standup::part(&text, standup, subject.id.unwrap_or_default(), chair)?;
+        let read = |name: &str| {
+            std::fs::read_to_string(config.jobs.briefs.join(name))
+                .map_err(|error| error.to_string())
+        };
+        let text = read(crate::standup::BRIEF_FILE)?;
+        let ask = read(crate::standup::ask_file(row.role == store.standup_chair()))?;
+        let part = crate::standup::part(&text, &ask, standup, subject.id.unwrap_or_default())?;
         crate::standup::into_brief(&mut brief, part);
     }
     Ok(brief)

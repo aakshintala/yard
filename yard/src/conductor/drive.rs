@@ -100,6 +100,9 @@ pub struct Config {
     pub pipelines: super::pipeline_load::RepoPipelines,
     /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
     pub pr_template: crate::templates::PrTemplate,
+    /// The briefs this repo's jobs read (repos.md, "A repo's own briefs"),
+    /// for the job-facing text the conductor adds to a brief.
+    pub briefs: crate::briefs::Briefs,
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
@@ -3913,12 +3916,15 @@ impl Conductor<'_> {
         let pr = open
             .map(|pr| format!(" (PR #{})", pr.0))
             .unwrap_or_default();
-        Ok(Some(format!(
-            "Work on this ticket exists on this branch{pr}. Read the diff against the base \
-             first, and the decisions below, which were made about it. Keep what is right and \
-             finish the ticket by adding commits on top. Never rebase, squash or rewrite the \
-             branch."
-        )))
+        let text = self
+            .config()
+            .briefs
+            .fill(EXISTING_WORK_BRIEF, &[("pr", &pr)])
+            .map_err(|message| PortError::Failed {
+                port: "briefs",
+                message,
+            })?;
+        Ok(Some(text.trim_end().to_string()))
     }
 
     /// The PR body (descriptions.md, section 4): the link line, the
@@ -7357,6 +7363,11 @@ const QUEUED_SEEN: &str = "ci.queued_seen";
 const QUEUED_GONE: &str = "ci.queued_gone";
 
 const NO_BLOCK: &str = "no_block";
+/// The paragraph a brief gets when work on its ticket exists on the branch
+/// (move.md section 4), in the briefs dir; `{{pr}}` is ` (PR #<n>)` for an
+/// open PR, else empty.
+pub const EXISTING_WORK_BRIEF: &str = "existing-work.md";
+
 /// The retry rule for a build that ended its turn with no `yard job end`.
 const NO_RESULT: &str = "no_result";
 /// The retry rule for a model job cut short: its process or host went with
