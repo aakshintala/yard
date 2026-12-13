@@ -6702,7 +6702,18 @@ impl Conductor<'_> {
             _ if cut => CUT,
             _ => {
                 let text = std::fs::read_to_string(&result.log).unwrap_or_default();
-                if session_refused(&text) && self.resumed_lane_job(spec.ticket, job)? {
+                // Claude prints its refusal to resume on stderr, with an
+                // empty final text: the harness's error output counts too.
+                // Read lossily, as `hit_limit` does: a stray invalid byte
+                // beside the refusal must not hide it.
+                let errors = result
+                    .errors
+                    .as_ref()
+                    .and_then(|path| std::fs::read(path).ok())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let refused = session_refused(&text) || session_refused(&errors);
+                if refused && self.resumed_lane_job(spec.ticket, job)? {
                     SESSION_REFUSED
                 } else {
                     match never_reached_model(state, &text) {
@@ -6719,6 +6730,11 @@ impl Conductor<'_> {
             .iter()
             .any(|(k, c, r)| *k == kind && *c == facts.head && spent_by(r))
         {
+            // The retry is spent, but the session is still dead: give it up
+            // so the next author job starts new and does not resume it again.
+            if rule == SESSION_REFUSED {
+                self.store.lane_session_refused(spec.ticket)?;
+            }
             return Ok(None);
         }
         Ok(Some(Event::JobRetried {
