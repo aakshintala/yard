@@ -3650,6 +3650,7 @@ impl Config {
     /// Parse config text with `sets` applied over it, each a key's path and
     /// the TOML value put there, and check the whole as a load does
     /// (`docs/design/settings.md`).
+    #[allow(clippy::large_stack_frames)] // t-350: two more settings grew `Config` and the frame 323 bytes past the lint; it runs once at load
     pub fn parse_with(
         text: &str,
         base: &Path,

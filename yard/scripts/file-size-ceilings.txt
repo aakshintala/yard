@@ -673,3 +673,5 @@
 7264 yard/src/ports/job_runner/live/tests.rs
 # t-350: grew with its D15-D28 fixes and the merge of main at 5a7362000
 1607 yard/src/store/mod.rs
+# t-350: the parse_with lint allow and its reason line
+7144 yard/src/config.rs
