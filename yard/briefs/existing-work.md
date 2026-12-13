@@ -1,0 +1,1 @@
+Work on this ticket exists on this branch{{pr}}. Read the diff against the base first, and the decisions below, which were made about it. Keep what is right and finish the ticket by adding commits on top. Never rebase, squash or rewrite the branch.
