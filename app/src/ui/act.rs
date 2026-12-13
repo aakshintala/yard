@@ -188,7 +188,8 @@ pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
                 .child(
                     text("Flywheel is told, and the ticket's record keeps it.")
                         .font(k.ty.small)
-                        .color(k.c.text_muted),
+                        .color(k.c.text_muted)
+                        .wrap(),
                 ),
         );
     }
