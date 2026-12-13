@@ -19,7 +19,8 @@
 7393 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
-2395 yard/src/ports/github/live.rs
+# t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
+2465 yard/src/ports/github/live.rs
 2689 yard/src/ports/github/live/tests.rs
 3565 yard/src/ports/job_runner/live.rs
 6849 yard/src/ports/job_runner/live/tests.rs
