@@ -46,6 +46,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         now: || NOW,
         zone: utc,
         pane: [size.0, size.1],
+        unsaved: false,
     }
 }
 
@@ -856,6 +857,7 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
         zone: utc,
         pane: [PHONE.0, PHONE.1],
+        unsaved: false,
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));
@@ -1541,17 +1543,15 @@ fn active(path: &str, body: &mut serde_json::Value) {
 }
 
 /// The opacities of the spinner's dots on screen, `d0` to `d24`.
-fn dots(rt: &Runtime<State>) -> Vec<f32> {
-    rt.elements()
-        .into_iter()
-        .filter(|e| {
-            e.key.as_deref().is_some_and(|k| {
-                k.strip_prefix('d')
-                    .is_some_and(|n| n.parse::<u32>().is_ok())
-            })
-        })
-        .map(|e| e.opacity)
-        .collect()
+/// The pixels of the one spinner on screen, a working role's, rendered now; `None` when none.
+fn spinner(rt: &mut Runtime<State>) -> Option<Vec<u8>> {
+    let all = rt.elements();
+    let n = all.iter().filter(|e| e.role == "progressbar").count();
+    assert!(n <= 1, "one spinner");
+    let at = |k: &String| k.starts_with("working-");
+    let key = all.into_iter().find_map(|e| e.key.filter(at))?;
+    let shot = rt.capture_subtree_pixels(&key).expect("renders");
+    (n == 1).then(|| shot.to_rgba().expect("has pixels").2)
 }
 
 #[test]
@@ -1568,10 +1568,9 @@ fn an_active_role_draws_an_indicator_and_no_words() {
     );
     // It moves for the role that is working.
     rt.frame(0.1);
-    let before = dots(&rt);
-    assert_eq!(before.len(), 25, "one spinner");
+    let before = spinner(&mut rt).expect("a spinner");
     rt.frame(0.35);
-    assert_ne!(dots(&rt), before, "the spinner moves");
+    assert_ne!(spinner(&mut rt), Some(before), "the spinner moves");
     // The name the row gives to a reader says the state.
     let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.label).collect();
     assert!(
@@ -1586,9 +1585,9 @@ fn an_active_role_draws_an_indicator_and_no_words() {
         }
     }
     let mut rt = home_over(&Console::new(holding), PHONE);
-    assert!(has(&rt, "has-it-flywheel") && dots(&rt).is_empty());
+    assert!(has(&rt, "has-it-flywheel") && spinner(&mut rt).is_none());
     rt.frame(0.35);
-    assert!(dots(&rt).is_empty());
+    assert!(spinner(&mut rt).is_none());
 }
 
 #[test]
