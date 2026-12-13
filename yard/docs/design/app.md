@@ -92,6 +92,7 @@ At first launch the app shows one field: the console's address.
 - An address the field cannot use stays in the field with one line: "Type the console's address" when it is empty, "The address must start with https" for `http://` or any other scheme, and "That is not an address" when no host is left.
 - The address is kept once `GET <origin>/api/nav` answers 200 with the nav read within 10 seconds. Otherwise the field stays, with "Could not reach Yard at <origin>" or "That address did not answer as Yard".
 - When the address passes but cannot be saved, the field stays with "Could not save the address", and the address kept before, if any, is kept.
+- The typed address: the field shows these lines and no others: "Type the console's address", "The address must start with https", "That is not an address", "Could not reach Yard at <origin>", "That address did not answer as Yard" and "Could not save the address".
 - On a later launch Home opens at once. When its read fails it shows "Try again" and "Change address". A kept address is replaced only by one that passes. "Change address" is also at the foot of Settings.
 
 ## Sign-in
