@@ -1929,6 +1929,25 @@ pub enum WorkCommand {
     /// List every piece of work, then every stream: slug, kind, `current` or
     /// `finished`, open threads, keeper or `-`, and name.
     List,
+    /// Hide a channel: it leaves the console's Channels list and every
+    /// count, and stays readable. By the owner (console-api.md, Amendment
+    /// 2026-12-06 (10)); General cannot be hidden.
+    Hide {
+        /// The piece of work or stream.
+        slug: String,
+        /// Who hides it: the owner. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Show a hidden channel in the console's Channels list again. By the
+    /// owner.
+    Show {
+        /// The piece of work or stream.
+        slug: String,
+        /// Who shows it: the owner. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 /// `yard file` (console-api.md, Amendment 2026-12-06 (12)). `begin`,
@@ -4174,6 +4193,18 @@ pub fn execute_store_on(
             command: RoleCommand::Remove { .. },
         } => Err(CliError::NeedsService("role remove")),
         Command::Work {
+            command: command @ (WorkCommand::Hide { slug, by } | WorkCommand::Show { slug, by }),
+        } => {
+            let hide = matches!(command, WorkCommand::Hide { .. });
+            let work = store.set_hidden(slug, hide, named(by)?)?;
+            let text = format!(
+                "{} {}",
+                work.slug,
+                if work.hidden { "hidden" } else { "shown" }
+            );
+            Output::new(work, text)
+        }
+        Command::Work {
             command: WorkCommand::List,
         } => {
             let works = store.works()?;
@@ -4561,6 +4592,10 @@ fn post_command(
         }
         Ok::<_, StoreError>(post)
     });
+    // A refused `--seen` stores nothing: not even the post's files (t-606).
+    if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
+        store.discard_uploads(&ids, from)?;
+    }
     let post = match written {
         Err(StoreError::Stale {
             seen,
@@ -5531,7 +5566,10 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Note { by, .. }
         | Command::Work {
-            command: WorkCommand::Open { by, .. },
+            command:
+                WorkCommand::Open { by, .. }
+                | WorkCommand::Hide { by, .. }
+                | WorkCommand::Show { by, .. },
         }
         | Command::Topic {
             command:
@@ -13966,6 +14004,46 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(world.store.works().unwrap()[0].open, 0);
     }
 
+    #[test]
+    fn work_hide_and_show_store_the_flag_for_the_owner_and_refuse_general_a_role_and_others() {
+        let world = World::new("work-hide");
+        world
+            .yard(&[
+                "work",
+                "open",
+                "--name",
+                "Design",
+                "--slug",
+                "design",
+                "--scope",
+                "All of it",
+                "--by",
+                "surveyor",
+            ])
+            .unwrap();
+        let hide = |verb: &str, slug: &str, by: &str| {
+            world
+                .yard(&["work", verb, slug, "--by", by])
+                .map(|o| o.text)
+        };
+        assert_eq!(hide("hide", "design", "owner").unwrap(), "design hidden");
+        assert!(world.store.work("design").unwrap().hidden);
+        assert_eq!(hide("show", "design", "owner").unwrap(), "design shown");
+        assert!(!world.store.work("design").unwrap().hidden);
+        assert_eq!(hide("hide", "design", "admin").unwrap(), "design hidden");
+        assert!(hide("show", "design", "flywheel").is_err());
+        assert!(
+            world.store.work("design").unwrap().hidden,
+            "a refusal writes nothing"
+        );
+        let general = hide("hide", "general", "owner").unwrap_err().to_string();
+        assert!(general.contains("General"), "{general}");
+        assert!(
+            hide("hide", "flywheel", "owner").is_err(),
+            "a role's page is no channel"
+        );
+    }
+
     fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
         NewPost {
             sender: sender.to_string(),
@@ -14565,6 +14643,104 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             "{on_root}"
         );
         assert_eq!(post_ids(&world), before);
+    }
+
+    /// t-606: a refused `--seen` stores no file row and no bytes.
+    #[test]
+    fn a_stale_seen_with_a_file_stores_no_file() {
+        let mut world = World::new("seen-file-none");
+        for host in world.config.hosts.values_mut() {
+            host.disks.push(crate::gauges::DiskFloor {
+                path: world.dir.to_path_buf(),
+                min_free_gb: 0,
+            });
+        }
+        let page = world.dir.join("page.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let note = ["--to", "all", "--kind", "note", "--text", "n"];
+        let root = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let refused = post(&[
+            "--from",
+            "flywheel",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--text",
+            "B",
+            "--headline",
+            "Pick B",
+            "--seen",
+            "999",
+            "--file",
+            page.to_str().unwrap(),
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(refused, CliError::Store(StoreError::BadSeen(_))),
+            "{refused}"
+        );
+        assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes stored");
+        assert!(world.store.file(1).unwrap().is_none(), "file row stored");
+    }
+
+    /// t-606: a valid but stale `--seen` is refused with its newer post and
+    /// stores no file row and no bytes, with `--file` and with an upload
+    /// yardd was sent (`--file-id`).
+    #[test]
+    fn a_stale_seen_with_a_file_or_an_upload_stores_no_file() {
+        let mut world = World::new("seen-stale-file");
+        for host in world.config.hosts.values_mut() {
+            host.disks.push(crate::gauges::DiskFloor {
+                path: world.dir.to_path_buf(),
+                min_free_gb: 0,
+            });
+        }
+        let page = world.dir.join("page.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let note = ["--to", "all", "--kind", "note", "--text", "n"];
+        let root = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let reply = |who: &str, extra: &[&str]| {
+            post(
+                &[
+                    &["--from", who, "--kind", "reply", "--reply-to", &root][..],
+                    &["--text", "B", "--headline", "Pick B"],
+                    extra,
+                ]
+                .concat(),
+            )
+        };
+        // The surveyor answers after the root: a later --seen root is stale.
+        assert_eq!(reply("surveyor", &[]).unwrap().code, 0);
+        let direct = reply(
+            "flywheel",
+            &["--seen", &root, "--file", page.to_str().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(direct.code, 3, "{}", direct.text);
+        assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes stored");
+        assert!(world.store.file(1).unwrap().is_none(), "file row stored");
+        // Through yardd the upload is stored before the post is sent.
+        let upload = world
+            .store
+            .add_file(
+                "page.html",
+                b"<p>hi</p>",
+                "flywheel",
+                &crate::settings::file_limits(&world.config, &world.store),
+            )
+            .unwrap();
+        let id = upload.id.to_string();
+        let sent = reply("flywheel", &["--seen", &root, "--file-id", &id]).unwrap();
+        assert_eq!(sent.code, 3, "{}", sent.text);
+        assert!(world.store.file(upload.id).unwrap().is_none(), "row kept");
+        assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes kept");
     }
 
     /// A bad `--seen` on a closed topic is the usage error, not `closed`

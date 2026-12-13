@@ -44,6 +44,8 @@ use crate::types::{
 };
 use serde_json::json;
 
+mod strays;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// The name this conductor claims tickets under. One per lane.
@@ -6254,6 +6256,9 @@ impl Conductor<'_> {
                         // for a later pass to adopt.
                         Err(StoreError::Refused { ticket, reason }) => {
                             self.jobs.stop(&key)?;
+                            if is_reviewer(kind) {
+                                self.reset_strays(spec.ticket, job, on)?;
+                            }
                             let log = format!("stopped: {reason}");
                             self.finish_stopped(job, &key, &log)?;
                             return Err(StoreError::Refused { ticket, reason }.into());
@@ -6315,14 +6320,17 @@ impl Conductor<'_> {
         // committed what it left, so the saved head is the one `build.done`
         // or `fix.done` records. A job that did not succeed, or was stopped
         // or blocked, never reaches that commit: its dirty files are saved
-        // now.
+        // now. A review or verify saves nothing: what it left is discarded
+        // and named (pipeline.md, D-640-1).
         let commits_after = state == JobState::Succeeded
             && stopped.is_none()
             && handoff_park.is_none()
             && !matches!(result.output, JobOutput::Blocked(_))
             && spec.conflict.is_none()
             && matches!(kind, JobKind::Build | JobKind::Fix);
-        if !commits_after {
+        if is_reviewer(kind) {
+            self.reset_strays(spec.ticket, job, on)?;
+        } else if !commits_after {
             self.save_wip(spec.ticket, job)?;
         }
         if let Some((_, by)) = stopped {
@@ -6688,7 +6696,18 @@ impl Conductor<'_> {
             _ if cut => CUT,
             _ => {
                 let text = std::fs::read_to_string(&result.log).unwrap_or_default();
-                if session_refused(&text) && self.resumed_lane_job(spec.ticket, job)? {
+                // Claude prints its refusal to resume on stderr, with an
+                // empty final text: the harness's error output counts too.
+                // Read lossily, as `hit_limit` does: a stray invalid byte
+                // beside the refusal must not hide it.
+                let errors = result
+                    .errors
+                    .as_ref()
+                    .and_then(|path| std::fs::read(path).ok())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let refused = session_refused(&text) || session_refused(&errors);
+                if refused && self.resumed_lane_job(spec.ticket, job)? {
                     SESSION_REFUSED
                 } else {
                     match never_reached_model(state, &text) {
@@ -6705,6 +6724,11 @@ impl Conductor<'_> {
             .iter()
             .any(|(k, c, r)| *k == kind && *c == facts.head && spent_by(r))
         {
+            // The retry is spent, but the session is still dead: give it up
+            // so the next author job starts new and does not resume it again.
+            if rule == SESSION_REFUSED {
+                self.store.lane_session_refused(spec.ticket)?;
+            }
             return Ok(None);
         }
         Ok(Some(Event::JobRetried {
@@ -7667,15 +7691,15 @@ fn recorded_by(
     (name, payload)
 }
 
-/// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
-/// verify, which ends with its findings in its form.
 /// Whether a `kind` job's result comes only through `yard job end`: a
 /// review, behaviour review, verify or diagnose has no other reading.
 pub fn ends_only_through_tool(kind: JobKind) -> bool {
     is_reviewer(kind) || kind == JobKind::Diagnose
 }
 
-fn is_reviewer(kind: JobKind) -> bool {
+/// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
+/// verify, which ends with its findings in its form.
+pub fn is_reviewer(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
