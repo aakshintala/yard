@@ -629,7 +629,7 @@ pub(crate) mod tests {
     /// `check_command`.
     #[test]
     fn a_pass_run_after_a_reload_starts_its_check_on_the_new_command() {
-        use crate::ports::job_runner::{JobKind, JobRunner};
+        use crate::ports::job_runner::JobKind;
 
         let dir = TempDir::new("reload", "pass-check");
         let path = write(&dir, |text| text);
@@ -655,34 +655,33 @@ pub(crate) mod tests {
         };
         let fake = std::rc::Rc::new(crate::ports::job_runner::fake::FakeJobRunner::new());
         let checks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        // As `LiveLanes::pass` builds each start's runner: the file in
-        // force then, with the set values over it.
-        let build =
-            |file: &Config| -> Result<Box<dyn JobRunner>, crate::conductor::ConductorError> {
-                let now = crate::settings::in_force(file, &store)?;
-                Ok(Box::new(OrdersChecks {
-                    live: lanes.pass_ports(&now, repo, &host)?.jobs,
-                    fake: fake.clone(),
-                    checks: checks.clone(),
-                }))
-            };
-        // Made as the pass begins, on the file in force before the reload.
-        let jobs = super::super::FreshJobs::new(&live, &build, started.clone()).unwrap();
-        assert_eq!(jobs.check_command().unwrap()[0], "cargo test");
-
+        // The pass begins on the file in force before the reload.
         write(&dir, |text| {
             text.replacen("check = \"cargo test\"", "check = \"make verify\"", 1)
         });
         super::reload(&live, &store, &shared, "admin").unwrap();
         let github = crate::ports::github::fake::FakeGitHub::new();
         let git = crate::ports::git::fake::FakeGit::new();
-        let ports = super::super::Ports {
-            store: &store,
-            github: &github,
-            jobs: &jobs,
-            git: &git,
-        };
-        let report = super::super::run_pass_on(ports, &started, Some(&live), &shared, &host, id);
+        // The production pass wiring, over fake git and GitHub; only what a
+        // local start runs is wrapped, to record the check's order.
+        let report = lanes.pass_on(
+            &store,
+            &started,
+            &started,
+            id,
+            &shared,
+            repo,
+            &host,
+            &github,
+            &git,
+            &|live| {
+                Box::new(OrdersChecks {
+                    live,
+                    fake: fake.clone(),
+                    checks: checks.clone(),
+                })
+            },
+        );
         let kinds: Vec<JobKind> = fake.started().iter().map(|spec| spec.kind).collect();
         assert!(kinds.contains(&JobKind::Check), "{kinds:?} {report:?}");
         assert_eq!(*checks.borrow(), ["make verify"], "{report:?}");
