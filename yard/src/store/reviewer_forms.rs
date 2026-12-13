@@ -33,6 +33,11 @@ use crate::types::FindingId;
 struct ReviewItem {
     text: String,
     cause: Cause,
+    /// The change does not fix its repo's red main: set only on a review of
+    /// a `fixes_main` ticket while main is red (order.md, Amendment
+    /// 2026-12-12).
+    #[serde(default)]
+    blocks_main: bool,
 }
 
 /// A verify's word on one finding it was sent.
@@ -96,6 +101,35 @@ fn decode_fields(form: &Value, fields: &[&str]) -> Vec<String> {
 
 /// The findings of a review's form, or one line per fault.
 pub fn review_findings(form: &Value) -> Result<Vec<(String, Cause)>, Vec<String>> {
+    review_items(form).map(|items| {
+        items
+            .into_iter()
+            .map(|item| (item.text, item.cause))
+            .collect()
+    })
+}
+
+/// A review's form as the conductor records it: its findings, and the
+/// places of those marked `blocks_main`; or one line per fault.
+pub fn review_output(form: &Value) -> Result<JobOutput, Vec<String>> {
+    let items = review_items(form)?;
+    let blocks_main = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.blocks_main)
+        .map(|(n, _)| n)
+        .collect();
+    let findings = items
+        .into_iter()
+        .map(|item| (item.text, item.cause))
+        .collect();
+    Ok(JobOutput::Review {
+        findings,
+        blocks_main,
+    })
+}
+
+fn review_items(form: &Value) -> Result<Vec<ReviewItem>, Vec<String>> {
     let findings = form.get("findings").cloned().unwrap_or(Value::Null);
     let items: Vec<ReviewItem> = serde_json::from_value(findings).map_err(|error| {
         shape(
@@ -119,10 +153,7 @@ pub fn review_findings(form: &Value) -> Result<Vec<(String, Cause)>, Vec<String>
         }
     }
     match faults.is_empty() {
-        true => Ok(items
-            .into_iter()
-            .map(|item| (item.text, item.cause))
-            .collect()),
+        true => Ok(items),
         false => Err(faults),
     }
 }
@@ -323,6 +354,27 @@ mod tests {
             faults("review", "findings", &none, &[]),
             vec!["outcome `findings`: the form leaves no finding open; end with `approved`"]
         );
+    }
+
+    /// A finding may say the change does not fix red main: its place is
+    /// kept, and a finding without the field blocks nothing.
+    #[test]
+    fn a_review_form_marks_the_findings_that_block_main() {
+        let form = json!({"findings": [
+            {"text": "a.rs:1: unrelated", "cause": "implementation"},
+            {"text": "a.rs:2: main's test still fails", "cause": "implementation", "blocks_main": true},
+        ]});
+        assert!(faults("review", "findings", &form, &[]).is_empty());
+        match review_output(&form).unwrap() {
+            JobOutput::Review {
+                findings,
+                blocks_main,
+            } => {
+                assert_eq!(findings.len(), 2);
+                assert_eq!(blocks_main, vec![1]);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// What the `yard-review` block refused, the form refuses, naming its
