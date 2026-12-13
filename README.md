@@ -4,7 +4,9 @@ Yard is the software factory that builds [Fiber](https://github.com/aakshintala/
 
 It is built for one person's use, not as a product. The general version of these ideas is planned for Fiber 2 ([spec](https://github.com/aakshintala/fiber-v002-spec)). This README is for anyone curious about how it works.
 
-![The console on the Mac: a channel of threads between the roles and the owner](docs/images/mac-channel.png)
+![Design mock of the console on the Mac: a channel of threads between the roles and the owner](docs/images/mac-channel.png)
+
+*Design mock: the console on the Mac, showing one channel of threads between the roles and the owner.*
 
 ## The ideas
 
@@ -24,7 +26,9 @@ It is built for one person's use, not as a product. The general version of these
 
 **Any harness.** Jobs run on Claude Code, pi, Fiber or Muse behind one harness layer, which starts, resumes, messages and logs each session.
 
-![One ticket's page: what it is for, its checklist, and every step it took](docs/images/mac-ticket.png)
+![Design mock of one ticket's page: what it is for, its checklist, and every step it took](docs/images/mac-ticket.png)
+
+*Design mock: one ticket's page, with its checklist and every step it took.*
 
 ## How a ticket moves
 
@@ -44,7 +48,9 @@ flowchart LR
 
 A step that can't go on parks the ticket for a named role or the owner. Builds and checks take a slot from a per-machine cap, separate from the cap on how many tickets run at once. The full path, with its rules, is [spec section 4.4](yard/docs/spec.md) and [pipeline.md](yard/docs/design/pipeline.md).
 
-![The System page: what is running, what is parked, and the health of each machine](docs/images/mac-system.png)
+![Design mock of the System page: what is running, what is parked, and the health of each machine](docs/images/mac-system.png)
+
+*Design mock: the System page, showing what is running, what is parked and the health of each machine.*
 
 ## The parts
 
@@ -60,9 +66,11 @@ A step that can't go on parks the ticket for a named role or the owner. Builds a
 | Console | The owner's web app | `yard/console/` |
 | App | A native Mac and iPhone client of the console, in Rust on [Rune](https://github.com/anomalyco/rune) | `app/` |
 
-![The app on the iPhone: home, a thread and the inbox](docs/images/phone.png)
+![Design mock of the console at phone width: home, a thread and the inbox](docs/images/phone.png)
 
-All the data in these screenshots is made up. They come from the design mocks in [`yard/docs/design/mocks/`](yard/docs/design/mocks/).
+*Design mock: the console at phone width, showing home, a thread and the inbox.*
+
+These are design mocks, not screenshots of the running system, and all their data is made up. The mocks are in [`yard/docs/design/mocks/`](yard/docs/design/mocks/).
 
 ## Read more
 
