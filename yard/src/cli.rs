@@ -2077,6 +2077,36 @@ pub enum RoleCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Add a role with no restart: write `roles.d/<name>.toml` and
+    /// `roles.d/<name>.md` beside yard.toml, check the whole config and
+    /// reload it. A failed check leaves no file. Issues no token. Appends
+    /// `role.added`. Admin only.
+    Add {
+        /// 1 to 32 bytes of a-z, 0-9 and -, starting with a letter: not a
+        /// configured role, nor owner, admin, yardd, all, lane, worker or
+        /// review.
+        name: String,
+        /// The charter file, with a `## May decide` section; copied to
+        /// `roles.d/<name>.md`. `-` reads it from stdin.
+        #[arg(long)]
+        charter: PathBuf,
+        /// A model name `[models]` lists or `[[models.pool]]` holds: its
+        /// entry becomes the role's `model`.
+        #[arg(long)]
+        model: String,
+        /// The role's `max_tokens_per_day`. Required.
+        #[arg(long)]
+        max_tokens_per_day: u64,
+    },
+    /// Remove a role whose table is in `roles.d`, with no restart: move its
+    /// two files to `roles.d/removed/`, reload, revoke its tokens and close
+    /// the open topics addressed to it. Refused while it has a running
+    /// activation, takes an open park or holds an open commitment. Appends
+    /// `role.removed`. Admin only.
+    Remove {
+        /// The role.
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -3441,6 +3471,23 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         let files = crate::import::read_park_dir(&dir)?;
         stdin = serde_json::to_string(&files)?;
     }
+    // A new role's charter goes as its text: yardd opens no caller's path.
+    if let Command::Role {
+        command: RoleCommand::Add { charter, .. },
+    } = &mut command
+    {
+        stdin = match charter.as_os_str() == "-" {
+            true => {
+                let mut text = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut text)
+                    .map_err(CliError::Body)?;
+                text
+            }
+            false => std::fs::read_to_string(&*charter).map_err(CliError::Body)?,
+        };
+        *charter = PathBuf::from("-");
+    }
     // A picture is bytes, not text: it goes as base64, refused here when it
     // is over the limit, so it never outgrows the request.
     if let Command::Role {
@@ -4172,6 +4219,12 @@ pub fn execute_store_on(
         Command::Role {
             command: RoleCommand::Picture { file, clear, by },
         } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
+        Command::Role {
+            command: RoleCommand::Add { .. },
+        } => Err(CliError::NeedsService("role add")),
+        Command::Role {
+            command: RoleCommand::Remove { .. },
+        } => Err(CliError::NeedsService("role remove")),
         Command::Work {
             command: WorkCommand::List,
         } => {

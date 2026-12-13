@@ -11,13 +11,15 @@
 5950 yard/console/app.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2050 yard/console/browser.test.js
-# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-3197 yard/docs/design/console-api.md
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# raised for console-api Amendment 27 (park post copy)
+# t-255: question cards grew this file
+3272 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 5841 yard/src/activations.rs
 4964 yard/src/brief.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-17850 yard/src/cli.rs
+17903 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 9105 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -31,11 +33,11 @@
 2464 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2723 yard/src/ports/github/live/tests.rs
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3572 yard/src/ports/job_runner/live.rs
+# t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
+3577 yard/src/ports/job_runner/live.rs
 6849 yard/src/ports/job_runner/live/tests.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-2208 yard/src/service/authz.rs
+2216 yard/src/service/authz.rs
 1678 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
@@ -48,7 +50,7 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2653 yard/src/service/mod.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-3318 yard/src/service/server.rs
+3359 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 3025 yard/src/service/workers.rs
@@ -66,7 +68,7 @@
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 2307 yard/src/store/parks.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-6146 yard/src/store/posts.rs
+6153 yard/src/store/posts.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 1870 yard/src/store/standup.rs
 2716 yard/src/store/tickets.rs

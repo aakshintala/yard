@@ -1174,6 +1174,13 @@ impl Store {
             && addressee != "all"
         {
             check_name(addressee)?;
+            // A removed role's name is no addressee (roles.md, Amendment
+            // 2026-12-09): a post to it would sit unread.
+            if !self.is_role(addressee) && self.role_was_removed(addressee)? {
+                return Err(StoreError::Board(format!(
+                    "{addressee} was removed as a role: it is not a configured role"
+                )));
+            }
         }
         for name in tags.iter().chain(cc) {
             check_name(name)?;
