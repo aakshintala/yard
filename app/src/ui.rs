@@ -67,6 +67,9 @@ pub mod compose;
 pub mod mark;
 pub mod signin;
 
+#[cfg(test)]
+mod foot_tests;
+
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";
 /// The settings key of the kept origin.
