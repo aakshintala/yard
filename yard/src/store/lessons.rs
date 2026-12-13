@@ -1320,6 +1320,7 @@ mod tests {
             | ParkReason::Denied
             | ParkReason::HostLost
             | ParkReason::HostFit
+            | ParkReason::ReadyFailed
             | ParkReason::WorkflowEdit
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound

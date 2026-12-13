@@ -362,6 +362,19 @@ Started first only within a milestone. Milestone order stays strict, but a start
 - [ ] An urgent unstarted ticket still sorts before a normal started one, and a fix for red main before both (tests).
 - [ ] Two started tickets keep milestone order, then id (test).
 
+## Amendment 2026-12-12: the fix of a red main goes first for a build slot and gets one review round
+
+From DECISION-trial-1, ratified by design on 12-12 (t-623). While main was red, a fix for it waited like any other ticket.
+
+### The rule
+
+While a ticket carries `fixes_main` and its repo's main is red (as section 4 reads it for effective priority):
+
+- A build of the ticket (a check, or a lane's `yard slot run`) takes the next free build slot of its host ahead of every waiting build without the mark, on any host it fits. A build without the mark that would fit waits with `build_slot` cause `main_fix` while such a fix waits and would fit too. A fix the host does not fit (its repo's ceiling, memory, disk) holds nobody back. The fix goes ahead of a merge check too, though a merge check otherwise goes ahead of every build (worker.md section 6). Whether a waiting build is a fix is read again while it waits, about once a second: a mark cleared or a green main puts it back in the plain order, and a mark set since takes it to the front. Section 3's rejection of ordering build slots by priority stands for every other ticket.
+- It gets one review round: review-rounds.md, Amendment 2026-12-12. Only findings marked `blocks_main` go to a fix; the rest become follow-up tickets.
+
+When main is green or the mark is cleared, the ticket's builds wait in the plain order again and its findings take the normal rounds. The PR still passes the required `check`; nothing here skips CI.
+
 ## Amendment 2026-12-12: whether a red main holds merges is the repo's
 
 ### Why
@@ -397,3 +410,43 @@ Done when:
 - [ ] With `true`, every existing red-main test passes unchanged.
 - [ ] `yard status` shows `red, merges not held`. repos.md section 4 and contracts.md Service name the key.
 
+
+## Amendment 2026-12-12 (2): upkeep has its own milestone
+
+### Why
+
+The 12-10 amendment sends every flaky test and every real bug in shared code to the first milestone. Yard files those on itself faster than they merge: in the two days to 12-12, 54 tickets entered yard's first milestone and about 25 merged from it. Its count stopped saying how much is left, and the tickets that slow every lane waited among tickets that slow none.
+
+### The rule
+
+The first row of the 12-10 amendment's table becomes two rows. The other rows stand.
+
+| Finding | Outcome |
+|---|---|
+| Real, in shared code or a flaky test, and it costs lanes now: it has cost a ticket a review or fix round, failed a ticket's check, or held a lane | The first milestone, `normal` |
+| Real, in shared code or a flaky test, and it has cost no ticket yet | The repo's upkeep milestone, `low` |
+
+Yard's upkeep milestone is `upkeep`. A repo with no upkeep milestone keeps the 12-10 row.
+
+A ticket in the upkeep milestone moves to the first milestone, at `normal`, the first time it costs a ticket a round, fails a ticket's check or holds a lane. A flake's second sighting counts. The role that sees it moves it, with `yard ticket milestone` and `yard ticket priority`.
+
+The upkeep milestone ranks after the milestones of feature work and before any milestone of deferred work (`yard milestone rank`). Section 3 sorts milestone before level, so a `low` ticket in an earlier milestone starts before a `normal` one in a later: an upkeep milestone ranked earlier would hold every later feature ticket behind work that never ends.
+
+Bugs are still filed every time. The upkeep milestone's open count, and whether it grows, is the measure of whether upkeep keeps up.
+
+### Not built: goals and streams
+
+Two larger designs were weighed and left until the data asks for them:
+
+- Goals scoped by blocker edges: a goal is a target ticket, its scope every open ticket that blocks it, and its longest chain starts first. Revisit when a goal's blocker chains are too long to order by reading its list.
+- Streams with capacity shares: each stream (a path, upkeep, a feature track, a repo) takes a configured share of lane starts, and a share it cannot use goes to the others. Revisit when a milestone gets no lane for a week while it has ready tickets.
+
+### Rejected
+
+Ranking the upkeep milestone second, after the first milestone: its work never ends, so with milestone sorting before level it would take every lane the first milestone leaves. Filing a bug only once it has cost a ticket a round: a sighting not filed is lost, and the second sighting is what moves a ticket up.
+
+### Tickets
+
+### O11. The triage post names the upkeep milestone
+
+- [ ] O8's post to the triage role names both amendments, "Amendment 2026-12-10: every bug leaves triage with a milestone" and "Amendment 2026-12-12 (2): upkeep has its own milestone", and lists the outcomes as this amendment's table gives them (test on the post text).

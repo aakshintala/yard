@@ -15,6 +15,7 @@ pub mod hosts;
 mod lines;
 pub mod owner;
 pub mod reload;
+pub mod roles_d;
 pub mod server;
 pub mod slot;
 pub mod tokens;
@@ -698,16 +699,27 @@ pub fn run_pass_on(
         github: ports.github,
         redactor: &redactor,
     };
+    // Read at the merge from the config in force then, so a reload of
+    // `red_main_holds_merges` is seen by a pass already running.
+    let red_main_holds = |repo: &str| {
+        let now = live.map(crate::config::Live::get);
+        now.as_deref()
+            .unwrap_or(config)
+            .repos
+            .get(repo)
+            .is_none_or(|settings| settings.red_main_holds_merges)
+    };
     let github = HoldMerges {
         github: &redacted,
         shared,
         wait: Duration::from_secs(config.service.wait_secs),
         pass: Some((ports.store, ticket)),
+        red_main_holds: &red_main_holds,
     };
     let repo = ports.store.ticket(ticket)?.repo;
     let need = |id: TicketId| {
         let now = live.map(crate::config::Live::get);
-        gate::Need::of(now.as_deref().unwrap_or(config), &repo, id)
+        gate::Need::of_ticket(now.as_deref().unwrap_or(config), ports.store, &repo, id)
     };
     let clear_one = |ticket: TicketId| {
         let repo = ports.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
@@ -825,12 +837,16 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         receipt_days: settings.map_or(0, |repo| repo.receipt_days),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
         merge_lock_lease: config.merge_lock_lease(),
+        pull_requests: settings
+            .map(|repo| repo.pull_requests.clone())
+            .unwrap_or_default(),
         check_timeout: settings.map_or_else(
             || config.check_timeout(),
             |repo| config.repo_check_timeout(repo),
         ),
         migrations: settings.and_then(|repo| repo.migrations.clone()),
         pr_template: config.templates.pr(repo).clone(),
+        briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
@@ -945,6 +961,7 @@ pub fn reserve_unfinished(
             disk_gb: hold.disk_gb,
             hold_secs: None,
             claim_within: None,
+            fix: false,
             first: false,
         };
         slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));

@@ -162,6 +162,12 @@ pub struct Facts {
     /// How many times GitHub refused the merge since the last
     /// `merge_refused` park.
     pub merge_refusals: u32,
+    /// Yard marked the draft PR ready (`pr.ready`): heads wait for
+    /// `required_checks` from here on.
+    pub marked_ready: bool,
+    /// Marking the PR ready failed once on an error that may clear, since
+    /// the last `pr.ready` or `unparked`.
+    pub ready_retried: bool,
     /// The pushed commit and GitHub's message of the last refusal.
     pub refused: Option<(CommitSha, String)>,
     /// A merge of main that conflicted and was sent to a fix job, not yet
@@ -802,6 +808,11 @@ impl Facts {
                     facts.clear_reviews();
                 }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
+                Event::PrMarkedReady { .. } => {
+                    facts.marked_ready = true;
+                    facts.ready_retried = false;
+                }
+                Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
@@ -1054,6 +1065,14 @@ impl Facts {
                     facts.fix_unverified = !unquoted.is_empty();
                     facts.unquoted = unquoted;
                 }
+                // A deferred finding is closed for good, as a settled one
+                // is: a later verify that names it does not open it again.
+                Event::FindingDeferred { finding, .. } => {
+                    facts.settled.push(*finding);
+                    facts.open_findings.retain(|id| id != finding);
+                    facts.surveyor.retain(|id| id != finding);
+                    facts.left_open.retain(|(id, _)| id != finding);
+                }
                 Event::FindingsSettled { findings, .. } => {
                     facts.settled.extend(findings.iter().copied());
                     facts.open_findings.retain(|id| !findings.contains(id));
@@ -1284,6 +1303,7 @@ impl Facts {
                     if facts.fix_owed == Some(ParkReason::Surveyor) && facts.answering.is_none() {
                         facts.answering = ruling.clone().or(surveyor_fix);
                     }
+                    facts.ready_retried = false;
                     match facts.held_park.take() {
                         Some(ParkReason::MergeRefused) => facts.merge_refusals = 0,
                         Some(ParkReason::FindingStuck) => facts.left_open.clear(),
@@ -2054,6 +2074,7 @@ mod tests {
             conflicting: false,
             merge_commit: None,
             behind: false,
+            draft: false,
         })
     }
 
@@ -3542,6 +3563,7 @@ mod tests {
         let behind = match pr_read("c1", PrState::Open, &[CheckState::Passed]) {
             PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
                 behind: true,
+                draft: false,
                 ..snapshot
             }),
             other => other,
@@ -3559,6 +3581,7 @@ mod tests {
         let behind_with = |state| match pr_read("c1", PrState::Open, &[state]) {
             PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
                 behind: true,
+                draft: false,
                 ..snapshot
             }),
             other => other,
@@ -3581,6 +3604,7 @@ mod tests {
             conflicting: true,
             merge_commit: None,
             behind: false,
+            draft: false,
         })
     }
 

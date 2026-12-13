@@ -129,6 +129,143 @@ pub struct Config {
     /// One pointer, so a config held by value stays its old size.
     #[serde(skip)]
     pub file: std::sync::Arc<(String, PathBuf)>,
+    /// The roles whose table is a file in [`ROLES_DIR`] beside the config
+    /// file, each with that file (`docs/design/roles.md`, Amendment
+    /// 2026-12-09). Empty when parsed from text.
+    #[serde(skip)]
+    pub role_files: BTreeMap<String, PathBuf>,
+}
+
+/// The directory beside the config file that holds one file per role's
+/// table, `<name>.toml`, and its charter, `<name>.md`
+/// (`docs/design/roles.md`, Amendment 2026-12-09).
+pub const ROLES_DIR: &str = "roles.d";
+
+/// The `.toml` files of `dir`, by role name in name order: none when `dir`
+/// does not exist. Subdirectories (`removed/`) are not read.
+fn role_files(dir: &Path) -> std::io::Result<BTreeMap<String, PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error),
+    };
+    let mut files = BTreeMap::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "toml")
+            && path.is_file()
+            && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+        {
+            files.insert(name.to_string(), path.clone());
+        }
+    }
+    Ok(files)
+}
+
+/// `value` as TOML writes it inline: a table as `{ k = v }`, so a nested
+/// table stays on its key's line.
+pub fn inline(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => {
+            let mut out = String::from("\"");
+            for c in text.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\t' => out.push_str("\\t"),
+                    '\r' => out.push_str("\\r"),
+                    c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        }
+        toml::Value::Integer(n) => n.to_string(),
+        toml::Value::Float(f) if f.is_nan() => "nan".to_string(),
+        toml::Value::Float(f) if f.is_infinite() => {
+            (if *f > 0.0 { "inf" } else { "-inf" }).to_string()
+        }
+        toml::Value::Float(f) => format!("{f:?}"),
+        toml::Value::Boolean(b) => b.to_string(),
+        toml::Value::Datetime(at) => at.to_string(),
+        toml::Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(inline).collect();
+            format!("[{}]", items.join(", "))
+        }
+        toml::Value::Table(table) => {
+            let keys: Vec<String> = table
+                .iter()
+                .map(|(key, value)| format!("{} = {}", live::key_name(key), inline(value)))
+                .collect();
+            match keys.is_empty() {
+                true => "{}".to_string(),
+                false => format!("{{ {} }}", keys.join(", ")),
+            }
+        }
+    }
+}
+
+/// The config file's `text` with each role file of `dir` after it as the
+/// `[roles.<name>]` table it holds, and those files by role name. A file
+/// that does not parse as one role's table fails here, naming it; a name
+/// that is also a `[roles.<name>]` table of the config file at `path` fails,
+/// naming both.
+fn with_role_files(
+    text: &str,
+    path: &Path,
+    dir: &Path,
+) -> Result<(String, BTreeMap<String, PathBuf>), ConfigError> {
+    let files = role_files(dir).map_err(|source| ConfigError::Read {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    // A config file that does not parse fails on its own text, with its line.
+    let table = match text.parse::<toml::Table>() {
+        Ok(table) if !files.is_empty() => table,
+        _ => return Ok((text.to_string(), BTreeMap::new())),
+    };
+    let in_file = table.get("roles").and_then(toml::Value::as_table);
+    let mut combined = text.to_string();
+    for (name, file) in &files {
+        let parse = |source: toml::de::Error| ConfigError::Parse {
+            path: file.clone(),
+            source: Box::new(source),
+        };
+        if in_file.is_some_and(|roles| roles.contains_key(name)) {
+            return Err(ConfigError::Roles {
+                path: path.to_path_buf(),
+                message: format!(
+                    "role {name} is in both {} ([roles.{name}]) and {}: keep one",
+                    path.display(),
+                    file.display()
+                ),
+            });
+        }
+        if STANDUP_KEYS.contains(&name.as_str()) {
+            return Err(ConfigError::Roles {
+                path: file.clone(),
+                message: format!("{name} is a key of [roles], not a role's name"),
+            });
+        }
+        let body = std::fs::read_to_string(file).map_err(|source| ConfigError::Read {
+            path: file.clone(),
+            source,
+        })?;
+        let role: toml::Table = body.parse().map_err(parse)?;
+        // Read alone first, so a bad key is named in its own file.
+        toml::Value::Table(role.clone())
+            .try_into::<Role>()
+            .map_err(parse)?;
+        // One header, then each key with its value inline: a nested table
+        // stays inside the role's.
+        combined.push_str(&format!("\n[roles.{}]\n", live::key_name(name)));
+        for (key, value) in &role {
+            combined.push_str(&format!("{} = {}\n", live::key_name(key), inline(value)));
+        }
+    }
+    Ok((combined, files))
 }
 
 /// `[tools]` (`docs/design/worker.md`, section 9).
@@ -1634,6 +1771,18 @@ pub struct Repo {
     /// merges. Absent: no release run holds anything, and none is read.
     #[serde(default)]
     pub release_hold: Option<ReleaseHold>,
+    /// Whether a red main holds the repo's merges, all but a `fixes_main`
+    /// ticket's (order.md, Amendment 2026-12-12). `false` turns off the
+    /// hold alone: main is still red by `main_checks`, alerts, orders its
+    /// fix first and lets a head that fails only main's checks wait
+    /// `main_red`. Default `true`.
+    #[serde(default = "default_red_main_holds_merges")]
+    pub red_main_holds_merges: bool,
+    /// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9):
+    /// whether yard opens the repo's PRs as drafts, with which labels, and
+    /// the checks a draft's head is judged against. Absent: PRs open ready.
+    #[serde(default)]
+    pub pull_requests: PullRequests,
     /// `[repos.<repo>.second_review]` (move.md, "A second review for named
     /// paths"): the path prefixes whose change waits at merge for a review
     /// from a third model family or the approval of `role`. Absent: no head
@@ -1665,6 +1814,11 @@ pub struct Repo {
     pub ticket_template: Option<PathBuf>,
     #[serde(default)]
     pub pr_template: Option<PathBuf>,
+    /// This repo's own briefs directory (repos.md, "A repo's own briefs"),
+    /// resolved as `[jobs] briefs` is: a file in it wins over the same file
+    /// in `[jobs] briefs` for jobs of this repo's tickets. Unset: none.
+    #[serde(default)]
+    pub briefs: Option<PathBuf>,
     /// Where a build a job runs through `yard slot run` keeps its output
     /// (repos.md section 3): `slot`, the slot's directory through
     /// `check_env`; `worktree`, the lane's worktree, taking only the slot.
@@ -1685,6 +1839,10 @@ pub enum JobBuildDir {
     Worktree,
 }
 
+fn default_red_main_holds_merges() -> bool {
+    true
+}
+
 fn default_receipt_days() -> u32 {
     3
 }
@@ -1703,6 +1861,59 @@ pub struct ReleaseHold {
     /// Empty: every run of a listed event counts.
     #[serde(default)]
     pub jobs: Vec<String>,
+}
+
+/// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequests {
+    /// Open each PR as a draft, and mark it ready once the last review round
+    /// ends with no open finding.
+    #[serde(default)]
+    pub draft: bool,
+    /// Labels a PR is opened with, so a workflow that reads one sees it from
+    /// the first run.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// The checks a draft's head is judged against, in place of
+    /// `required_checks`, until yard marks the PR ready.
+    #[serde(default)]
+    pub draft_checks: Vec<String>,
+}
+
+impl PullRequests {
+    /// Why the setting cannot be used: `draft` with no `draft_checks`
+    /// (D-631-1), or an empty name in a list.
+    fn check(&self) -> Result<(), String> {
+        if self.draft && self.draft_checks.is_empty() {
+            return Err(
+                "draft = true needs draft_checks: the checks a draft's head is judged \
+                        against"
+                    .into(),
+            );
+        }
+        if self.labels.iter().any(|label| label.trim().is_empty()) {
+            return Err("labels holds an empty name".into());
+        }
+        if self
+            .draft_checks
+            .iter()
+            .any(|check| check.trim().is_empty())
+        {
+            return Err("draft_checks holds an empty name".into());
+        }
+        Ok(())
+    }
+
+    /// The checks a head is judged against: `draft_checks` while GitHub shows
+    /// the PR as a draft, else `required`. A PR that is ready is judged on
+    /// `required` however it became ready.
+    pub fn expected<'a>(&'a self, required: &'a [String], is_draft: bool) -> &'a [String] {
+        match self.draft && is_draft {
+            true => &self.draft_checks,
+            false => required,
+        }
+    }
 }
 
 fn default_release_events() -> Vec<String> {
@@ -2838,6 +3049,8 @@ pub enum ConfigError {
     },
     #[error("config {path}: {message}")]
     Template { path: PathBuf, message: String },
+    #[error("config {path}: {message}")]
+    Roles { path: PathBuf, message: String },
 }
 
 /// Names that are not roles: the owner, yardd's own uid and every
@@ -3142,6 +3355,28 @@ impl Config {
             .collect()
     }
 
+    /// What a load from a file warns about until each role's table is
+    /// moved: one line per `[roles.<name>]` table in the config file, naming
+    /// the role and the file it moves to (`docs/design/roles.md`, Amendment
+    /// 2026-12-09). None for a config parsed from text.
+    pub fn move_warnings(&self) -> Vec<String> {
+        if self.source.is_none() {
+            return Vec::new();
+        }
+        self.roles
+            .iter()
+            .flatten()
+            .map(|(name, _)| name)
+            .filter(|name| !self.role_files.contains_key(*name))
+            .map(|name| {
+                format!(
+                    "role {name}'s table is in the config file: move it to \
+                     {ROLES_DIR}/{name}.toml (deploy/INSTALL.md, \"Moving a role to roles.d\")"
+                )
+            })
+            .collect()
+    }
+
     /// What an upload may be: `[console]`'s file settings, or their
     /// defaults with no console, and the floor of the disk `files/` is on:
     /// the `[[disks]]` entry, of a host that runs in `yardd` (no
@@ -3274,6 +3509,7 @@ impl Config {
             source,
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
+        let (text, role_files) = with_role_files(&text, path, &base.join(ROLES_DIR))?;
         let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
@@ -3294,7 +3530,8 @@ impl Config {
             message,
         })?;
         config.source = Some(absolute);
-        for warning in config.warnings() {
+        config.role_files = role_files;
+        for warning in config.warnings().into_iter().chain(config.move_warnings()) {
             eprintln!("yard: config {}: {warning}", path.display());
         }
         // It parsed as a config, so it parses as a table.
@@ -3356,6 +3593,9 @@ impl Config {
                     serde::de::Error::custom(format!("[repos.{name:?}.release_hold] {error}"))
                 })?;
             }
+            repo.pull_requests.check().map_err(|error| {
+                serde::de::Error::custom(format!("[repos.{name:?}.pull_requests] {error}"))
+            })?;
             if let Some(second) = &repo.second_review {
                 second.check().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
@@ -3490,9 +3730,13 @@ impl Config {
             resolve(path);
         }
         for repo in config.repos.values_mut() {
-            for path in [&mut repo.ticket_template, &mut repo.pr_template]
-                .into_iter()
-                .flatten()
+            for path in [
+                &mut repo.ticket_template,
+                &mut repo.pr_template,
+                &mut repo.briefs,
+            ]
+            .into_iter()
+            .flatten()
             {
                 resolve(path);
             }
@@ -3758,6 +4002,22 @@ impl Config {
             .collect()
     }
 
+    /// The entry named `model` that `[models]` lists or `[[models.pool]]`
+    /// holds, the pool's first: what `yard role add --model` puts in a new
+    /// role's `model` (`docs/design/roles.md`, Amendment 2026-12-09).
+    pub fn model_entry(&self, model: &str) -> Option<Model> {
+        let steps = self.models.steps();
+        let listed = steps
+            .iter()
+            .flat_map(|(_, step)| Tier::ALL.iter().flat_map(|tier| step.get(*tier)));
+        self.models
+            .pool
+            .iter()
+            .chain(listed)
+            .find(|entry| entry.model == model)
+            .cloned()
+    }
+
     /// Every model of every list, `[models]` and the roles', is served by
     /// exactly one harness, and every harness is one yard can drive.
     fn check_harnesses(&self) -> Result<(), String> {
@@ -3808,6 +4068,14 @@ impl Config {
 
     pub fn check_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.check_timeout_secs)
+    }
+
+    /// The briefs a job of a ticket in `repo` reads: `[jobs] briefs`, with
+    /// the repo's own `briefs` over it, file by file (repos.md, "A repo's
+    /// own briefs"). A repo not configured reads `[jobs] briefs` alone.
+    pub fn briefs_for(&self, repo: &str) -> crate::briefs::Briefs {
+        let own = self.repos.get(repo).and_then(|repo| repo.briefs.as_deref());
+        crate::briefs::Briefs::new(&self.jobs.briefs, own)
     }
 
     /// `repo`'s check timeout, or the global one.
@@ -4223,6 +4491,79 @@ mod tests {
         );
         let config = Config::parse(&listed, Path::new("")).unwrap();
         assert_eq!(config.milestones()["example/widgets"], ["v1", "v2", "v1"]);
+    }
+
+    /// Order O10: `red_main_holds_merges` loads, default `true`.
+    #[test]
+    fn red_main_holds_merges_loads_and_defaults_to_true() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert!(config.repos["example/widgets"].red_main_holds_merges);
+
+        let off = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            "main_checks = [\"ci\"]\nred_main_holds_merges = false\n",
+            1,
+        );
+        assert_ne!(off, text);
+        let config = Config::parse(&off, Path::new("")).unwrap();
+        assert!(!config.repos["example/widgets"].red_main_holds_merges);
+    }
+
+    /// F9: `pull_requests` loads with its defaults, a full table loads, and
+    /// `draft` with no `draft_checks` is refused naming the table (D-631-1).
+    #[test]
+    fn pull_requests_load_and_a_draft_with_no_draft_checks_is_refused() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].pull_requests,
+            PullRequests::default()
+        );
+        let with =
+            |table: &str| format!("{text}\n[repos.\"example/widgets\".pull_requests]\n{table}");
+        let config = Config::parse(
+            &with("draft = true\nlabels = [\"mutants\"]\ndraft_checks = [\"CI (draft)\"]\n"),
+            Path::new(""),
+        )
+        .unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].pull_requests,
+            PullRequests {
+                draft: true,
+                labels: vec!["mutants".to_string()],
+                draft_checks: vec!["CI (draft)".to_string()],
+            }
+        );
+        for (table, names) in [
+            ("draft = true\n", "draft_checks"),
+            ("draft = true\ndraft_checks = []\n", "draft_checks"),
+            ("labels = [\"\"]\n", "labels"),
+            ("draft = true\ndraft_checks = [\" \"]\n", "draft_checks"),
+            ("ready = true\n", "ready"),
+        ] {
+            let error = Config::parse(&with(table), Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(names), "{table}: {error}");
+        }
+        // Labels and draft checks alone, with no draft, load: nothing reads
+        // the checks, and the labels go on a PR opened ready.
+        let config = Config::parse(&with("labels = [\"mutants\"]\n"), Path::new("")).unwrap();
+        assert!(!config.repos["example/widgets"].pull_requests.draft);
+    }
+
+    #[test]
+    fn a_head_is_judged_against_draft_checks_only_while_an_unmarked_draft() {
+        let required = vec!["CI".to_string()];
+        let draft = PullRequests {
+            draft: true,
+            labels: Vec::new(),
+            draft_checks: vec!["CI (draft)".to_string()],
+        };
+        assert_eq!(draft.expected(&required, true), ["CI (draft)"]);
+        assert_eq!(draft.expected(&required, false), ["CI"]);
+        assert_eq!(PullRequests::default().expected(&required, true), ["CI"]);
     }
 
     /// F5: `second_review` loads with `paths` and `role`; the gate adds the
@@ -4715,6 +5056,8 @@ mod tests {
             import: Import::default(),
             export: Export::default(),
             release_hold: None,
+            red_main_holds_merges: true,
+            pull_requests: PullRequests::default(),
             second_review: None,
             lanes: None,
             builds: None,
@@ -4723,6 +5066,7 @@ mod tests {
             receipt_days: 3,
             ticket_template: None,
             pr_template: None,
+            briefs: None,
             job_build_dir: JobBuildDir::Slot,
             cache_max_gb: None,
         };
@@ -4974,6 +5318,33 @@ mod tests {
         let (name, fiber) = config.harness_for("fiber/provider/model").unwrap();
         assert_eq!(name, "fiber");
         assert!(!fiber.carries_env);
+        let (name, muse) = config.harness_for("muse/muse-spark-1.3").unwrap();
+        assert_eq!(name, "muse");
+        assert_eq!(muse.program, "muse");
+    }
+
+    /// A Muse model loads with `[harness.muse]` and fails without it.
+    #[test]
+    fn a_muse_model_needs_the_muse_harness() {
+        let text = testing::text("yard.db").replacen(
+            "model = \"model-b\"",
+            "model = \"muse/muse-spark-1.3\"",
+            1,
+        );
+        assert!(Config::parse(&text, Path::new("")).is_ok());
+        let without = text.replacen(
+            "[harness.muse]\nprogram = \"muse\"\nmodels = [\"muse/\"]\n",
+            "",
+            1,
+        );
+        assert_ne!(without, text);
+        let error = Config::parse(&without, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("model \"muse/muse-spark-1.3\" is served by no harness"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -6271,6 +6642,25 @@ mod tests {
             assert!(path.is_absolute(), "{}", path.display());
             assert_eq!(*path, dir.join(relative));
         }
+    }
+
+    /// repos.md, "A repo's own briefs": a repo's `briefs` resolves beside
+    /// the config as `[jobs] briefs` does, and only that repo's jobs read it.
+    #[test]
+    fn a_repos_briefs_resolves_as_jobs_briefs_does_for_that_repo_only() {
+        let dir = crate::testing::TempDir::new("config", "repo-briefs");
+        let text = testing::text("yard.db").replacen(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nbriefs = \"widgets-briefs\"\n",
+            1,
+        );
+        let path = dir.join("yard.toml");
+        std::fs::write(&path, text).unwrap();
+        let config = Config::load(&path).unwrap();
+        let own = config.briefs_for("example/widgets");
+        assert_eq!(own.shared, config.jobs.briefs);
+        assert_eq!(own.own, Some(dir.join("widgets-briefs")));
+        assert_eq!(config.briefs_for("other/repo").own, None);
     }
 
     /// descriptions.md section 7: `[jobs] templates` and a repo's own

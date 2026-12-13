@@ -13,8 +13,8 @@ use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
-    Cause, DecisionKind, EventRow, FindingState, OWNER, PostFilter, PostKind, Spent, Store,
-    StoreError, Ticket, TicketState,
+    Cause, DecisionKind, Effective, EventRow, FindingState, OWNER, PostFilter, PostKind, Spent,
+    Store, StoreError, Ticket, TicketState,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -161,7 +161,11 @@ fn read_all(store: &Store) -> Result<Vec<Read>, StoreError> {
 
 /// `GET /api/tickets`.
 pub fn list(store: &Store) -> Result<Value, StoreError> {
-    let tickets: Vec<Value> = read_all(store)?.iter().map(summary).collect();
+    let effective = store.effective_priorities()?;
+    let tickets: Vec<Value> = read_all(store)?
+        .iter()
+        .map(|read| summary(read, &effective))
+        .collect();
     Ok(json!({ "tickets": tickets }))
 }
 
@@ -332,8 +336,18 @@ pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>
     detail(store, models, &read(store, ticket, &ready, today)?).map(Some)
 }
 
-fn summary(read: &Read) -> Value {
+fn summary(read: &Read, effective: &BTreeMap<TicketId, Effective>) -> Value {
     let (position, tone) = position(read);
+    let ticket = &read.ticket;
+    // A closed ticket has only its own level (order.md, section 3).
+    let found = effective.get(&ticket.id);
+    let level = found.map_or(ticket.priority, |found| found.level);
+    // The ticket whose level is in effect, when it is neither the ticket's
+    // own nor its `fixes_main` mark's: an inherited time on a ticket that is
+    // urgent itself names no other ticket.
+    let from = found
+        .filter(|found| found.fixes_main_at.is_none() && found.level != ticket.priority)
+        .and_then(|found| found.from);
     json!({
         "id": read.ticket.id.to_string(),
         "repo": repo_name(&read.ticket.repo),
@@ -344,12 +358,22 @@ fn summary(read: &Read) -> Value {
         // A ticket a self-improvement run filed carries `improve`.
         "labels": read.ticket.labels,
         "milestone": read.ticket.milestone,
+        // Its priority (order.md, sections 2 to 4; console-api.md,
+        // Amendment 23's "urgent" chip).
+        "priority": ticket.priority,
+        "priority_effective": level,
+        "priority_by": ticket.priority_by,
+        "priority_why": ticket.priority_why,
+        "priority_from": from.map(|from| from.to_string()),
+        "fixes_main": ticket.fixes_main,
+        "fixes_main_by": ticket.fixes_main_by,
+        "fixes_main_why": ticket.fixes_main_why,
     })
 }
 
 fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreError> {
     let ticket = &read.ticket;
-    let mut value = summary(read);
+    let mut value = summary(read, &store.effective_priorities()?);
     let host = store.runs(ticket.id)?.pop().map(|run| run.host);
     let pr = read.facts.pr.map(|pr| pr.0);
     let issue = ticket.github_issue.map(|issue| issue.0);
@@ -536,6 +560,9 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
                     closed.entry(*id).or_insert(round);
                 }
             }
+            Event::FindingDeferred { finding, .. } => {
+                closed.entry(*finding).or_insert(round);
+            }
             _ => {}
         }
     }
@@ -689,6 +716,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Environment => "the machine or a tool failed",
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",
+        ParkReason::ReadyFailed => "GitHub would not mark its draft pull request ready",
         ParkReason::HostFit => "its host can run no model entry of its step",
         ParkReason::WorkflowEdit => "the change edits a workflow file",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
@@ -880,6 +908,10 @@ fn step_text(event: &Event) -> Option<String> {
         Event::Pushed { .. } => "Pushed".to_string(),
         Event::HeadAdopted { by, .. } => format!("Head pushed by hand adopted by {by}"),
         Event::PrOpened { pr } => format!("PR #{} opened", pr.0),
+        Event::PrMarkedReady { pr } => format!("PR #{} marked ready", pr.0),
+        Event::PrReadyRetry { pr, .. } => {
+            format!("Marking PR #{} ready failed: trying once more", pr.0)
+        }
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
@@ -904,6 +936,9 @@ fn step_text(event: &Event) -> Option<String> {
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
         Event::HostFiled { test, ticket } => format!("Filed {ticket} for host failure {test}"),
         Event::FindingFiled { ticket, .. } => format!("Filed {ticket} for an older finding"),
+        Event::FindingDeferred { finding, ticket } => {
+            format!("Deferred finding {} to {ticket}: main is red", finding.0)
+        }
         Event::SightingFiled { ticket, .. } => {
             format!("Filed {ticket} for a defect outside the fix")
         }
