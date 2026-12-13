@@ -258,6 +258,18 @@ The rule: every model job a worker launches runs with `RUST_TEST_THREADS` set to
 
 Rejected: 2 threads. A targeted run barely slows at 4, and a full run still finishes in reasonable time (owner, 2026-12-08). Rejected: counting an agent's own `cargo test` against the build slots. Yard does not see a command an agent runs in its shell.
 
+## 6d. A build or fix job tests its own change
+
+Decision P-2795, a light-gate trial (owner, posts 2785 and 2793).
+
+The problem. The local check and a pull request's CI no longer run the test suite; the suite runs on main only, after merge. So a build or fix job is the only place its own change gets tested before it merges.
+
+The rule, for every build and fix job in this repo:
+
+1. Before handing off, the job runs the tests for the code it changed (`cargo test <module path or test name>` from `yard/`), and adds or updates tests for any behaviour it adds or changes.
+2. In its handoff the job answers two questions: "What changes did you make?" and "How do you know it works?" The second names each test command it ran and that command's result.
+3. A review reads that answer against the diff. Missing tests for changed behaviour, or a claim that no command backs, is a finding.
+
 ## 7. Linux pieces
 
 Four units, all system units, so they start at boot with nobody logged in. `yardd` runs as `yard`. The worker is two processes, as identities.md section 3 requires:

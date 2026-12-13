@@ -282,7 +282,7 @@ fn devices(system: Option<&System>, k: &Kit) -> El {
         }
     }
     out.child(
-        line("settings-add-device".into(), "Add a device", None, false, k).on_press_tx(add_device),
+        line("settings-add-device".into(), "Add a device", None, false, k).on_press(add_device),
     )
 }
 
@@ -410,7 +410,7 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
         )
         .child(
             line("settings-hidden".into(), "Hidden channels", None, false, k)
-                .on_press(open_stub("Hidden channels")),
+                .on_press(super::hidden::open),
         )
         .child(
             line("settings-picture".into(), "Your picture", None, false, k).on_press(open_picture),
@@ -560,7 +560,7 @@ mod tests {
         for (row, screen) in [
             ("settings-passkey-2", "passkey"),
             ("settings-notifications", "stub"),
-            ("settings-hidden", "stub"),
+            ("settings-hidden", "hidden"),
             ("settings-picture", "picture"),
             ("settings-models", "section"),
             ("settings-limits", "section"),
@@ -888,10 +888,9 @@ mod tests {
         assert!(has(&rt, "settings-role-scout"), "a role with a mark and no Direct row");
         compare(&mut rt, "section-roles-phone");
         click(&mut rt, "settings-role-surveyor");
-        // The role's status sheet, a stub that names it until it is built (app.md, Tickets); not
-        // the Direct conversation page.
-        assert_eq!(crate::ui_tests::shown_stub(&mut rt).as_deref(), Some("Surveyor sheet"));
-        assert!(!has(&rt, "channel"));
+        // The role's sheet (console-api.md, "A role's sheet"), not the Direct conversation page.
+        until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.role == "surveyor"));
+        assert!(has(&rt, "sheet") && !has(&rt, "channel"));
     }
 
     #[test]

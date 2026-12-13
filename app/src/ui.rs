@@ -46,6 +46,7 @@ screens! {
     Act: act,
     Channel: channel,
     Field: field,
+    Hidden: hidden,
     Home: home,
     Image: image,
     Needs: needs,
@@ -55,6 +56,7 @@ screens! {
     Section: section,
     Setting: setting,
     Settings: settings,
+    Sheet: sheet,
     Stub: stub,
     System: system,
     Thread: thread,
@@ -66,6 +68,9 @@ pub mod cards;
 pub mod compose;
 pub mod mark;
 pub mod signin;
+
+#[cfg(test)]
+mod foot_tests;
 
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";
@@ -96,6 +101,9 @@ pub struct Device {
     pub zone: profile::Zone,
     /// The size of the window inside its safe area, in points, as it was last drawn.
     pub pane: [f32; 2],
+    /// The last write to the app's settings failed: what they keep lasts only until the app
+    /// quits (D-605-1). Set from the state when drawn.
+    pub unsaved: bool,
 }
 
 impl Device {
@@ -108,6 +116,7 @@ impl Device {
             now: profile::now_ms,
             zone: profile::local,
             pane: [0.0, 0.0],
+            unsaved: false,
         }
     }
 }
@@ -176,6 +185,8 @@ pub struct State {
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
     /// rail covers the main column ([`RAIL_BESIDE`]) is a question of it.
     width: Cell<f32>,
+    /// The last write to the app's settings failed; the value stays in memory for this run.
+    unsaved: bool,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -218,6 +229,7 @@ impl State {
             paste: None,
             pasting: None,
             width: Cell::new(0.0),
+            unsaved: false,
             spare_zoom: StageZoom::default(),
             asked: HashSet::new(),
             #[cfg(test)]
@@ -545,6 +557,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],
+        unsaved: st.unsaved,
         ..st.device.clone()
     };
     // An image opened at full size covers the window, on Rune's stack, at any width.

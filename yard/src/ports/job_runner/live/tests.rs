@@ -1657,6 +1657,25 @@ fn the_question_briefs_carry_the_description_check_word_for_word() {
     assert!(brief.contains("`description`: `ok`, `problem`, `after` or `problem,after`"));
 }
 
+/// A check names the checkout it runs in as its worktree, for the form check
+/// of a `yard job end` it runs.
+#[test]
+fn the_check_is_told_its_worktree() {
+    let setup = Setup::new("check-worktree");
+    let mut config = setup.config();
+    config.check = "pwd; echo \"$YARD_WORKTREE\"".to_string();
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(Path::new(lines[1]).ends_with("worktree"), "{log}");
+    assert_eq!(lines[0], lines[1], "{log}");
+}
+
 /// The check gets an explicit environment: the built-in names, the names in
 /// config, and its own `TMPDIR`. A variable of this process that is on
 /// neither list, such as the ones cargo sets for tests, is not passed.
@@ -1691,7 +1710,15 @@ fn the_check_does_not_inherit_the_runners_environment() {
         "GIT_CONFIG_GLOBAL",
         "GIT_ALLOW_PROTOCOL",
     ];
-    let shell = ["PWD", "OLDPWD", "SHLVL", "_", "CARGO_PKG_NAME", "TMPDIR"];
+    let shell = [
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+        "CARGO_PKG_NAME",
+        "TMPDIR",
+        "YARD_WORKTREE",
+    ];
     for name in names {
         assert!(
             listed.contains(&name) || shell.contains(&name) || git.contains(&name),
@@ -6957,4 +6984,27 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         assert!(yard.contains("`cargo test <module>`"), "{name}");
         assert!(yard.contains(rule), "{name}");
     }
+}
+
+/// A first pick is no fallback because a later entry's harness is refused:
+/// only an entry before the one chosen is passed over (models.md, section 3).
+#[test]
+fn a_refused_entry_after_the_one_chosen_is_not_passed_over() {
+    let setup = Setup::new("refused-after");
+    let list = vec![
+        harnessed_entry("example/a-1", "a", "fiber"),
+        harnessed_entry("example/b-1", "b", "claude"),
+    ];
+    let spec = setup.spec(JobKind::Build);
+    let refuses =
+        |e: &Model| (e.harness.as_deref() == Some("claude")).then(|| "claude".to_string());
+    let pick = pick_refused(&list, &spec, refuses);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+    assert_eq!(pick.skipped, vec![]);
+
+    // The refused entry first is a fallback.
+    let list = vec![list[1].clone(), list[0].clone()];
+    let pick = pick_refused(&list, &spec, refuses);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+    assert_eq!(pick.skipped.len(), 1);
 }

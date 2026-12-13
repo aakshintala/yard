@@ -828,7 +828,7 @@ fn day_line(words: String, k: &Kit) -> El {
 
 fn list(c: &Channel, k: &Kit) -> El {
     let nav = c.nav.as_ref();
-    let mut rows = col().w_full().pb(8.0).child(
+    let mut rows = col().w_full().grow(1.0).justify_end().pb(8.0).child(
         // The top of the list: once it is on screen, the page of older threads is read.
         el().key("channel-top").w_full().h(1.0).on_layout(
             |st: &mut State, [_, y, _, _]: [f32; 4]| {
@@ -932,7 +932,7 @@ fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
             row().w_full().justify_center().child(
                 Button::new(words)
                     .variant(ButtonVariant::Outline)
-                    .on_press_tx(step)
+                    .on_press(step)
                     .build(k)
                     .key("new-replies"),
             ),

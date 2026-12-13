@@ -205,6 +205,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `continues` | object or null | `id` and `title` of the thread its root points at | the root's reply_to |
 | `continued_in[]` | object | `id` and `title` of each thread whose root points at this one | posts.reply_to |
 | `ci_failed` | object or null | While the thread's ticket's last record is a `ci_failed` park: `pr` and `pr_url` (each null when no pull request is known), so the console adds its line on merging past a failing check under a question to the owner ("One rule for every card to the owner", the row "A role asks to merge past a failing check"); else null | events |
+| `park_offer` | string or null | On a park thread, what the owner's park bar offers (t-618): `plain` (let it continue, hand to a role); `push`, a `workflow_edit` park whose held push is not recorded (send back without the workflow change, hand to a role), unless the held head is already on the remote, which reads as `plain` (the push is done); `unknown`, the same park whose `push.held` was recorded before the remote head was kept, where a ruling is refused (hand to a role only); `close`, a `workflow_edit` park a close opened (hand to a role only, with the note to push to `refs/yard/closed/<ticket>`, D-618-1). Null off a park thread | events |
 | `refs[]` | array | Each ticket named in the thread or filed from it (its `topic` is this thread), once: `id`, `title`, `state`, `made_here` (bool, the ticket's `topic` is this thread), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out; not built (t-392) | tickets, posts |
 | `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
@@ -1204,7 +1205,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | The tick | On the owner's posts, beside the time (under "Pick-ups") |
 | Days | A line for each day between posts |
 | Activity | The activity line (under "Pick-ups") sits after the last post |
-| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest |
+| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest. A thread or channel whose posts do not fill the screen draws them at the foot, against the box, on the page and in the app |
 | Posts that arrive while typing | A new post is added to the thread without redrawing the box: the draft, the cursor, the selection and a half-typed character of an input method are untouched |
 | Unread | Unread is `yardd`'s: a row shows it when `unread` is true. The page sends `POST /api/topics/{id}/seen` with the newest post it shows when a thread opens and when a post arrives in the open thread, and the open thread's row shows no mark meanwhile. Nothing about it is kept in the browser |
 | The root | A thread's root carries no Reply, in the hover bar, the menu or the sheet, since replying to the thread is the box itself. Quote on text selected in the root stays. In a Direct conversation every message keeps Reply |
@@ -1624,8 +1625,8 @@ Each row opens a screen of its own.
 | Group | Rows |
 |---|---|
 | This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
-| What you see | "Notifications": the notification sheet. "Hidden channels": the list of hidden channels, which also stays reachable at the foot of Channels. "Your picture": the picture sheet |
-| How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet |
+| What you see | "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
+| How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet ([A role's sheet](#a-roles-sheet)) |
 | The record | "Answers recorded for you": the list, with "Not what I said". "Backups": the last one, the nightly one, and where they go |
 | Stopping things | "Restart a role", "Stop a lane", "Restart the workers", each with its sheet. The last two are drawn in red |
 | Foot | The version of `yardd` and the console's address |
@@ -1641,6 +1642,25 @@ Each row opens a screen of its own.
 | `GET /api/settings` | `operating[]`: `{key, value, default, bound, set_by, why, at, ignored}`; `kept[]`: `{key, value}` for the kept settings the rows name, exactly `console.file_script_hosts`, `console.push_hosts` and `service.backup_dir` as `{host, directory}`; `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses. With no `[console]` table, `operating[]` still lists `console.file_max_bytes`, `console.files_max_total_bytes` and `console.file_kinds` with their built-in defaults as both `value` and `default`, the ones the upload check uses (D-583-1); `yard set` refuses them until the table is there. No secret is in it |
 | `POST /api/settings` | A session write: `{"key", "value", "why"}`, or `{"key", "clear": true, "why"}`. `why` is required in both, as `yard set` requires it. Refused as `yard set` refuses, with the same words |
 | `POST /api/passkeys/{id}` | A session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
+
+### A role's sheet
+
+Opened from a role under "Roles". It shows everything `GET /api/roles/{name}` returns, and nothing on it is editable: the owner changes a lesson or a commitment only by a note to the role (roles.md, "What the owner sees"). Its parts, in this order (D-584-1):
+
+| Part | What it shows |
+|---|---|
+| Head | The role's mark and name; then "Doing: <doing>" and "since <how long ago>"; then "Waiting on", one line per entry of `waiting` |
+| Threads with you | `GET /api/topics?role=<name>`, newest first, each opening its thread |
+| Today | Today's decision and alert posts, newest first. A decision shows its id, and "ratified by <role>" when ratified |
+| Commitments | Trigger and text; "fired <how long ago>" when fired; for a repeating one its fire count and tokens |
+| Repo decisions | Text, repo and doc, with "lapsed" marked |
+| Lessons (<n> changed this week) | Kind, scopes and text, oldest first; `<n>` is `lessons_changed_7d` |
+
+| Item | Rule |
+|---|---|
+| An empty part | Keeps its heading and reads "None" |
+| A time | "since" and "fired" read as how long ago, never as a date: "just now" under a minute, then whole minutes, hours and days ("2 hours ago", "1 day ago") (D-584-1). Any other time on the sheet is as "Times" says |
+| The foot | "Message <role>" opens the role's Direct conversation |
 
 ## Reports
 
