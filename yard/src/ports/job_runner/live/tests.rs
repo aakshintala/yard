@@ -22,6 +22,7 @@ use crate::testing::wait::{self, wait_until};
 use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
+mod pasted_text;
 mod witness;
 use witness::{Witness, wait_for_session};
 
