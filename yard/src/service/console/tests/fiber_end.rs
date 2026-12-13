@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::*;
@@ -217,8 +217,7 @@ fn ending_command(prompt: &str) -> Option<String> {
 
 /// The build a `Builds` turn runs in a slot: it prints a line the test
 /// looks for.
-const BUILD: &str =
-    "sh -c 'until [ -e .go-ahead ]; do sleep 0.02; done; echo built-in-a-slot'";
+const BUILD: &str = "sh -c 'until [ -e .go-ahead ]; do sleep 0.02; done; echo built-in-a-slot'";
 
 /// The file the build waits for, in the worktree.
 const GO: &str = ".go-ahead";
