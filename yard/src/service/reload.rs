@@ -2,7 +2,7 @@
 //! reload`"): `yardd` reads its config file again and puts it in force in
 //! one step, with no restart.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use super::Shared;
 use crate::config::{Config, Live, live::changed_keys};
@@ -32,9 +32,26 @@ pub fn reload(
     shared: &Shared,
     by: &str,
 ) -> Result<Vec<String>, String> {
-    let _one = RELOADING
+    reload_held(&hold(), live, store, shared, by)
+}
+
+/// The one-reload-at-a-time lock. A caller that changes the config's files
+/// holds it from before the change to after its reload, so no other reload
+/// reads the files half changed.
+pub(super) fn hold() -> MutexGuard<'static, ()> {
+    RELOADING
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// [`reload`], for a caller that holds [`hold`]'s guard.
+pub(super) fn reload_held(
+    _held: &MutexGuard<'static, ()>,
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+) -> Result<Vec<String>, String> {
     let old = live.get();
     let path = old
         .source
@@ -257,6 +274,31 @@ pub(crate) mod tests {
             ]
         );
         assert!(!format!("{reloads:?}").contains("make verify"));
+    }
+
+    /// Order O10: `red_main_holds_merges` changes on a reload, no restart.
+    #[test]
+    fn a_reload_turns_a_red_mains_merge_hold_off() {
+        let dir = TempDir::new("reload", "red-main-holds");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        assert!(live.get().repos["example/widgets"].red_main_holds_merges);
+        write(&dir, |text| {
+            text.replacen(
+                "main_checks = [\"ci\"]\n",
+                "main_checks = [\"ci\"]\nred_main_holds_merges = false\n",
+                1,
+            )
+        });
+        match reload(&server) {
+            Response::Ok(output) => assert_eq!(
+                output.value,
+                json!({"changed": ["repos.\"example/widgets\".red_main_holds_merges"]})
+            ),
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(!live.get().repos["example/widgets"].red_main_holds_merges);
     }
 
     #[test]
@@ -521,13 +563,137 @@ pub(crate) mod tests {
         assert_eq!(check(), "make verify");
     }
 
+    /// A pass's runner as [`super::super::LiveLanes`] makes it, a live
+    /// runner from the config in force, whose jobs a fake shared across
+    /// rebuilds runs: each check it starts records the command of the order
+    /// the live runner writes for it, the command the check would run.
+    struct OrdersChecks {
+        live: crate::ports::job_runner::live::LiveJobRunner,
+        fake: std::rc::Rc<crate::ports::job_runner::fake::FakeJobRunner>,
+        checks: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    impl crate::ports::job_runner::JobRunner for OrdersChecks {
+        fn pick(
+            &self,
+            spec: &crate::ports::job_runner::JobSpec,
+        ) -> Option<crate::ports::job_runner::Pick> {
+            self.fake.pick(spec)
+        }
+        fn start(
+            &self,
+            key: &str,
+            spec: &crate::ports::job_runner::JobSpec,
+        ) -> Result<crate::ports::job_runner::JobHandle, crate::ports::PortError> {
+            if spec.kind == crate::ports::job_runner::JobKind::Check {
+                let order = self.live.prepare(spec)?;
+                self.checks.borrow_mut().push(order.check.unwrap().check);
+            }
+            self.fake.start(key, spec)
+        }
+        fn find(
+            &self,
+            key: &str,
+        ) -> Result<Option<crate::ports::job_runner::JobHandle>, crate::ports::PortError> {
+            self.fake.find(key)
+        }
+        fn stop(&self, key: &str) -> Result<(), crate::ports::PortError> {
+            self.fake.stop(key)
+        }
+        fn wait(
+            &self,
+            job: &crate::ports::job_runner::JobHandle,
+        ) -> Result<crate::ports::job_runner::JobState, crate::ports::PortError> {
+            self.fake.wait(job)
+        }
+        fn result(
+            &self,
+            job: &crate::ports::job_runner::JobHandle,
+        ) -> Result<crate::ports::job_runner::JobResult, crate::ports::PortError> {
+            self.fake.result(job)
+        }
+        fn check_command(&self) -> Option<Vec<String>> {
+            crate::ports::job_runner::JobRunner::check_command(&self.live)
+        }
+        fn reads_result(&self, kind: crate::ports::job_runner::JobKind) -> bool {
+            self.fake.reads_result(kind)
+        }
+        fn ends_through_tool(&self, kind: crate::ports::job_runner::JobKind) -> bool {
+            self.fake.ends_through_tool(kind)
+        }
+    }
+
+    /// t-597: a pass begun on the old file, run after a reload that changes
+    /// the repo's `check`, starts its check on the new command: the check
+    /// job the conductor starts is ordered with it, not merely the runner's
+    /// `check_command`.
+    #[test]
+    fn a_pass_run_after_a_reload_starts_its_check_on_the_new_command() {
+        use crate::ports::job_runner::JobKind;
+
+        let dir = TempDir::new("reload", "pass-check");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let repo = "example/widgets";
+        let started = live.get();
+        let host = started.service.host.clone();
+        let store = Store::open(
+            &started.database,
+            Arc::new(crate::ports::clock::SystemClock),
+        )
+        .unwrap();
+        let mut new = crate::store::testing::new_ticket("t", &[]);
+        new.repo = repo.to_string();
+        let id = store.new_ticket(&new).unwrap().id;
+        let shared = Shared::new(1);
+        let lanes = super::super::LiveLanes {
+            config: live.clone(),
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(super::super::Workers::default()),
+            tokens: Default::default(),
+            lane_tokens: Default::default(),
+        };
+        let fake = std::rc::Rc::new(crate::ports::job_runner::fake::FakeJobRunner::new());
+        let checks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        // The pass begins on the file in force before the reload.
+        write(&dir, |text| {
+            text.replacen("check = \"cargo test\"", "check = \"make verify\"", 1)
+        });
+        super::reload(&live, &store, &shared, "admin").unwrap();
+        let github = crate::ports::github::fake::FakeGitHub::new();
+        let git = crate::ports::git::fake::FakeGit::new();
+        // The production pass wiring, over fake git and GitHub; only what a
+        // local start runs is wrapped, to record the check's order.
+        let report = lanes.pass_on(
+            &store,
+            &started,
+            &started,
+            id,
+            &shared,
+            repo,
+            &host,
+            &github,
+            &git,
+            &|live| {
+                Box::new(OrdersChecks {
+                    live,
+                    fake: fake.clone(),
+                    checks: checks.clone(),
+                })
+            },
+        );
+        let kinds: Vec<JobKind> = fake.started().iter().map(|spec| spec.kind).collect();
+        assert!(kinds.contains(&JobKind::Check), "{kinds:?} {report:?}");
+        assert_eq!(*checks.borrow(), ["make verify"], "{report:?}");
+    }
+
     fn spec(
         kind: crate::ports::job_runner::JobKind,
         ticket: crate::types::TicketId,
     ) -> crate::ports::job_runner::JobSpec {
         crate::ports::job_runner::JobSpec {
-            command: None,
             lane: Default::default(),
+            command: None,
             slot: None,
             quota: Default::default(),
             not_harness: Vec::new(),

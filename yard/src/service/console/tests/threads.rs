@@ -377,7 +377,10 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         panic!("over the limit");
     };
     let list = json_of(&world, "/api/topics?all=1&state=any");
-    assert!(ids(&list).contains(&request.post.unwrap()), "the card's thread is listed");
+    assert!(
+        ids(&list).contains(&request.post.unwrap()),
+        "the card's thread is listed"
+    );
 
     let threads: Vec<Value> = ids(&list)
         .iter()

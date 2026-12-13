@@ -680,7 +680,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
                 },
                 check("deploy", CheckState::Pending),
             ],
-            conflicting: false,
+            mergeable: Mergeable::Unknown,
             merge_commit: None,
             behind: false,
             draft: false,
@@ -702,21 +702,31 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
 }
 
 #[test]
-fn fetch_pr_reads_a_conflict_and_takes_an_unknown_mergeable_as_no_conflict() {
-    let mergeable = |value: &str| {
-        pull(7, "open", "null", "c1").replacen('{', &format!(r#"{{"mergeable": {value}, "#), 1)
-    };
+fn fetch_pr_reads_the_mergeable_state_and_a_dirty_merge_state_as_a_conflict() {
+    let mergeable =
+        |fields: &str| pull(7, "open", "null", "c1").replacen('{', &format!("{{{fields}, "), 1);
+    let cases = [
+        (r#""mergeable": false"#, Mergeable::Conflicting),
+        (r#""mergeable": null"#, Mergeable::Unknown),
+        (r#""mergeable": true"#, Mergeable::Mergeable),
+        (
+            r#""mergeable": null, "mergeable_state": "dirty""#,
+            Mergeable::Conflicting,
+        ),
+    ];
     let mut script = vec![installation(), token(1)];
-    for value in ["false", "null", "true"] {
-        script.extend(read(mergeable(value), check_runs(&[]), statuses(&[])));
+    for (fields, _) in cases {
+        script.extend(read(mergeable(fields), check_runs(&[]), statuses(&[])));
     }
     let stub = Stub::start(script);
     let h = harness(&stub, "mergeable");
 
-    let seen: Vec<bool> = (0..3)
-        .map(|_| h.github.fetch_pr(REPO, PrNumber(7)).unwrap().conflicting)
+    let seen: Vec<Mergeable> = cases
+        .iter()
+        .map(|_| h.github.fetch_pr(REPO, PrNumber(7)).unwrap().mergeable)
         .collect();
-    assert_eq!(seen, [true, false, false]);
+    let wanted: Vec<Mergeable> = cases.iter().map(|(_, state)| *state).collect();
+    assert_eq!(seen, wanted);
 }
 
 #[test]
@@ -743,21 +753,33 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
     ]);
     let h = harness(&stub, "merge");
     let head = CommitSha("c1".to_string());
+    let squash = Squash {
+        title: "Widgets fit (#7)".to_string(),
+        message: "Closes #3".to_string(),
+    };
 
-    let moved = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    let moved = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &squash)
+        .unwrap_err();
     assert!(matches!(moved, PortError::HeadMoved { .. }), "{moved}");
-    let blocked = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    let blocked = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &squash)
+        .unwrap_err();
     assert!(
         matches!(blocked, PortError::NotMergeable { .. }),
         "{blocked}"
     );
     assert_eq!(
-        h.github.merge(REPO, PrNumber(7), &head).unwrap(),
+        h.github.merge(REPO, PrNumber(7), &head, &squash).unwrap(),
         CommitSha("m1".to_string())
     );
     let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
     assert_eq!(sent["sha"], "c1");
     assert_eq!(sent["merge_method"], "squash");
+    assert_eq!(sent["commit_title"], "Widgets fit (#7)");
+    assert_eq!(sent["commit_message"], "Closes #3");
 }
 
 const MARKER: &str = "<!-- yard:resolution t-1 -->";
@@ -1223,7 +1245,9 @@ fn a_5xx_answer_is_a_wait_and_not_a_failure() {
     for error in [
         h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
         h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
-        h.github.merge(REPO, PrNumber(7), &head).unwrap_err(),
+        h.github
+            .merge(REPO, PrNumber(7), &head, &Squash::default())
+            .unwrap_err(),
     ] {
         match error {
             PortError::RateLimited { wait, message, .. } => {
@@ -1492,6 +1516,8 @@ fn one_ticket_router(line: &str) -> Reply {
         "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1" => ok("[]"),
         "POST /repos/example/widgets/pulls" => reply("", 201, &pull(1, "open", "null", "c1")),
         "GET /repos/example/widgets/pulls/1" => ok(&pull(1, "open", "null", "c1")),
+        // The merge step writes the PR's title and body again (t-644).
+        "PATCH /repos/example/widgets/pulls/1" => ok(&pull(1, "open", "null", "c1")),
         "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1" => {
             ok(&check_runs(&[("ci", "completed", r#""success""#)]))
         }
@@ -1516,7 +1542,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_five_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -1562,6 +1588,9 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
             pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
+            briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .into(),
             title_max: 80,
             failed_test_pattern: None,
             second_review: None,
@@ -1579,7 +1608,8 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
     // The behaviour review is a second pass at the review step: one more PR read.
     // Green CI with no rerun recorded lists the commit's Actions runs once.
     // The build brief reads main's CI once for its known failing tests: two more.
-    assert_eq!(for_ticket, 23, "{:?}", stub.lines());
+    // The merge step writes the PR's title and body again: two more.
+    assert_eq!(for_ticket, 25, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 
@@ -1636,7 +1666,13 @@ fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
     let github = h.github.with_sleep(Box::new(move |_| flag.lose()));
 
     let error = github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1660,7 +1696,13 @@ fn a_merge_request_pending_when_the_lock_is_lost_is_waited_for() {
 
     let merged = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap();
 
     assert_eq!(merged, CommitSha("m1".to_string()));
@@ -1678,7 +1720,13 @@ fn a_merge_is_not_sent_when_the_lease_has_no_more_than_the_request_timeout_left(
 
     let error = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1705,7 +1753,13 @@ fn a_merge_is_not_sent_again_when_the_wait_leaves_the_lease_short() {
         .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(20))));
 
     let error = github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1747,7 +1801,13 @@ fn a_merge_is_sent_when_the_lease_has_more_than_the_request_timeout_left() {
 
     let merged = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap();
 
     assert_eq!(merged, CommitSha("m1".to_string()));

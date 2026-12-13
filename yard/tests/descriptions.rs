@@ -71,10 +71,14 @@ impl World {
     }
 
     fn ticket(&self, body: &str, issue: Option<i64>) -> TicketId {
+        self.ticket_titled("A full widget refuses a fourth item", body, issue)
+    }
+
+    fn ticket_titled(&self, title: &str, body: &str, issue: Option<i64>) -> TicketId {
         let new = NewTicket {
             github_issue: issue.map(IssueNumber),
             repo: REPO.to_string(),
-            title: "A full widget refuses a fourth item".to_string(),
+            title: title.to_string(),
             body: body.to_string(),
             kind: TicketKind::Task,
             internal: false,
@@ -112,6 +116,9 @@ impl World {
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
+                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("briefs")
+                    .into(),
                 title_max: 80,
                 failed_test_pattern: None,
                 second_review: None,
@@ -138,6 +145,7 @@ impl World {
     /// `changed` and `check`.
     fn fix_says(&self, ticket: TicketId, changed: &str, check: &str) {
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "The widget drops its fourth item.".to_string(),
                 Cause::TestGap,
@@ -257,6 +265,135 @@ fn only_the_conductors_link_line_closes_an_issue() {
         [IssueNumber(7)],
         "{body}"
     );
+}
+
+#[test]
+fn the_squash_commit_closes_only_through_the_link_line() {
+    let world = World::new("squash");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(
+        ticket,
+        "- A full widget refuses a fourth item; fixes #12.",
+        "- `cargo test widget_full`: passes, and closes #13",
+    );
+
+    world.run(ticket);
+
+    let squashes = world.github.squashes();
+    assert_eq!(squashes.len(), 1, "{squashes:?}");
+    let (pr, squash) = &squashes[0];
+    assert_eq!(*pr, PR);
+    assert_eq!(squash.title, "A full widget refuses a fourth item (#1)");
+    assert_eq!(
+        squash.message,
+        "Closes #7\n\n\
+         ## What changed\n\n\
+         - A full widget refuses a fourth item; fixes `#12`.\n\n\
+         ## How to check\n\n\
+         - `cargo test widget_full`: passes, and closes `#13`"
+    );
+    // Neither the ticket's problem nor its Done when goes into main's log.
+    assert!(
+        !squash.message.contains("drops items"),
+        "{}",
+        squash.message
+    );
+    assert!(!squash.message.contains("Done when"), "{}", squash.message);
+}
+
+#[test]
+fn a_branch_commit_saying_fixes_never_reaches_the_squash_message() {
+    let world = World::new("branchcommit");
+    // The conductor's own commit of the build carries the ticket's title, so
+    // a title with a closing keyword puts "Fixes #12" in a branch commit.
+    let ticket = world.ticket_titled("Fixes #12 in the widget", TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    let commits = world.git.commit_messages();
+    assert!(
+        commits.iter().any(|message| message.contains("Fixes #12")),
+        "{commits:?}"
+    );
+    let squashes = world.github.squashes();
+    let (_, squash) = &squashes[0];
+    assert_eq!(squash.title, "Fixes `#12` in the widget (#1)");
+    assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
+    assert!(!squash.message.contains("#12"), "{squash:?}");
+}
+
+#[test]
+fn the_squash_title_is_the_title_the_pr_shows_after_a_ticket_edit() {
+    let world = World::new("retitle");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+    world.fix_says(ticket, CHANGED, CHECK);
+
+    // The first pass opens the PR and waits on the fix's head.
+    world.run(ticket);
+    let at = world.store.ticket(ticket).unwrap().revision;
+    world
+        .store
+        .edit_ticket(
+            ticket,
+            &yard::store::TicketEdit {
+                at: Some(at),
+                title: Some("A full widget refuses more"),
+                body: None,
+                by: "owner",
+                running: false,
+            },
+        )
+        .unwrap();
+    let caught_up = FakeGitHub::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
+    world.github.set_pr(PR, caught_up).unwrap();
+    world.run(ticket);
+
+    let squashes = world.github.squashes();
+    let (_, squash) = &squashes[0];
+    assert_eq!(squash.title, "A full widget refuses more (#1)");
+    let (_, shown) = world.github.titles().pop().unwrap();
+    assert_eq!(shown, "A full widget refuses more");
+}
+
+#[test]
+fn a_ticket_body_edit_while_ci_runs_reaches_the_pr_before_it_merges() {
+    let world = World::new("rebody");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+    world.fix_says(ticket, CHANGED, CHECK);
+
+    // The first pass opens the PR and waits on the fix's head.
+    world.run(ticket);
+    assert!(world.body().contains("- [ ] a test"), "{}", world.body());
+    let at = world.store.ticket(ticket).unwrap().revision;
+    let edited = TICKET.replace("- [ ] a test", "- [ ] a different test");
+    world
+        .store
+        .edit_ticket(
+            ticket,
+            &yard::store::TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some(&edited),
+                by: "owner",
+                running: false,
+            },
+        )
+        .unwrap();
+    // No push follows: the merge pass alone writes the PR again.
+    let caught_up = FakeGitHub::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
+    world.github.set_pr(PR, caught_up).unwrap();
+    world.run(ticket);
+
+    let body = world.body();
+    assert!(body.contains("- [ ] a different test"), "{body}");
+    let squashes = world.github.squashes();
+    let (_, squash) = &squashes[0];
+    assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
+    assert!(squash.message.contains(CHANGED), "{squash:?}");
+    assert!(!squash.message.contains("different test"), "{squash:?}");
 }
 
 #[test]
