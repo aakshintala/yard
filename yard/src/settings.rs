@@ -1343,6 +1343,7 @@ mod tests {
     fn fix_spec() -> crate::ports::job_runner::JobSpec {
         crate::ports::job_runner::JobSpec {
             quota: Default::default(),
+            models: None,
             not_harness: Vec::new(),
             head: None,
             builds: None,

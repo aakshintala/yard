@@ -220,6 +220,7 @@ fn start(
         slot: None,
         command: None,
         builds: None,
+        models: None,
         lane: Default::default(),
         // Its supervisor stops it at its reserve, between `yardd`'s reads.
         token_limit: Some(job.reserve),
