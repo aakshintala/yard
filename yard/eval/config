@@ -21,7 +21,9 @@
   "bench": {
     "_doc": "pool_yard.py build and draw.py bench (docs/design/bench.md, section 4; D-567-1). Each signal below leaves a ticket of yard's own out, beside pool.signals' macos, ci, flake, reopened, reverted and corrected. Paths are regular expressions searched in each path the merge commit touches.",
     "signals": {
-      "brief": {"why": "its fix touches a brief or the review rubric", "paths": ["(^|/)briefs/"]},
+      "brief": {"why": "its fix touches a brief or the review rubric", "paths": ["(^|/)briefs/", "(^|/)eval/rubric\\.md$"]},
+      "gate": {"why": "its fix touches the gate: the repo's scripts", "paths": ["^yard/scripts/"]},
+      "blocked": {"why": "a blocker of it was open at its first claim.done"},
       "models": {"why": "its fix touches [models]"},
       "owner_park": {"why": "a park for an owner answer was open at its first claim.done"},
       "tier_unknown": {"why": "its tier at its first claim.done cannot be told from the record"}

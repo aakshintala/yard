@@ -28,7 +28,7 @@ REPO = "acme/yard"
 with open(os.path.join(HERE, "config")) as f:
     CFG = json.load(f)
 SCHEMA = """
-CREATE TABLE tickets (id INTEGER PRIMARY KEY, repo TEXT, title TEXT, body TEXT, kind TEXT, tier TEXT,
+CREATE TABLE tickets (id INTEGER PRIMARY KEY, github_issue INTEGER, repo TEXT, title TEXT, body TEXT, kind TEXT, tier TEXT,
     labels TEXT DEFAULT '[]', branch TEXT, created_at INTEGER);
 CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER, name TEXT, payload TEXT, at INTEGER);
 CREATE TABLE decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER, n INTEGER, text TEXT, at INTEGER,
@@ -74,11 +74,11 @@ class Fixture:
     def decide(self, tid, n, text, after_seq=None, retracted=None):
         self.db.execute("INSERT INTO decisions (ticket_id, n, text, at, after_seq, retracted_at) VALUES (?, ?, ?, ?, ?, ?)", (tid, n, text, self.tick(), after_seq, retracted))
 
-    def ticket(self, kind="task", tier="normal", title=None, body="Do the thing.", files=None, merge=True, before=(), repo=REPO):
+    def ticket(self, kind="task", tier="normal", title=None, body="Do the thing.", files=None, merge=True, before=(), repo=REPO, issue=None, message=None):
         """A ticket filed, its `before` events, claimed, and (with `merge`) squash-merged
         touching `files`."""
-        cur = self.db.execute("INSERT INTO tickets (repo, title, body, kind, tier, branch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                              (repo, title or "", body, kind, tier, None, self.tick()))
+        cur = self.db.execute("INSERT INTO tickets (github_issue, repo, title, body, kind, tier, branch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                              (issue, repo, title or "", body, kind, tier, None, self.tick()))
         tid = cur.lastrowid
         branch = "yard/t-%d" % tid
         self.db.execute("UPDATE tickets SET title = ?, branch = ? WHERE id = ?", (title or "Ticket %d" % tid, branch, tid))
@@ -87,7 +87,7 @@ class Fixture:
         self.event(tid, "claim.done", holder="lane", worktree={"path": "w", "branch": branch})
         if merge:
             self.pr += 1
-            sha = self.commit(files or {"src/t%d.rs" % tid: "fix %d\n" % tid}, "t-%d" % tid)
+            sha = self.commit(files or {"src/t%d.rs" % tid: "fix %d\n" % tid}, message or "t-%d" % tid)
             self.event(tid, "merge.done", pr=self.pr, commit=sha)
         return tid
 
@@ -177,6 +177,55 @@ class PoolFromStore(Base):
         self.assertIn("reverted", rules(pool, rev))
         self.assertIn("corrected", rules(pool, named))
         self.assertIn("not_squash", rules(pool, merged))
+
+    def test_ruling_retracted_after_the_claim_is_kept_before_it_is_not(self):
+        fx = self.fx
+        tid = fx.ticket()
+        claim = fx.db.execute("SELECT seq, at FROM events WHERE name = 'claim.done'").fetchone()
+        fx.decide(tid, 1, "Gone before", after_seq=claim[0] - 1, retracted=claim[1] - 1)
+        fx.decide(tid, 2, "Retracted later", after_seq=claim[0] - 1, retracted=claim[1] + 5)
+        fx.decide(tid, 3, "Late, retracted", after_seq=claim[0] + 1, retracted=claim[1] + 5)
+        [i] = fx.build()["issues"]
+        self.assertEqual(i["rulings"], [{"name": "D-%d-2" % tid, "text": "Retracted later"}])
+        self.assertEqual(i["late_rulings"], ["D-%d-3" % tid])
+
+    def test_open_blocker_at_claim_leaves_out(self):
+        fx = self.fx
+        merged = fx.ticket()
+        open_blocker = fx.ticket(merge=False)
+        blocked = fx.ticket(before=[("ticket.blocked", {"blocker": open_blocker})])
+        cleared = fx.ticket(before=[("ticket.blocked", {"blocker": merged})])
+        pool = fx.build()
+        self.assertIn("blocked", rules(pool, blocked))
+        self.assertEqual({i["number"] for i in pool["issues"]}, {merged, cleared})
+
+    def test_gate_and_rubric_paths_leave_out(self):
+        fx = self.fx
+        gate = fx.ticket(files={"yard/scripts/merge-check.sh": "x\n"})
+        tests = fx.ticket(files={"yard/scripts/check-tests.sh": "x\n"})
+        rubric = fx.ticket(files={"yard/eval/rubric.md": "x\n"})
+        plain = fx.ticket(files={"yard/eval/other.md": "x\n"})
+        pool = fx.build()
+        self.assertIn("gate", rules(pool, gate))
+        self.assertIn("gate", rules(pool, tests))
+        self.assertIn("brief", rules(pool, rubric))
+        self.assertEqual([i["number"] for i in pool["issues"]], [plain])
+
+    def test_commit_history_decides_shared_pr(self):
+        fx = self.fx
+        issue = fx.ticket(issue=77, message="Fix the thing\n\nCloses #77")
+        also = fx.ticket(issue=78, message="Fix it\n\nFixes #900 and closes #78")
+        other_t = fx.ticket(message="Fix it\n\nCloses t-9999")
+        named = fx.ticket()
+        fx.commit({"y": "1\n"}, "Follow-up for t-%d" % named)
+        pr_named = fx.ticket()
+        fx.commit({"z": "1\n"}, "Tweak (#%d)" % fx.pr)
+        pool = fx.build()
+        self.assertEqual([i["number"] for i in pool["issues"]], [issue])
+        self.assertIn("shared", rules(pool, also))
+        self.assertIn("shared", rules(pool, other_t))
+        self.assertIn("shared", rules(pool, named))
+        self.assertIn("shared", rules(pool, pr_named))
 
     def test_unmerged_and_other_repos_are_not_listed(self):
         fx = self.fx

@@ -11,8 +11,10 @@ the pin). Each ticket kept gets its kind, its tier at its first `claim.done`, it
 title and body as they stood then, and the rulings posted on it before then. Each
 ticket left out is written with every rule that left it out: eval.md section 4's
 (reopened, reverted, named by a later ticket, flake, macOS paths, CI paths, the hand
-list) and bench.md's (touched `[models]`, a brief or the review rubric; a park for an
-owner answer open at its first `claim.done`; a tier at start that cannot be told).
+list) and bench.md's (touched `[models]`, a brief or the review rubric, or the gate's
+scripts; an open blocker or a park for an owner answer at its first `claim.done`; a
+tier at start that cannot be told; a merge commit that closes another issue, or
+another commit on the base branch that names the ticket or its PR).
 
 The hand list is tab-separated `ticket` (the number), `rule`, `why`. Standard
 library only.
@@ -81,7 +83,7 @@ def read_store(query, repo):
     """The repo's tickets, their events in order, and their decisions, by ticket id."""
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         raise SystemExit("--repo %r is not owner/name" % repo)
-    tickets = every(query, "SELECT id, title, body, kind, tier, labels, branch, created_at FROM tickets", "id", "repo = '%s'" % repo)
+    tickets = every(query, "SELECT id, github_issue, title, body, kind, tier, labels, branch, created_at FROM tickets", "id", "repo = '%s'" % repo)
     ids = {t["id"] for t in tickets}
     events, decisions = {}, {}
     for e in every(query, "SELECT seq, ticket_id, name, payload, at FROM events", "seq",
@@ -148,19 +150,33 @@ def owner_park_open(events, claim):
     return taker == "owner"
 
 
+def open_blocker(events, by_ticket, claim):
+    """The first blocker of the ticket still open at its first `claim.done`, or None. A
+    `ticket.blocked` event names the blocker; the blocker is closed once its own
+    `merge.done` came before the claim. An unblock leaves no event, so a ticket
+    unblocked by hand before the claim reads as blocked: it is left out, which costs a
+    ticket and never leaks one."""
+    for e in events:
+        if e["name"] == "ticket.blocked" and e["seq"] < claim["seq"]:
+            by = e["payload"].get("blocker")
+            if not any(m["name"] == "merge.done" and m["seq"] < claim["seq"] for m in by_ticket.get(by, ())):
+                return by
+    return None
+
+
 def rulings_split(decisions, claim):
-    """(rulings before the first `claim.done`, names of those after), not retracted,
-    in number order. A decision is placed by `after_seq`, else by its time."""
+    """(rulings in force at the first `claim.done`, names of those posted after), in
+    number order. A decision is placed by `after_seq`, else by its time. A retraction
+    stops a decision from its time on: one retracted before the claim was never given
+    to the lane and is in neither list; one retracted at or after it was, so it stays."""
     before, after = [], []
     for d in sorted(decisions, key=lambda d: d["n"]):
-        if d.get("retracted_at") is not None:
-            continue
         early = d["after_seq"] < claim["seq"] if d.get("after_seq") is not None else d["at"] < claim["at"]
         name = "D-%d-%d" % (d["ticket_id"], d["n"])
-        if early:
-            before.append({"name": name, "text": d["text"]})
-        else:
+        if not early:
             after.append(name)
+        elif d.get("retracted_at") is None or d["retracted_at"] > claim["at"]:
+            before.append({"name": name, "text": d["text"]})
     return before, after
 
 
@@ -195,8 +211,28 @@ def touches_models(repo_dir, commit, paths):
     return False
 
 
-def names_ticket(text, tid, pr):
-    return bool(re.search(r"(?<![\w-])t-%d\b|(?:#|/pull/|\bPR\s*#?)%d\b" % (tid, pr), text or "", re.I))
+def names_ticket(text, tid, pr, issue=None):
+    rx = r"(?<![\w-])t-%d\b|(?:#|/pull/|\bPR\s*#?)%d\b" % (tid, pr)
+    if issue:
+        rx += r"|#%d\b" % issue
+    return bool(re.search(rx, text or "", re.I))
+
+
+CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:#(\d+)|t-(\d+))", re.I)
+
+
+def commit_messages(repo_dir, branch):
+    """Every commit of the base branch as (sha, message)."""
+    out = git(repo_dir, "log", branch, "--format=%H%x1f%B%x1e")[1]
+    return [tuple(r.strip("\n").split("\x1f", 1)) for r in out.split("\x1e") if r.strip()]
+
+
+def closes_other(message, ticket):
+    """Whether a merge commit's message closes an issue or ticket other than this one."""
+    for issue, tid in CLOSES.findall(message):
+        if (tid and int(tid) != ticket["id"]) or (issue and int(issue) != ticket["github_issue"]):
+            return True
+    return False
 
 
 # --- the pool ----------------------------------------------------------------
@@ -210,6 +246,8 @@ def build(query, repo, repo_dir, branch, cfg, hand=()):
     signals = cfg["pool"]["signals"]
     bench = cfg["bench"]["signals"]
     tickets, events, decisions = read_store(query, repo)
+    commits = commit_messages(repo_dir, branch)
+    messages = dict(commits)
     prs = {}
     for t in tickets:
         for e in events.get(t["id"], []):
@@ -236,6 +274,11 @@ def build(query, repo, repo_dir, branch, cfg, hand=()):
         pr, commit = merges[0]["payload"].get("pr"), str(merges[0]["payload"].get("commit") or "")
         if len(prs.get(pr, ())) > 1:
             out("shared", "its PR #%s also merged another ticket" % pr)
+        if len(prs.get(pr, ())) <= 1:
+            if closes_other(messages.get(commit, ""), t):
+                out("shared", "its merge commit also closes another issue or ticket")
+            if any(sha != commit and names_ticket(m, t["id"], pr, t["github_issue"]) for sha, m in commits):
+                out("shared", "another commit on %s names it or its PR" % branch)
         if t["kind"] not in KINDS:
             out("kind", "its kind %r is not one of %s" % (t["kind"], ", ".join(KINDS)))
         parents = git(repo_dir, "rev-list", "--parents", "-n", "1", commit)
@@ -253,6 +296,8 @@ def build(query, repo, repo_dir, branch, cfg, hand=()):
         title, body = at_claim(t, ev, claim)
         if re.search(signals["flake"]["title"], title) or (t["branch"] or "").startswith(signals["flake"]["branch_prefix"]):
             out("flake", signals["flake"]["why"])
+        if open_blocker(ev, events, claim) is not None:
+            out("blocked", bench["blocked"]["why"])
         if owner_park_open(ev, claim):
             out("owner_park", bench["owner_park"]["why"])
         tier = tier_at_claim(t, ev, claim)
@@ -264,6 +309,8 @@ def build(query, repo, repo_dir, branch, cfg, hand=()):
             for rule in ("macos", "ci"):
                 if any(re.search(rx, p) for rx in signals[rule]["paths"] for p in paths):
                     out(rule, signals[rule]["why"])
+            if any(re.search(rx, p) for rx in bench["gate"]["paths"] for p in paths):
+                out("gate", bench["gate"]["why"])
             if any(re.search(rx, p) for rx in bench["brief"]["paths"] for p in paths):
                 out("brief", bench["brief"]["why"])
             if touches_models(repo_dir, commit, paths):

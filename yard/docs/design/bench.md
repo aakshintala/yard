@@ -73,7 +73,7 @@ The draw is eval.md section 4's, with these changes:
 | Pool | Yard's own tickets closed as merged, each by one PR that closes only it, whose tier when it started was the suite's `tier` |
 | Size | 8 tickets for a `run` suite. 12 diffs for a `review` suite |
 | Strata | A `run` suite draws by the ticket's kind: at least 2 bugs and 2 tasks. A `review` suite draws by outcome: at least 4 diffs whose review found a finding later fixed, and at least 2 whose review found nothing |
-| Left out | eval.md section 4's rules, plus: a ticket that touched `[models]`, a brief or the review rubric, since it changes the thing measured; a ticket parked for an owner answer |
+| Left out | eval.md section 4's rules, plus: a ticket that touched `[models]`, a brief, the review rubric or the gate's scripts, since it changes the thing measured; a ticket with an open blocker, or parked for an owner answer, at its first `claim.done`; a ticket whose merge commit closes another issue or ticket, or that another commit on the base branch names, since its PR must close only it |
 | Frozen text | eval.md section 4's, read from yard's own store: the body at its first `claim.done`, and the rulings posted on it before then |
 | Public | Yard's repo is public, and so are its tickets. The suite files pass the same private-string scan as any commit before they are pushed |
 
