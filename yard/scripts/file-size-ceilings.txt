@@ -24,7 +24,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 4740 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-6403 yard/src/config.rs
+# t-608: lease_override lets tests run a claim lease of milliseconds
+6733 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
@@ -33,7 +34,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2723 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
-3577 yard/src/ports/job_runner/live.rs
+# t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
+3588 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 6867 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -69,7 +71,8 @@
 2716 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2740 yard/src/worker/mod.rs
+# t-608: the worker config's lease_check, a field tests shorten and no file sets
+2750 yard/src/worker/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1734 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran

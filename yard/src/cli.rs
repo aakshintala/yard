@@ -96,7 +96,7 @@ pub struct Cli {
 /// | --- | --- | --- |
 /// | `the_network_api_answers_each_command_as_the_socket_does` | 1619 KiB | 349 KiB |
 /// | `a_remote_hosts_bundle_comes_back_over_the_network_api` | 1603 KiB | 238 KiB |
-/// | `no_live_check_test_starts_the_machines_sccache_server` (its child run) | 1614 KiB | 364 KiB |
+/// | the sccache test's child run, whose one cli test, `run_wires_the_live_adapters_from_the_config`, is the one run now | 1614 KiB | 364 KiB |
 ///
 /// "Before" runs the build on the caller's thread; "after" is this code. The
 /// parser thread itself needs 1593 KiB for the build and a parse, whichever
@@ -7828,7 +7828,7 @@ mod tests {
         const TESTS: [&str; 3] = [
             "service::console::tests::command::the_network_api_answers_each_command_as_the_socket_does",
             "worker::tests::park_bundle::a_remote_hosts_bundle_comes_back_over_the_network_api",
-            "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
+            "cli::tests::run_wires_the_live_adapters_from_the_config",
         ];
         let run = |test: &str, stack: usize| {
             crate::testing::command(std::env::current_exe().unwrap())
