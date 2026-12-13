@@ -998,7 +998,7 @@ impl Fetch for Owing {
     }
 }
 
-fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
     let mut rt = headless(
         ui::app(
             Arc::new(Owing(n)) as _,

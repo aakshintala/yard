@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use rune::Chrome;
+use rune::{Chrome, Runtime};
+
+use crate::ui::State;
 
 use super::thread::tests::{image_open, opened, with_files};
 use crate::fixtures::Fake;
@@ -47,28 +49,143 @@ fn the_mac_keeps_an_empty_band_over_every_screen_and_the_phone_does_not() {
     assert!(!has(&rt, "window-band"));
 }
 
+/// Opens every screen of the app, one at a time, over a Home read from the fixtures: its
+/// name, and the runtime showing it.
+fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
+    let click = |rt: &mut Runtime<State>, key: &str| {
+        rt.click(key);
+        rt.frame(1.0 / 60.0);
+    };
+    let settled = |rt: &mut Runtime<State>| {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    // Settings, then the row `row` (scrolled into view) and the rows `then` after it.
+    let settings = |rows: &[&str]| {
+        let mut rt = home_ready(size);
+        rt.update(open_from_menu);
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()),
+        );
+        for row in rows {
+            for _ in 0..8 {
+                let at = |rt: &Runtime<State>, k: &str| {
+                    rt.elements()
+                        .into_iter()
+                        .find(|e| e.key.as_deref() == Some(k))
+                        .map(|e| e.rect)
+                };
+                let (Some(list), Some(r)) = (at(&rt, "settings-list"), at(&rt, row)) else {
+                    break;
+                };
+                if r[1] >= list[1] && r[1] + r[3] <= list[1] + list[3] {
+                    break;
+                }
+                let dy = if r[1] < list[1] { 300.0 } else { -300.0 };
+                rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, dy);
+                rt.frame(1.0 / 60.0);
+            }
+            rt.click(row);
+            rt.frame(1.0 / 60.0);
+        }
+        settled(&mut rt);
+        rt
+    };
+    let mut out = Vec::new();
+    out.push(("home", home_ready(size)));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::act::open(st, crate::ui::act::Stopping::Workers));
+    out.push(("act", rt));
+    let fake = Arc::new(Fake::console());
+    let mut rt =
+        crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), size);
+    rt.update(|st, _| crate::ui::home::refresh(st));
+    until(&mut rt, crate::ui_tests::home_settled);
+    click(&mut rt, "channel-identities");
+    until(&mut rt, |st| {
+        st.screens.iter().any(
+            |(_, s)| matches!(s, Screen::Channel(c) if !matches!(c.read, crate::ui::channel::Read::Loading)),
+        )
+    });
+    out.push(("channel", rt));
+    let mut rt = crate::ui_tests::runtime(
+        &Arc::new(Fake::console()),
+        rune::prefs::Prefs::memory(),
+        size,
+    );
+    settled(&mut rt);
+    out.push(("field", rt));
+    let mut rt = crate::ui_tests::home_owing(7, size);
+    let key = if has(&rt, "needs-more") {
+        "needs-more"
+    } else {
+        "needs-you"
+    };
+    click(&mut rt, key);
+    settled(&mut rt);
+    out.push(("needs", rt));
+    out.push(("passkey", settings(&["settings-passkey-2"])));
+    out.push(("picture", settings(&["settings-picture"])));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::search::open(st));
+    settled(&mut rt);
+    out.push(("search", rt));
+    out.push(("section", settings(&["settings-roles"])));
+    out.push((
+        "setting",
+        settings(&["settings-limits", "setting-jobs.job_timeout_secs"]),
+    ));
+    out.push(("settings", settings(&[])));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::push(st, Screen::Stub(crate::ui::stub::Stub::new("Settings"))));
+    settled(&mut rt);
+    out.push(("stub", rt));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::system::open(st));
+    settled(&mut rt);
+    out.push(("system", rt));
+    out.push(("thread", opened(&Arc::new(Fake::console()), size, 500)));
+    out
+}
+
 #[test]
 fn no_screen_draws_text_or_a_control_under_the_buttons_at_600_and_1200() {
     let lights = Chrome::DEFAULT
         .traffic_light_rects()
         .expect("the Mac's buttons");
     for size in [(600.0, 800.0), WIDE] {
-        let fake = Arc::new(Fake::console());
-        let mut screens = vec![("home", home_ready(size))];
-        let mut settings = home_ready(size);
-        settings.update(open_from_menu);
-        until(
-            &mut settings,
-            |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()),
-        );
-        screens.push(("settings", settings));
-        screens.push(("thread", opened(&fake, size, 500)));
-        for (name, rt) in screens {
+        let screens = every_screen(size);
+        // Every Screen variant but Image, which covers the window (D-430-1) and has its own test.
+        let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
+        assert_eq!(shown.len(), 14, "{shown:?}");
+        for (name, mut rt) in screens {
+            let top = crate::ui_tests::read(&mut rt, |st| match st.top() {
+                Screen::Act(_) => "act",
+                Screen::Channel(_) => "channel",
+                Screen::Field(_) => "field",
+                Screen::Home(_) => "home",
+                Screen::Image(_) => "image",
+                Screen::Needs(_) => "needs",
+                Screen::Passkey(_) => "passkey",
+                Screen::Picture(_) => "picture",
+                Screen::Search(_) => "search",
+                Screen::Section(_) => "section",
+                Screen::Setting(_) => "setting",
+                Screen::Settings(_) => "settings",
+                Screen::Stub(_) => "stub",
+                Screen::System(_) => "system",
+                Screen::Thread(_) => "thread",
+            });
+            assert_eq!(top, name, "the screen opened at {size:?}");
             assert!(has(&rt, "window-band"), "{name} at {size:?}");
-            for e in rt.elements() {
+            let mut seen = 0;
+            for e in rt.elements().into_iter().filter(|e| !e.exiting) {
                 if !(e.text.is_some() || e.focusable) {
                     continue;
                 }
+                seen += 1;
                 for l in lights {
                     assert!(
                         !overlap(e.rect, l),
@@ -78,6 +195,7 @@ fn no_screen_draws_text_or_a_control_under_the_buttons_at_600_and_1200() {
                     );
                 }
             }
+            assert!(seen > 0, "{name} at {size:?} drew nothing");
         }
     }
 }
