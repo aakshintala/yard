@@ -148,6 +148,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
@@ -2001,6 +2002,7 @@ impl JobRunner for EndsBuild<'_> {
     }
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         let spec = JobSpec {
+            models: None,
             worktree: self.worktree.clone(),
             ..spec.clone()
         };
@@ -2099,6 +2101,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         refuse: Vec::new(),
         session_log: Default::default(),
     };
+    hermetic::no_rustc_wrapper(&root);
     let live = LiveJobRunner::new(LiveConfig {
         builds: None,
         lease: None,

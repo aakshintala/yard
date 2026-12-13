@@ -14,8 +14,7 @@ use super::measure::measure;
 use super::pipeline::{Node, Pipeline, Session};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
-    REVIEWS, Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen,
-    stuck_seen,
+    Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
 };
 use super::review_gate::{self, Act, ReviewGate};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
@@ -98,6 +97,9 @@ pub struct Config {
     /// The repo's `check_timeout_secs`, named in a park on a check killed
     /// at it.
     pub check_timeout: Duration,
+    /// The repo's pipelines, one per ticket kind (`[repos.<name>]
+    /// pipeline`). Default: the built-in `default` for every kind.
+    pub pipelines: super::pipeline_load::RepoPipelines,
     /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
     pub pr_template: crate::templates::PrTemplate,
     /// The briefs this repo's jobs read (repos.md, "A repo's own briefs"),
@@ -126,6 +128,13 @@ pub struct Conductor<'a> {
     /// change them during the pass; `None` where `config` is all there is.
     #[allow(clippy::type_complexity)]
     pub fresh: Option<&'a dyn Fn() -> std::rc::Rc<Config>>,
+}
+
+impl Conductor<'_> {
+    /// The ticket's shape, on its repo's pipeline for its kind.
+    fn shape(&self, ticket: &Ticket) -> Shape {
+        Shape::from(ticket).on(self.config.pipelines.for_kind(ticket.kind))
+    }
 }
 
 /// How one pass of the conductor over a ticket ended.
@@ -295,6 +304,41 @@ impl Drop for MergeLock<'_> {
 
 /// The wait for a repo's merge lock that `holder` holds: a hold, retried at
 /// a third of the lease, never a refusal.
+/// The files whose part of a `git diff` differs between `before` and
+/// `after`, by the `diff --git` header of each part.
+fn diff_files_changed(before: &str, after: &str) -> Vec<String> {
+    fn parts(diff: &str) -> std::collections::BTreeMap<String, String> {
+        let mut parts: std::collections::BTreeMap<String, String> = Default::default();
+        let mut at: Option<String> = None;
+        for line in diff.lines() {
+            if let Some(header) = line.strip_prefix("diff --git ") {
+                let path = header.rsplit_once(" b/").map_or(header, |(_, path)| path);
+                at = Some(path.to_string());
+            }
+            if let Some(path) = &at {
+                let part = parts.entry(path.clone()).or_default();
+                part.push_str(line);
+                part.push('\n');
+            }
+        }
+        parts
+    }
+    let (before, after) = (parts(before), parts(after));
+    let mut files: Vec<String> = after
+        .iter()
+        .filter(|(path, part)| before.get(*path) != Some(*part))
+        .map(|(path, _)| path.clone())
+        .collect();
+    files.extend(
+        before
+            .keys()
+            .filter(|path| !after.contains_key(*path))
+            .cloned(),
+    );
+    files.sort();
+    files
+}
+
 fn merge_lock_wait(repo: &str, holder: TicketId, lease: Duration) -> Halt {
     let held_by = crate::ports::HeldBy::MergeLock {
         repo: repo.to_string(),
@@ -524,7 +568,7 @@ impl Conductor<'_> {
                     held_by,
                     ..
                 }) => {
-                    let step = next_step(Shape::from(ticket), &facts);
+                    let step = next_step(self.shape(ticket), &facts);
                     let outcome = Outcome::Wait {
                         step,
                         on: limited(port, wait, held_by),
@@ -538,7 +582,7 @@ impl Conductor<'_> {
             // from the pushed branch, before git is asked anything there.
             let pr = match (pr, &facts.worktree) {
                 (Some(read), Some(worktree)) if Self::stale_needs_worktree(&facts, &read) => {
-                    let step = next_step(Shape::from(ticket), &facts);
+                    let step = next_step(self.shape(ticket), &facts);
                     // Before the claim or any relocation writes the record.
                     self.needs_yardd(step, ticket)?;
                     // The record is written below: hold the claim first.
@@ -573,7 +617,7 @@ impl Conductor<'_> {
                 }
                 (pr, _) => pr,
             };
-            let derived = place(Shape::from(ticket), &facts, pr.as_ref());
+            let derived = place(self.shape(ticket), &facts, pr.as_ref());
             if derived.rounds.alert {
                 alerts.push(derived.rounds.round);
             }
@@ -1046,7 +1090,7 @@ impl Conductor<'_> {
     /// first line of its stored text, so every pass writes the same `seen`.
     fn stuck_seen(&self, ticket: &Ticket, facts: &Facts) -> Result<String, ConductorError> {
         let findings = self.store.findings_named(ticket.id, &facts.stuck())?;
-        Ok(stuck_seen(Shape::from(ticket), facts, |id| {
+        Ok(stuck_seen(self.shape(ticket), facts, |id| {
             findings
                 .iter()
                 .find(|finding| finding.id == id)
@@ -1133,7 +1177,8 @@ impl Conductor<'_> {
             ticket: Some(ticket.id),
             reply_to: None,
             body: format!(
-                "{} waits on your ruling before any fix: `yard unpark {} --ruling <text>`\n{}",
+                "{} waits on your ruling before any fix: `yard unpark {} --ruling <text>` \
+                 decides every gap below, and the fix goes on; no `yard settle` after it\n{}",
                 ticket.id, ticket.id, report.seen
             ),
         })?;
@@ -1186,7 +1231,7 @@ impl Conductor<'_> {
                         }
                     }
                 }
-                let placed = place(Shape::from(ticket), &Facts::fold(&events), pr).position;
+                let placed = place(self.shape(ticket), &Facts::fold(&events), pr).position;
                 // A stuck park also names its findings: one settled since the
                 // read makes the `seen` stale, so the pass places again.
                 // So does a spec gap park.
@@ -1195,7 +1240,7 @@ impl Conductor<'_> {
                     Position::Park(ref now) if now.reason == report.reason
                         && match report.reason {
                             ParkReason::FindingStuck => {
-                                now.seen == stuck_seen(Shape::from(ticket), facts, |_| None)
+                                now.seen == stuck_seen(self.shape(ticket), facts, |_| None)
                             }
                             ParkReason::SpecGap => now.seen == spec_gap_seen(facts, None, |_| None),
                             ParkReason::Environment => {
@@ -1747,6 +1792,7 @@ impl Conductor<'_> {
             return Ok(true);
         }
         let spec = JobSpec {
+            models: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -1768,8 +1814,9 @@ impl Conductor<'_> {
             docs: String::new(),
             builds: None,
             slot: None,
-            command: Some(command.to_string()),
+            command: Some(crate::ports::job_runner::CheckCommand::new(command)),
             lane: Default::default(),
+            token_limit: None,
         };
         let (job, state, result, _) =
             self.run_job(Step::Merge, run, &spec, Some(&commit), false)?;
@@ -2101,8 +2148,7 @@ impl Conductor<'_> {
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
                 let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                let parked = match place(Shape::from(ticket), &Facts::fold(&events), None).position
-                {
+                let parked = match place(self.shape(ticket), &Facts::fold(&events), None).position {
                     Position::Park(mut report) => {
                         rows.push(self.parked_row(&mut report)?);
                         Some(report)
@@ -2174,6 +2220,11 @@ impl Conductor<'_> {
             }
             Step::Build => return self.build_step(at, brief),
             Step::Check => return self.check_step(at, brief),
+            Step::Command => return self.command(ticket, run, facts, brief),
+            // The position parks at a `park` node before any pass runs it.
+            Step::Park => {
+                return Err(Halt::Error(ConductorError::Missing("a park node's reason")));
+            }
             Step::Push => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let head = need(&facts.head, "a commit")?;
@@ -2497,6 +2548,7 @@ impl Conductor<'_> {
             ..
         } = at;
         let spec = JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -2525,6 +2577,7 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         self.job(step, run, &spec, on)
@@ -2683,6 +2736,7 @@ impl Conductor<'_> {
             return Ok(self.append(ticket.id, &event)?);
         }
         let spec = JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -2705,6 +2759,7 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         let (job, state, result, _) = self.run_job(step, run, &spec, Some(&commit), false)?;
@@ -2773,7 +2828,7 @@ impl Conductor<'_> {
                 && let Some(red) = self.red_main(ticket)?
                 && red.covers(&failed)
             {
-                let step = next_step(Shape::from(ticket), facts);
+                let step = next_step(self.shape(ticket), facts);
                 return Err(Halt::Wait(step, Wait::MainRed(red.what())));
             }
         }
@@ -2785,7 +2840,7 @@ impl Conductor<'_> {
             && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
         {
             return Err(Halt::Park(ParkReport {
-                step: next_step(Shape::from(ticket), facts),
+                step: next_step(self.shape(ticket), facts),
                 reason: ParkReason::CiFailed,
                 seen,
                 logs: Vec::new(),
@@ -2817,7 +2872,7 @@ impl Conductor<'_> {
                     _ => Vec::new(),
                 };
                 Err(Halt::Park(ParkReport {
-                    step: next_step(Shape::from(ticket), facts),
+                    step: next_step(self.shape(ticket), facts),
                     reason: ParkReason::CiFailed,
                     seen: format!(
                         "CI failed on {}; {RERUN_REFUSED}: {reason}",
@@ -2917,7 +2972,7 @@ impl Conductor<'_> {
             // parked on a second time (D-244-1).
             MergeMain::UpToDate if facts.ruled_check.as_ref() == Some(recorded) => {
                 return Err(Halt::Wait(
-                    next_step(Shape::from(ticket), facts),
+                    next_step(self.shape(ticket), facts),
                     Wait::StaleConflict,
                 ));
             }
@@ -2931,7 +2986,7 @@ impl Conductor<'_> {
         };
         // The step that read the conflict: the CI wait or the merge.
         Err(Halt::Park(ParkReport {
-            step: next_step(Shape::from(ticket), facts),
+            step: next_step(self.shape(ticket), facts),
             reason: ParkReason::MergeConflict,
             seen,
             logs: Vec::new(),
@@ -2965,9 +3020,25 @@ impl Conductor<'_> {
         // of the loop, each recorded with its findings.
         // Then the review of a merge of main's resolution, when one
         // is due.
-        let kind = match REVIEWS.into_iter().find(|k| !facts.reviewed.contains(k)) {
-            Some(kind) => kind,
-            None if !facts.resolution.is_empty() => ReviewKind::Merge,
+        let due = {
+            let shape = self.shape(ticket);
+            shape.pipeline.review_due(shape, facts).map(|node| {
+                let kind = match node.kind {
+                    crate::conductor::pipeline::NodeType::Review(kind) => kind,
+                    _ => ReviewKind::Code,
+                };
+                (kind, node.name.clone())
+            })
+        };
+        let (kind, review_node) = match due {
+            Some((kind, name)) => (kind, name),
+            None if !facts.resolution.is_empty() => (
+                ReviewKind::Merge,
+                self.shape(ticket)
+                    .pipeline
+                    .review_node(ReviewKind::Merge)
+                    .to_string(),
+            ),
             None if facts.second_review_runs()
                 && !facts
                     .reviewed_nodes
@@ -2998,6 +3069,7 @@ impl Conductor<'_> {
                     sections.push(resolution_section(ticket, resolved, &resolution));
                 }
                 let spec = JobSpec {
+                    models: None,
                     command: None,
                     quota: Default::default(),
                     not_harness: Vec::new(),
@@ -3020,6 +3092,7 @@ impl Conductor<'_> {
                     activation: None,
                     docs: String::new(),
                     lane: Default::default(),
+                    token_limit: None,
                     slot: None,
                 };
                 self.job(step, run, &spec, Some(&commit))?
@@ -3045,7 +3118,7 @@ impl Conductor<'_> {
                 findings,
                 kind,
                 causes,
-                node: Some(Pipeline::default_pipeline().review_node(kind).to_string()),
+                node: Some(review_node.clone()),
             }
             .to_record()
         };
@@ -3556,7 +3629,7 @@ impl Conductor<'_> {
                 open,
                 surveyor,
                 causes: causes.clone(),
-                node: Some(Pipeline::default_pipeline().verify_node(facts).to_string()),
+                node: Some(self.shape(ticket).pipeline.verify_node(facts).to_string()),
                 warning: warning.clone(),
             }
             .to_record()
@@ -3932,7 +4005,18 @@ impl Conductor<'_> {
         // The newest author handoff's four fields. A ticket whose jobs
         // ended before handoffs has none, and its description none of them.
         let newest = self.store.newest_author_handoff(ticket.id)?;
-        let lines = |field| {
+        // A handoff of a configured form gives the PR only the fields that
+        // form marks for `pr`.
+        let for_pr = newest
+            .as_ref()
+            .and_then(|handoff| self.store.configured_fields(handoff, "pr"));
+        let lines = |field: &str| {
+            if for_pr
+                .as_ref()
+                .is_some_and(|fields| !fields.iter().any(|name| name == field))
+            {
+                return None;
+            }
             let text: &str = newest.as_ref().map_or("", |handoff| handoff.text(field));
             let lines: Vec<String> = text
                 .lines()
@@ -4292,6 +4376,19 @@ impl Conductor<'_> {
         commit: &CommitSha,
         merge_check: Option<(&str, &[String])>,
     ) -> Result<Option<ReceiptKey>, ConductorError> {
+        self.receipt_key_of(ticket, worktree, commit, None, merge_check)
+    }
+
+    /// [`Conductor::receipt_key`] for a `command` node's `run` in place of
+    /// the check's command line, with the check's environment.
+    fn receipt_key_of(
+        &self,
+        ticket: &Ticket,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        run: Option<&str>,
+        merge_check: Option<(&str, &[String])>,
+    ) -> Result<Option<ReceiptKey>, ConductorError> {
         let command = match self.config().receipt_days {
             0 => None,
             _ => self.jobs.check_command(),
@@ -4299,6 +4396,9 @@ impl Conductor<'_> {
         let Some(mut command) = command else {
             return Ok(None);
         };
+        if let (Some(run), Some(line)) = (run, command.first_mut()) {
+            *line = run.to_string();
+        }
         if let Some((merge_check, merged_of)) = merge_check
             && let Some(first) = command.first_mut()
         {
@@ -4316,6 +4416,230 @@ impl Conductor<'_> {
             tools: String::new(),
             host: self.config().host.clone(),
         }))
+    }
+
+    /// A `command` node's run on the head (`docs/design/pipeline.md`,
+    /// section 1): as the check, through the build slot with the check's
+    /// environment, its own timeout if it sets one. A run that exits other
+    /// than 0, or changes or adds a file, is `command.failed`, naming the
+    /// files, and the node's `fail` edge sends the head's job back to repair
+    /// it, as a failed check does. With `receipt = true` a pass leaves a
+    /// receipt and a receipt answers a run on the same tree; without it,
+    /// every new head runs the command again.
+    fn command(
+        &self,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        brief: String,
+    ) -> Result<(), Halt> {
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let commit = need(&facts.head, "a commit")?.clone();
+        let shape = self.shape(ticket);
+        let node = shape
+            .pipeline
+            .command_due(shape, facts)
+            .ok_or(Halt::Error(ConductorError::Missing("a command node")))?;
+        let command = node
+            .command
+            .clone()
+            .ok_or(Halt::Error(ConductorError::Missing("a command node's run")))?;
+        if self.unrecorded_head(ticket.id, worktree, &commit)? {
+            return Ok(());
+        }
+        // A run a dead pass left is reattached to and receipts nothing, as
+        // a check's; so is one on a worktree with uncommitted changes.
+        let receipt = match (
+            command.receipt,
+            self.store.unfinished_job(ticket.id, JobKind::Check)?,
+        ) {
+            (true, None) => {
+                self.receipt_key_of(ticket, worktree, &commit, Some(&command.run), None)?
+            }
+            _ => None,
+        };
+        let receipt = match receipt {
+            Some(_) if self.git.changed(worktree)? => None,
+            receipt => receipt,
+        };
+        if let Some(key) = &receipt
+            && let Some(job) = self.store.receipt(key, self.receipt_window())?
+        {
+            let event = Event::CommandPassed {
+                job,
+                commit,
+                node: node.name.clone(),
+                receipt: Some(job),
+            };
+            return Ok(self.append(ticket.id, &event)?);
+        }
+        let before = self.uncommitted(ticket)?;
+        // The tree's content, not only its dirty paths: a file already dirty
+        // that the command rewrites is a change too.
+        let before_diff = self.git.worktree_diff(worktree)?;
+        let spec = JobSpec {
+            models: None,
+            lane: Default::default(),
+            slot: None,
+            command: Some(crate::ports::job_runner::CheckCommand {
+                run: command.run.clone(),
+                timeout: command.timeout_secs.map(Duration::from_secs),
+            }),
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            builds: None,
+            token: None,
+            ticket: ticket.id,
+            ticket_kind: ticket.kind,
+            kind: JobKind::Check,
+            worktree: worktree.path.clone(),
+            brief,
+            revision: ticket.revision,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: self.tier(ticket.id, Step::Command)?,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            token_limit: None,
+        };
+        let (job, state, result, _) =
+            self.run_job(Step::Command, run, &spec, Some(&commit), false)?;
+        if self.worktree_moved(ticket.id, worktree, &commit)? {
+            return Ok(());
+        }
+        // What it changed or added: the paths uncommitted now that were not
+        // before it ran. A command must leave the worktree as it found it.
+        let files: Vec<String> = match self.git.changed(worktree)? {
+            false => Vec::new(),
+            true => {
+                let after = self.uncommitted(ticket)?;
+                let mut new: Vec<String> = after
+                    .into_iter()
+                    .filter(|path| !before.contains(path))
+                    .collect();
+                if new.is_empty() && before.is_empty() {
+                    new.push("(the worktree)".to_string());
+                }
+                new
+            }
+        };
+        let mut files = files;
+        if files.is_empty() {
+            let after_diff = self.git.worktree_diff(worktree)?;
+            if after_diff != before_diff {
+                // The files whose part of the diff is not what it was; a
+                // diff that does not split by file is named as a whole.
+                files = diff_files_changed(&before_diff, &after_diff);
+                if files.is_empty() {
+                    files.push("(the worktree)".to_string());
+                }
+            }
+        }
+        let node = node.name.clone();
+        let exit = match &result.output {
+            JobOutput::Check { exit, .. } => exit.clone(),
+            _ => String::new(),
+        };
+        let end = CheckEnd::of(&exit);
+        if state != JobState::Failed && files.is_empty() {
+            let event = Event::CommandPassed {
+                job,
+                commit,
+                node,
+                receipt: None,
+            };
+            self.append(ticket.id, &event)?;
+            if let Some(key) = receipt {
+                self.store.write_receipt(&key, job)?;
+            }
+            return Ok(());
+        }
+        let short = commit.0[..commit.0.len().min(7)].to_string();
+        let seen = match end {
+            _ if state != JobState::Failed => None,
+            CheckEnd::Passed | CheckEnd::Failed | CheckEnd::TimedOut => None,
+            CheckEnd::Lost if facts.lost.iter().filter(|c| **c == commit).count() < LOST_CHECKS => {
+                return Ok(self.append(
+                    ticket.id,
+                    &Event::CheckLost {
+                        job,
+                        commit,
+                        token_lost: false,
+                    },
+                )?);
+            }
+            CheckEnd::Lost => {
+                let event = Event::CheckLost {
+                    job,
+                    commit: commit.clone(),
+                    token_lost: false,
+                };
+                self.append(ticket.id, &event)?;
+                return Err(Halt::Park(ParkReport {
+                    step: Step::Command,
+                    reason: ParkReason::Environment,
+                    seen: format!(
+                        "the command node {node} on {short} was lost {} times in a row, the                          last as `{exit}`: the host stopped it, or its wait for a build slot                          ran out (exit 75); no repair job started",
+                        LOST_CHECKS + 1
+                    ),
+                    logs: vec![result.log],
+                }));
+            }
+            CheckEnd::NotRun(exit) => Some(format!(
+                "the command node {node} on {short} did not run to a result: {exit}"
+            )),
+        };
+        // The head's job repairs it once, as a failed check; a head no job
+        // made, or one whose repair is spent, parks.
+        let seen = seen.or_else(|| {
+            match (
+                facts.head_job,
+                facts.repaired || facts.repair_unchanged.is_some(),
+            ) {
+                (None, _) => Some(format!(
+                    "the command node {node} failed on {short}, a head no build or fix job made: \
+                 there is no job to send back to repair it"
+                )),
+                (Some(kind), true) => Some(format!(
+                    "the command node {node} failed on {short} after the {kind} job's repair"
+                )),
+                (Some(_), false) => None,
+            }
+        });
+        if let Some(seen) = seen {
+            let seen = match files.is_empty() {
+                true => seen,
+                false => format!("{seen}; it changed {}", files.join(", ")),
+            };
+            return Err(Halt::Park(ParkReport {
+                step: Step::Command,
+                reason: ParkReason::JobFailed,
+                seen,
+                logs: vec![result.log],
+            }));
+        }
+        let event = Event::CommandFailed {
+            job,
+            commit,
+            node,
+            files,
+            log: result.log,
+        };
+        Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// The paths uncommitted in the ticket's worktree.
+    fn uncommitted(&self, ticket: &Ticket) -> Result<Vec<String>, ConductorError> {
+        Ok(self
+            .git
+            .state(&ticket.repo, ticket.id)?
+            .map(|state| state.uncommitted)
+            .unwrap_or_default())
     }
 
     /// How old a receipt may be and still answer a check.
@@ -4665,6 +4989,7 @@ impl Conductor<'_> {
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let brief = format!("{brief}{}", self.known_flakes_note(&failure.tests)?);
         let spec = JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -4691,6 +5016,7 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         let job = match recovered {
@@ -4791,6 +5117,7 @@ impl Conductor<'_> {
             None => {
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
+                    models: None,
                     command: None,
                     quota: Default::default(),
                     not_harness: Vec::new(),
@@ -4816,6 +5143,7 @@ impl Conductor<'_> {
                     activation: None,
                     docs: String::new(),
                     lane: Default::default(),
+                    token_limit: None,
                     slot: None,
                 };
                 let (job, state, result) = loop {
@@ -4921,7 +5249,7 @@ impl Conductor<'_> {
         let why = failed.unwrap_or_default();
         self.reset_when_saved(worktree, head)?;
         Err(Halt::Park(ParkReport {
-            step: next_step(Shape::from(ticket), facts),
+            step: next_step(self.shape(ticket), facts),
             reason: ParkReason::MergeConflict,
             seen: format!(
                 "merging main {main} conflicts in {}, and {why}",
@@ -5607,9 +5935,9 @@ impl Conductor<'_> {
         // An author's job of a `continue` node runs in the lane's session,
         // whose model its pick prefers (`docs/design/pipeline.md`, section
         // 4).
-        let node = lane_node(spec);
+        let node = lane_node(self.shape(&ticket).pipeline, spec);
         let session = match node {
-            Some(node) if node.session == Session::Continue => {
+            Some(node) if node.session.unwrap_or(Session::Continue) == Session::Continue => {
                 self.store.lane_session(spec.ticket)?
             }
             _ => None,
@@ -5762,7 +6090,7 @@ impl Conductor<'_> {
         model: Option<&str>,
         cut_retry: bool,
     ) -> LanePlan {
-        if node.is_none_or(|node| node.session == Session::Fresh) {
+        if node.is_none_or(|node| node.session == Some(Session::Fresh)) {
             return LanePlan::Fresh;
         }
         let Some(session) = session else {
@@ -6028,6 +6356,7 @@ impl Conductor<'_> {
         Ok(crate::store::reviewer_claims(
             author.as_ref(),
             diagnosis.as_ref(),
+            &|handoff| self.store.configured_reviewer_fields(handoff),
         ))
     }
 
@@ -6073,6 +6402,38 @@ impl Conductor<'_> {
         }
     }
 
+    /// The step whose model list the job's node names with `models`.
+    fn node_models(&self, spec: &JobSpec, step: Step) -> Result<Option<JobKind>, Halt> {
+        use crate::conductor::pipeline::{Brief, NodeType};
+        let Some(author) = author_node(spec) else {
+            return Ok(None);
+        };
+        if author == "merge" {
+            return Ok(None);
+        }
+        let ticket = self.store.ticket(spec.ticket)?;
+        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let shape = self.shape(&ticket);
+        let node = match author {
+            "repair" => shape
+                .pipeline
+                .nodes
+                .iter()
+                .find(|node| node.kind == NodeType::Job(Brief::Repair)),
+            _ => shape.pipeline.job_due(shape, &facts, step),
+        };
+        Ok(node
+            .and_then(|node| node.models.as_deref())
+            .and_then(crate::conductor::pipeline_load::models_step))
+    }
+
+    /// The ticket's worktree as its record gives it. Kept out of line: the
+    /// fold's frame would otherwise swell `run_job`'s.
+    #[inline(never)]
+    fn worktree_of(&self, ticket: TicketId) -> Result<Option<Worktree>, ConductorError> {
+        Ok(Facts::fold(&self.events(ticket)?).worktree)
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -6100,8 +6461,16 @@ impl Conductor<'_> {
             filled.quota = self.store.quota_view()?;
             (filled.quota.tried, filled.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
         }
+        // The model list a job node of the pipeline names.
+        filled.models = self.node_models(spec, step)?;
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
+        // A `command` node runs in the lane's worktree, the tree whose
+        // change the conductor reads: with no head, the runner does not
+        // move it to a build slot's checkout.
+        if spec.command.is_some() {
+            filled.head = None;
+        }
         // The turn after one that recorded no result: a fresh job given
         // the brief, what the first left uncommitted, and the way to end.
         let unfinished_before = self.last_retried_for(spec, NO_RESULT, None)?
@@ -6113,7 +6482,7 @@ impl Conductor<'_> {
                  end approved` or `yard job end findings` and its form.\n",
             );
         } else if author_node(spec).is_some() && unfinished_before {
-            let worktree = Facts::fold(&self.events(spec.ticket)?).worktree;
+            let worktree = self.worktree_of(spec.ticket)?;
             let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
             let left = match left {
                 Some(left) if left.is_empty() => "Nothing.".to_string(),
@@ -6167,9 +6536,41 @@ impl Conductor<'_> {
                 }
             };
             // A check or merge repair runs as a build or fix job: its node
-            // tells `yard job end` which form it ends with.
-            if let Some(node @ ("repair" | "merge")) = author_node(spec) {
-                self.store.set_job_node(job.id, node)?;
+            // tells `yard job end` which form it ends with. A job node that
+            // names a form: a shipped form's node, or a `[forms.<name>]`,
+            // which `yard job end` checks against. The check repair's is
+            // its own node's, found by brief: it runs inside the check step.
+            if let Some(author) = author_node(spec) {
+                use crate::conductor::pipeline::{Brief, NodeType};
+                let ticket = self.store.ticket(spec.ticket)?;
+                let facts = Facts::fold(&self.events(spec.ticket)?);
+                let shape = self.shape(&ticket);
+                let named = match author {
+                    "merge" => None,
+                    "repair" => shape
+                        .pipeline
+                        .nodes
+                        .iter()
+                        .find(|node| node.kind == NodeType::Job(Brief::Repair))
+                        .and_then(|node| node.form.clone()),
+                    _ => shape
+                        .pipeline
+                        .job_due(shape, &facts, step)
+                        .and_then(|node| node.form.clone()),
+                };
+                match named {
+                    Some(form) if self.config.pipelines.loaded.forms.contains_key(&form) => {
+                        let node = format!("{}{form}", crate::store::CONFIGURED_FORM);
+                        self.store.set_job_node(job.id, &node)?;
+                    }
+                    Some(form) if crate::store::form(&form).is_some() => {
+                        self.store.set_job_node(job.id, &form)?;
+                    }
+                    _ if matches!(author, "repair" | "merge") => {
+                        self.store.set_job_node(job.id, author)?;
+                    }
+                    _ => {}
+                }
             }
             if let Some(handle) = job.handle.clone() {
                 // A pass that died after the handle was recorded and before
@@ -6368,8 +6769,8 @@ impl Conductor<'_> {
                 .into_iter()
                 .find(|row| row.id == job);
             let model = job_model(row.as_ref());
-            let head = Facts::fold(&self.events(spec.ticket)?)
-                .worktree
+            let head = self
+                .worktree_of(spec.ticket)?
                 .and_then(|worktree| self.git.current_head(&worktree).ok())
                 .map_or_else(|| "unknown".to_string(), |head| head.0);
             let about = Evidence {
@@ -7225,10 +7626,25 @@ fn picked_model(rows: &[crate::store::EventRow], job: JobId) -> Option<String> {
         .flatten()
 }
 
-/// The `job` node of the default pipeline an author's job of `spec` runs
-/// as; `None` for any other job.
-fn lane_node(spec: &JobSpec) -> Option<&'static Node> {
-    author_node(spec).and_then(|name| Pipeline::default_pipeline().author_node(name))
+/// The `job` node of `pipeline` an author's job of `spec` runs as; `None`
+/// for any other job.
+fn lane_node(pipeline: &'static Pipeline, spec: &JobSpec) -> Option<&'static Node> {
+    use crate::conductor::pipeline::{Brief, NodeType};
+    let name = author_node(spec)?;
+    // The node whose brief the job runs as, whatever it is named; a merge
+    // conflict runs as the `fix` brief.
+    let brief = match name {
+        "build" => Brief::Build,
+        "repair" => Brief::Repair,
+        "diagnose" => Brief::Diagnose,
+        "questions" => Brief::Questions,
+        _ => Brief::Fix,
+    };
+    pipeline
+        .nodes
+        .iter()
+        .find(|node| node.kind == NodeType::Job(brief))
+        .or_else(|| pipeline.author_node(name))
 }
 
 /// Which session a job runs in (`docs/design/pipeline.md`, section 4).

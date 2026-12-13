@@ -204,7 +204,8 @@ fn answers(s: &Section, system: &System, k: &Kit) -> El {
             .child(
                 text(format!("Recorded by {} {}", home::name(&a.role), super::when(a.recorded_at)))
                     .font(k.ty.small)
-                    .color(k.c.text_muted),
+                    .color(k.c.text_muted)
+                    .wrap(),
             );
         entry = entry.child(if a.retracted {
             text("Taken back").font(k.ty.small).color(k.c.text_muted)
@@ -224,6 +225,8 @@ fn answers(s: &Section, system: &System, k: &Kit) -> El {
                 )
                 .child(
                     row()
+                        .w_full()
+                        .flex_wrap()
                         .gap(8.0)
                         .child(
                             Button::new("Not what I said")

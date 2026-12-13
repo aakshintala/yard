@@ -5,6 +5,7 @@
 //! Search opens from the bar's tab and the column's foot. A new thread opens as a stub until its
 //! ticket merges; System, a channel and a thread open as themselves.
 
+use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -167,6 +168,35 @@ pub(super) fn tick(st: &mut State) -> bool {
     true
 }
 
+/// The read while the window is closed (D-307-1, point 6): the nav alone, for the Dock count.
+/// Needs you and System are not asked. Like [`tick`], it waits while a read has not landed.
+/// Returns whether a read started.
+pub(super) fn tick_nav(st: &mut State) -> bool {
+    let attempt = st.attempt;
+    let Some(home) = find(st) else {
+        return false;
+    };
+    if home.reading == Some(attempt) {
+        return false;
+    }
+    let origin = home.origin.clone();
+    home.reading = Some(attempt + 1);
+    super::read(st, origin, nav::get, |st, _, answer| {
+        let Some(home) = find(st) else {
+            return;
+        };
+        home.reading = None;
+        if let Ok(nav) = answer {
+            let count = super::mac::count(&nav);
+            if let Read::Ready(lists) = &mut home.read {
+                lists.nav = nav;
+            }
+            super::mac::badge(st, count);
+        }
+    });
+    true
+}
+
 /// Reads the lists again and changes nothing drawn until the answer lands. The nav is the read
 /// that must answer; Needs you and System keep what they showed when theirs fails.
 fn reread(st: &mut State) {
@@ -202,6 +232,7 @@ fn reread(st: &mut State) {
                     lists.needs = lists.needs.or_else(|| last.needs.clone());
                     lists.system = lists.system.or_else(|| last.system.clone());
                 }
+                let count = super::mac::count(&lists.nav);
                 if let Some(n) = &lists.needs {
                     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
                     home.read = Read::Ready(lists);
@@ -209,6 +240,7 @@ fn reread(st: &mut State) {
                 } else {
                     home.read = Read::Ready(lists);
                 }
+                super::mac::badge(st, count);
             }
             // A read that fails after one that landed keeps what is drawn.
             Err(_) if matches!(home.read, Read::Ready(_)) => {}
@@ -389,7 +421,7 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
                     text(t.title.clone())
                         .font(k.ty.ui)
                         .color(k.c.text_base)
-                        .truncate(),
+                        .fit(k),
                 )
                 .child(
                     text(format!(
@@ -399,7 +431,7 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
                     ))
                     .font(k.ty.small)
                     .color(k.c.text_muted)
-                    .truncate(),
+                    .fit(k),
                 ),
         )
         .child(
@@ -552,7 +584,7 @@ fn roles(nav: &Nav, k: &Kit) -> El {
                     .font(if d.unread > 0 { k.ty.ui_medium } else { k.ty.ui })
                     .color(k.c.text_base)
                     .grow(1.0)
-                    .truncate(),
+                    .fit(k),
             );
         if let Some(a) = activity(&d.role, state, k) {
             line = line.child(a);
@@ -600,7 +632,7 @@ fn channels(nav: &Nav, k: &Kit) -> El {
                 text(sign)
                     .font(k.ty.ui)
                     .color(k.c.text_faint)
-                    .w(22.0)
+                    .w(k.text_size(22.0))
                     .a11y_hidden(),
             )
             .child(
@@ -608,7 +640,7 @@ fn channels(nav: &Nav, k: &Kit) -> El {
                     .font(if unread > 0 { k.ty.ui_medium } else { k.ty.ui })
                     .color(k.c.text_base)
                     .grow(1.0)
-                    .truncate(),
+                    .fit(k),
             );
         if unread > 0 {
             line = line.child(count(unread, k));
@@ -640,10 +672,13 @@ fn not_ready(home: &Home, k: &Kit) -> Option<El> {
                     text(format!("Could not reach Yard at {}", home.origin))
                         .font(k.ty.ui)
                         .color(k.c.text_base)
+                        .wrap()
                         .key("home-error"),
                 )
                 .child(
                     row()
+                        .w_full()
+                        .flex_wrap()
                         .gap(8.0)
                         .child(
                             Button::new("Try again")
@@ -782,10 +817,7 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
     let line = profile::warning(device.profile, (device.now)(), device.zone)?;
     Some(
         row().w_full().px(16.0).pt(8.0).child(
-            Button::new(line)
-                .variant(ButtonVariant::Warning)
-                .on_press(open_about)
-                .build(k)
+            super::wrapping(line, k, |b| b.variant(ButtonVariant::Warning).on_press(open_about))
                 .key("profile-warning"),
         ),
     )

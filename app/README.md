@@ -26,10 +26,15 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `src/ui/attach.rs` | Files attached to a draft: kept in `attached/` beside the settings with the draft, uploaded on Send with progress on each chip, and where a drop goes |
 | `src/ui/image.rs` | Files on a post: images in a wrapping row and at full size on a screen of their own, and a row for any other kind |
 | `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
+| `src/ui/mac.rs` | The Mac's own: the menu bar and its keys, the commands they run (next and previous thread, next that needs you, new thread, reply), the Needs you count on the Dock icon, read while the window is closed, and the window's kept size and place |
+| `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
 | `src/main.rs` | Starts the app |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
+| `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes, scrolled from top to foot at each, for clipped controls and texts |
+| `src/access_walk.rs` | Tests only: the walk of an accessibility tree for a control with no name or no role, shared with `tests/text_scale.rs` |
+| `tests/text_scale.rs` | The binary run with Rune's `--text-scale` flag at the same three sizes: the flag reaches the drawing, and the tree has no unnamed control |
 | `screens/` | The kept drawings, one file per screen |
 | `tests/fonts/` | Tests only: the monospace face the kept drawings measure code with, and its licence (SIL OFL 1.1). Not in the app's bundle |
 | `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
@@ -64,6 +69,14 @@ The tests open no window, so they run on any lane host and in CI.
 Each screen has a test in `src/ui_tests.rs` that renders it with no window, from the console's fixtures, and compares its drawing with the one kept in `screens/<name>.txt`. A drawing lists each of the app's keyed elements and each text, with its place and size in points and the colours rendered there: the one most common (the background) and the one furthest from it (the ink), so text drawn in its background's colour shows as a diff.
 
 A drawing is the same file on the Mac and on Linux: the tests load no font from the machine. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests.rs`). A test that fails prints the first line that differs.
+
+The same comparison walks the screen's accessibility tree and fails on a control with no name or no role (Rune writes roles in kebab-case, `text-input` and `check-box`; a control counts by its role or by a click action). It then draws the screen at three of the device's text sizes (the default, iPhone's largest before the accessibility sizes, and the largest the kit draws), scrolls each view that scrolls from its top to its foot in steps of most of its height, and at each step fails on:
+
+- a control that runs past the window's sides or foot, or that its holder cuts at the top or foot;
+- a text wider than its box where it may not wrap or truncate, or taller than its box (a lost line);
+- a control's text cut short at a larger size that was whole at the default. A label cut at the default size is meant to be, so the default size sets what is allowed.
+
+The app follows the device's text size through `Kit::with_text_scale`. At a larger size a label that truncated at the default wraps (`Fit` in `src/ui.rs`), a header grows with its Back button (`min_h`, not `h`), a row that cannot fit puts its parts on lines of their own, and Markdown breaks a link too long for the column (`wrap_anywhere`). `tests/text_scale.rs` runs the binary with `--text-scale` at the same three sizes, so a broken path from the flag to the drawing fails there.
 
 When a change moves a screen on purpose, rewrite the kept drawings and read the diff before committing it:
 

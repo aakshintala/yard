@@ -8,18 +8,24 @@
 //! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
 //! that holds them, marks them, and shows the find bar above the reply box.
 
+use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{
-    Align, El, LiveRegion, LocalTime, ScrollPos, ScrollSpec, Span, TextEdit, Tx, col, el, row,
+    Align, El, LocalTime, ScrollPos, ScrollSpec, Span, TextEdit, Tx, col, el, row,
     text,
 };
 use rune_kit::markdown::{Case, Dialect, Highlight, MissingImage};
 use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
+
+mod finder;
+
+pub use finder::Find;
+pub(super) use finder::open as find_in;
 
 use super::attach::{self, Attached, Target};
 use super::{Device, Screen, State, cards, home, image, mark};
@@ -83,20 +89,12 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
-    /// Search's words, while the find bar is open.
+    /// The find bar's words, while it is open.
     find: Option<Find>,
+    /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
+    quoting: Option<u64>,
     /// What the owner has done to the thread's question, form and permission cards.
     pub(super) cards: super::cards::Cards,
-}
-
-/// The words a thread was opened from search with (D-317-1, point 3): the posts that hold them,
-/// oldest first, and the one stepped to. Close drops it, and so does leaving the thread.
-pub struct Find {
-    words: String,
-    matches: Vec<u64>,
-    at: usize,
-    /// Whether the first match has been scrolled to: once, when the first read lands.
-    placed: bool,
 }
 
 pub enum Read {
@@ -263,13 +261,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
 
 /// Opens thread `id` from search: at the first post that holds `words`, with them marked.
 pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
-    let find = Find {
-        words: words.trim().to_owned(),
-        matches: Vec::new(),
-        at: 0,
-        placed: false,
-    };
-    open_with(st, origin, id, title, Some(find));
+    open_with(st, origin, id, title, Some(Find::new(words)));
 }
 
 fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>) {
@@ -324,10 +316,69 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         more: HashSet::new(),
         detail: HashSet::new(),
         find,
+        quoting: None,
         cards,
     };
     super::open_thread(st, Screen::Thread(thread));
     refresh(st, id);
+}
+
+/// Command-R (D-307-1, point 5): the reply box quotes the thread's last post, and takes focus.
+/// The root is no post to quote (console-api.md, The root), so a thread of one post is answered
+/// whole. A post selected by the owner is not offered yet: the app has no selection.
+pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
+    let Screen::Thread(t) = st.top_mut() else {
+        return;
+    };
+    if let Read::Ready(thread) = &t.read {
+        let root = thread.posts.first().map(|p| p.id);
+        t.quoting = thread
+            .posts
+            .iter()
+            .rev()
+            .find(|p| p.kind != "event")
+            .map(|p| p.id)
+            .filter(|id| Some(*id) != root);
+    }
+    tx.focus("reply", true);
+}
+
+/// The line above the reply box that says whom the reply answers, with Clear.
+fn quoted(t: &Thread, k: &Kit) -> Option<El> {
+    let Read::Ready(thread) = &t.read else {
+        return None;
+    };
+    let post = thread.posts.iter().find(|p| Some(p.id) == t.quoting)?;
+    let id = t.id;
+    let first = post.text.lines().next().unwrap_or_default();
+    let line = format!("Replying to {}: {first}", home::name(&post.sender));
+    Some(
+        row()
+            .key("quoting")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(line)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .fit(k)
+                    .key("quoting-line"),
+            )
+            .child(
+                Button::new("Clear")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State| {
+                        if let Some(t) = find(st, id) {
+                            t.quoting = None;
+                        }
+                    })
+                    .build(k)
+                    .key("quoting-clear"),
+            ),
+    )
 }
 
 /// Reads the thread again. What is drawn stays until the answer lands.
@@ -341,7 +392,7 @@ pub fn refresh(st: &mut State, id: u64) {
         u.read = Some(t.seq);
     }
     let (uid, seq, origin) = (t.uid, t.seq, t.origin.clone());
-    let words = t.find.as_ref().map(|f| f.words.clone());
+    let words = t.find.as_ref().map(|f| f.words.clone()).filter(|w| !w.is_empty());
     let work = move |fetch: &dyn crate::client::Fetch| match words {
         Some(words) => client::find(fetch, &origin, id, &words),
         None => client::get(fetch, &origin, id),
@@ -521,28 +572,6 @@ fn titled(t: &Thread, k: &Kit) -> El {
     text(t.title.clone()).spans(spans)
 }
 
-/// Steps the find bar by `by` matches, round from the last to the first, and goes to the post.
-fn step(st: &mut State, id: u64, by: isize, tx: &mut Tx) {
-    let Some(t) = find(st, id) else {
-        return;
-    };
-    let Some(f) = t.find.as_mut().filter(|f| !f.matches.is_empty()) else {
-        return;
-    };
-    let n = f.matches.len() as isize;
-    f.at = (f.at as isize + by).rem_euclid(n) as usize;
-    let post = f.matches[f.at];
-    show(t, post);
-    tx.scroll_into_view(format!("post-{post}"));
-}
-
-/// Close on the find bar: the bar and the marks go.
-fn close_find(st: &mut State, id: u64) {
-    if let Some(t) = find(st, id) {
-        t.find = None;
-    }
-}
-
 /// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
 pub(super) fn tick(st: &mut State) -> bool {
     let ids: Vec<u64> = st
@@ -699,6 +728,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let Some(t) = find(st, id) else { return };
     let (uid, origin) = (t.uid, t.origin.clone());
     let files = t.files.clone();
+    let quoting = t.quoting;
     let kept = origin.clone();
     let key = unsure_key(&origin, id);
     let thread = (origin.clone(), id);
@@ -743,7 +773,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                 &sent,
                 &up.all(),
             )),
-            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all())),
+            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all(), quoting)),
         };
         (up, wrote)
     };
@@ -867,6 +897,7 @@ pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut
         if t.draft.text == sent {
             t.draft = TextEdit::default();
         }
+        t.quoting = None;
         attach::sent(st, Target::Reply(id), files);
         newest(st, id, tx);
         refresh(st, id);
@@ -1029,6 +1060,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         .highlights(marks(t, p, shown))
         .scroll_wide(true)
         .html_as_text(true)
+        .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
@@ -1271,7 +1303,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
     let mut bar = row()
         .key("thread-bar")
         .w_full()
-        .h(48.0)
+        .min_h(48.0)
         .px(16.0)
         .gap(8.0)
         .center_y();
@@ -1291,7 +1323,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
             .color(k.c.text_base)
             .grow(1.0)
             .min_w(0.0)
-            .truncate()
+            .fit(k)
             .key("thread-title")
             .role("button")
             .on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view("thread-top")),
@@ -1343,84 +1375,28 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
                 .key("send-error"),
         );
     }
+    if let Some(line) = quoted(t, k) {
+        out = out.child(line);
+    }
     if let Some(chips) = attach::chips(&t.files, to, t.sending, k) {
         out = out.child(chips);
     }
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
-    out.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(attach::buttons(to, device.phone, t.sending, k))
-            .child(el().grow(1.0).min_w(0.0).child(field))
-            .child(match &t.cards.pick {
-                // A picked option makes Send send the answer, with the draft as its note.
-                Some(_) => Button::new("Send answer")
-                    .disabled(t.sending || t.checking())
-                    .on_press(move |st: &mut State| send(st, id))
-                    .build(k)
-                    .key("send"),
-                None => Button::new("Send")
-                    .disabled(t.sending || t.checking() || empty)
-                    .on_press(move |st: &mut State| send(st, id))
-                    .build(k)
-                    .key("send"),
-            }),
-    )
-}
-
-/// The find bar (D-317-1, point 3): "2 of 4", Previous, Next and Close, pinned above the reply
-/// box. The count is a live region, so a screen reader says it when it changes.
-fn find_bar(t: &Thread, k: &Kit) -> Option<El> {
-    let f = t.find.as_ref()?;
-    let id = t.id;
-    let count = match f.matches.len() {
-        0 if !f.placed && matches!(t.read, Read::Loading) => "Finding".to_owned(),
-        // A hit on the title alone: no post to step to (D-317-3).
-        0 if title_hit(t) => "Matched the title".to_owned(),
-        0 => "No matches".to_owned(),
-        n => format!("{} of {n}", f.at + 1),
-    };
-    let none = f.matches.is_empty();
-    let button = |label: &str, key: &str, by: isize| {
-        Button::new(label)
-            .variant(ButtonVariant::Ghost)
-            .disabled(none)
-            .on_press(move |st: &mut State, tx: &mut Tx| step(st, id, by, tx))
+    let buttons = attach::buttons(to, device.phone, t.sending, k);
+    let send = match &t.cards.pick {
+        // A picked option makes Send send the answer, with the draft as its note.
+        Some(_) => Button::new("Send answer")
+            .disabled(t.sending || t.checking())
+            .on_press(move |st: &mut State| send(st, id))
             .build(k)
-            .key(key.to_owned())
+            .key("send"),
+        None => Button::new("Send")
+            .disabled(t.sending || t.checking() || empty)
+            .on_press(move |st: &mut State| send(st, id))
+            .build(k)
+            .key("send"),
     };
-    Some(
-        col()
-            .key("find-bar")
-            .w_full()
-            .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
-            .child(
-                row()
-                    .w_full()
-                    .px(16.0)
-                    .py(4.0)
-                    .gap(4.0)
-                    .center_y()
-                    .child(
-                        text(count)
-                            .font(k.ty.small_medium)
-                            .color(k.c.text_base)
-                            .grow(1.0)
-                            .live_region(LiveRegion::Polite)
-                            .key("find-count"),
-                    )
-                    .child(button("Previous", "find-previous", -1))
-                    .child(button("Next", "find-next", 1))
-                    .child(
-                        Button::new("Close")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press(move |st: &mut State| close_find(st, id))
-                            .build(k)
-                            .key("find-close"),
-                    ),
-            ),
-    )
+    out.child(super::compose::line(buttons, field, send, k))
 }
 
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
@@ -1494,7 +1470,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .h_full()
         .child(bar(t, back, k))
         .child(middle)
-        .children(find_bar(t, k))
+        .children(finder::bar(t, k))
         .child(reply(t, k, device))
 }
 
@@ -1852,6 +1828,33 @@ pub(crate) mod tests {
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].0, Method::Json);
         assert_eq!(kept_draft(&mut rt, 10), None);
+    }
+
+    #[test]
+    fn command_r_quotes_the_last_post_and_the_reply_carries_it() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        let mut rt = opened(&fake, PHONE, 10);
+        let last = read(&mut rt, |st| match shown(st).map(|t| &t.read) {
+            Some(Read::Ready(th)) => th.posts.iter().rev().find(|p| p.kind != "event").map(|p| p.id),
+            _ => None,
+        })
+        .expect("a post to quote");
+        assert!(!has(&rt, "quoting"));
+        rt.update(quote_last);
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "quoting"), "the box shows what it answers");
+        assert_eq!(read(&mut rt, |st| shown(st).and_then(|t| t.quoting)), Some(last));
+        type_reply(&mut rt, "Yes");
+        rt.click("send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
+        assert_eq!(writes(&fake, 10, "reply")[0]["reply_to"], last);
+        assert_eq!(read(&mut rt, |st| shown(st).and_then(|t| t.quoting)), None, "sent: no longer quoted");
+        // Clear drops the quote and the reply answers the thread.
+        rt.update(quote_last);
+        rt.frame(1.0 / 60.0);
+        rt.click("quoting-clear");
+        assert_eq!(read(&mut rt, |st| shown(st).and_then(|t| t.quoting)), None);
     }
 
     #[test]
