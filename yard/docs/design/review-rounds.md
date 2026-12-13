@@ -551,3 +551,16 @@ Section 2e.
 - [ ] The build brief quotes `test_patch` with the keep-it line of section 2e.
 - [ ] `contracts.md` lists `written` and `test_patch` on `diagnose.done`.
 - [ ] Tests: written with a one-test diff records the patch and saves the wip; written with an empty diff fails; written as a new untracked file records it; written with a 201-line diff fails; written with a non-null `command` fails; a verdict without `written` behaves as before.
+
+## Amendment 2026-12-12: one review round for the fix of a red main
+
+From DECISION-trial-1, ratified by design on 12-12 (t-623, D-623-1). During the CI trial main was red for 10.4 of 11 hours, and a two-file fix for it (t-612) waited two review rounds on a finding that did not bear on whether it fixed main.
+
+While a ticket carries `fixes_main` (order.md section 4) and its repo's main is red:
+
+- Its review brief says so and names main's failing checks. The reviewer sets `"blocks_main": true` on a finding that says the change does not fix that failure. The verify confirms or refutes findings as today and never sets the flag. Nothing reads a finding's text.
+- After every review and every scoped verify of the ticket, each open finding without `blocks_main` is closed as `deferred`: the conductor files a follow-up ticket for it, with the parent's milestone and a body that names the finding, records the ticket's id on the finding (`findings.follow_up`), and appends `finding.deferred` {`finding`, `ticket`}. A deferred finding counts no review miss: it was right. A `spec_gap` finding is deferred the same way unless it has `blocks_main`, in which case it parks as section 1d says.
+- Only `blocks_main` findings go to a fix round. A verify's new `regression` findings have no flag, so they are deferred too. The round alert and `round_limit` still cap the rounds.
+- No finding is deferred while an open one has the cause `environment`: that verify runs again.
+
+When main is green, or the mark is cleared, the normal rounds apply to whatever is open; what was deferred stays deferred. Nothing here skips CI: the PR still passes the required checks.
