@@ -1291,6 +1291,7 @@ mod activity;
 mod command;
 mod fiber_end;
 mod files;
+mod hidden;
 mod parks;
 mod passkey;
 mod pictures;
