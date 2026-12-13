@@ -283,7 +283,9 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
     let brief = activation_brief(store, config, &row, charter_path, subject)?;
     let text = crate::brief::restore(store, &role, &brief, subject)
         .map_err(|error| error.to_string())?
-        + &store.restore_tail(row.session_id).map_err(|error| error.to_string())?;
+        + &store
+            .restore_tail(row.session_id)
+            .map_err(|error| error.to_string())?;
     Ok((text, shown_seq, brief.stable_hash()))
 }
 

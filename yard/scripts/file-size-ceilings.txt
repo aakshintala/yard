@@ -646,7 +646,7 @@
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
 # t-208 (roles.md R17): restore adds the standing topic's line for a dm session, and the tests module names its standing tests
-5850 yard/src/activations.rs
+5852 yard/src/activations.rs
 # t-208 (roles.md R17): yardd opens each role's standing topic with the owner when it starts
 2759 yard/src/service/mod.rs
 # t-208 (roles.md R17): the standing topic module and the flag that keeps a triage note out of it

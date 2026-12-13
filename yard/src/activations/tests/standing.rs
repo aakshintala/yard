@@ -23,7 +23,12 @@ fn standing() -> (Harness, i64) {
     (h, root)
 }
 
-fn note(h: &Harness, ticket: Option<TicketId>, tags: &[String], work: Option<&str>) -> crate::store::Post {
+fn note(
+    h: &Harness,
+    ticket: Option<TicketId>,
+    tags: &[String],
+    work: Option<&str>,
+) -> crate::store::Post {
     let new = NewPost {
         sender: "owner".to_string(),
         addressee: Some(ROLE.to_string()),
@@ -32,7 +37,9 @@ fn note(h: &Harness, ticket: Option<TicketId>, tags: &[String], work: Option<&st
         reply_to: None,
         body: "a note".to_string(),
     };
-    h.store.new_post_placed(&new, tags, &[], work, None).unwrap()
+    h.store
+        .new_post_placed(&new, tags, &[], work, None)
+        .unwrap()
 }
 
 #[test]
@@ -50,7 +57,10 @@ fn the_standing_topic_starts_nothing_and_a_second_is_refused_and_it_never_closes
             .is_empty()
     );
     let refused = h.store.open_standing_topic(ROLE).unwrap_err().to_string();
-    assert!(refused.contains("standing topic with the owner already"), "{refused}");
+    assert!(
+        refused.contains("standing topic with the owner already"),
+        "{refused}"
+    );
     for by in ["owner", ROLE, "yardd"] {
         let refused = h.store.close_topic(root, by, None).unwrap_err().to_string();
         assert!(refused.contains("never closed"), "{by}: {refused}");
@@ -66,13 +76,20 @@ fn two_owner_notes_an_hour_apart_are_two_activations_of_one_dm_session() {
     h.jobs.resumable();
     let first_note = note(&h, None, &[], None);
     assert_eq!(
-        (first_note.kind, first_note.topic, first_note.addressee.as_str()),
+        (
+            first_note.kind,
+            first_note.topic,
+            first_note.addressee.as_str()
+        ),
         (PostKind::Reply, Some(root), ROLE)
     );
     h.jobs.hold(true);
     let [first] = h.tick().try_into().unwrap();
     assert_eq!(h.row(first).subject, format!("topic:{root}"));
-    assert!(h.row(first).uncapped, "the owner's note is uncapped as before");
+    assert!(
+        h.row(first).uncapped,
+        "the owner's note is uncapped as before"
+    );
     h.post(ROLE, "", PostKind::Reply, Some(root));
     h.jobs.hold(false);
     h.tick();
@@ -103,7 +120,10 @@ fn a_note_with_a_ticket_goes_to_the_tickets_session_not_the_standing_topic() {
     assert_eq!(row.subject, format!("post:{}", post.id));
     h.jobs.hold(true);
     h.tick();
-    let session = h.store.role_session(h.row(row.id).session_id.unwrap()).unwrap();
+    let session = h
+        .store
+        .role_session(h.row(row.id).session_id.unwrap())
+        .unwrap();
     assert!(session.key.starts_with("ticket:"), "{}", session.key);
     assert_ne!(session.kind, "dm");
     assert_eq!(h.store.topic(root).unwrap().replies.len(), 0);
@@ -157,7 +177,10 @@ fn restore_of_the_dm_session_ends_asking_for_open_matters_to_be_split_into_topic
         restored.ends_with(&format!("{}\n", crate::store::STANDING_RESTORE_LINE)),
         "{restored}"
     );
-    assert!(restored.contains(&format!("yard read --topic {root}")), "{restored}");
+    assert!(
+        restored.contains(&format!("yard read --topic {root}")),
+        "{restored}"
+    );
     // Another topic's session does not get the line.
     h.post(ROLE, "", PostKind::Reply, Some(root));
     h.jobs.hold(false);
@@ -168,5 +191,8 @@ fn restore_of_the_dm_session_ends_asking_for_open_matters_to_be_split_into_topic
     let [next] = h.tick().try_into().unwrap();
     assert_eq!(h.row(next).subject, format!("post:{}", other.id));
     let restored = h.restore(next, "m2");
-    assert!(!restored.contains(crate::store::STANDING_RESTORE_LINE), "{restored}");
+    assert!(
+        !restored.contains(crate::store::STANDING_RESTORE_LINE),
+        "{restored}"
+    );
 }
