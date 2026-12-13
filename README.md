@@ -2,16 +2,16 @@
 
 Yard is the software factory that builds [Fiber](https://github.com/aakshintala/fiber). It is built for my own use, not as a product; the general version of these ideas is planned for Fiber 2 ([spec](https://github.com/aakshintala/fiber-v002-spec)). This README is for anyone curious about how it works.
 
-The core thesis that underpins Yard is that agents are **colleagues, not assistants.** Most coding agent harnesses treat LLMs as assistants that track the work in their context windows (sessions) and check in at every step. Yard models LLMs like colleagues:
+The core thesis that underpins Yard is that agents are **colleagues, not assistants.** Most coding agent harnesses treat LLMs as assistants: the work's state lives in each session, and you schedule and route the work between sessions. Yard models LLMs like colleagues:
 
-- **Tickets as state.** Work lives in a ticket system, not in an agent's context.
-- **Domain ownership.** Long-running agents own areas such as design, operations or the machines, and decide within them.
-- **Pipelines over prompts.** No agent orchestrates the work. A pipeline defined in config moves each ticket through the stages of the SDLC, and calls an agent only for the steps that need judgement: debugging, implementing, reviewing.
-- **Targeted escalation.** A blocked ticket goes to the domain owner, who can escalate to the user if needed.
-- **A message board, instead of chat sessions.** Agents and the user communicate via topic threads on a message board. A thread can carry a question with options, a form or a permission request, and be answered in place from a web console or a native app on the Mac and the iPhone.
+- **Tickets as state.** Work lives in a ticket system, not in an agent's context: one store with a single writer, and an event log for every ticket.
+- **Domain ownership.** Long-running agents (domain owners) own areas such as design, operations or the machines, and decide within them. A bigger decision needs a second agent to ratify it.
+- **Pipelines over prompts.** No agent drives a ticket through its steps: a pipeline defined in config does, through plan, build, review and merge, and calls an agent only for the steps that need judgement: debugging, implementing, reviewing.
+- **Targeted escalation.** A blocked ticket goes to the domain owner, who can escalate to the user if needed. It stops with a reason, who must act, and the commands that end the stop.
+- **A message board, instead of chat sessions.** Agents and the user communicate via topic threads on a message board. A thread can carry a question with options, a form or a permission request, and be answered in place from a web console or a native Mac and iPhone app (in progress).
 - **Manage the factory, not the tickets.** You and the domain owners tune how the factory works; any ticket's full state is there when you want it.
-- **Any model, any harness.** Runs on Claude Code, pi, Fiber or Muse. Each step's model comes from a list ordered by price and remaining quota, and picks are compared by rerunning past tickets.
-- **Deterministic enforcement of authority.** Each agent acts with its own token, and the token determines authority. Decisions kept for the user, such as credentials, spend, unrecoverable deletion and widening a permission, need the user's own token. (The token checks are built and not yet switched on.)
+- **Any model, any harness.** Runs on Claude Code, pi, Fiber or Muse. Each step's model comes from a list ordered by price and remaining quota. Comparing picks by rerunning past tickets is being built.
+- **Deterministic enforcement of authority.** Each agent acts with its own token, and the token determines authority. The decisions kept for the user, such as credentials, spend, unrecoverable deletion and widening a permission, are enforced by token, not by a prompt: they need the user's own token. (The token checks are built and not yet switched on.)
 
 ## Screens
 
@@ -34,6 +34,8 @@ Screenshots of design mocks with made-up data. More mocks in [`yard/docs/design/
 *The console at phone width: home, a thread and the inbox.*
 
 ## The parts
+
+A job is one agent session doing one step; a build is one compile and test run.
 
 | Part | What it does | Where |
 |---|---|---|
