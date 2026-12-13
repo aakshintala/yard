@@ -1940,6 +1940,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
 

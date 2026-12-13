@@ -175,6 +175,10 @@ pub struct JobSpec {
     /// What an author's job of the lane's session carries
     /// (`docs/design/pipeline.md`, section 4). Empty for every other job.
     pub lane: LaneJob,
+    /// The most input plus output tokens the job may use: its supervisor
+    /// stops it once its turns reach this (a summary job's reserve,
+    /// `console-api.md`, Summarise). `None`: no limit.
+    pub token_limit: Option<u64>,
 }
 
 /// What an author's job carries for the lane's session.

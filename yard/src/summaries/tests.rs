@@ -238,24 +238,89 @@ fn a_job_that_ends_at_or_past_its_reserve_fails_and_keeps_the_old_summary() {
     );
 }
 
-#[test]
-fn a_launch_whose_stop_fails_stays_pending_until_the_stop_is_confirmed() {
-    let h = Harness::new();
-    let topic = h.note("A thread");
+/// A launch that errored after the worker started the job (a lost reply),
+/// and whose stop failed: the job stays pending and fenced while each tick
+/// tries the stop again.
+fn lost_reply_and_a_failed_stop(h: &Harness, topic: i64) {
     h.press(topic);
     h.jobs.fail_next_start(true);
     h.jobs.fail_next_stop();
     h.tick();
-    // The launch error and the failed stop leave the job fenced: a press
-    // joins it, and no second job starts.
+    let view = h.store.topic_summary(topic).unwrap();
+    assert!(view.pending.is_some() && view.error.is_none());
+    assert!(h.jobs.stopped().is_empty());
+}
+
+#[test]
+fn a_lost_reply_keeps_the_fence_until_the_worker_confirms_the_stop() {
+    let h = Harness::new();
+    let topic = h.note("A thread");
+    lost_reply_and_a_failed_stop(&h, topic);
+    // A press joins the job, and no second job starts.
+    assert!(matches!(
+        h.store.press_summary(topic, LIMITS).unwrap(),
+        Pressed::Joined(_)
+    ));
+    h.jobs.fail_next_stop();
+    h.tick();
+    let view = h.store.topic_summary(topic).unwrap();
+    assert!(view.pending.is_some() && view.error.is_none());
+    assert_eq!(h.jobs.started().len(), 1);
+
+    // The worker confirms the stop: the job fails and the fence is released.
+    h.tick();
+    assert_eq!(h.jobs.stopped().len(), 1);
+    let view = h.store.topic_summary(topic).unwrap();
+    assert_eq!(view.pending, None);
+    assert!(view.error.unwrap().starts_with("the job could not start"));
+    assert_eq!(h.store.summary_tokens_today().unwrap(), LIMITS.reserve);
+    h.press(topic);
+    h.tick();
+    assert_eq!(h.jobs.started().len(), 2);
+}
+
+#[test]
+fn a_lost_reply_on_a_host_gone_past_its_lease_and_60_s_releases_the_fence() {
+    let h = Harness::new();
+    let topic = h.note("A thread");
+    let running = h.note("Another thread");
+    lost_reply_and_a_failed_stop(&h, topic);
+    h.press(running);
+    h.jobs.hold(true);
+    h.jobs.fail_next_stop();
+    h.tick();
+    assert_eq!(h.jobs.started().len(), 2);
+    let mut config = h.config.clone();
+    let host = config.service.host.clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some("token".into());
+    let shared = crate::service::Shared::new(1);
+    let acked = 1_000_000;
+    shared.workers.acked_at(&host, acked);
+    let lease_ends = acked + config.service.worker_lease_secs as i64 * 1000;
+
+    // Before the lease and its 60 s have passed, a press joins the job.
+    host_down(&h.store, &config, &shared, lease_ends + 59_999);
     let view = h.store.topic_summary(topic).unwrap();
     assert!(view.pending.is_some() && view.error.is_none());
     assert!(matches!(
         h.store.press_summary(topic, LIMITS).unwrap(),
         Pressed::Joined(_)
     ));
-    assert_eq!(h.store.live_summary_jobs().unwrap().len(), 1);
+
+    // Then the job counts as stopped: its supervisor stopped it at the lease.
+    host_down(&h.store, &config, &shared, lease_ends + 60_000);
+    let view = h.store.topic_summary(topic).unwrap();
+    assert_eq!(
+        (view.pending, view.error.as_deref()),
+        (None, Some(MACHINE_GONE))
+    );
     assert!(h.jobs.stopped().is_empty());
+    // A job whose start was confirmed is left to its own end.
+    assert!(h.store.topic_summary(running).unwrap().pending.is_some());
+    assert!(matches!(
+        h.store.press_summary(topic, LIMITS).unwrap(),
+        Pressed::Started(_)
+    ));
 }
 
 #[test]
@@ -270,10 +335,34 @@ fn a_launch_that_never_started_is_stopped_on_a_later_tick_and_then_fails() {
     h.tick();
     assert_eq!(h.jobs.stopped().len(), 1);
     let view = h.store.topic_summary(topic).unwrap();
-    assert_eq!(
-        (view.pending, view.error.as_deref()),
-        (None, Some("the job never started"))
+    assert_eq!(view.pending, None);
+    assert!(view.error.unwrap().starts_with("the job could not start"));
+}
+
+#[test]
+fn a_job_runs_with_its_reserve_as_its_token_limit_and_fails_when_stopped_there() {
+    let h = Harness::new();
+    let topic = h.note("A thread");
+    h.press(topic);
+    // The runner stops it past its limit: a turn ran on before the stop.
+    h.jobs.script_text(
+        JobKind::Summarise,
+        JobState::Failed,
+        JobOutput::None,
+        "Half a summ",
     );
+    h.jobs.use_tokens(Some(LIMITS.reserve + 50));
+    h.tick();
+    let [spec] = h.jobs.started().try_into().unwrap();
+    assert_eq!(spec.token_limit, Some(LIMITS.reserve));
+    h.tick();
+    let view = h.store.topic_summary(topic).unwrap();
+    assert_eq!((view.pending, view.text), (None, None));
+    assert_eq!(
+        view.error.as_deref(),
+        Some("stopped: it used 1050 tokens, reaching its reserve of 1000")
+    );
+    assert_eq!(h.store.summary_tokens_today().unwrap(), LIMITS.reserve + 50);
 }
 
 #[test]

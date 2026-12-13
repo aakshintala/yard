@@ -505,6 +505,7 @@ fn start(
         merge_review: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         // The activation's own token travels in `ActivationJob`; it is not a
         // lane's.
         token: None,
@@ -755,6 +756,7 @@ pub fn run_helper(
         docs: String::new(),
         token: None,
         lane: Default::default(),
+        token_limit: None,
         activation: Some(ActivationJob {
             id: helper.parent,
             model: model.to_string(),

@@ -1764,6 +1764,7 @@ impl Conductor<'_> {
             slot: None,
             command: Some(command.to_string()),
             lane: Default::default(),
+            token_limit: None,
         };
         let (job, state, result, _) =
             self.run_job(Step::Merge, run, &spec, Some(&commit), false)?;
@@ -2519,6 +2520,7 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         self.job(step, run, &spec, on)
@@ -2699,6 +2701,7 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         let (job, state, result, _) = self.run_job(step, run, &spec, Some(&commit), false)?;
@@ -3014,6 +3017,7 @@ impl Conductor<'_> {
                     activation: None,
                     docs: String::new(),
                     lane: Default::default(),
+                    token_limit: None,
                     slot: None,
                 };
                 self.job(step, run, &spec, Some(&commit))?
@@ -4684,6 +4688,7 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         let job = match recovered {
@@ -4809,6 +4814,7 @@ impl Conductor<'_> {
                     activation: None,
                     docs: String::new(),
                     lane: Default::default(),
+                    token_limit: None,
                     slot: None,
                 };
                 let (job, state, result) = loop {
