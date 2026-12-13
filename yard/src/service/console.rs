@@ -1133,12 +1133,17 @@ impl Console {
             .config
             .get()
             .repos
-            .keys()
-            .map(|repo| {
+            .iter()
+            .map(|(repo, settings)| {
                 // A red main holds merges only: work goes on. A red release
-                // run holds them too (order.md, Amendment 2026-12-09).
+                // run holds them too (order.md, Amendment 2026-12-09). A
+                // repo may keep merging through a red main (Amendment
+                // 2026-12-12).
                 let release = state.release_red(repo).is_some();
                 let (state, note) = match (state.red.contains(repo), release) {
+                    (true, false) if !settings.red_main_holds_merges => {
+                        ("red", Some("main is red; merges are not held"))
+                    }
                     (true, false) => ("red", Some("main is red, so merges are held")),
                     (true, true) => (
                         "red",
