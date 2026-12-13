@@ -1065,6 +1065,14 @@ impl Facts {
                     facts.fix_unverified = !unquoted.is_empty();
                     facts.unquoted = unquoted;
                 }
+                // A deferred finding is closed for good, as a settled one
+                // is: a later verify that names it does not open it again.
+                Event::FindingDeferred { finding, .. } => {
+                    facts.settled.push(*finding);
+                    facts.open_findings.retain(|id| id != finding);
+                    facts.surveyor.retain(|id| id != finding);
+                    facts.left_open.retain(|(id, _)| id != finding);
+                }
                 Event::FindingsSettled { findings, .. } => {
                     facts.settled.extend(findings.iter().copied());
                     facts.open_findings.retain(|id| !findings.contains(id));
