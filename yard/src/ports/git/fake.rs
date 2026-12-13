@@ -150,6 +150,8 @@ pub struct FakeGit {
     /// head it reset to and the paths it found.
     strays: RefCell<Vec<String>>,
     discards: RefCell<Vec<(CommitSha, Vec<String>)>>,
+    /// Make the next `discard_strays` fail, as a pass cut off mid-discard.
+    fail_discard: Cell<bool>,
 }
 
 #[cfg(test)]
@@ -255,6 +257,7 @@ impl FakeGit {
             dirty: Cell::new(None),
             strays: RefCell::new(Vec::new()),
             discards: RefCell::new(Vec::new()),
+            fail_discard: Cell::new(false),
         }
     }
 
@@ -296,6 +299,11 @@ impl FakeGit {
     /// the paths it found.
     pub fn discards(&self) -> Vec<(CommitSha, Vec<String>)> {
         self.discards.borrow().clone()
+    }
+
+    /// Make the next `discard_strays` fail, leaving the strays in place.
+    pub fn fail_next_discard(&self) {
+        self.fail_discard.set(true);
     }
 
     /// Make the next `save_wip` fail.
@@ -1152,6 +1160,13 @@ impl Git for FakeGit {
         Ok(())
     }
 
+    fn stray_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        match self.real.borrow().as_ref() {
+            Some((git, real)) => git.stray_paths(real),
+            None => Ok(self.strays.borrow().clone()),
+        }
+    }
+
     /// With a real worktree, the real one's strays, reset to its own head:
     /// the fake's commits are not in it.
     fn discard_strays(
@@ -1159,6 +1174,12 @@ impl Git for FakeGit {
         _worktree: &Worktree,
         to: &CommitSha,
     ) -> Result<Vec<String>, PortError> {
+        if self.fail_discard.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "discard cut off".to_string(),
+            });
+        }
         let found = match self.real.borrow().as_ref() {
             Some((git, real)) => git.discard_strays(real, &git.current_head(real)?)?,
             None => std::mem::take(&mut *self.strays.borrow_mut()),

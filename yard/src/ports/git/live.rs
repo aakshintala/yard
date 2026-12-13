@@ -2171,6 +2171,10 @@ impl Git for LiveGit {
         Ok(())
     }
 
+    fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        self.stray_paths_in(worktree)
+    }
+
     fn discard_strays(
         &self,
         worktree: &Worktree,

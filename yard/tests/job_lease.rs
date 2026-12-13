@@ -347,3 +347,42 @@ fn a_review_stopped_by_a_mark_has_its_strays_discarded_and_named() {
         serde_json::json!(["review-notes.md"])
     );
 }
+
+/// D-640-1: `worktree.reset` is written before the discard, so a discard cut
+/// off after it began cannot lose the record: the paths cannot be found again
+/// once the files are gone.
+#[test]
+fn worktree_reset_is_recorded_before_the_discard_runs() {
+    let world = World::new();
+    let ticket = world.ticket();
+    let during = |_| {
+        world
+            .store
+            .set_host_mark(ticket, Some("elsewhere"), "surveyor")
+            .unwrap();
+    };
+    let jobs = Slow {
+        inner: FakeJobRunner::new(),
+        building: Cell::new(None),
+        slow: JobKind::Review,
+        slices: Cell::new(2),
+        during: &during,
+    };
+    world.git.set_strays(&["review-notes.md"]);
+    world.git.fail_next_discard();
+
+    let _ = world.run(ticket, &jobs);
+
+    let resets: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "worktree.reset")
+        .collect();
+    assert_eq!(resets.len(), 1);
+    assert_eq!(
+        resets[0].payload["paths"],
+        serde_json::json!(["review-notes.md"])
+    );
+}

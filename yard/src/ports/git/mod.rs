@@ -349,6 +349,11 @@ pub trait Git {
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
 
+    /// The paths [`Git::discard_strays`] would discard, and nothing else
+    /// done: read first, so the record of them is written before they are
+    /// destroyed.
+    fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
     /// What a review or verify job left in the worktree, discarded: the
     /// paths `git status --porcelain` names (tracked files changed, and
     /// untracked files not ignored, each on its own) and, when there are

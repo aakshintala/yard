@@ -8,15 +8,9 @@ use crate::ports::git::Worktree;
 use crate::types::CommitSha;
 
 impl LiveGit {
-    /// [`crate::ports::git::Git::discard_strays`]: the paths `git status
-    /// --porcelain` names, each untracked file on its own; when there are
-    /// any, `reset --hard to` and `clean -fd`, which leaves ignored files.
-    pub(super) fn discard_strays_in(
-        &self,
-        worktree: &Worktree,
-        to: &CommitSha,
-    ) -> Result<Vec<String>, PortError> {
-        let path = &worktree.path;
+    /// [`crate::ports::git::Git::stray_paths`]: the paths `git status
+    /// --porcelain` names, each untracked file on its own.
+    pub(super) fn stray_paths_in(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         // `-z`: each path as stored, NUL-terminated, never quoted. With
         // `--no-renames` each entry is one `XY path`.
         let args = [
@@ -26,17 +20,29 @@ impl LiveGit {
             "--no-renames",
             "--untracked-files=all",
         ];
-        let output = self.run(path, &args)?;
+        let output = self.run(&worktree.path, &args)?;
         if !output.success {
             return Err(output.failure(&args));
         }
-        let strays: Vec<String> = output
+        Ok(output
             .stdout
             .split('\0')
             .filter_map(|entry| entry.get(3..))
             .filter(|path| !path.is_empty())
             .map(str::to_string)
-            .collect();
+            .collect())
+    }
+
+    /// [`crate::ports::git::Git::discard_strays`]: the strays, and when there
+    /// are any, `reset --hard to` and `clean -ff -d`, which leaves ignored
+    /// files.
+    pub(super) fn discard_strays_in(
+        &self,
+        worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        let path = &worktree.path;
+        let strays = self.stray_paths_in(worktree)?;
         if strays.is_empty() {
             return Ok(strays);
         }

@@ -37,19 +37,26 @@ impl Conductor<'_> {
             Some(head) => Ok(head.clone()),
             None => self.git.current_head(&worktree),
         };
-        let discarded = head.and_then(|head| {
-            let paths = self.git.discard_strays(&worktree, &head)?;
+        // The record first, then the discard: once the files are gone their
+        // paths cannot be found again, so a pass that stops between the two
+        // must find the record written. A retry that finds the tree still
+        // dirty writes it again.
+        let recorded = head.and_then(|head| {
+            let paths = self.git.stray_paths(&worktree)?;
             Ok((head, paths))
         });
-        match discarded {
+        match recorded {
             Ok((_, paths)) if paths.is_empty() => {}
             Ok((head, paths)) => {
                 let payload = reset_payload(job, &head, &paths);
-                // Written at once, not held for the job's end: a pass that
-                // stops here (a refused renewal) drops what it holds, and
-                // the paths cannot be found again once discarded.
                 self.store
                     .append_held(self.held(ticket), WORKTREE_RESET, &payload)?;
+                if let Err(error) = self.git.discard_strays(&worktree, &head) {
+                    eprintln!(
+                        "yardd: {ticket}: putting the worktree back after job {}: {error}",
+                        job.0
+                    );
+                }
             }
             Err(error) => eprintln!(
                 "yardd: {ticket}: putting the worktree back after job {}: {error}",

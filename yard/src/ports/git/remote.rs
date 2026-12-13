@@ -170,6 +170,10 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })
     }
 
+    fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::StrayPaths { worktree })
+    }
+
     fn discard_strays(
         &self,
         worktree: &Worktree,
