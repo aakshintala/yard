@@ -1405,7 +1405,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(thread) => Some(thread),
         _ => None,
     };
-    let mut content = col().w_full().px(16.0).pb(12.0).child(top(t, ready, k));
+    let mut content = col().w_full().grow(1.0).justify_end().px(16.0).pb(12.0).child(top(t, ready, k));
     content = match &t.read {
         Read::Ready(thread) => content
             .child(posts(t, window(t, &thread.posts), k))

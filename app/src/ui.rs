@@ -46,6 +46,7 @@ screens! {
     Act: act,
     Channel: channel,
     Field: field,
+    Hidden: hidden,
     Home: home,
     Image: image,
     Needs: needs,
@@ -55,6 +56,7 @@ screens! {
     Section: section,
     Setting: setting,
     Settings: settings,
+    Sheet: sheet,
     Stub: stub,
     System: system,
     Thread: thread,
@@ -66,6 +68,9 @@ pub mod cards;
 pub mod compose;
 pub mod mark;
 pub mod signin;
+
+#[cfg(test)]
+mod foot_tests;
 
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";
