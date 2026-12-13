@@ -197,6 +197,10 @@ impl GitHub for HoldMerges<'_> {
         self.github.set_pr_title(repo, pr, title)
     }
 
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.github.mark_ready(repo, pr)
+    }
+
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.merge_held(repo, pr, head, None)
     }
@@ -371,6 +375,8 @@ mod tests {
         };
         let pr = hold
             .open_pr(&OpenPr {
+                draft: false,
+                labels: Vec::new(),
                 repo: "example/widgets".to_string(),
                 branch: "yard/t-1".to_string(),
                 head: CommitSha("c1".to_string()),
@@ -420,6 +426,8 @@ mod tests {
             let head = CommitSha(format!("c{n}"));
             let pr = fake
                 .open_pr(&OpenPr {
+                    draft: false,
+                    labels: Vec::new(),
                     repo: repo.to_string(),
                     branch: format!("yard/t-{n}"),
                     head: head.clone(),
@@ -461,6 +469,8 @@ mod tests {
         let head = CommitSha("c1".to_string());
         let pr = fake
             .open_pr(&OpenPr {
+                draft: false,
+                labels: Vec::new(),
                 repo: repo.to_string(),
                 branch: "yard/t-1".to_string(),
                 head: head.clone(),

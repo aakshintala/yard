@@ -128,6 +128,36 @@ Every user in `yard-clients` reads the same file, so its `yard` command finds th
 
 Write nothing to `/etc/yard/yardd-worker.token`. The worker registers with a token `yardd` issues (section 9), and `yardd` reads the file `worker_token` names only while it has issued no token for the host, so the file need not exist; `yardd` starts without it. An install from before that kept the same secret there and in the worker's file (`sudo install -m 600 -o yard -g yard <token-file> /etc/yard/yardd-worker.token`); it is used until a `worker:<host>` token is issued, and is not read after.
 
+### Roles in `roles.d`
+
+Each role's table is a file of its own in `/etc/yard/roles.d`, beside `yard.toml`: `roles.d/<name>.toml` holds the keys of the role's `[roles.<name>]` table with no table header, and `roles.d/<name>.md` is its charter. The file's name is the role's name. `[roles]` itself, with `standup_chair` and `standup_wait_minutes`, stays in `yard.toml`. Paths in a role's file, `charter` among them, are read against `yard.toml`'s directory, as every path of the config is.
+
+```sh
+sudo install -d -o yard -g yard-clients -m 2750 /etc/yard/roles.d
+```
+
+`/etc/yard/roles.d/coordinator.toml`:
+
+```toml
+charter = "roles.d/coordinator.md"
+model = { model = "claude-opus-5-5", effort = "medium", family = "anthropic" }
+max_tokens_per_day = 2000000
+```
+
+Config load reads `yard.toml`, then each `roles.d/*.toml` in name order. A name with a table in both places fails the load, naming both files.
+
+`yard role add <name> --charter <file> --model <name> --max-tokens-per-day <n>` writes the two files, checks the whole config and reloads it, with no restart; a failed check leaves no file. It issues no token: a long session for the role needs `yard token issue`. `yard role remove <name>` moves the two files to `roles.d/removed/`, revokes the role's tokens, closes the open topics addressed to it and reloads. It is refused while the role has a running activation, takes an open park or holds an open commitment, and for a role still in `yard.toml`. Both are admin's alone. `yardd` writes `roles.d` as its own user, so the directory is `yard`'s; its set-group bit gives each file `yardd` writes the group `yard-clients`, and `yardd` makes each one 0640, so every `yard` command reads the roles as it reads `yard.toml`.
+
+### Moving a role to `roles.d`
+
+A `[roles.<name>]` table in `yard.toml` still loads, with one warning at each load naming the role and `roles.d/<name>.toml`. Move each such role once, by hand:
+
+1. Cut the table's lines from `yard.toml`, without the `[roles.<name>]` header, into `/etc/yard/roles.d/<name>.toml`.
+2. Move the role's charter to `/etc/yard/roles.d/<name>.md`, and set the file's `charter` to `"roles.d/<name>.md"`.
+3. Run `yard config reload`. It checks the whole config first and changes nothing when the check fails; the load's warning for the role is gone.
+
+The role is the same role: its name, tokens, lessons, journal and sessions are untouched. The reload's `config.reloaded` is the record of the move.
+
 ## 8. Start and check
 
 ```sh

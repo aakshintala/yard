@@ -276,6 +276,28 @@ impl Answer {
             .unwrap_or_else(|_| self.body.clone())
     }
 
+    /// A GraphQL answer whose `errors` name a rate limit: type `RATE_LIMITED`,
+    /// or a message that says so (GitHub's secondary limits give only text).
+    fn graphql_rate_limited(&self) -> bool {
+        #[derive(Deserialize)]
+        struct Errors {
+            #[serde(default)]
+            errors: Vec<GraphqlError>,
+        }
+        #[derive(Deserialize)]
+        struct GraphqlError {
+            #[serde(default, rename = "type")]
+            kind: String,
+            #[serde(default)]
+            message: String,
+        }
+        serde_json::from_str::<Errors>(&self.body).is_ok_and(|answer| {
+            answer.errors.iter().any(|error| {
+                error.kind == "RATE_LIMITED" || error.message.to_lowercase().contains("rate limit")
+            })
+        })
+    }
+
     /// Fail unless the status is 2xx.
     fn expect_ok(self, what: &str) -> Result<Answer, PortError> {
         if self.ok() {
@@ -709,17 +731,7 @@ impl LiveGitHub {
     /// `failed_test_pattern`, else the libtest line. GitHub puts a timestamp
     /// before each line; a pattern is matched against the line without it.
     fn log_tests(&self, repo: &str, log: &str) -> Vec<String> {
-        let Some(pattern) = self.patterns.get(repo) else {
-            return super::failed_tests(log);
-        };
-        let plain: Vec<&str> = log
-            .lines()
-            .map(|line| match line.split_once(' ') {
-                Some((stamp, rest)) if is_log_timestamp(stamp) => rest,
-                _ => line,
-            })
-            .collect();
-        pattern.failed_tests(&plain.join("\n"))
+        super::log_failed_tests(self.patterns.get(repo), log)
     }
 
     /// The jobs of one attempt of an Actions run.
@@ -1193,9 +1205,17 @@ fn attempt(
     let status = response.status().as_u16();
     let remaining = header(&response, "x-ratelimit-remaining");
     let wait = rate_limit_wait(clock, &response);
+    let header_wait = header_wait(clock, &response);
     let result = match response.body_mut().read_to_string() {
         Ok(body) => {
             let answer = Answer { status, body };
+            // GitHub answers a GraphQL rate limit with 200 and an `errors`
+            // list: the headers give the wait, and a minute stands in when
+            // they give none.
+            let wait = wait.or_else(|| {
+                (status == 200 && url.ends_with("/graphql") && answer.graphql_rate_limited())
+                    .then(|| header_wait.unwrap_or(DEFAULT_WAIT))
+            });
             let wait = wait.or_else(|| {
                 let secondary = status == 403
                     && answer
@@ -1262,6 +1282,12 @@ fn rate_limit_wait(clock: &dyn Clock, response: &Response<ureq::Body>) -> Option
     if !matches!(response.status().as_u16(), 403 | 429) {
         return None;
     }
+    header_wait(clock, response)
+}
+
+/// The wait the rate-limit headers give, whatever the status: `retry-after`,
+/// or the time to `x-ratelimit-reset` when no requests are left.
+fn header_wait(clock: &dyn Clock, response: &Response<ureq::Body>) -> Option<Duration> {
     if let Some(seconds) = header::<u64>(response, "retry-after") {
         return Some(Duration::from_secs(seconds));
     }
@@ -1428,6 +1454,12 @@ struct Pull {
     /// word otherwise.
     #[serde(default)]
     mergeable_state: Option<String>,
+    /// Whether the PR is a draft.
+    #[serde(default)]
+    draft: bool,
+    /// The id GraphQL names the PR by.
+    #[serde(default)]
+    node_id: String,
 }
 
 #[derive(Deserialize)]
@@ -1470,18 +1502,6 @@ struct Job {
 }
 
 /// One Actions run on a commit, at its latest attempt.
-/// Whether `word` is the timestamp GitHub puts before each line of a job log
-/// (`2026-12-01T10:00:01.1234567Z`).
-fn is_log_timestamp(word: &str) -> bool {
-    let b = word.as_bytes();
-    b.len() >= 20
-        && b.ends_with(b"Z")
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[10] == b'T'
-        && b[..4].iter().all(u8::is_ascii_digit)
-}
-
 #[derive(Deserialize)]
 struct CiRun {
     id: i64,
@@ -1557,12 +1577,58 @@ impl LiveGitHub {
         .expect_ok(&format!("set the title and body of #{pr}"))?;
         Ok(())
     }
+
+    /// Put `request.labels` on `pr`. GitHub adds to the labels already
+    /// there, so a second call changes nothing.
+    fn label_pr(&self, request: &OpenPr, pr: PrNumber) -> Result<(), PortError> {
+        if request.labels.is_empty() {
+            return Ok(());
+        }
+        let repo = &request.repo;
+        self.call(
+            App::Agents,
+            repo,
+            "POST",
+            "/repos/{owner}/{repo}/issues/{issue_number}/labels",
+            &format!("/repos/{repo}/issues/{pr}/labels"),
+            Some(&json!({ "labels": request.labels })),
+        )?
+        .expect_ok(&format!("label #{pr}"))?;
+        Ok(())
+    }
+
+    /// The permissions the agents App's installation on `repo` was granted,
+    /// as GitHub names them (`pull_requests` → `write`). Read with the App's
+    /// JWT, so it needs no installation token.
+    pub fn installation_permissions(
+        &self,
+        repo: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
+        #[derive(Deserialize)]
+        struct Installation {
+            #[serde(default)]
+            permissions: std::collections::BTreeMap<String, String>,
+        }
+        let what = format!("read the installation on {repo}");
+        let installation: Installation = self
+            .send_as_app(
+                App::Agents,
+                "GET",
+                "/repos/{owner}/{repo}/installation",
+                &format!("/repos/{repo}/installation"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(installation.permissions)
+    }
 }
 
 impl GitHub for LiveGitHub {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         if let Some(pr) = self.find_open_pr(request)? {
             self.update_pr(request, pr)?;
+            self.label_pr(request, pr)?;
             return Ok(pr);
         }
         let what = format!("open a PR from {}", request.branch);
@@ -1578,6 +1644,7 @@ impl GitHub for LiveGitHub {
                 "body": request.body,
                 "head": request.branch,
                 "base": self.config.base_branch,
+                "draft": request.draft,
             })),
         )?;
         // Another caller opened the PR between our look and our create.
@@ -1589,10 +1656,67 @@ impl GitHub for LiveGitHub {
             && let Some(pr) = self.find_open_pr(request)?
         {
             self.update_pr(request, pr)?;
+            self.label_pr(request, pr)?;
             return Ok(pr);
         }
         let created: Pull = answer.expect_ok(&what)?.json(&what)?;
-        Ok(PrNumber(created.number))
+        let pr = PrNumber(created.number);
+        self.label_pr(request, pr)?;
+        Ok(pr)
+    }
+
+    /// Two calls: the PR, for its node id and whether it is still a draft,
+    /// then GraphQL's `markPullRequestReadyForReview`; REST has no call for
+    /// it. A PR already ready gets only the first.
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        let what = format!("mark #{pr} ready");
+        let pull: Pull = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls/{pull_number}",
+                &format!("/repos/{repo}/pulls/{pr}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        if !pull.draft {
+            return Ok(());
+        }
+        let answer = self
+            .call(
+                App::Agents,
+                repo,
+                "POST",
+                "/graphql",
+                "/graphql",
+                Some(&json!({
+                    "query": "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
+                    "variables": { "id": pull.node_id },
+                })),
+            )?
+            .expect_ok(&what)?;
+        // GraphQL answers 200 with an `errors` list when it refuses.
+        #[derive(Deserialize)]
+        struct Errors {
+            #[serde(default)]
+            errors: Vec<GraphqlError>,
+        }
+        #[derive(Deserialize)]
+        struct GraphqlError {
+            message: String,
+        }
+        let errors: Errors = answer.json(&what)?;
+        if errors.errors.is_empty() {
+            return Ok(());
+        }
+        let messages: Vec<String> = errors.errors.into_iter().map(|e| e.message).collect();
+        Err(failed(format!(
+            "{what}: GitHub answered {}: {}",
+            answer.status,
+            messages.join("; ")
+        )))
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
@@ -1660,6 +1784,7 @@ impl GitHub for LiveGitHub {
                 .filter(|_| state == PrState::Merged)
                 .map(CommitSha),
             behind: pull.mergeable_state.as_deref() == Some("behind"),
+            draft: pull.draft,
         })
     }
 

@@ -1272,7 +1272,7 @@ test("at 1440 and 900 the page has three columns, and at 390 a row of chips and 
     assert.equal(page.document.body.classList.contains("open"), true);
     assert.equal(page.el("#app").dataset.view, "threads");
     assert.equal(page.el("#list").inert, !w, "the covered list is inert on a phone");
-    assert.match(page.el("#nav").innerHTML, /data-go="needs" aria-current="true"/);
+    assert.match(page.el("#nav").innerHTML, /data-go="inbox" aria-current="true"/);
     assert.match(page.el("#list").innerHTML, /data-id="10" aria-current="true"/);
     page.go("needs"); await settle();
     assert.equal(page.document.body.classList.contains("open"), false);
@@ -1286,13 +1286,14 @@ test("at 1440 and 900 the page has three columns, and at 390 a row of chips and 
 test("the hash names the view and the open item, and a bad hash falls back to Needs you", () => {
   const page = boot({ fixtures: true, fetch: down });
   const parse = h => JSON.parse(page.run(`JSON.stringify(parseRoute(${JSON.stringify(h)}))`));
-  assert.deepEqual(parse("#needs/topic/12"), { view: "needs", open: { kind: "topic", id: "12" } });
+  assert.deepEqual(parse("#inbox/topic/12"), { view: "inbox", open: { kind: "topic", id: "12" } });
+  assert.deepEqual(parse("#needs/topic/12"), { view: "inbox", open: { kind: "topic", id: "12" } }, "an old #needs link opens Inbox");
   assert.deepEqual(parse("#w/fiber-cutover/topic/30"), { view: "w/fiber-cutover", open: { kind: "topic", id: "30" } });
   assert.deepEqual(parse("#dm/design/r/design"), { view: "dm/design", open: { kind: "r", id: "design" } });
   assert.deepEqual(parse("#general/new/thread"), { view: "general", open: { kind: "new", id: "thread" } });
   assert.deepEqual(parse("#general/new/x"), { view: "general", open: null });
-  assert.deepEqual(parse("#tickets"), { view: "needs", open: null });
-  assert.deepEqual(parse(""), { view: "needs", open: null });
+  assert.deepEqual(parse("#tickets"), { view: "inbox", open: null });
+  assert.deepEqual(parse(""), { view: "inbox", open: null });
   assert.equal(page.run(`routeOf("w/a b", { kind: "topic", id: "3" })`), "w/a%20b/topic/3");
 });
 
@@ -2593,10 +2594,11 @@ test("the role sheet lists the role's live repo decisions and marks a lapsed one
 /* ---------- t-214: channels ---------- */
 const navClass = (page, go) => (page.el("#nav").innerHTML.match(new RegExp(`class="([^"]*)" data-go="${go}"`)) || [])[1];
 
-test("the left column says Channel and Standing; a row is marked while it holds an unread thread, and the mark changes no count", async () => {
+test("the left column says Channels; a row is marked while it holds an unread thread, and the mark changes no count", async () => {
   const page = await at("#needs");
   const html = page.el("#nav").innerHTML;
-  for (const word of [">Channels<", ">Standing<", "New channel"]) assert.ok(html.includes(word), word);
+  for (const word of [">Channels<", "New channel"]) assert.ok(html.includes(word), word);
+  assert.doesNotMatch(html, />Standing</);
   assert.doesNotMatch(html, /piece of work|Streams/i);
   assert.match(navClass(page, "w/eval"), /\bunread\b/);
   assert.match(html, /data-go="w\/eval"[^>]*>\s*<span>Eval<span class="sr">, unread<\/span>/);
@@ -2608,6 +2610,80 @@ test("the left column says Channel and Standing; a row is marked while it holds 
   const bare = page.el("#nav").innerHTML;
   page.run(`data.nav.works.forEach(w => { w.unread = 3; }); renderNav()`);
   assert.deepEqual(counts(page.el("#nav").innerHTML), counts(bare));
+});
+
+/* ---------- t-279: the left column as home, from 900px ---------- */
+const navText = page => page.el("#nav").innerHTML.replace(/<span class="sr">[^<]*<\/span>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+test("at 1280px the left column holds Inbox with its count, Channels, Direct, then Yard with System, in that order", async () => {
+  const page = await at("#w/eval");
+  const html = page.el("#nav").innerHTML;
+  const order = ['data-go="inbox"', "<h2>Channels</h2>", 'data-go="w/eval"', 'data-go="w/identities"', 'data-go="w/fiber-cutover"', 'data-go="w/flaky-tests"',
+    'data-go="general"', "<h2>Direct</h2>", 'data-go="dm/surveyor"', 'data-go="dm/design"', "<h2>Yard</h2>", 'data-go="system"'].map(k => html.indexOf(k));
+  assert.ok(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1])), `the rows in order: ${order} ${html}`);
+  assert.match(html, /data-go="inbox" >\s*<span>Inbox<span class="sr">, unread<\/span><\/span><span class="n ask">3<span class="sr"> need you<\/span><\/span>/);
+  for (const r of ["surveyor", "flywheel", "switchyard", "coordinator", "design"]) assert.match(html, new RegExp(`data-go="dm/${r}"`), `a row for ${r}`);
+  assert.equal((html.match(/<h2>/g) || []).length, 3, "three headings: Channels, Direct and Yard");
+  await page.click({ dataset: { go: "inbox" } });
+  assert.equal(page.ctx.location.hash, "inbox", "Inbox opens Inbox");
+  page.go("inbox"); await settle();
+  assert.match(page.el("#nav").innerHTML, /data-go="inbox" aria-current="true"/);
+  await page.click({ dataset: { go: "system" } });
+  assert.equal(page.ctx.location.hash, "system", "System opens System");
+  page.go("needs"); await settle();
+  assert.equal(page.run("state.view"), "inbox", "#needs opens Inbox too");
+});
+
+test("every row's count is the threads that need the owner and its name is bold while one is unread; a role's row draws a session dot and its activity with no words", async () => {
+  const page = await at("#inbox");
+  page.run(`Object.assign(data.nav.works[0], { needs_you: 0, unread: 0, open: 7 });
+    Object.assign(data.nav.direct[0], { needs_you: 2, unread: 1, reading: true, activity: "working" });
+    Object.assign(data.nav.direct[1], { needs_you: 0, unread: 0, reading: false, activity: "has_it" });
+    renderNav()`);
+  const html = page.el("#nav").innerHTML, rowOf = go => html.slice(html.indexOf(`data-go="${go}"`), html.indexOf("</button>", html.indexOf(`data-go="${go}"`)));
+  assert.doesNotMatch(rowOf("w/eval"), /class="n/, "a channel with no thread owed shows no count, whatever is open");
+  assert.match(rowOf("w/identities"), /<span class="n ask">1<span class="sr"> need you/);
+  assert.match(navClass(page, "w/identities"), /\bunread\b/);
+  assert.doesNotMatch(navClass(page, "w/eval"), /unread/);
+  assert.match(navClass(page, "dm/surveyor"), /\bneeds\b.*\bunread\b/);
+  assert.doesNotMatch(navClass(page, "dm/switchyard"), /unread/);
+  // Bold follows unread alone (D-279-1): unread with nothing owed is marked, owed with nothing unread is not, and Inbox follows the rows' unread.
+  page.run(`Object.assign(data.nav.direct[2], { needs_you: 0, unread: 1 }); Object.assign(data.nav.direct[1], { needs_you: 3, unread: 0 }); renderNav()`);
+  assert.match(navClass(page, "dm/switchyard"), /\bunread\b/);
+  assert.doesNotMatch(navClass(page, "dm/switchyard"), /needs/);
+  assert.match(navClass(page, "dm/flywheel"), /\bneeds\b/);
+  assert.doesNotMatch(navClass(page, "dm/flywheel"), /unread/);
+  assert.match(navClass(page, "inbox"), /\bunread\b/, "Inbox is bold while any row holds an unread thread");
+  page.run(`for (const r of [...data.nav.works, data.nav.general, ...data.nav.direct]) r.unread = 0; renderNav()`);
+  assert.doesNotMatch(navClass(page, "inbox"), /unread/, "and not while none does, whatever its count");
+  assert.match(rowOf("dm/surveyor"), /<span class="n ask">2<span class="sr"> need you/);
+  assert.match(rowOf("dm/surveyor"), /<i class="dot live" data-role="surveyor"/, "the session dot on the mark");
+  assert.match(rowOf("dm/surveyor"), /<span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span class="sr">, working<\/span><\/span>/);
+  assert.match(rowOf("dm/flywheel"), /<i class="dot" data-role="flywheel"/);
+  assert.match(rowOf("dm/flywheel"), /<span class="activity"><span class="ind" aria-hidden="true"><\/span><span class="sr">, has it<\/span><\/span>/);
+  assert.doesNotMatch(rowOf("dm/switchyard"), /activity/, "no indicator for a role doing nothing");
+  assert.doesNotMatch(navText(page), /working|has it|reading/i, "the indicator carries no words on screen");
+});
+
+test("the left column holds no Needs you row, no Archived entry, no Between roles row and no home link", async () => {
+  for (const hash of ["#inbox", "#w/eval", "#dm/coordinator", "#system"]) for (const wide of [true, false]) {
+    const page = await at(hash, { wide });
+    const html = page.el("#nav").innerHTML, text = navText(page);
+    assert.doesNotMatch(text, /Needs you|Archived?|Between roles|Home|All threads/i, `${hash}: ${text}`);
+    assert.doesNotMatch(html, /data-go="(needs|archive|between|home|all)"|href="#(home|all|needs)"/, `${hash}: ${html}`);
+  }
+});
+
+test("the left column's colours follow the device, light and dark", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const dark = css.slice(css.indexOf("@media (prefers-color-scheme: dark)"));
+  const light = css.slice(0, css.indexOf("@media (prefers-color-scheme: dark)"));
+  for (const token of ["--ballast", "--owner", "--quiet", "--ink", "--sheet"]) {
+    assert.match(light, new RegExp(`${token}: #`), `${token} in light`);
+    assert.match(dark, new RegExp(`${token}: #`), `${token} in dark`);
+  }
+  const live = css.match(/\.work \.dot\.live \{[^}]*\}/)[0], act = css.match(/\.activity\.moving \.ind \{[^}]*\}/)[0];
+  for (const rule of [live, act]) assert.doesNotMatch(rule.replace(/var\([^)]*\)/g, ""), /#[0-9a-f]{3,6}/i, `${rule} takes its colours from the tokens`);
 });
 
 test("with two unread threads in a channel, opening the newer leaves it marked and opening the other clears it", async () => {
@@ -2705,7 +2781,7 @@ test("a channel list's rows link t-<n> in a headline once the ticket is known", 
   const row = h => page.run(`threadRow({ id: 10, title: "T", muted: false, state: "closed", members: ["owner"], owes: [], kind: "note", last_from: "design", last_at: 1, last: "plain", headline: ${JSON.stringify(h)}, activity: null }, true)`);
   assert.match(row("Fixed t-49"), /Fixed t-49<\/span>/, "text until the ticket is known");
   await page.run(`askTicket("t-49")`);
-  assert.match(row("Fixed t-49"), /Fixed <a href="#needs\/t\/t-49" data-ticket="t-49">t-49<\/a><\/span>/);
+  assert.match(row("Fixed t-49"), /Fixed <a href="#inbox\/t\/t-49" data-ticket="t-49">t-49<\/a><\/span>/);
   assert.match(row("<b>x</b> t-49"), /&lt;b&gt;x&lt;\/b&gt; <a /, "nothing else is markup");
 });
 
@@ -2756,7 +2832,7 @@ test("a ticket yardd did not hold becomes a link once it does, without a reload"
   assert.doesNotMatch(page.run(`mdHtml("see t-77")`), /<a /);
   created = true;
   await page.run(`refresh()`);   // each refresh asks again about an id that was text
-  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#needs\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
+  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#inbox\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
 });
 
 
@@ -2781,7 +2857,7 @@ test("a ticket lookup that failed is asked again at the next refresh, and the re
   assert.doesNotMatch(page.run(`mdHtml("see t-77")`), /<a /);
   state = "up";
   await page.run(`refresh()`);   // the connection is back: the refresh asks again, though no response changed
-  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#needs\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
+  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#inbox\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
 });
 
 
@@ -2790,7 +2866,7 @@ test("New standing channel is its own control, with or without standing channels
   nav.works = nav.works.filter(w => w.kind === "work");
   const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/nav\.json$/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify(nav) } : fromFixtures(url) });
   await settle();
-  assert.match(page.el("#nav").innerHTML, /<h2>Standing<\/h2>\s*<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>/);
+  assert.match(page.el("#nav").innerHTML, /data-go="new-work" >New channel<\/button>\s*<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>\s*<h2>Direct<\/h2>/, "it follows New channel and ends the Channels section");
   await page.click({ dataset: { go: "new-stream" } });
   assert.equal(page.ctx.location.hash, "inbox/new/stream");
   page.go("needs/new/stream");   // the browser's hashchange
@@ -4005,7 +4081,7 @@ test("the first block holds the ticket and continuation lines when the thread ha
   const html = page.run(`threadPosts(${t})`), intro = html.match(/^<div class="intro" id="thread-intro">([\s\S]*?)<\/div>/);
   assert.ok(intro, html.slice(0, 300));
   assert.deepEqual([...intro[1].matchAll(/<p class="where">([\s\S]*?)<\/p>/g)].map(m => m[1].replace(/<[^>]+>/g, "")), ["About t-118.", "Continues Passkeys, first pass.", "Continued in Passkeys, round two."]);
-  assert.match(intro[1], /<a href="#needs\/t\/t-118">t-118<\/a>/);
+  assert.match(intro[1], /<a href="#inbox\/t\/t-118">t-118<\/a>/);
   assert.doesNotMatch(intro[1], /Touch ID|You|Surveyor|next|Identities/, "no title, members, place or who is next");
   assert.doesNotMatch(page.run(`threadPosts(data["topics/10"])`), /id="thread-intro"/, "a thread with none has no first block");
 });
@@ -5352,6 +5428,30 @@ test("search: a key invalidates the answer in flight, before the 200 ms wait end
   page.run(`clearTimeout(search.timer)`);
 });
 
+test("a Tickets row's chips: urgent first, saying who set it and why, or the mark, or the ticket it inherits from", () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const chips = t => page.run(`ticketChips(${JSON.stringify({ labels: ["hot"], priority: "normal", priority_effective: "normal", priority_by: null, priority_why: null, priority_from: null, fixes_main: false, fixes_main_by: null, fixes_main_why: null, ...t })})`);
+  const own = chips({ priority: "urgent", priority_effective: "urgent", priority_by: "surveyor", priority_why: "checks fail", priority_from: null });
+  assert.match(own, /^<span class="tag urgent" role="img" title="Urgent, set by surveyor: checks fail" aria-label="Urgent, set by surveyor: checks fail">urgent<\/span> <span class="tag">hot<\/span>$/, "urgent comes first, before the labels");
+  const inherited = chips({ priority_effective: "urgent", priority_from: "t-7" });
+  assert.match(inherited, /aria-label="Urgent: it blocks t-7, which is urgent"/);
+  assert.match(inherited, /title="Urgent: it blocks t-7, which is urgent"/);
+  const marked = chips({ priority_effective: "urgent", fixes_main: true, fixes_main_by: "flywheel", fixes_main_why: "main fails" });
+  assert.match(marked, /aria-label="Urgent: marked as the fix for main by flywheel: main fails"/);
+  const both = chips({ priority: "urgent", priority_effective: "urgent", priority_by: "owner", priority_why: "now", fixes_main: true, fixes_main_by: "flywheel", fixes_main_why: "main fails" });
+  assert.match(both, /aria-label="Urgent, set by owner: now"/, "its own level comes before the mark");
+  const greenMain = chips({ priority_effective: "urgent", priority_from: "t-7", fixes_main: true, fixes_main_by: "flywheel", fixes_main_why: "main fails" });
+  assert.match(greenMain, /aria-label="Urgent: it blocks t-7, which is urgent"/, "a mark that adds nothing (main green) gives way to the ticket it inherits from");
+  assert.equal(chips({}), `<span class="tag">hot</span>`, "a normal ticket has no priority chip");
+  assert.equal(chips({ priority: "low", priority_effective: "low" }), `<span class="tag">hot</span>`, "no low chip");
+  assert.equal(chips({ fixes_main: true, fixes_main_by: "flywheel", fixes_main_why: "x" }), `<span class="tag">hot</span>`, "no fixes-main chip while the mark adds nothing");
+});
+
+test("the console has no priority control: no page sends a priority write", () => {
+  assert.doesNotMatch(src, /\/priority\b/, "no request names a priority route");
+  assert.doesNotMatch(src, /data-action="priority|data-priority/, "no priority button");
+});
+
 /* ---------- Console 61: the thread beside its channel, resizable (Amendment 2026-12-07 (20); Amendment 2026-12-09 (23)) ---------- */
 const layoutOf = page => page.el("#app").dataset.layout;
 /* The thread's bar. A redraw of an open thread replaces the bar alone (outerHTML), a first drawing the whole column: the
@@ -5523,8 +5623,8 @@ test("a link from a thread by itself to another thread's post keeps the post in 
 test("#inbox opens Inbox and #needs opens it too; the left column and the list's head say Inbox", async () => {
   for (const h of ["#inbox", "#needs"]) {
     const page = await at(h);
-    assert.equal(page.run("state.view"), "needs");
-    assert.match(page.el("#nav").innerHTML, /data-go="needs" aria-current="true"[^>]*>[^]*?Inbox/);
+    assert.equal(page.run("state.view"), "inbox");
+    assert.match(page.el("#nav").innerHTML, /data-go="inbox" aria-current="true"[^>]*>[^]*?Inbox/);
     assert.match(page.el("#list").innerHTML, /<h2 id="list-title">Inbox<\/h2>/);
     assert.doesNotMatch(page.el("#nav").innerHTML, />Needs you</);
   }
