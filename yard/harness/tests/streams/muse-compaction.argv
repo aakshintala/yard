@@ -1,0 +1,1 @@
+muse exec --json --disable-approval --trust-workspace --disable-sandbox --disable-reminders --model muse-spark-1.3 --session-id 070a04d7-0c74-473e-bcc9-eb9d8163ddf8 --workspace /tmp/t537rec/ws --context-compaction-soft-threshold 0.06 --context-compaction-hard-threshold 0.12 --prompt-file PROMPT -- 

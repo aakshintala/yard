@@ -1786,6 +1786,13 @@ pub struct Repo {
     /// merges. Absent: no release run holds anything, and none is read.
     #[serde(default)]
     pub release_hold: Option<ReleaseHold>,
+    /// Whether a red main holds the repo's merges, all but a `fixes_main`
+    /// ticket's (order.md, Amendment 2026-12-12). `false` turns off the
+    /// hold alone: main is still red by `main_checks`, alerts, orders its
+    /// fix first and lets a head that fails only main's checks wait
+    /// `main_red`. Default `true`.
+    #[serde(default = "default_red_main_holds_merges")]
+    pub red_main_holds_merges: bool,
     /// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9):
     /// whether yard opens the repo's PRs as drafts, with which labels, and
     /// the checks a draft's head is judged against. Absent: PRs open ready.
@@ -1846,6 +1853,10 @@ pub enum JobBuildDir {
     #[default]
     Slot,
     Worktree,
+}
+
+fn default_red_main_holds_merges() -> bool {
+    true
 }
 
 fn default_receipt_days() -> u32 {
@@ -4619,6 +4630,23 @@ type = "merge"
         assert_eq!(config.milestones()["example/widgets"], ["v1", "v2", "v1"]);
     }
 
+    /// Order O10: `red_main_holds_merges` loads, default `true`.
+    #[test]
+    fn red_main_holds_merges_loads_and_defaults_to_true() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert!(config.repos["example/widgets"].red_main_holds_merges);
+
+        let off = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            "main_checks = [\"ci\"]\nred_main_holds_merges = false\n",
+            1,
+        );
+        assert_ne!(off, text);
+        let config = Config::parse(&off, Path::new("")).unwrap();
+        assert!(!config.repos["example/widgets"].red_main_holds_merges);
+    }
+
     /// F9: `pull_requests` loads with its defaults, a full table loads, and
     /// `draft` with no `draft_checks` is refused naming the table (D-631-1).
     #[test]
@@ -5165,6 +5193,7 @@ type = "merge"
             import: Import::default(),
             export: Export::default(),
             release_hold: None,
+            red_main_holds_merges: true,
             pull_requests: PullRequests::default(),
             second_review: None,
             lanes: None,
@@ -5426,6 +5455,33 @@ type = "merge"
         let (name, fiber) = config.harness_for("fiber/provider/model").unwrap();
         assert_eq!(name, "fiber");
         assert!(!fiber.carries_env);
+        let (name, muse) = config.harness_for("muse/muse-spark-1.3").unwrap();
+        assert_eq!(name, "muse");
+        assert_eq!(muse.program, "muse");
+    }
+
+    /// A Muse model loads with `[harness.muse]` and fails without it.
+    #[test]
+    fn a_muse_model_needs_the_muse_harness() {
+        let text = testing::text("yard.db").replacen(
+            "model = \"model-b\"",
+            "model = \"muse/muse-spark-1.3\"",
+            1,
+        );
+        assert!(Config::parse(&text, Path::new("")).is_ok());
+        let without = text.replacen(
+            "[harness.muse]\nprogram = \"muse\"\nmodels = [\"muse/\"]\n",
+            "",
+            1,
+        );
+        assert_ne!(without, text);
+        let error = Config::parse(&without, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("model \"muse/muse-spark-1.3\" is served by no harness"),
+            "{error}"
+        );
     }
 
     #[test]

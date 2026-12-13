@@ -87,6 +87,11 @@ required_checks = ["ci"]
 # to be green, with no fix round. Default none: every failed check on main
 # counts.
 main_checks = ["ci"]
+# Optional: whether a red main holds every merge but a `fixes_main` ticket's.
+# false turns off the hold alone: main is still red by `main_checks`, alerts,
+# sorts its fix first, and a head failing only what fails on main waits for
+# it. Changes with `yard config reload`. Default true.
+# red_main_holds_merges = false
 # Optional: a conflict with main is repaired by a job, and the code and
 # behaviour reviews run again when its resolution adds, or drops, more lines
 # than this, conflict markers left out (at least 1). Under it, one `merge`
@@ -223,7 +228,8 @@ path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # model steps below and the roles' own, is served by exactly one harness:
 # its name, or a prefix of it, is in that harness's models.
 # `yard supervise` starts and holds the harness itself, which yard can do
-# for "claude" and "fiber" only: a harness of any other name fails the load.
+# for "claude", "fiber" and "muse" only: a harness of any other name fails
+# the load.
 # A host that must not run a harness lists it in its worker.toml
 # refuse_harness (deploy/INSTALL.md).
 # Optional: carries_env = false marks a harness whose jobs do not get the
@@ -240,6 +246,13 @@ models = ["claude-", "model-a", "model-b"]
 program = "fiber"
 models = ["fiber/"]
 carries_env = false
+
+# Muse's own CLI (`muse exec`); its jobs bill the Muse subscription. Its
+# models are named muse/<id>, e.g. muse/muse-spark-1.3, never fiber/muse/,
+# which is Fiber's metered route.
+[harness.muse]
+program = "muse"
+models = ["muse/"]
 
 # The models per model job kind, as the harness takes them, with an optional
 # effort (low, medium, high, xhigh or max) and the model's family. A step is
