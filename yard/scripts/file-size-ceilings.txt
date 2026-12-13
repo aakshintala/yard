@@ -511,11 +511,11 @@
 # t-448: the role-brief reaction line and its test over the brief template
 4984 yard/src/brief.rs
 # t-448: the `yard react` command with `--remove` and its tests
-18638 yard/src/cli.rs
+18640 yard/src/cli.rs
 # t-448: the activation brief cap rises from 6600 to 6700 for the reaction line, with its doc comment and the two tests that quote the sum
-7029 yard/src/config.rs
+7088 yard/src/config.rs
 # t-448: thread reads and rows carry `reactions`
-1713 yard/src/service/console.rs
+1722 yard/src/service/console.rs
 # t-448: tests for reactions on thread reads, the owner mark and opening clearing it
 2923 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
@@ -523,7 +523,7 @@
 # t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
 3386 yard/src/service/server.rs
 # t-448: the reactions module and its public items are declared and re-exported here
-1586 yard/src/store/mod.rs
+1593 yard/src/store/mod.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
