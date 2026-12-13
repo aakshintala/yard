@@ -624,6 +624,12 @@ pub struct CheckOrder {
     /// it unless its `check_env` names them. Absent: neither is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builds: Option<u32>,
+    /// The host's `build_threads` as the check was ordered: set, the check
+    /// gets it as `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` in place of the
+    /// division by `builds`, unless its `check_env` names them (repos.md,
+    /// Amendment 2026-12-12). Absent: the division stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_threads: Option<u32>,
 }
 
 impl LiveConfig {
@@ -791,6 +797,9 @@ pub struct LiveJobRunner {
     through_tool: bool,
     /// `[hosts.<name>] send_mid_run`: false answers every `send` `ended`.
     send_mid_run: bool,
+    /// `[hosts.<name>] build_threads`, for a host that runs in `yardd`: what
+    /// each check it orders records as [`CheckOrder::build_threads`].
+    build_threads: Option<u32>,
 }
 
 /// Lane tokens in memory, by job key.
@@ -867,15 +876,22 @@ fn check_env_values<'a>(
     values
 }
 
-/// The threads a check may use when its host is divided into `builds`
-/// slots: `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of `cores / builds`,
-/// rounded down and at least 1, each unless a `check_env` entry names it,
-/// a bare inherit entry included (repos.md section 5). No cap, none.
+/// The threads a check may use: the host's `build_threads` when set
+/// (repos.md, Amendment 2026-12-12), else, when its host is divided into
+/// `builds` slots, `cores / builds`, rounded down and at least 1; each as
+/// `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` unless a `check_env` entry
+/// names it, a bare inherit entry included (repos.md section 5). Neither,
+/// none.
 fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> {
-    let Some(builds) = check.builds.filter(|builds| *builds > 0) else {
-        return Vec::new();
+    let share = match check.build_threads.filter(|threads| *threads > 0) {
+        Some(threads) => threads.to_string(),
+        None => {
+            let Some(builds) = check.builds.filter(|builds| *builds > 0) else {
+                return Vec::new();
+            };
+            (cores / builds as usize).max(1).to_string()
+        }
     };
-    let share = (cores / builds as usize).max(1).to_string();
     let named = |name: &str| {
         check
             .check_env
@@ -903,7 +919,15 @@ impl LiveJobRunner {
             tokens: Tokens::default(),
             through_tool: false,
             send_mid_run: true,
+            build_threads: None,
         }
+    }
+
+    /// This runner with `[hosts.<name>] build_threads` as given, for a host
+    /// that runs in `yardd` (repos.md, Amendment 2026-12-12).
+    pub fn with_build_threads(mut self, build_threads: Option<u32>) -> LiveJobRunner {
+        self.build_threads = build_threads;
+        self
     }
 
     /// This runner with `[hosts.<name>] send_mid_run` as given: false
@@ -1868,6 +1892,7 @@ impl LiveJobRunner {
             running_test_pattern: config.running_test_pattern.clone(),
             test_report: config.test_report.clone(),
             builds: config.builds,
+            build_threads: self.build_threads,
         }
     }
 

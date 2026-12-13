@@ -84,7 +84,7 @@ fn epoch_ms(at: SystemTime) -> u128 {
 
 /// `worker.toml`. The keys `url`, `lanes`, `builds`, `only_marked`,
 /// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`, `clear_below_gb`,
-/// `max_mem_pressure`, `check_env`, `test_threads`, `refuse_harness`, `review`, `socket`,
+/// `max_mem_pressure`, `max_cpu_pressure`, `build_threads`, `check_env`, `test_threads`, `refuse_harness`, `review`, `socket`,
 /// `remote` and `[skills]` are optional, each with the default its field
 /// names; every other key is required and an unknown key is an error. A
 /// relative path is read against the file's directory.
@@ -168,6 +168,16 @@ pub struct WorkerConfig {
     /// Optional: the ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Optional: the ceiling on the 10-second CPU pressure, Linux only
+    /// (repos.md, Amendment 2026-12-12). Reread on `SIGHUP`. Default none.
+    #[serde(default)]
+    pub max_cpu_pressure: Option<u32>,
+    /// Optional: the `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` each check
+    /// on this host gets unless its `check_env` names them; none divides
+    /// the cores by the `builds` cap (repos.md section 5). Reread on
+    /// `SIGHUP`. Default none.
+    #[serde(default)]
+    pub build_threads: Option<u32>,
     /// Optional: free space on the lanes disk, in GB, under which `yardd`
     /// clears idle worktrees' build output before a launch (repos.md
     /// section 5). Default 30.
@@ -339,6 +349,7 @@ impl WorkerConfig {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            max_cpu_pressure: self.max_cpu_pressure,
             clear_below_gb: self.clear_below_gb,
         }
         .read(&self.worktrees)
@@ -566,13 +577,16 @@ pub fn repos(clones: &Path) -> Vec<String> {
     repos
 }
 
-/// The ceilings and `only_marked` a worker's `capacity` sends.
+/// The ceilings and `only_marked` a worker's `capacity` sends, and the
+/// CPU ceiling and build threads, which a `SIGHUP` rereads with them.
 #[derive(Debug, Clone, Copy)]
 struct Ceiling {
     lanes: Option<u32>,
     builds: Option<u32>,
     jobs: Option<u32>,
     only_marked: bool,
+    max_cpu_pressure: Option<u32>,
+    build_threads: Option<u32>,
 }
 
 impl Ceiling {
@@ -582,6 +596,8 @@ impl Ceiling {
             builds: config.builds,
             jobs: config.jobs,
             only_marked: config.only_marked,
+            max_cpu_pressure: config.max_cpu_pressure,
+            build_threads: config.build_threads,
         }
     }
 }
@@ -1581,6 +1597,7 @@ impl Worker {
             builds,
             jobs,
             only_marked,
+            ..
         } = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
         let repos = link
             .value(Message::Repos { id: 0 })
@@ -1604,8 +1621,29 @@ impl Worker {
         });
     }
 
-    /// Reread the config's ceilings and `only_marked`: on a `SIGHUP`, from
-    /// the file it came from. Other keys take a restart. A config that no longer loads keeps
+    /// What this host reads of its disks, memory and CPU now, under the CPU
+    /// ceiling as last read.
+    fn gauges(&self) -> crate::gauges::Gauges {
+        let mut gauges = self.config.gauges();
+        gauges.max_cpu_pressure = self.ceiling().max_cpu_pressure;
+        gauges
+    }
+
+    fn ceiling(&self) -> Ceiling {
+        *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A check's threads are this host's `build_threads` as last read
+    /// (repos.md, Amendment 2026-12-12), whatever yardd's order carried.
+    fn set_build_threads(&self, order: &mut crate::ports::job_runner::live::Order) {
+        if let Some(check) = order.check.as_mut() {
+            check.build_threads = self.ceiling().build_threads;
+        }
+    }
+
+    /// Reread the config's ceilings, `only_marked`, `max_cpu_pressure` and
+    /// `build_threads`: on a `SIGHUP`, from the file it came from. Other
+    /// keys take a restart. A config that no longer loads keeps
     /// the ceilings it had.
     fn reload(&self) {
         let Some(path) = &self.path else {
@@ -1679,7 +1717,7 @@ impl Worker {
                     .filter(|job| job.state == JobDirState::Running)
                     .map(|job| job.key)
                     .collect();
-                let gauges = Some(worker.config.gauges());
+                let gauges = Some(worker.gauges());
                 #[cfg(test)]
                 if !running.is_empty() {
                     let held = worker
@@ -1771,6 +1809,7 @@ impl Worker {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
                 }
+                self.set_build_threads(&mut order);
                 if let Err(error) = self.review_order(&order) {
                     let error = CallError::from_port(&error);
                     self.answer(number, Message::Error { id, error });
