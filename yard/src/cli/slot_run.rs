@@ -138,7 +138,9 @@ fn run_with(
     // The guard's claim, which the host's CPU pressure may hold, counts
     // against the same cap: it reads the deadline as wall-clock time.
     if let Some(left) = left() {
-        let until = SystemTime::now().checked_add(left).unwrap_or(SystemTime::now());
+        let until = SystemTime::now()
+            .checked_add(left)
+            .unwrap_or(SystemTime::now());
         let until_ms = until
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -762,10 +764,16 @@ mod tests {
         assert_eq!(asks, 6);
 
         let asks = std::cell::Cell::new(0);
-        let claimed = claim_waiting(Duration::ZERO, &|| asks.get() >= 2, &|_| false, &|| None, || {
-            asks.set(asks.get() + 1);
-            held()
-        });
+        let claimed = claim_waiting(
+            Duration::ZERO,
+            &|| asks.get() >= 2,
+            &|_| false,
+            &|| None,
+            || {
+                asks.set(asks.get() + 1);
+                held()
+            },
+        );
         assert_eq!(claimed, Claimed::Refused, "the caller left");
 
         let mut asks = 0;
@@ -883,7 +891,10 @@ mod tests {
         let output = run_with("job", &["true".to_string()], 1, None, &mut ask, &clock).unwrap();
         assert_eq!(output.code, 75);
         assert_eq!(asked.len(), 2, "{asked:?}");
-        assert!(asked[1].contains("Free") && asked[1].contains("k1"), "{asked:?}");
+        assert!(
+            asked[1].contains("Free") && asked[1].contains("k1"),
+            "{asked:?}"
+        );
     }
 
     /// A cap too long to add to the clock is no cap, not a panic.
