@@ -646,8 +646,6 @@
 1720 yard/src/service/console.rs
 # t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
 18648 yard/tests/end_to_end.rs
-# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
-18583 yard/src/cli.rs
 # t-304: after merging main, the drawing walk holds this branch's covers list beside main's under-the-bar mask
 1674 app/src/ui_tests.rs
 # t-304: after merging main, this branch's park cause tests sit on top of main's new tests
