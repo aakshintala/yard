@@ -3249,9 +3249,10 @@ Each brief that lists the `blocked` and `question` outcomes (`build.md`, `fix.md
 | `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling).` |
 | `stopped` | `stopped by <actor>: <first line of --why>` | `Next: unpark when it should run again (yard unpark <id>).` |
 | `pass_failed` | `yard failed three times on this: <last error, first line>` | `Next: fix yard, then unpark (yard unpark <id>).` |
-| `host_lost`, `host_fit`, `ready_failed`, `imported`, any other | The reason's headline in the table above | `Next: read the detail, then unpark or close (yard unpark <id>).` |
+| `host_lost` | `lost <host> at <clock time>: <the worker's last error or "no word from it">` | `Next: unpark once <host> reconnects, or it runs on another host when one fits (yard unpark <id>).` |
+| `host_fit`, `ready_failed`, `imported`, any other | The reason's headline in the table above | `Next: read the detail, then unpark or close (yard unpark <id>).` |
 
-A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and the next steps: questions `Next: answer it (yard answer <id>).`; environment `Next: unpark when the host is fixed (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
+A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and the next steps: questions `Next: answer it (yard answer <id>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
 
 ### The other posts `yardd` writes
 
