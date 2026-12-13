@@ -46,8 +46,8 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
     )
 }
 
-/// Opens Settings: from the bottom bar under 900 points, from the foot of the left column from
-/// 900, and from the Mac's menu.
+/// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
+/// the left column from 900, and from the Mac's menu.
 pub fn open(st: &mut State) {
     super::open_place(st, Screen::Settings(Settings { read: None }));
     load(st);
@@ -1089,46 +1089,30 @@ mod tests {
     fn the_bottom_bar_is_on_settings_and_the_screens_opened_from_it_and_on_a_channel() {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
-        let bar = |rt: &Runtime<State>| ["home-bar", "bar-home", "bar-system", "bar-new", "bar-settings"].map(|k| has(rt, k));
+        let bar = |rt: &Runtime<State>| {
+            ["home-bar", "bar-home", "bar-inbox", "bar-tickets", "bar-search"].map(|k| has(rt, k))
+        };
         assert_eq!(bar(&rt), [true; 5], "Settings itself");
-        let shown = texts(&rt);
-        for label in ["Home", "System", "New thread", "Settings"] {
-            assert!(shown.contains(&label.to_owned()), "{label} in {shown:?}");
-        }
         for row in ["settings-models", "settings-restart-workers", "settings-passkey-2"] {
             reach(&mut rt, row);
             click(&mut rt, row);
             assert_eq!(bar(&rt), [true; 5], "{row}");
             click(&mut rt, "back");
         }
-        // From a channel, Settings is one press away; Home goes back to the lists.
+        // Home goes back to the lists, and the bar is on a channel and a thread.
         click(&mut rt, "bar-home");
         assert!(has(&rt, "home"));
         click(&mut rt, "channel-general");
         assert!(has(&rt, "channel"));
         assert_eq!(bar(&rt), [true; 5], "a channel");
-        click(&mut rt, "bar-settings");
-        until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
-        assert!(has(&rt, "settings"));
-        // From a thread too: the bar's tab leaves the thread for the screen it names.
-        click(&mut rt, "bar-home");
-        rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
-        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
-        assert!(has(&rt, "bar-settings"));
-        click(&mut rt, "bar-settings");
-        until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
-        assert!(has(&rt, "settings"));
-        for tab in ["bar-system", "bar-new"] {
+        // Inbox and Tickets leave the thread for the stub that stands for each.
+        for (tab, name) in [("bar-inbox", "Inbox"), ("bar-tickets", "Tickets")] {
             rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+            assert_eq!(bar(&rt), [true; 5], "a thread");
             click(&mut rt, tab);
-            assert!(
-                match tab {
-                    "bar-system" => matches!(rt.state.top(), Screen::System(_)),
-                    _ => matches!(rt.state.top(), Screen::Stub(s) if s.name == "New thread"),
-                },
-                "{tab}"
-            );
+            assert!(matches!(rt.state.top(), Screen::Stub(s) if s.name == name), "{tab}");
+            assert_eq!(read(&mut rt, State::depth), 2, "{tab}");
         }
         // The address field has none: there is no console yet to go to.
         let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
@@ -1315,14 +1299,14 @@ mod tests {
     fn home_has_the_settings_gear_at_the_top_right_on_the_iphone_and_it_opens_settings() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, PHONE);
-        assert!(has(&rt, "home-settings") && has(&rt, "bar-settings"));
+        assert!(has(&rt, "home-settings"));
         let gear = crate::ui_tests::rect(&rt, "home-settings");
         let title = crate::ui_tests::rect(&rt, "home-title");
         assert!(gear[0] > PHONE.0 / 2.0 && gear[1] < 60.0, "top right: {gear:?}");
         assert!(gear[0] > title[0], "{gear:?} {title:?}");
-        // The control is the gear glyph, as the bar's tab is, not the word.
+        // The control is the gear glyph, not the word, and the bar holds none.
         let glyphs = crate::ui_tests::texts(&rt).iter().filter(|t| *t == "⚙").count();
-        assert_eq!(glyphs, 2, "the header's gear and the bar's");
+        assert_eq!(glyphs, 1, "the header's gear alone");
         click(&mut rt, "home-settings");
         until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
         assert!(has(&rt, "settings"));
