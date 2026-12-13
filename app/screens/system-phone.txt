@@ -124,10 +124,10 @@ confirm-D-131-1-no "" 110 482 116 24 bg=#e0e0e0 ink=#202020 label="Not what I sa
 - "Recorded by" 28 681 96 20 bg=#e0e0e0 ink=#606060
 - "Surveyor, said 2 Dec 11:13" 136 681 226 20 bg=#e0e0e0 ink=#202020
 confirm-state-D-118-2 "Holds" 28 709 334 20 bg=#e0e0e0 ink=#606060
-- "Which disk should nightly backups go to?" 28 769 334 20 bg=#e0e0e0 ink=#202020
-- "Use the second disk for backups." 28 797 334 22 bg=#e0e0e0 ink=#202020
-- "Covers" 28 827 96 40 bg=#e0e0e0 ink=#e0e0e0
-- "pointing nightly backups at the second disk." 136 827 226 40 bg=#e0e0e0 ink=#e0e0e0
+- "Which disk should nightly backups go to?" 28 769 334 20 under the bar
+- "Use the second disk for backups." 28 797 334 22 under the bar
+- "Covers" 28 827 96 40 under the bar
+- "pointing nightly backups at the second disk." 136 827 226 40 under the bar
 - "Lasts" 28 875 96 20 empty
 - "Once" 136 875 226 20 empty
 - "Recorded by" 28 903 96 20 empty

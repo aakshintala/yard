@@ -6,7 +6,7 @@ use rune::{El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::system::{List, System};
-use super::{Device, Screen, State, home};
+use super::{Device, State, home};
 use crate::client::system::{self as client, Host, Quota};
 
 const DAY: i64 = 86_400_000;
@@ -404,10 +404,7 @@ fn opener(o: Opens) -> impl Fn(&mut State) + 'static {
                 s.to_section = Some(key);
             }
         }
-        Opens::Ticket(id) => super::push(
-            st,
-            Screen::Stub(super::stub::Stub::new(format!("Ticket {id}"))),
-        ),
+        Opens::Ticket(id) => super::ticket::open(st, id.clone()),
         Opens::Thread(id, title) => {
             if let Some(origin) = st.kept() {
                 super::thread::open(st, origin, *id, title.clone());

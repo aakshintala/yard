@@ -86,11 +86,11 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "fixing 2 review findings" 183 748 121 12 bg=#e0e0e0 ink=#606060
 - "mac" 313 748 22 12 bg=#e0e0e0 ink=#606060
 - "0 min" 345 748 29 12 bg=#e0e0e0 ink=#606060
-- "Fuel" 16 794 28 21 bg=#e0e0e0 ink=#e0e0e0
-- "0 of 4 run out before their reset" 52 799 322 12 bg=#e0e0e0 ink=#202020
-- "Codex" 16 823 90 20 bg=#e0e0e0 ink=#e0e0e0
-- "31% left" 116 827 64 12 bg=#e0e0e0 ink=#e0e0e0
-- "resets Fri 00:00" 190 827 82 12 bg=#e0e0e0 ink=#e0e0e0
+- "Fuel" 16 794 28 21 under the bar
+- "0 of 4 run out before their reset" 52 799 322 12 under the bar
+- "Codex" 16 823 90 20 under the bar
+- "31% left" 116 827 64 12 under the bar
+- "resets Fri 00:00" 190 827 82 12 under the bar
 - "Claude" 16 851 90 20 empty
 - "58% left" 116 855 64 12 empty
 - "resets Mon 09:00" 190 855 92 12 empty

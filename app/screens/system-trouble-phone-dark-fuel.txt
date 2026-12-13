@@ -84,8 +84,8 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Claude" 16 758 90 20 bg=#202020 ink=#e0e0e0
 - "58% left" 116 762 64 12 bg=#202020 ink=#e0e0e0
 - "resets Mon 09:00" 190 762 92 12 bg=#202020 ink=#a0a0a0
-- "Answers recorded for you" 16 794 358 21 bg=#202020 ink=#e0e0e0
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 831 358 36 bg=#202020 ink=#404040
+- "Answers recorded for you" 16 794 358 21 under the bar
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 831 358 36 under the bar
 - "Ship t-118 with the flag, or without it?" 28 895 334 20 empty
 - "Yes, ship it without the flag." 28 923 334 22 empty
 - "Covers" 28 953 96 40 empty

@@ -58,17 +58,17 @@ system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "Parked 2" 117 705 55 20 bg=#c0c0c0 ink=#202020
 - "Waiting 3" 198 705 58 20 bg=#c0c0c0 ink=#202020
 - "t-41" 16 753 44 12 bg=#c0c0c0 ink=#404040
-- "Console 45: System: what is running" 70 739 185 40 bg=#c0c0c0 ink=#202020
+- "Console 45: System: what is running" 70 739 185 40 under the bar
 - "building" 265 753 41 12 bg=#c0c0c0 ink=#404040
 - "box" 316 753 19 12 bg=#c0c0c0 ink=#404040
 - "0 min" 345 753 29 12 bg=#c0c0c0 ink=#404040
-- "t-49" 16 803 44 12 bg=#a0a0a0 ink=#202020
-- "Console 46: System: the page" 70 789 180 40 bg=#c0c0c0 ink=#202020
-- "in review" 260 803 46 12 bg=#c0c0c0 ink=#c0c0c0
-- "box" 316 803 19 12 bg=#c0c0c0 ink=#202020
-- "0 min" 345 803 29 12 bg=#c0c0c0 ink=#c0c0c0
+- "t-49" 16 803 44 12 under the bar
+- "Console 46: System: the page" 70 789 180 40 under the bar
+- "in review" 260 803 46 12 under the bar
+- "box" 316 803 19 12 under the bar
+- "0 min" 345 803 29 12 under the bar
 - "t-39" 16 853 44 12 empty
-- "Retry the flaky upload test" 70 839 158 40 bg=#a0a0a0 ink=#a0a0a0
+- "Retry the flaky upload test" 70 839 158 40 under the bar
 - "waiting on CI" 238 853 68 12 empty
 - "box" 316 853 19 12 empty
 - "0 min" 345 853 29 12 empty

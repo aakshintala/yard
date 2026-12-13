@@ -1,0 +1,181 @@
+//! Reading CI on the head of the base branch (t-717): main is read from its
+//! head's checks once every push run on the head has finished.
+
+use super::*;
+
+/// The commit main's head is at in these reads: 4d057ec2 of 12-13.
+const HEAD: &str = "4d057ec2";
+
+/// The answers one read of the head's checks takes.
+fn base(runs: String, statuses_json: String) -> Vec<Reply> {
+    vec![
+        reply(
+            &format!("GET /repos/example/widgets/commits/{HEAD}/check-runs?per_page=100&page=1"),
+            200,
+            &runs,
+        ),
+        reply(
+            &format!("GET /repos/example/widgets/commits/{HEAD}/status?per_page=100&page=1"),
+            200,
+            &statuses_json,
+        ),
+    ]
+}
+
+/// The answers the read of the head's push runs takes, each run given by
+/// its status.
+fn push_runs(status: &[&str]) -> Vec<Reply> {
+    let runs: Vec<String> = status
+        .iter()
+        .map(|status| {
+            let conclusion = match *status {
+                "completed" => r#""failure""#,
+                _ => "null",
+            };
+            format!(r#"{{"head_sha": "{HEAD}", "status": "{status}", "conclusion": {conclusion}}}"#)
+        })
+        .collect();
+    vec![
+        reply(
+            "GET /repos/example/widgets/commits/main/status?per_page=1",
+            200,
+            &format!(r#"{{"sha": "{HEAD}", "state": "pending", "statuses": []}}"#),
+        ),
+        reply(
+            &format!(
+                "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha={HEAD}\
+                 &per_page=100&page=1"
+            ),
+            200,
+            &format!(
+                r#"{{"total_count": {}, "workflow_runs": [{}]}}"#,
+                runs.len(),
+                runs.join(",")
+            ),
+        ),
+    ]
+}
+
+/// One read of the head: its push runs, then its checks.
+fn read(status: &[&str], runs: String, statuses_json: String) -> Vec<Reply> {
+    let mut script = push_runs(status);
+    script.extend(base(runs, statuses_json));
+    script
+}
+
+#[test]
+fn base_ci_is_red_only_once_every_check_on_the_base_branch_finished() {
+    let mut script = vec![installation(), token(1)];
+    let done = ["completed"];
+    script.extend(read(
+        &done,
+        check_runs(&[("test", "completed", r#""success""#)]),
+        statuses(&[]),
+    ));
+    script.extend(read(
+        &done,
+        check_runs(&[("test", "completed", r#""success""#)]),
+        statuses(&[("lint", "pending")]),
+    ));
+    script.extend(read(&done, check_runs(&[]), statuses(&[])));
+    script.extend(read(
+        &done,
+        check_runs(&[
+            ("test", "completed", r#""failure""#),
+            ("lint", "in_progress", "null"),
+        ]),
+        statuses(&[]),
+    ));
+    script.extend(read(
+        &done,
+        check_runs(&[
+            ("test", "completed", r#""failure""#),
+            ("lint", "completed", r#""success""#),
+        ]),
+        statuses(&[]),
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "base");
+    let answers: Vec<BaseCi> = (0..5).map(|_| h.github.base_ci(REPO).unwrap()).collect();
+    use BaseCi::{Green, Pending, Red};
+    assert_eq!(answers, [Green, Pending, Pending, Pending, Red]);
+}
+
+/// Checks listed before the head's push run is: all passed is not green, a
+/// failure is still red.
+#[test]
+fn no_push_run_listed_on_the_head_yet_is_not_green() {
+    let passed = check_runs(&[("app", "completed", r#""success""#)]);
+    let failed = check_runs(&[("app", "completed", r#""failure""#)]);
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(&[], passed, statuses(&[])));
+    script.extend(read(&[], failed, statuses(&[])));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "base-unlisted");
+    let answers: Vec<BaseCi> = (0..2).map(|_| h.github.base_ci(REPO).unwrap()).collect();
+    assert_eq!(answers, [BaseCi::Pending, BaseCi::Red]);
+}
+
+/// 12-13's shape: a push to main whose `yard` run waits for the run before
+/// it lists only the `app` workflow's checks, all passed. That is pending,
+/// not green. Once its run fails, main reads red; a later passing run reads
+/// green. The checks are read after the runs, on the runs' commit.
+#[test]
+fn a_push_run_on_main_that_waits_its_turn_keeps_main_pending_until_it_ends() {
+    let queued = check_runs(&[
+        ("app", "completed", r#""success""#),
+        ("platform", "completed", r#""success""#),
+    ]);
+    let failed = check_runs(&[
+        ("app", "completed", r#""success""#),
+        ("platform", "completed", r#""success""#),
+        ("check", "completed", r#""failure""#),
+        ("check-macos", "completed", r#""cancelled""#),
+    ]);
+    let passed = check_runs(&[
+        ("app", "completed", r#""success""#),
+        ("platform", "completed", r#""success""#),
+        ("check", "completed", r#""success""#),
+        ("check-macos", "completed", r#""success""#),
+    ]);
+    let mut script = vec![installation(), token(1)];
+    // GitHub names a run that waits on its concurrency group `pending`.
+    for status in ["pending", "queued", "waiting", "in_progress"] {
+        script.extend(read(&["completed", status], queued.clone(), statuses(&[])));
+    }
+    script.extend(read(&["completed", "completed"], failed, statuses(&[])));
+    script.extend(read(&["completed", "completed"], passed, statuses(&[])));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "base-queued");
+    let answers: Vec<BaseCi> = (0..6).map(|_| h.github.base_ci(REPO).unwrap()).collect();
+    use BaseCi::{Green, Pending, Red};
+    assert_eq!(answers, [Pending, Pending, Pending, Pending, Red, Green]);
+    assert_eq!(stub.sent().len(), 2 + 6 * 4, "every scripted call was made");
+}
+
+/// A failed check on a head whose push run has not finished is not read as
+/// main's failure: the dispatcher would take it for the whole of main's
+/// state and could release a red main on an outside failure.
+#[test]
+fn the_failed_checks_of_main_are_read_once_its_push_runs_finished() {
+    let failed = check_runs(&[
+        ("app", "completed", r#""failure""#),
+        ("check", "completed", r#""success""#),
+    ]);
+    let mut script = vec![installation(), token(1)];
+    let mut waiting = push_runs(&["completed", "pending"]);
+    script.append(&mut waiting);
+    script.extend(read(&["completed"], failed, statuses(&[])));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "base-failed");
+    let waiting = h.github.base_failed(REPO).unwrap();
+    assert!(waiting.is_empty(), "{waiting:?}");
+    let names: Vec<String> = h
+        .github
+        .base_failed(REPO)
+        .unwrap()
+        .into_iter()
+        .map(|check| check.name)
+        .collect();
+    assert_eq!(names, ["app"]);
+}

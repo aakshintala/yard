@@ -100,8 +100,8 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Muse" 16 758 90 20 bg=#202020 ink=#e0e0e0
 - "88% left" 116 762 64 12 bg=#202020 ink=#e0e0e0
 - "resets Dec 14" 190 762 70 12 bg=#202020 ink=#a0a0a0
-- "Answers recorded for you" 16 794 358 21 bg=#202020 ink=#e0e0e0
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 831 358 48 bg=#202020 ink=#404040
+- "Answers recorded for you" 16 794 358 21 under the bar
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 831 358 48 under the bar
 confirm-D-131-1 "" 16 895 358 210 empty
 - "May I rotate the deploy key for the docs repo?" 28 907 334 20 empty
 - "Yes, rotate the deploy key." 28 935 334 22 empty

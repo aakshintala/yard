@@ -319,6 +319,9 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "question-34",
         "form-18",
         "permission-19",
+        "ticket-block",
+        "ticket-rail",
+        "ticket-facts",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -352,12 +355,22 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             (at, [rx, ry, rx + rw, ry + rh])
         })
         .collect();
+    // The bar floats over the page: an element drawn before it and reaching into it has the
+    // bar's pixels at that place, the bar's glyphs, which differ with the host's fonts.
+    let bar = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("home-bar"))
+        .map(|at| (at, all[at].rect));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
         }
+        let under_bar = bar.is_some_and(|(at, [bx, by, bw, bh])| {
+            let [x, y, w, h] = e.rect;
+            i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
+        });
         if key.is_none()
             && covers.iter().any(|&(at, [x0, y0, x1, y1])| {
                 let [x, y, w, h] = e.rect;
@@ -371,7 +384,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             "{} {:?} {x} {y} {rw} {rh} {}",
             key.unwrap_or("-"),
             text.unwrap_or(""),
-            colours(w, h, &rgba, scale, e.rect)
+            if under_bar {
+                "under the bar".to_owned()
+            } else {
+                colours(w, h, &rgba, scale, e.rect)
+            }
         );
         if let Some(label) = &e.label {
             out += &format!(" label={label:?}");

@@ -64,9 +64,9 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Answers recorded for you" 16 652 358 21 bg=#202020 ink=#e0e0e0
 - "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 689 358 36 bg=#202020 ink=#a0a0a0
 - "Ship t-118 with the flag, or without it?" 28 753 334 20 bg=#202020 ink=#e0e0e0
-- "Yes, ship it without the flag." 28 781 334 22 bg=#202020 ink=#e0e0e0
-- "Covers" 28 811 96 40 bg=#204040 ink=#e0e0e0
-- "merging t-118 without the feature flag, for t-118 only." 136 811 226 40 bg=#202020 ink=#a0a0a0
+- "Yes, ship it without the flag." 28 781 334 22 under the bar
+- "Covers" 28 811 96 40 under the bar
+- "merging t-118 without the feature flag, for t-118 only." 136 811 226 40 under the bar
 - "Lasts" 28 859 96 20 empty
 - "Once" 136 859 226 20 empty
 - "Recorded by" 28 887 96 20 empty

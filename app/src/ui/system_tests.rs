@@ -83,6 +83,14 @@ fn attention_row(rt: &Runtime<State>, says: &str) -> String {
         .unwrap_or_else(|| panic!("no attention row {says:?}: {:?}", texts(rt)))
 }
 
+/// The id of the ticket page on top, if one is.
+fn top_ticket(rt: &mut Runtime<State>) -> Option<String> {
+    read(rt, |st| match st.top() {
+        Screen::Ticket(t) => Some(t.id.clone()),
+        _ => None,
+    })
+}
+
 fn click(rt: &mut Runtime<State>, key: &str) {
     assert!(has(rt, key), "no {key}: {:?}", texts(rt));
     let target = key.to_owned();
@@ -561,16 +569,15 @@ fn a_red_main_keeps_its_role_and_tickets_and_opens_the_ticket() {
         texts(&rt)
     );
     click(&mut rt, &key);
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Stub(_))));
-    assert!(shows(&rt, "Ticket t-39"), "{:?}", texts(&rt));
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-39"));
 }
 
 #[test]
-fn a_ticket_row_opens_the_ticket_stub_until_the_ticket_screen_is_built() {
+fn a_ticket_row_opens_the_ticket() {
     let (_, mut rt) = system(SYSTEM, WIDE);
     click(&mut rt, "work-parked");
     click(&mut rt, "parked-t-47");
-    assert!(shows(&rt, "Ticket t-47"), "{:?}", texts(&rt));
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-47"));
 }
 
 #[test]
@@ -752,8 +759,7 @@ fn each_stuck_ticket_has_its_trouble_row_that_opens_it_and_counts() {
     for ticket in ["t-41", "t-49"] {
         let key = attention_row(&rt, &format!("{ticket} is running longer than it should"));
         click(&mut rt, &key);
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Stub(_))));
-        assert!(shows(&rt, &format!("Ticket {ticket}")), "{:?}", texts(&rt));
+        assert_eq!(top_ticket(&mut rt).as_deref(), Some(ticket));
         rt.update(|st, _| crate::ui::back(st));
         for _ in 0..40 {
             rt.frame(1.0 / 60.0);
