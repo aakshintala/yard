@@ -708,7 +708,7 @@ impl Store {
         detail: String,
     ) -> Result<super::cards::Card, StoreError> {
         let title = self.ticket(ticket)?.title;
-        Ok(super::cards::park_card(
+        let mut card = super::cards::park_card(
             &title,
             ticket,
             park_headline(reason),
@@ -716,7 +716,14 @@ impl Store {
             moved,
             self.now(),
             detail,
-        ))
+        );
+        // A park a bare continue cannot end offers what can (t-618).
+        if taker == super::OWNER
+            && let Some(act) = self.park_offer(ticket)?.owner_controls()
+        {
+            card.act = act;
+        }
+        Ok(card)
     }
 
     /// The detail of a park topic: the ticket and its title, the reason, the
@@ -1195,6 +1202,35 @@ mod tests {
             "{detail}"
         );
         assert!(!root.body.contains("ci red"), "seen stays in the detail");
+    }
+
+    #[test]
+    fn a_workflow_edit_park_whose_push_is_not_done_offers_no_bare_continue() {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        store
+            .append_event(
+                id,
+                "push.held",
+                &json!({"commit": "a".repeat(40), "branch": "b", "remote": null}),
+            )
+            .unwrap();
+        park(
+            &store,
+            id,
+            "workflow_edit",
+            "edits .github/workflows/ci.yml",
+        );
+        store
+            .move_park(id, OWNER, "flywheel", "no grant holder", || Ok(()))
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        assert_eq!(root.addressee, OWNER);
+        assert!(
+            !root.body.contains("Let it continue"),
+            "a continue that cannot complete is offered: {}",
+            root.body
+        );
     }
 
     #[test]
