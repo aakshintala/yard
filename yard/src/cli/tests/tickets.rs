@@ -119,6 +119,7 @@ fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -153,6 +154,7 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -191,6 +193,7 @@ fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1994,6 +1997,7 @@ fn run_prints_a_wait_and_exits_ten() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs

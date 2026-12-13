@@ -2924,6 +2924,7 @@ mod tests {
                 output: JobOutput::Review {
                     findings: Vec::new(),
                     blocks_main: Vec::new(),
+                    notes: Vec::new(),
                 },
                 files: Vec::new(),
                 cut: false,

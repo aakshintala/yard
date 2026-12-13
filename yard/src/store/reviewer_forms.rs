@@ -3,8 +3,10 @@
 //! `yard-review` and `yard-verify` blocks: checked when the job ends, so a
 //! fault is corrected in the same session, and read back by the conductor.
 //!
-//! A review's form: `{"findings": [{"text": "...", "cause": "..."}, ...]}`,
-//! with outcome `approved` when the list is empty and `findings` when not.
+//! A review's form: `{"findings": [{"text": "...", "cause": "...",
+//! "severity": "..."}, ...]}`, with outcome `approved` when the list is
+//! empty and `findings` when not. `severity` is `blocks` or `note`; a
+//! finding with none blocks (review-rounds.md, section 1j).
 //!
 //! A verify's form names each finding it was sent as closed or open:
 //! `{"findings": {"7": "open", "8": "closed"}}`, and optionally `new`
@@ -24,7 +26,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::Cause;
+use super::{Cause, Severity};
 use crate::ports::job_runner::{JobOutput, Quote};
 use crate::types::FindingId;
 
@@ -39,6 +41,9 @@ struct ReviewItem {
     /// 2026-12-12).
     #[serde(default)]
     blocks_main: bool,
+    /// Absent reads as `blocks` (review-rounds.md, section 1j).
+    #[serde(default)]
+    severity: Severity,
 }
 
 /// A verify's word on one finding it was sent.
@@ -144,23 +149,24 @@ pub fn review_findings(form: &Value) -> Result<Vec<(String, Cause)>, Vec<String>
     })
 }
 
-/// A review's form as the conductor records it: its findings, and the
-/// places of those marked `blocks_main`; or one line per fault.
+/// A review's form as the conductor records it: its blocking findings, the
+/// places among them of those marked `blocks_main`, and its notes; or one
+/// line per fault.
 pub fn review_output(form: &Value) -> Result<JobOutput, Vec<String>> {
-    let items = review_items(form)?;
-    let blocks_main = items
+    let (blocking, notes): (Vec<ReviewItem>, Vec<ReviewItem>) = review_items(form)?
+        .into_iter()
+        .partition(|item| item.severity == Severity::Blocks);
+    let blocks_main = blocking
         .iter()
         .enumerate()
         .filter(|(_, item)| item.blocks_main)
         .map(|(n, _)| n)
         .collect();
-    let findings = items
-        .into_iter()
-        .map(|item| (item.text, item.cause))
-        .collect();
+    let pair = |item: ReviewItem| (item.text, item.cause);
     Ok(JobOutput::Review {
-        findings,
+        findings: blocking.into_iter().map(pair).collect(),
         blocks_main,
+        notes: notes.into_iter().map(pair).collect(),
     })
 }
 
@@ -170,7 +176,7 @@ fn review_items(form: &Value) -> Result<Vec<ReviewItem>, Vec<String>> {
         shape(
             "findings",
             serde::de::Error::custom(format!(
-                "must be a list of {{\"text\", \"cause\"}}: {error}"
+                "must be a list of {{\"text\", \"cause\", \"severity\"}}: {error}"
             )),
         )
     })?;
@@ -346,8 +352,11 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
 /// them. `sent` is what a verify was sent.
 pub fn faults(node: &str, outcome: &str, form: &Value, sent: &[FindingId]) -> Vec<String> {
     let (any, faults) = match node {
-        "review" => match review_findings(form) {
-            Ok(findings) => (!findings.is_empty(), Vec::new()),
+        // Notes leave nothing open: only a blocking finding asks for
+        // `findings` (review-rounds.md, section 1j).
+        "review" => match review_output(form) {
+            Ok(JobOutput::Review { findings, .. }) => (!findings.is_empty(), Vec::new()),
+            Ok(_) => (false, Vec::new()),
             Err(faults) => return faults,
         },
         "verify" => match verify_verdict(form, sent) {
@@ -414,11 +423,103 @@ mod tests {
             JobOutput::Review {
                 findings,
                 blocks_main,
+                notes,
             } => {
                 assert_eq!(findings.len(), 2);
                 assert_eq!(blocks_main, vec![1]);
+                assert!(notes.is_empty());
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// t-554: a finding's severity splits it: a `note` goes apart from the
+    /// blocking findings, one with no severity blocks, and `blocks_main`
+    /// places count among the blocking ones. A review whose findings are all
+    /// notes leaves nothing open, so it ends `approved`.
+    #[test]
+    fn a_review_form_keeps_its_notes_apart_from_its_blocking_findings() {
+        let form = json!({"findings": [
+            {"text": "a.rs:1: the name says less than it does", "cause": "implementation", "severity": "note"},
+            {"text": "a.rs:2: drops the fourth item", "cause": "implementation", "severity": "blocks"},
+            {"text": "a.rs:3: no test for the claim", "cause": "test_gap"},
+            {"text": "a.rs:4: main's test still fails", "cause": "implementation", "blocks_main": true},
+        ]});
+        assert!(faults("review", "findings", &form, &[]).is_empty());
+        match review_output(&form).unwrap() {
+            JobOutput::Review {
+                findings,
+                blocks_main,
+                notes,
+            } => {
+                let texts: Vec<&str> = findings.iter().map(|(text, _)| text.as_str()).collect();
+                assert_eq!(
+                    texts,
+                    [
+                        "a.rs:2: drops the fourth item",
+                        "a.rs:3: no test for the claim",
+                        "a.rs:4: main's test still fails"
+                    ]
+                );
+                assert_eq!(blocks_main, vec![2]);
+                assert_eq!(
+                    notes,
+                    vec![(
+                        "a.rs:1: the name says less than it does".to_string(),
+                        Cause::Implementation
+                    )]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let notes_only = json!({"findings": [
+            {"text": "a.rs:1: a better way", "cause": "implementation", "severity": "note"},
+        ]});
+        assert!(faults("review", "approved", &notes_only, &[]).is_empty());
+        assert_eq!(
+            faults("review", "findings", &notes_only, &[]),
+            vec!["outcome `findings`: the form leaves no finding open; end with `approved`"]
+        );
+        let unknown = json!({"findings": [
+            {"text": "a.rs:1", "cause": "implementation", "severity": "minor"},
+        ]});
+        assert!(review_findings(&unknown).is_err());
+    }
+
+    /// Every review brief defines the two severities as the ticket does, and
+    /// its example form, with a blocking finding and a note, parses into one
+    /// finding and one note (review-rounds.md, section 1j).
+    #[test]
+    fn the_review_briefs_define_the_two_severities() {
+        let blocks = "- `blocks`: the change breaks something it claims or touches, loses data, \
+            opens a security hole, or has no test for a claim.";
+        let note = "- `note`: anything else (naming, structure, style, a better way).";
+        for brief in ["review", "review-behaviour", "review-merge"] {
+            let path =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{brief}.md"));
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(text.contains(blocks), "{brief}");
+            assert!(text.contains(note), "{brief}");
+            assert!(
+                text.contains("A finding with no severity counts as blocking."),
+                "{brief}"
+            );
+            let example = text
+                .split("```json\n")
+                .nth(1)
+                .and_then(|rest| rest.split("\n```").next())
+                .unwrap();
+            let form: Value = serde_json::from_str(example).unwrap();
+            assert!(
+                faults("review", "findings", &form, &[]).is_empty(),
+                "{brief}"
+            );
+            match review_output(&form).unwrap() {
+                JobOutput::Review {
+                    findings, notes, ..
+                } => assert_eq!((findings.len(), notes.len()), (1, 1), "{brief}"),
+                other => panic!("{other:?}"),
+            }
         }
     }
 

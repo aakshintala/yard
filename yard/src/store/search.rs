@@ -47,6 +47,8 @@ pub const QUERY_TABLES: &[&str] = &[
     "misses",
     "session_runs",
     "session_events",
+    "reviews",
+    "findings",
 ];
 
 /// Tables that hold who may act and how: tokens, sign-ins, passkeys and the

@@ -507,6 +507,7 @@ fn default_output(kind: JobKind) -> JobOutput {
         JobKind::Review | JobKind::Behaviour => JobOutput::Review {
             blocks_main: Vec::new(),
             findings: Vec::new(),
+            notes: Vec::new(),
         },
         JobKind::Verify => JobOutput::Verify {
             quotes: Vec::new(),

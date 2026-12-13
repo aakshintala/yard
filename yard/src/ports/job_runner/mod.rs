@@ -490,8 +490,8 @@ pub struct Quote {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum JobOutput {
     None,
-    /// A review: one entry per finding, its text and cause. No findings
-    /// means it approves.
+    /// A review: one entry per blocking finding, its text and cause. No
+    /// blocking findings means it approves.
     Review {
         findings: Vec<(String, Cause)>,
         /// The places in `findings` of those the reviewer marked
@@ -499,6 +499,11 @@ pub enum JobOutput {
         /// (order.md, Amendment 2026-12-12).
         #[serde(default)]
         blocks_main: Vec<usize>,
+        /// The findings the reviewer gave the severity `note`, each its text
+        /// and cause: posted on the PR, never sent to a fix
+        /// (review-rounds.md, section 1j).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<(String, Cause)>,
     },
     /// A verify: the findings that are still open; new findings on lines
     /// the fix diff changed; of the open ones, the `UNDECIDED` ones whose

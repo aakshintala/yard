@@ -18,6 +18,7 @@ fn a_spec_gap_ruling_decides_the_finding_and_no_surveyor_park_follows() {
             "UNDECIDED: which unit is the timeout in".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs

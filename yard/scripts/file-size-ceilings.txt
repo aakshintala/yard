@@ -645,3 +645,15 @@
 2303 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+2313 yard/src/cli/tests/parks.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+2116 yard/src/cli/tests/tickets.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+3031 yard/src/service/workers.rs
+# t-554: declares the severity module and re-exports Marks and Severity
+1594 yard/src/store/mod.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+12649 yard/tests/service.rs
+# t-554: the merge review brief's example form now holds a blocking finding and a note
+7181 yard/src/ports/job_runner/live/tests.rs

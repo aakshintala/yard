@@ -73,6 +73,7 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod severity;
 mod supersede;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
@@ -213,6 +214,7 @@ pub use sends::{
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
+pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
