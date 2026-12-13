@@ -376,6 +376,36 @@ fn drawing(rt: &mut Runtime<State>) -> String {
     out
 }
 
+/// On the Mac, no text or control of any screen but the full-size image (D-430-1) is under the
+/// window's close, minimise and zoom buttons (t-430). Every kept drawing passes through here,
+/// so every screen the drawings cover is checked at the widths they are drawn at.
+fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
+    let phone = rt
+        .elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some("screen") && e.rect[2] == PHONE.0);
+    if phone || read(rt, |st| matches!(st.top(), ui::Screen::Image(_))) {
+        return;
+    }
+    let lights = rune::Chrome::DEFAULT
+        .traffic_light_rects()
+        .expect("the Mac's buttons");
+    for e in rt.elements().into_iter().filter(|e| !e.exiting) {
+        if !(e.text.is_some() || e.focusable) {
+            continue;
+        }
+        let [x, y, w, h] = e.rect;
+        for [lx, ly, lw, lh] in lights {
+            assert!(
+                !(x < lx + lw && lx < x + w && y < ly + lh && ly < y + h),
+                "{name}: {:?} {:?} is under the window's buttons",
+                e.key,
+                e.rect
+            );
+        }
+    }
+}
+
 pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
@@ -386,6 +416,7 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
             break;
         }
     }
+    clear_of_the_window_buttons(rt, name);
     let now = drawing(rt);
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
