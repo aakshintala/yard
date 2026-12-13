@@ -973,6 +973,9 @@ impl Worker {
         if let Some(note) = rotate::cannot_rotate(&self.config.token_file) {
             eprintln!("yard worker: {note}");
         }
+        for note in start_notes(&self.config) {
+            eprintln!("yard worker: {note}");
+        }
         let mut pause = None;
         loop {
             let before = self.connections.load(Ordering::SeqCst);
@@ -2640,6 +2643,17 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Wor
     Err(WorkerError::Restart(
         std::process::Command::new(program).args(argv).exec(),
     ))
+}
+
+/// The warnings a worker logs at startup about its own `worker.toml`: the
+/// notes `yard doctor --worker` gives for it, in the same words, such as a
+/// `clear_below_gb` under the lanes disk's `min_free_gb` (t-560, D-560-1).
+/// The config loads and the worker starts either way.
+pub fn start_notes(config: &WorkerConfig) -> Vec<String> {
+    crate::cli::doctor::worker_checks(config)
+        .into_iter()
+        .filter_map(|check| check.note)
+        .collect()
 }
 
 /// The oldest git a worker runs on: `git merge-tree --write-tree` reads
