@@ -74,6 +74,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 3026 yard/src/service/workers.rs
+# t-620: log.next carries whether the job's ticket is closed
+3027 yard/src/service/workers.rs
 1615 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 1972 yard/src/store/commitments.rs
@@ -95,9 +97,13 @@
 2740 yard/src/worker/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1734 yard/src/worker/runner.rs
+# t-620: the runner's call table gains `remove` (its body lives in runner/remove.rs)
+1737 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: the Order literal gains the order's ending brief field
 9346 yard/src/worker/tests.rs
+# t-620: log.next gains `closed` in the session-log stand-in; new tests live in tests/job_dirs.rs
+9348 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots

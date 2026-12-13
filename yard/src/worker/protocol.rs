@@ -734,9 +734,21 @@ pub enum Message {
         events: Vec<serde_json::Value>,
     },
     /// yardd: the number the next event of `job`'s log must have. The
-    /// worker sends again from it.
+    /// worker sends again from it. `closed` says the job's ticket is closed
+    /// in `yardd`'s store, merged or not (a parked ticket is open): once the
+    /// job has ended and its log is whole, the worker has its directories
+    /// removed (D21).
     #[serde(rename = "log.next")]
-    LogNext { job: String, next: u64 },
+    LogNext {
+        job: String,
+        next: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+    },
+    /// Worker to its runner: remove the directories of the job under `key`
+    /// (with a check's base run and rerun), once it and they have ended.
+    /// Refused while any of them has not; the worker asks again later.
+    Remove { id: u64, key: String },
     /// Worker to its runner: the whole lines of the job's `events.jsonl`
     /// from line `from` on, at most about `max` bytes of them and at least
     /// one. The reply carries an [`EventLines`].
@@ -775,7 +787,8 @@ impl Message {
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
-            | Message::Events { id, .. } => Some(*id),
+            | Message::Events { id, .. }
+            | Message::Remove { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -801,7 +814,8 @@ impl Message {
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
-            | Message::Events { id, .. } => *id = to,
+            | Message::Events { id, .. }
+            | Message::Remove { id, .. } => *id = to,
             _ => {}
         }
         self
@@ -1084,8 +1098,24 @@ mod tests {
             Message::LogNext {
                 job: "t-1-build-1-1".to_string(),
                 next: 4,
+                closed: false,
             },
             "log.next",
+        );
+        round_trip(
+            Message::LogNext {
+                job: "t-1-build-1-1".to_string(),
+                next: 4,
+                closed: true,
+            },
+            "log.next",
+        );
+        round_trip(
+            Message::Remove {
+                id: 3,
+                key: "t-1-build-1-1".to_string(),
+            },
+            "remove",
         );
         round_trip(
             Message::Events {

@@ -49,6 +49,8 @@ use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
 
+mod remove;
+
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
@@ -344,6 +346,7 @@ impl Runner {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))
             }
             Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
+            Message::Remove { id, key } => (id, self.remove(&key)),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
                 return;
