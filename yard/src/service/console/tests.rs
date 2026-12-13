@@ -203,6 +203,10 @@ fn world_from(
             .map(|h| h.to_string())
             .collect(),
         push_contact: push_contact.clone(),
+        apns_key_file: None,
+        apns_key_id: None,
+        apns_team_id: None,
+        apns_topic: None,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -242,6 +246,10 @@ fn world_from(
                 .map(|h| h.to_string())
                 .collect(),
             push_contact,
+            apns_key_file: None,
+            apns_key_id: None,
+            apns_team_id: None,
+            apns_topic: None,
         });
     }
     let lanes = Arc::new(Stops::default());

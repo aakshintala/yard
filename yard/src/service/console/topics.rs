@@ -1154,6 +1154,13 @@ fn in_work(thread: &Thread, work: &Work) -> bool {
     thread.work.as_ref().is_some_and(|its| its.id == work.id)
 }
 
+/// The Needs you count, as `nav.needs_you` gives it: the app's badge.
+pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
+    let all = threads(store)?;
+    let owed = all.iter().filter(|t| t.listed_open() && t.owed()).count();
+    Ok(owed + store.pending_answers()?.len())
+}
+
 /// `GET /api/nav`. `paused` is whether launching is paused.
 pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
     let all = threads(store)?;

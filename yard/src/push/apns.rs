@@ -1,0 +1,296 @@
+//! Notifications to the Yard app through Apple's push service (app.md,
+//! Notifications; D-301-1).
+//!
+//! - [`Settings::load`]: the four `[console] apns_*` settings and the key
+//!   file. While a setting is unset, or the key file is readable by its
+//!   group or others, nothing goes to the app and [`Settings::load`] gives
+//!   the one line the Notifications sheet and System show. The line names
+//!   settings, never the key's path or contents.
+//! - [`Tokens`]: the signed token each request carries, renewed
+//!   [`TOKEN_RENEW`] after it was made: Apple refuses a token renewed more
+//!   often than every 20 minutes and one older than an hour.
+//! - [`request`]: the request to the push host the device's `environment`
+//!   names. Apple's servers carry its payload unencrypted, so it holds the
+//!   role's name, one of three fixed lines, the thread's id and the Needs
+//!   you count as the badge, and nothing else: never a title, a post's text
+//!   or a command.
+
+use std::path::Path;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+use serde_json::json;
+
+use super::{Notice, PERMISSION_BODY, TEST_TITLE, Why};
+use crate::config::Config;
+use crate::types::Timestamp;
+
+/// Apple's push host for an app installed from a store-signed build.
+pub const PRODUCTION_HOST: &str = "api.push.apple.com";
+/// Apple's push host for an app signed for development.
+pub const SANDBOX_HOST: &str = "api.sandbox.push.apple.com";
+/// The words of every notification to the app but a permission card's and
+/// the test's (D-301-1).
+pub const NEEDS_YOU_LINE: &str = "needs you";
+/// How long a signed token is used before a new one is made: inside the 20
+/// to 60 minutes Apple takes.
+pub const TOKEN_RENEW: Duration = Duration::from_secs(40 * 60);
+/// The settings that must all be set, in the order the sheet names them.
+pub const SETTINGS: [&str; 4] = ["apns_key_file", "apns_key_id", "apns_team_id", "apns_topic"];
+/// The longest device token taken, in hex digits.
+const TOKEN_MAX_HEX: usize = 200;
+
+/// The push host a device registered under `environment` is reached at.
+pub fn host_for(environment: &str) -> Option<&'static str> {
+    match environment {
+        "sandbox" => Some(SANDBOX_HOST),
+        "production" => Some(PRODUCTION_HOST),
+        _ => None,
+    }
+}
+
+/// Check a device token as the app hands it over: hex digits, an even count
+/// of them, at most [`TOKEN_MAX_HEX`].
+pub fn check_token(token: &str) -> Result<(), String> {
+    let hex = !token.is_empty()
+        && token.len() <= TOKEN_MAX_HEX
+        && token.len().is_multiple_of(2)
+        && token.bytes().all(|byte| byte.is_ascii_hexdigit());
+    match hex {
+        true => Ok(()),
+        false => Err(format!(
+            "token is the device's push token in hex, at most {TOKEN_MAX_HEX} digits"
+        )),
+    }
+}
+
+/// The key that signs every token. Its `Debug` shows nothing of it.
+pub struct ApnsKey {
+    pair: EcdsaKeyPair,
+}
+
+impl std::fmt::Debug for ApnsKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApnsKey(..)")
+    }
+}
+
+impl ApnsKey {
+    /// The key in the file at `path`, an Apple `.p8` file. A file its group
+    /// or others can read is not loaded. The error is the sheet's line and
+    /// names neither the path nor what the file holds.
+    pub fn open(path: &Path) -> Result<ApnsKey, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let refused = |why: &str| format!("Push to the app is off: [console] apns_key_file {why}");
+        let meta = std::fs::metadata(path).map_err(|_| refused("cannot be read"))?;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(refused(
+                "can be read by its group or others: make it readable by yardd alone (chmod 600)",
+            ));
+        }
+        let text = std::fs::read_to_string(path).map_err(|_| refused("cannot be read"))?;
+        ApnsKey::from_pem(&text).ok_or_else(|| refused("does not hold an Apple push key"))
+    }
+
+    fn from_pem(text: &str) -> Option<ApnsKey> {
+        let body: String = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        let der = STANDARD.decode(body).ok()?;
+        let rng = ring::rand::SystemRandom::new();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &der, &rng).ok()?;
+        Some(ApnsKey { pair })
+    }
+
+    fn public(&self) -> &[u8] {
+        self.pair.public_key().as_ref()
+    }
+
+    /// A token for `key_id` of `team_id`, made at `at` (RFC 7519, ES256).
+    fn sign(&self, key_id: &str, team_id: &str, at: Timestamp) -> Result<String, String> {
+        let header = json!({ "alg": "ES256", "kid": key_id }).to_string();
+        let claims = json!({ "iss": team_id, "iat": at.0.div_euclid(1000) }).to_string();
+        let input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header),
+            URL_SAFE_NO_PAD.encode(claims)
+        );
+        let signature = self
+            .pair
+            .sign(&ring::rand::SystemRandom::new(), input.as_bytes())
+            .map_err(|_| "signing the push token failed".to_string())?;
+        Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature)))
+    }
+}
+
+/// The four settings, all set, and the key they name.
+#[derive(Debug)]
+pub struct Settings {
+    pub key: ApnsKey,
+    pub key_id: String,
+    pub team_id: String,
+    pub topic: String,
+}
+
+impl Settings {
+    /// The settings in `config`, or the line that says why push to the app
+    /// is off: the unset settings by name, or why the key file was refused.
+    pub fn load(config: &Config) -> Result<Settings, String> {
+        let console = config.console.as_ref();
+        let set = |value: Option<&String>| value.filter(|value| !value.trim().is_empty()).cloned();
+        let file = console.and_then(|console| console.apns_key_file.clone());
+        let key_id = set(console.and_then(|console| console.apns_key_id.as_ref()));
+        let team_id = set(console.and_then(|console| console.apns_team_id.as_ref()));
+        let topic = set(console.and_then(|console| console.apns_topic.as_ref()));
+        let unset: Vec<&str> = SETTINGS
+            .iter()
+            .zip([
+                file.is_none(),
+                key_id.is_none(),
+                team_id.is_none(),
+                topic.is_none(),
+            ])
+            .filter_map(|(name, unset)| unset.then_some(*name))
+            .collect();
+        let (Some(file), Some(key_id), Some(team_id), Some(topic)) = (file, key_id, team_id, topic)
+        else {
+            return Err(format!(
+                "Push to the app is off: set {} in [console]",
+                unset.join(", ")
+            ));
+        };
+        Ok(Settings {
+            key: ApnsKey::open(&file)?,
+            key_id,
+            team_id,
+            topic,
+        })
+    }
+}
+
+/// Why push to the app is off, for the sheet: the line, and whether it is
+/// the key file that was refused, which System shows too. `None` while
+/// every setting is set and the key loads.
+pub fn off(config: &Config) -> Option<(String, bool)> {
+    let line = Settings::load(config).err()?;
+    let refused = line.contains("[console] apns_key_file");
+    Some((line, refused))
+}
+
+/// The token in use, kept until [`TOKEN_RENEW`] has passed or the key, its
+/// id or the team changes.
+#[derive(Default)]
+pub struct Tokens {
+    held: Option<Held>,
+}
+
+struct Held {
+    public: Vec<u8>,
+    key_id: String,
+    team_id: String,
+    made_at: Timestamp,
+    token: String,
+}
+
+impl Tokens {
+    /// The token for `settings` at `now`, made anew when the held one is due.
+    pub fn token(&mut self, settings: &Settings, now: Timestamp) -> Result<String, String> {
+        let renew = i64::try_from(TOKEN_RENEW.as_millis()).unwrap_or(i64::MAX);
+        if let Some(held) = &self.held
+            && held.public == settings.key.public()
+            && held.key_id == settings.key_id
+            && held.team_id == settings.team_id
+            && (0..renew).contains(&(now.0 - held.made_at.0))
+        {
+            return Ok(held.token.clone());
+        }
+        let token = settings
+            .key
+            .sign(&settings.key_id, &settings.team_id, now)?;
+        self.held = Some(Held {
+            public: settings.key.public().to_vec(),
+            key_id: settings.key_id.clone(),
+            team_id: settings.team_id.clone(),
+            made_at: now,
+            token: token.clone(),
+        });
+        Ok(token)
+    }
+}
+
+/// The fixed line `notice` says in the app: a permission card's, the
+/// test's, or "needs you" (D-301-1). Never a title.
+pub fn line(notice: &Notice) -> &'static str {
+    match notice.why {
+        Why::Permission => PERMISSION_BODY,
+        Why::Test => TEST_TITLE,
+        Why::NeedsYou | Why::Alert | Why::Reply => NEEDS_YOU_LINE,
+    }
+}
+
+/// The bytes Apple carries to the device: the role's name, the fixed line,
+/// the Needs you count as the badge and the thread's id when there is one,
+/// and nothing else. With no thread a press opens the app at home.
+pub fn payload(notice: &Notice, badge: usize) -> Vec<u8> {
+    let mut payload = json!({
+        "aps": { "alert": { "title": notice.role, "body": line(notice) }, "badge": badge },
+    });
+    if let Some(thread) = notice.thread {
+        payload["thread"] = json!(thread);
+    }
+    payload.to_string().into_bytes()
+}
+
+/// What one request to Apple's push service needs beside the notice.
+pub struct To<'a> {
+    /// The device's token, in hex.
+    pub device: &'a str,
+    /// `sandbox` or `production`, as the device registered.
+    pub environment: &'a str,
+    /// `[console] push_hosts`: the host must be one of them.
+    pub hosts: &'a [String],
+    pub topic: &'a str,
+    pub token: &'a str,
+    pub badge: usize,
+    /// Seconds the notification is worth delivering.
+    pub ttl: u64,
+    pub now: Timestamp,
+}
+
+/// The HTTP/2 request that carries `notice` to one device. A newer
+/// notification for a thread replaces the older on the device.
+pub fn request(to: &To<'_>, notice: &Notice) -> Result<ureq::http::Request<Vec<u8>>, String> {
+    check_token(to.device)?;
+    let host = host_for(to.environment).ok_or_else(|| {
+        format!(
+            "environment {:?} is not sandbox or production",
+            to.environment
+        )
+    })?;
+    if !to.hosts.iter().any(|listed| listed == host) {
+        return Err(format!("{host} is not one of [console] push_hosts"));
+    }
+    let expires = to.now.0.div_euclid(1000) + i64::try_from(to.ttl).unwrap_or(0);
+    let priority = match notice.why {
+        Why::Permission | Why::Test => "10",
+        _ => "5",
+    };
+    let mut builder = ureq::http::Request::post(format!("https://{host}/3/device/{}", to.device))
+        .version(ureq::http::Version::HTTP_2)
+        .header("authorization", format!("bearer {}", to.token))
+        .header("apns-topic", to.topic)
+        .header("apns-push-type", "alert")
+        .header("apns-priority", priority)
+        .header("apns-expiration", expires.to_string())
+        .header("content-type", "application/json");
+    if let Some(thread) = notice.thread {
+        builder = builder.header("apns-collapse-id", format!("thread-{thread}"));
+    }
+    builder
+        .body(payload(notice, to.badge))
+        .map_err(|error| format!("building the push: {error}"))
+}

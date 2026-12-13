@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Answer, Console, Request, passkey, writes};
-use crate::push::{LABEL_MAX_CHARS, PushKey, binding, check_endpoint, device_keys, key_path};
+use crate::push::{LABEL_MAX_CHARS, PushKey, apns, binding, check_endpoint, device_keys, key_path};
 use crate::store::{OWNER, PushSwitches, Store, format_stamp};
 
 /// `GET`: the public key, the switches and the devices.
@@ -37,6 +37,18 @@ fn device_of(path: &str) -> Option<i64> {
 struct Subscription {
     endpoint: String,
     keys: Keys,
+    label: String,
+}
+
+/// The Yard app's form: its push token and the push host's environment
+/// (app.md, Server).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppSubscription {
+    #[allow(dead_code)]
+    kind: String,
+    token: String,
+    environment: String,
     label: String,
 }
 
@@ -121,6 +133,9 @@ impl Console {
             .console
             .as_ref()
             .is_some_and(|console| console.push_contact.is_some());
+        // Why push to the app is off: the unset settings by name, or the
+        // key file refused. Never the key's path, contents or a token.
+        let app_off = apns::off(&self.config.get());
         self.read(PUSH, |store| {
             let devices: Vec<Value> = store
                 .push_devices()?
@@ -128,6 +143,7 @@ impl Console {
                 .map(|device| {
                     json!({
                         "id": device.id,
+                        "kind": device.kind,
                         "label": device.label,
                         "added_at": device.added_at.0,
                         "last_sent_at": device.last_sent_at.map(|at| at.0),
@@ -140,6 +156,8 @@ impl Console {
                 "key_fingerprint": key.fingerprint(),
                 "key_made_at": format_stamp(key.made_at()),
                 "contact": contact,
+                "app_off": app_off.as_ref().map(|(line, _)| line),
+                "app_key_refused": app_off.as_ref().is_some_and(|(_, refused)| *refused),
                 "settings": store.push_switches()?,
                 "devices": devices,
             })))
@@ -149,6 +167,10 @@ impl Console {
     /// `POST /api/push/subscriptions`: 409 `contact` while `push_contact`
     /// is unset, 400 `host` for an endpoint the rules refuse.
     fn subscribe(&self, by: &passkey::Admitted, request: &Request<'_>) -> Answer {
+        let app = json_body::<Value>(request).is_ok_and(|body| body["kind"] == "apns");
+        if app {
+            return self.subscribe_app(by, request);
+        }
         let subscription = match json_body::<Subscription>(request) {
             Ok(subscription) => subscription,
             Err(refusal) => return refusal.answer(),
@@ -173,17 +195,10 @@ impl Console {
         if let Err(why) = device_keys(&subscription.keys.p256dh, &subscription.keys.auth) {
             return writes::Refusal::new(400, why).answer();
         }
-        let label = subscription.label.trim();
-        if label.is_empty()
-            || label.chars().count() > LABEL_MAX_CHARS
-            || label.contains(char::is_control)
-        {
-            return writes::Refusal::new(
-                400,
-                format!("label is one line of 1 to {LABEL_MAX_CHARS} characters"),
-            )
-            .answer();
-        }
+        let label = match label_of(&subscription.label) {
+            Ok(label) => label,
+            Err(refusal) => return refusal.answer(),
+        };
         self.push_write(by, |store| {
             // Read inside the write transaction, so a rotation cannot land
             // between reading the key and storing the device.
@@ -196,6 +211,41 @@ impl Console {
                 &subscription.endpoint,
                 &subscription.keys.p256dh,
                 &subscription.keys.auth,
+                label,
+                &bound_to,
+                OWNER,
+            )?;
+            Ok(json!({ "ok": true, "id": id, "text": "Notifications are on for this device" }))
+        })
+    }
+
+    /// `POST /api/push/subscriptions` with `"kind": "apns"`: the Yard app
+    /// on a device. It needs no `push_contact`, which goes only to the Web
+    /// Push services. The token is in no answer, log or event.
+    fn subscribe_app(&self, by: &passkey::Admitted, request: &Request<'_>) -> Answer {
+        let subscription = match json_body::<AppSubscription>(request) {
+            Ok(subscription) => subscription,
+            Err(refusal) => return refusal.answer(),
+        };
+        if let Err(why) = apns::check_token(&subscription.token) {
+            return writes::Refusal::new(400, why).answer();
+        }
+        if apns::host_for(&subscription.environment).is_none() {
+            return writes::Refusal::new(400, "environment is sandbox or production").answer();
+        }
+        let label = match label_of(&subscription.label) {
+            Ok(label) => label,
+            Err(refusal) => return refusal.answer(),
+        };
+        self.push_write(by, |store| {
+            let key = PushKey::open(&key_path(&self.config.get())).map_err(|error| {
+                eprintln!("yardd: console {SUBSCRIPTIONS}: the push key: {error}");
+                writes::Refusal::new(500, "the push key could not be read")
+            })?;
+            let bound_to = binding(&self.config.get(), &key);
+            let id = store.add_apns_device(
+                &subscription.token.to_ascii_lowercase(),
+                &subscription.environment,
                 label,
                 &bound_to,
                 OWNER,
@@ -217,6 +267,21 @@ impl Console {
             Err(refusal) => refusal.answer(),
         }
     }
+}
+
+/// A device's label, trimmed: one line of 1 to [`LABEL_MAX_CHARS`].
+fn label_of(label: &str) -> Result<&str, writes::Refusal> {
+    let label = label.trim();
+    if label.is_empty()
+        || label.chars().count() > LABEL_MAX_CHARS
+        || label.contains(char::is_control)
+    {
+        return Err(writes::Refusal::new(
+            400,
+            format!("label is one line of 1 to {LABEL_MAX_CHARS} characters"),
+        ));
+    }
+    Ok(label)
 }
 
 /// 415 unless the request is sent as `application/json`: every write is

@@ -1290,6 +1290,17 @@ pub struct Console {
     /// step, and notifications cannot be turned on until it is set.
     #[serde(default, deserialize_with = "push_contact_of")]
     pub push_contact: Option<String>,
+    /// Apple's push service (app.md, Notifications): the key file, its key
+    /// id, the team and the app's topic. No default; while any is unset
+    /// nothing is sent to the app. The path is never shown.
+    #[serde(default)]
+    pub apns_key_file: Option<PathBuf>,
+    #[serde(default)]
+    pub apns_key_id: Option<String>,
+    #[serde(default)]
+    pub apns_team_id: Option<String>,
+    #[serde(default)]
+    pub apns_topic: Option<String>,
 }
 
 fn summary_reserve_tokens() -> u64 {
@@ -1305,6 +1316,8 @@ pub const DEFAULT_PUSH_HOSTS: &[&str] = &[
     "web.push.apple.com",
     "fcm.googleapis.com",
     "updates.push.services.mozilla.com",
+    crate::push::apns::PRODUCTION_HOST,
+    crate::push::apns::SANDBOX_HOST,
 ];
 
 fn push_hosts() -> Vec<String> {
@@ -3686,6 +3699,13 @@ impl Config {
             &mut config.service.socket,
             &mut config.service.backup_dir,
         ] {
+            resolve(path);
+        }
+        if let Some(path) = config
+            .console
+            .as_mut()
+            .and_then(|c| c.apns_key_file.as_mut())
+        {
             resolve(path);
         }
         for (table, app) in [

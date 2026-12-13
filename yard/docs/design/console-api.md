@@ -1540,7 +1540,10 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 | `key_made_at` | string | When the pair was made, RFC 3339 in UTC (`2026-12-11T14:20:05Z`) | the key file's time |
 | `contact` | boolean | Whether `[console] push_contact` is set; while it is not, "Turn on" is refused 409 `contact` | config |
 | `settings.permission`, `settings.needs_you`, `settings.alerts`, `settings.replies` | boolean | The four switches | `push_switches` |
+| `app_off` | string or null | Why nothing goes to the Yard app (app.md, Notifications): "Push to the app is off: set <names> in [console]", naming each unset `apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, or why the key file was refused. Null while push to the app is set up. Never the key's path or contents | config, the key file's mode |
+| `app_key_refused` | boolean | `app_off` is the key file refused, which System shows too | as above |
 | `devices[].id` | integer | The device; `DELETE /api/push/subscriptions/{id}` removes it, and a console it belongs to sends it in `X-Yard-Visible` | `push_subscriptions` |
+| `devices[].kind` | string | `web` for an installed console, `apns` for the Yard app | `push_subscriptions` |
 | `devices[].label` | string | The name the owner gave it when turning notifications on: 1 to 40 characters, filled in from the browser (`iPhone, Safari`, or `This device`) | as above |
 | `devices[].added_at` | ms | When it was subscribed | as above |
 | `devices[].last_sent_at` | ms or null | When a notification last reached its push service; null before the first | as above |

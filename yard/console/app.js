@@ -2084,7 +2084,7 @@ function confirmCard(a, buttons, thread) {
 function pushCard(p) {
   if (!p) return `<div><h3>Notifications</h3>${failed("push")}</div>`;
   const made = Date.parse(p.key_made_at);
-  return `<div><h3>Notifications</h3><p>${p.devices.length ? `On for ${plural(p.devices.length, "device", "devices")}.` : "Off on every device."}</p>
+  return `<div><h3>Notifications</h3><p>${p.devices.length ? `On for ${plural(p.devices.length, "device", "devices")}.` : "Off on every device."}</p>${p.app_key_refused ? `<p class="bad" id="push-app-off">${esc(p.app_off)}</p>` : ""}
     <dl><dt>Key</dt><dd><code id="push-fingerprint">${esc(p.key_fingerprint)}</code></dd><dt>Made</dt><dd>${Number.isNaN(made) ? esc(p.key_made_at) : `${esc(day(made))}, ${hm(made)}`}</dd></dl>
     <button type="button" class="new" data-push="sheet">Notifications</button></div>`;
 }
@@ -2787,7 +2787,7 @@ function pushSheet() {
   const devices = p.devices.length ? `<ul class="devices">${p.devices.map(d => `<li><span><b>${esc(d.label)}</b>${mine && mine.id === d.id ? " (this device)" : ""}<br><span class="note">${d.last_sent_at ? `Last sent to ${when(d.last_sent_at)}` : "Nothing sent yet"}${d.failing ? `. <span class="bad">Sends are failing</span>` : ""}</span></span>
       <button type="button" class="new" data-push="remove" data-device="${esc(d.id)}" aria-label="Remove ${esc(d.label)}">Remove</button></li>`).join("")}</ul>` : `<p class="note">No device has notifications on.</p>`;
   const switches = PUSH_SWITCHES.map(([k, t]) => `<div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" data-pushset="${k}"${p.settings[k] ? " checked" : ""}>${esc(t)}</label></div>`).join("");
-  actionSheet("Notifications", `${here}${contact}<h4>Send a notification when</h4>${switches}<h4>Devices</h4>${devices}
+  actionSheet("Notifications", `${here}${contact}<h4>Send a notification when</h4>${switches}<h4>Devices</h4>${devices}${p.app_off ? `<p class="note" id="push-app-off">${esc(p.app_off)}</p>` : ""}
     <button type="button" class="new" data-push="test"${p.devices.length ? "" : " disabled"}>Send a test</button>`);
 }
 async function openPushSheet() { pushSheet(); await load("push"); if ($("#sheet").open) pushSheet(); }

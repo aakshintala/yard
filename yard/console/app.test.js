@@ -6165,9 +6165,20 @@ test("notifications: System shows the key's fingerprint and when it was made, an
   assert.match(html, /<dt>Made<\/dt><dd>[^<,]+, \d\d:\d\d<\/dd>/);
   assert.match(html, /data-push="sheet">Notifications</);
   assert.match(page.run(`pushCard(${JSON.stringify({ ...fixture("push.json"), devices: [] })})`), /Off on every device/);
+  assert.doesNotMatch(html, /push-app-off/, "an unset app setting is the sheet's, not System's");
+  const refused = "Push to the app is off: [console] apns_key_file can be read by its group or others: make it readable by yardd alone (chmod 600)";
+  assert.match(page.run(`pushCard(${JSON.stringify({ ...fixture("push.json"), app_off: refused, app_key_refused: true })})`), /id="push-app-off">Push to the app is off: \[console\] apns_key_file can be read/);
   page.run(`data.push = ${JSON.stringify(fixture("push.json"))}`);
   assert.match(page.run(`systemHtml(${JSON.stringify(fixture("system.json"))})`), /id="push-fingerprint">3f9a 0c41 d27e 88b5/);
   assert.ok(page.run(`systemSources().length === 0 && (state.view = "system", systemSources().includes("push"))`), "System polls the read");
+});
+
+test("notifications: the sheet says which app setting is unset, and never the key's path", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  page.run(`data.push = ${JSON.stringify(fixture("push.json"))}; pushSheet()`);
+  assert.match(page.el("#sheet-body").innerHTML, /<h4>Devices<\/h4>.*id="push-app-off">Push to the app is off: set apns_key_id, apns_topic in \[console\]<\/p>/s);
+  page.run(`data.push = ${JSON.stringify({ ...fixture("push.json"), app_off: null })}; pushSheet()`);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /push-app-off/);
 });
 
 test("notifications: the icon's badge follows the Needs you count and clears at zero", async () => {

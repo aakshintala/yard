@@ -92,9 +92,16 @@ struct Bench {
 const CONTACT: &str = "mailto:ops@example.com";
 
 fn bench(name: &str) -> Bench {
+    bench_with(name, |_| String::new())
+}
+
+/// A bench whose `[console]` table also holds what `more` gives for the
+/// bench's directory.
+fn bench_with(name: &str, more: impl FnOnce(&Path) -> String) -> Bench {
     let dir = crate::testing::TempDir::new("push", name);
     let text = crate::config::testing::text("yard.db")
-        + &format!("\n[console]\nlisten = \"127.0.0.1:7878\"\npush_contact = \"{CONTACT}\"\n");
+        + &format!("\n[console]\nlisten = \"127.0.0.1:7878\"\npush_contact = \"{CONTACT}\"\n")
+        + &more(&dir);
     let config = Config::parse(&text, &dir).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -1293,3 +1300,5 @@ fn a_question_in_a_hidden_channel_is_sent() {
         "the post does not show it"
     );
 }
+
+mod apns;

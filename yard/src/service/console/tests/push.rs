@@ -505,3 +505,79 @@ fn a_pusher_follows_the_config_a_reload_puts_in_force() {
         Some("mailto:other@example.com")
     );
 }
+
+/// The Yard app subscribes by its token and environment, with no contact
+/// needed; the read lists it as `apns` and shows neither its token nor, while
+/// push to the app is off, anything but the line that names what is unset or
+/// why the key file was refused: never the key's path or contents.
+#[test]
+fn the_app_subscribes_and_the_sheet_says_why_push_to_it_is_off() {
+    use std::os::unix::fs::PermissionsExt;
+    let (world, phone) = console("push-app", false);
+    let token = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    let app =
+        json!({ "kind": "apns", "token": token, "environment": "sandbox", "label": "iPhone app" });
+    let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &app);
+    assert_eq!(code, "200", "{reply}");
+    for bad in [
+        json!({ "kind": "apns", "token": "not hex", "environment": "sandbox", "label": "x" }),
+        json!({ "kind": "apns", "token": token, "environment": "staging", "label": "x" }),
+        json!({ "kind": "apns", "token": token, "environment": "sandbox", "label": "" }),
+    ] {
+        let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &bad);
+        assert_eq!(code, "400", "{bad}: {reply}");
+    }
+    let (code, raw) = call(&world, &phone.session, "GET", "/api/push", "", "");
+    assert_eq!(code, "200");
+    assert!(!raw.contains(token), "{raw}");
+    let push: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(push["devices"][0]["kind"], "apns");
+    assert_eq!(push["devices"][0]["label"], "iPhone app");
+    assert_eq!(
+        push["app_off"],
+        "Push to the app is off: set apns_key_file, apns_key_id, apns_team_id, apns_topic in [console]"
+    );
+    assert_eq!(push["app_key_refused"], false);
+
+    // A key file its group can read is refused, and the sheet says so.
+    let path = world.dir.join("AuthKey.p8");
+    let secret = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg";
+    std::fs::write(
+        &path,
+        format!("-----BEGIN PRIVATE KEY-----\n{secret}\n-----END PRIVATE KEY-----\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let mut config = (*world.live.get()).clone();
+    let console = config.console.as_mut().unwrap();
+    console.apns_key_file = Some(path.clone());
+    console.apns_key_id = Some("KEY123".into());
+    console.apns_team_id = Some("TEAM456".into());
+    console.apns_topic = Some("dev.yard.app".into());
+    world.live.replace(config, toml::Table::new());
+    let (_, raw) = call(&world, &phone.session, "GET", "/api/push", "", "");
+    let push: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        push["app_off"],
+        "Push to the app is off: [console] apns_key_file can be read by its group or others: \
+         make it readable by yardd alone (chmod 600)"
+    );
+    assert_eq!(push["app_key_refused"], true);
+    for (name, raw) in [
+        ("push", raw),
+        (
+            "system",
+            call(&world, &phone.session, "GET", "/api/system", "", "").1,
+        ),
+        (
+            "settings",
+            call(&world, &phone.session, "GET", "/api/settings", "", "").1,
+        ),
+    ] {
+        assert!(!raw.contains(&path.display().to_string()), "{name}: {raw}");
+        assert!(!raw.contains(secret), "{name}: {raw}");
+        assert!(!raw.contains(token), "{name}: {raw}");
+    }
+    let audit = format!("{:?}", world.store.audit_rows().unwrap());
+    assert!(!audit.contains(token), "{audit}");
+}

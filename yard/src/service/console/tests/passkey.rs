@@ -1089,6 +1089,10 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
             .map(|h| h.to_string())
             .collect(),
         push_contact: None,
+        apns_key_file: None,
+        apns_key_id: None,
+        apns_team_id: None,
+        apns_topic: None,
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));

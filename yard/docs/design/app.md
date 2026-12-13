@@ -152,8 +152,8 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 
 | Item | In the app |
 |---|---|
-| Words | The role's name, and "needs you" or "wants to run a command". Unencrypted, never the thread's title. Never the post's text or the command |
-| Opening | A press opens the thread |
+| Words | The role's name, and one of three fixed lines: "wants to run a command" for a permission card, "Test notification" for "Send a test" (whose role is `yard`), and "needs you" for every other, a thread-less alert to all and a record naming no thread included. Unencrypted, never the thread's title, never an alert's headline. Never the post's text or the command (D-301-1) |
+| Opening | A press opens the thread. A notification with no thread (the test, an alert to all, a record naming no thread) opens the app at home |
 | Buttons | Unencrypted, none: Allow and Deny are pressed on the card, in the app |
 | Badge | The Needs you count, on the icon |
 | On the Mac | The same, through the Mac's notification centre |
@@ -168,7 +168,9 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 
 A device registered at development signing has an address only Apple's sandbox push host accepts, so a subscription records its `environment` and `yardd` picks the host by it.
 
-The key is a credential. `yardd` does not load a key file that its group or others can read, and says so on System; the key and the tokens signed with it appear in no log, read or event; a signed token is renewed between 20 and 60 minutes after it was made.
+The key is a credential. `yardd` does not load a key file that its group or others can read, and says so on System; the key and the tokens signed with it appear in no log, read or event; a signed token is renewed between 20 and 60 minutes after it was made (40).
+
+While any of the four is unset, or the key file is refused, nothing is sent to an app device. The Notifications sheet reads "Push to the app is off: set <names> in [console]", naming each unset setting, in place of the app's device list, or the line System shows for a refused key file (`GET /api/push`, `app_off`). The key's path, its contents and any token never show.
 
 A device that holds both the installed page and the app would be sent each notification twice, and `yardd` cannot tell that two subscriptions are one device. When notifications are turned on in the app, its sheet lists the devices and says to remove the page's entry for this one.
 
