@@ -36,14 +36,16 @@ Rejected: a numbered rank. The roles that order the work today use a release, a 
 
 ## 3. The order
 
-The dispatcher takes the ready tickets of each repo in this order:
+The dispatcher takes the ready tickets of each repo in this order (D-451-1, DECISION-C77-2):
 
-1. Effective priority: `urgent`, then `normal`, then `low`.
-2. Among `urgent` tickets, the time `urgent` was set, earliest first. A ticket that inherits `urgent` takes the time of the ticket it inherits from, the earliest when there are several. So two tickets marked one after the other start in the order they were marked, whatever their ids. While a repo's main is red, a ticket marked as its fix (section 4) comes before every other urgent ticket, and two marked tickets come in the order each mark was set.
-3. Effective milestone: the position of the ticket's milestone in `[repos."<owner>/<name>"] milestones`, a list in release order. A ticket with no milestone, or one not on the list, comes after every listed one. With no list, this key is skipped.
+1. Effective priority `urgent` first. Among `urgent` tickets, the time `urgent` was set, earliest first. A ticket that inherits `urgent` takes the time of the ticket it inherits from, the earliest when there are several. So two tickets marked one after the other start in the order they were marked, whatever their ids, and whatever their milestones. While a repo's main is red, a ticket marked as its fix (section 4) comes before every other urgent ticket, and two marked tickets come in the order each mark was set.
+2. Effective milestone: the rank of the ticket's milestone in the store's `milestones` table, per repo (console-api.md Amendment 25; `yard milestone rank`, `yard milestone list`). A ticket with no milestone comes after every ranked one. A milestone a ticket names for the first time is ranked last. A new rank applies at the next tick and stops no running ticket.
+3. Effective priority `normal`, then `low`.
 4. Id, lowest first.
 
-The effective priority of a ticket is the highest of its own and that of every open ticket it blocks, through any number of edges. The effective milestone is the earliest in the same set. Both are computed when the ready list is read and stored nowhere, so closing the urgent ticket, or removing the edge, lowers its blockers at the next tick, and adding the edge again raises them.
+No label orders anything. A lane given to a ticket that waits for one (worker.md section 6a) goes in this order too: a `low` ticket in an earlier milestone takes a lane before a `normal` one in a later, except that a `normal` ticket that is started (Amendment 2026-12-10 (2)) or placed and not parked goes before the milestone, as a started one does in the ready list.
+
+The effective priority of a ticket is the highest of its own and that of every open ticket it blocks, through any number of edges. The effective milestone is the earliest-ranked in the same set. Both are computed when the ready list is read and stored nowhere, so closing the urgent ticket, or removing the edge, lowers its blockers at the next tick, and adding the edge again raises them.
 
 Example: t-59 (normal) is ready. t-132 (urgent) waits on t-140 (normal), which is ready. The ready list is t-140, then t-59, because t-140 blocks an urgent ticket. When t-140 closes, t-132 is ready and is first. Had the edge been removed, or t-132 closed, while t-140 was still waiting, t-140 would be `normal` again and sort after t-59.
 
@@ -89,11 +91,21 @@ A ticket started while main is red is cut from main's head, as on any day. Cutti
 
 The fix does not wait for a lane behind the cap. A `fixes_main` ticket may start on a host whose lanes are full by the cap a role set, one such ticket per repo at a time, as long as the host stays at or under the worker's `capacity` (worker.md section 6). On a host already at `capacity` it takes the next lane that frees. Placement counts this: of the hosts that serve the repo, one with a free lane comes first, then one the fix may start on over its cap, then the rest.
 
+A ticket released from a `workflow_edit` park does not wait for a lane behind the cap either. When the unpark finds the held head on the remote and records `push.done` before `unparked`, and no pass has run since, the ticket may start over the cap a role set on a host under its worker's `capacity`, on the same terms as the fix: its next pass opens the PR, and a role that pushed the head by hand has nothing left to do (t-293 waited 70 minutes for a lane to open its PR). Placement ranks such a host as it does one for the fix. An unpark with no `push.done` before it waits for a lane as any unparked ticket does.
+
 Two kinds of ticket should not start on a red main, and yard cannot tell either: one whose files overlap the fix's, and a release. A role puts a hold on such a ticket (move.md section 3) while main is red. The report a red main sends names the fix ticket when one is marked, so a role has what it needs to compare.
 
 When main turns green the waiting merges go as they would have, in the order the conductor reaches them; nothing new orders them (section 3).
 
 Rejected: keeping the hold on starts. It idles every lane for a break that is often one test, and the work it would have stopped is checked again against a green main before it can merge. Rejected: stopping or parking a running ticket to free a lane for the fix; section 3's rule stands, and the fix has a lane over the cap. Rejected: letting every `urgent` ticket merge through a red main. The hold exists so that nothing lands on a base that cannot be checked; one named exception is the way out, and a level many tickets carry would be a bypass.
+
+### Waits at merge
+
+A ticket that reaches its merge waits there, keeping its lane, while any of these applies; when several do, it shows the first as its reason:
+
+1. A merge hold (move.md, section 3, Merge holds). It always wins: a `fixes_main` ticket with one does not merge through a red main or a red release run.
+2. A red main, which a `fixes_main` ticket passes as above.
+3. A red release run (the amendment below), which a `fixes_main` ticket passes too.
 
 ## 5. The import
 
@@ -121,11 +133,11 @@ Rejected: importing a later milestone's tickets as `low`. The milestone key of s
 | Where | Change |
 |---|---|
 | contracts.md Store | Tickets gain `priority` (`urgent`, `normal`, `low`; default `normal`), `priority_by`, `priority_why`, `fixes_main` |
-| contracts.md Store | The ready list is ordered by effective priority, the time `urgent` was set, effective milestone, id |
+| contracts.md Store | The ready list is ordered by urgent first and the time `urgent` was set, effective milestone rank, `normal` before `low`, id (D-451-1) |
 | contracts.md Service | A red main holds merges and no start; it does not hold the merge of a ticket marked `fixes_main` in that repo. A head whose failed checks all fail on main waits `main_red` and gets no fix round; a fix job may end `BLOCKED main_red`. A `fixes_main` ticket may start over a host's lane cap, under the worker's `capacity` |
 | contracts.md Events | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`} |
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
-| contracts.md Configuration | `[repos."<owner>/<name>"] milestones`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels` |
+| contracts.md Configuration | `[repos."<owner>/<name>"] milestones` (D-451-1: read once, to seed the `milestones` table, then no longer read); `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels` |
 | identities.md section 1 | `ticket priority` and `ticket fixes-main` are in every role's shared set; a lane token is refused |
 | console-api.md | `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` and `fixes_main` on a ticket; `POST /api/tickets/{id}/priority`; `urgent[]` and `waited_long[]` on `GET /api/system` |
 
@@ -146,7 +158,7 @@ Rejected: importing a later milestone's tickets as `low`. The milestone key of s
 
 Blocked by move.md ticket V1.
 
-- [ ] `[repos."<owner>/<name>"] milestones` is read; a name listed twice fails the config load.
+- [ ] `[repos."<owner>/<name>"] milestones` is read; a name listed twice fails the config load. (Replaced by D-451-1: the list seeds the `milestones` table once, a name listed twice loads, and `yard doctor` says the key is no longer read.)
 - [ ] The milestone key is added to the order where section 3 puts it, after the time `urgent` was set and before id; with no list the key is skipped.
 - [ ] Tests: of two normal tickets the one in the earlier milestone starts first whatever the ids; a ticket with no milestone starts after every listed one; a ticket with no milestone that blocks a milestone ticket sorts with that milestone; an urgent ticket with no milestone starts before a normal ticket in the first milestone.
 
@@ -188,6 +200,7 @@ Blocked by O3.
 - [ ] While main is red, a pushed head whose failed checks are all, by name, among the failed checks of main's newest red commit that are in the repo's `main_checks`, gets no fix round and no `ci_failed` park: the ticket waits with `main_red`. A head that fails only a check outside `main_checks` gets a fix round, though that check also fails on main. When main is green the conductor merges main into the branch and waits for the checks again. A head with a failed check that passed on main goes to a fix round as today.
 - [ ] While main is red a fix job's brief names main's red commit and failing checks; `STATUS: BLOCKED main_red: <text>` from it makes the ticket wait with `main_red`, counts no round, and the local check runs again after main is green and merged in.
 - [ ] While its repo's main is red, one `fixes_main` ticket per repo may start on a host whose lanes are at the cap a role set, when the host is under its worker's `capacity`; at `capacity` it waits for a lane.
+- [ ] A ticket unparked from a `workflow_edit` park with `push.done` recorded before the `unparked` may start on a host at the cap a role set, under its worker's `capacity`. Test: with the host's lanes taken, it starts on the next tick and an unpark with no push recorded does not.
 - [ ] O3's test that an unmarked urgent ticket does not start on a red main is changed to assert that it starts and its merge waits.
 - [ ] `yard status` and the console say that main is red and merges are held, not that work is held; `yardd`'s headline for a main turning red reads "Main is red, so merges are held".
 - [ ] contracts.md's Service line on a red main is rewritten to this, and spec.md's where it says launches stop.
@@ -283,3 +296,66 @@ Blocked by O6.
 - [ ] After a start, a repo with the setting merges no unmarked ticket before the first successful read; a failed read keeps the last state.
 - [ ] The alert to flywheel, its closing line, `yard status`, `mains[].note` and the `main.hold_passed` cause read as above.
 - [ ] contracts.md carries the table's rows. A repo with no `release_hold` makes neither read and behaves as before (test).
+
+## Amendment 2026-12-10: every bug leaves triage with a milestone, and the console sets no priority
+
+### Why
+
+A ticket with no milestone sorts after every listed milestone (section 3). Bugs filed by the conductor from reviews and flake sightings carried none, so a confirmed bug in shared code waited behind every feature ticket, while those features were built on the code it names. On 12-10, 22 open yard tickets had no milestone. Nine were false findings from reviews of branches behind main, and the other 13 were real bugs with nothing to start them.
+
+### The rule
+
+Every bug in a repo with a `milestones` list is triaged when it is filed, by the repo's triage role. It leaves triage in one of three ways:
+
+| Finding | Outcome |
+|---|---|
+| Real, and in code every ticket runs through: merging, slots, jobs, workers, the store, the conductor. Every flaky test counts as shared, because it can turn main red for every ticket | The first milestone on the list |
+| Real, and in one feature's code | That feature's milestone. It blocks each open ticket that builds on the code it names |
+| A duplicate, not reproducible on main, or not worth the change | Closed, with the reason in the close note |
+
+A ticket with no milestone is therefore a ticket nobody has triaged yet, not a decision to leave it for last.
+
+### The console and priority
+
+The console sets no priority. A role sets it with `yard ticket priority`, after the owner raises it with the role, because the role may know why the ticket stands where it does. This replaces section 6's priority control, its "low" and "fixes main" marks and its System list. It also replaces the corresponding items of O5, which now covers only the reads and the "urgent" chip that console-api.md Amendment 23 draws on a Tickets row. Section 2's "The owner, in the console" row becomes "The owner": a level the owner set is still changed only by the owner.
+
+### Tickets
+
+### O8. An untriaged bug reaches the triage role
+
+- [ ] A bug filed by the conductor, from a review finding or a flake, in a repo with a `milestones` list and with no milestone after 24 hours, gets one post to the repo's triage role, naming the ticket and this amendment. Setting a milestone or closing the ticket ends it; the post is not repeated for the same ticket (tests).
+- [ ] `yard ticket ready` marks a bug with no milestone as "untriaged" (test).
+
+## Amendment 2026-12-10 (2): a started ticket goes before an unstarted one
+
+### Why
+
+A ticket rejoins the ready list after each step: build, check, review, fix. Its place in the list ignores the work already done, so a started ticket in a later milestone waits behind every fresh ticket in an earlier one. On 12-10, 20 of 34 open PRs were waiting this way, one for 5.8 days. A waiting branch falls behind main, costs more to rebase, and its review reads main's later changes as findings (t-506).
+
+### The rule
+
+A ticket is started once its build has finished: it has a `build.done` event. The ready list sorts by:
+
+1. Effective priority, as now.
+2. A fix for red main, as now.
+3. When `urgent` was set, as now.
+4. Started before unstarted.
+5. Effective milestone, as now.
+6. Ticket id.
+
+A started `later` ticket therefore goes before an unstarted chat ticket of the same priority. Priority and urgency still beat it. Within the started and the unstarted, milestone order holds.
+
+As D-451-1 reads it (t-451), items 1 to 3 are urgent, then a started ticket of `urgent` or `normal` priority before an unstarted one, then milestone rank, then `normal` before `low`. A started `low` ticket does not lead: it sorts by milestone, and within its milestone after every `normal` ticket, started or not, so a started `low` ticket never goes before an unstarted `normal` one of its own milestone. A started `normal` ticket goes before every unstarted ticket that is not `urgent`, a `low` one of an earlier milestone included: were it held back by a `low` ticket of an earlier milestone, the order would loop (started `normal` of v2 before unstarted `normal` of v1, that before `low` of v1, that before the started one).
+
+### Rejected
+
+Started first only within a milestone. Milestone order stays strict, but a started ticket in a later milestone still waits behind every ticket of the earlier ones, which is the delay this rule removes.
+
+### Tickets
+
+### O9. Started tickets lead the ready list
+
+`ready_ordered` in `yard/src/store/tickets.rs` adds "started" as key 4 above. `yard ticket ready` shows `started` on those rows. Done when:
+- [ ] A started ticket of a later milestone sorts before an unstarted ticket of an earlier one at the same priority (test).
+- [ ] An urgent unstarted ticket still sorts before a normal started one, and a fix for red main before both (tests).
+- [ ] Two started tickets keep milestone order, then id (test).

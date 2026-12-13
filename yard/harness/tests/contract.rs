@@ -6,6 +6,9 @@
 //! usage limit gives (`is_error` true, the limit text). The others are real
 //! recordings made with `scripts/record.sh`.
 
+#[path = "../../src/testing/hermetic.rs"]
+mod hermetic;
+
 use harness::claude::{NO_RESULT, Parser};
 use harness::{Event, Outcome, Usage, status};
 use std::path::{Path, PathBuf};
@@ -140,7 +143,7 @@ fn a_stream_cut_short() {
 #[test]
 fn every_recorded_stream_passes_the_leak_scan() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let out = std::process::Command::new("bash")
+    let out = hermetic::command("bash")
         .arg(dir.join("scripts/leak-scan.sh"))
         .arg(streams())
         .output()

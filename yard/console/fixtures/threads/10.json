@@ -28,6 +28,8 @@
     "flywheel",
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 18,
   "last_from": "design",
@@ -314,9 +316,11 @@
     "text": "You asked to stop the Touch ID prompt on each answer. Design agreed it protects little today and wrote the change. Switchyard then found one case the prompt does stop: an agent driving a browser you are signed in to. Design now asks you which way to close it.",
     "upto": 17,
     "at": 1796213040000,
-    "pending": false
+    "pending": false,
+    "error": null
   },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",

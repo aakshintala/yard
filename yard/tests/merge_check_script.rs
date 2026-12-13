@@ -1,13 +1,16 @@
 //! `scripts/merge-check.sh`, yard's repo's `merge_check`: it fails, naming
 //! both files, when two migrations share a version outside SHARED_VERSIONS.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 
 fn script(crate_dir: &Path) -> Output {
-    Command::new("sh")
+    hermetic::command("sh")
         .arg(Path::new(CRATE).join("scripts/merge-check.sh"))
         .arg(crate_dir)
         .output()
@@ -20,8 +23,7 @@ struct Crate(PathBuf);
 
 impl Crate {
     fn with(name: &str, names: &[&str]) -> Crate {
-        let root =
-            std::env::temp_dir().join(format!("yard-merge-check-{name}-{}", std::process::id()));
+        let root = hermetic::temp_path(&format!("merge-check-{name}"));
         let _ = std::fs::remove_dir_all(&root);
         let migrations = root.join("src/store/migrations");
         std::fs::create_dir_all(&migrations).unwrap();

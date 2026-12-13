@@ -8,6 +8,7 @@ use std::fmt;
 use crate::conductor::Wait;
 use crate::gauges::Limit;
 use crate::ports::HeldBy;
+use crate::ports::job_runner::JobKind;
 use crate::store::{Reason, Waiting};
 use crate::types::{Priority, TicketId, Timestamp};
 
@@ -44,6 +45,8 @@ pub enum Refusal {
         id: TicketId,
         by: String,
     },
+    /// Marked `run`: roles work it by hand. The bar's own text.
+    RunMarked(String),
     Held(TicketId),
     Blocked {
         id: TicketId,
@@ -95,6 +98,7 @@ impl fmt::Display for Refusal {
             Refusal::Stopped { id, by } => {
                 write!(f, "{id} is stopped by {by}: yard unpark it first")
             }
+            Refusal::RunMarked(bar) => f.write_str(bar),
             Refusal::Held(id) => write!(f, "{id} is held: yard ticket hold {id} --clear lifts it"),
             Refusal::Blocked { id, by } => {
                 let by: Vec<String> = by.iter().map(ToString::to_string).collect();
@@ -135,7 +139,10 @@ impl Refusal {
             | Refusal::NotListed { .. }
             | Refusal::Marked { .. }
             | Refusal::Unread(_) => Some(Reason::Host),
-            Refusal::Stopped { .. } | Refusal::Held(_) | Refusal::Blocked { .. } => None,
+            Refusal::Stopped { .. }
+            | Refusal::RunMarked(_)
+            | Refusal::Held(_)
+            | Refusal::Blocked { .. } => None,
             Refusal::LaneCap { .. } => Some(Reason::LaneCap),
             Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
             Refusal::Guard { limit, .. } => Some(limit_reason(*limit)),
@@ -151,6 +158,7 @@ impl Refusal {
             | Refusal::PassRunning(_)
             | Refusal::JobNotStopped(_)
             | Refusal::Stopped { .. }
+            | Refusal::RunMarked(_)
             | Refusal::Held(_)
             | Refusal::Blocked { .. } => None,
             Refusal::NotInHosts { host, .. }
@@ -201,6 +209,14 @@ pub enum Unplaced {
     NoHost {
         repo: String,
     },
+    /// Every host that would take the ticket can run no entry of some step
+    /// of it (models.md M6): each host with the first step it cannot run.
+    NoFit {
+        hosts: Vec<(String, JobKind)>,
+    },
+    /// Whether the host can run every step of the ticket could not be read
+    /// (the job runner failed), so the host is not offered the ticket.
+    FitUnread(String),
 }
 
 impl fmt::Display for Unplaced {
@@ -227,6 +243,21 @@ impl fmt::Display for Unplaced {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
             Unplaced::NoHost { repo } => write!(f, "no connected host lists {repo}"),
+            Unplaced::NoFit { hosts } => {
+                let hosts: Vec<String> = hosts
+                    .iter()
+                    .map(|(host, step)| format!("{host} ({step})"))
+                    .collect();
+                write!(
+                    f,
+                    "no host can run an entry of every step of its pipeline: {}",
+                    hosts.join(", ")
+                )
+            }
+            Unplaced::FitUnread(host) => write!(
+                f,
+                "whether {host} can run an entry of every step of its pipeline could not be read"
+            ),
         }
     }
 }
@@ -242,18 +273,22 @@ impl Unplaced {
                     Reason::Host
                 }
             },
-            Unplaced::OnlyMarked { .. } | Unplaced::Unread(_) | Unplaced::NoHost { .. } => {
-                Reason::Host
-            }
+            Unplaced::OnlyMarked { .. }
+            | Unplaced::Unread(_)
+            | Unplaced::NoHost { .. }
+            | Unplaced::NoFit { .. }
+            | Unplaced::FitUnread(_) => Reason::Host,
         }
     }
 
     /// The host in question, when one is.
     pub fn host(&self) -> Option<&str> {
         match self {
-            Unplaced::Guard { host, .. } | Unplaced::Unread(host) => Some(host),
+            Unplaced::Guard { host, .. } | Unplaced::Unread(host) | Unplaced::FitUnread(host) => {
+                Some(host)
+            }
             Unplaced::HeldFor { marked, .. } => Some(marked),
-            Unplaced::OnlyMarked { .. } | Unplaced::NoHost { .. } => None,
+            Unplaced::OnlyMarked { .. } | Unplaced::NoHost { .. } | Unplaced::NoFit { .. } => None,
         }
     }
 
@@ -286,7 +321,11 @@ pub fn placed_word(placed: bool) -> &'static str {
 }
 
 /// Where a ticket that needs a lane stands for one (worker.md section 6a):
-/// the order is `(level, not_fix, fixes_main_at, unplaced, resumed, at)`;
+/// the order is `(tier, not_fix, fixes_main_at, !lead, milestone, level,
+/// unplaced, resumed, at)`, where `tier` puts `urgent` first, `lead` puts a
+/// started or resumed `normal` ticket before the milestone, and `milestone`
+/// counts for the tickets that are neither `urgent` nor leading (order.md
+/// section 3);
 /// `urgent_at`, `milestone` and `id` are the parts of `at`, the ready
 /// list's order, that name why one went first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +333,10 @@ pub struct LaneKey {
     pub level: Option<Priority>,
     pub not_fix: bool,
     pub fixes_main_at: Option<Timestamp>,
+    /// A `normal` ticket that is started (its build has finished) or placed
+    /// and not parked: it goes before the milestone (order.md, Amendment
+    /// 2026-12-10 (2), and worker.md section 6a).
+    pub lead: bool,
     pub unplaced: bool,
     pub resumed: Option<Timestamp>,
     pub at: usize,
@@ -302,21 +345,47 @@ pub struct LaneKey {
     pub id: TicketId,
 }
 
+type LaneOrder = (
+    u8,
+    bool,
+    Option<Timestamp>,
+    bool,
+    usize,
+    Option<Priority>,
+    bool,
+    Option<Timestamp>,
+    usize,
+);
+
 impl LaneKey {
-    pub fn order(
-        &self,
-    ) -> (
-        Option<Priority>,
-        bool,
-        Option<Timestamp>,
-        bool,
-        Option<Timestamp>,
-        usize,
-    ) {
+    /// 0 for no level, 1 for `urgent`, 2 for the rest.
+    fn tier(&self) -> u8 {
+        match self.level {
+            None => 0,
+            Some(Priority::Urgent) => 1,
+            Some(_) => 2,
+        }
+    }
+
+    /// The milestone rank when it orders this ticket: an `urgent` ticket
+    /// goes by the time `urgent` was set, and a leading one by its place
+    /// in the ready list, whatever its milestone.
+    fn ranked(&self) -> usize {
+        if self.tier() == 2 && !self.lead {
+            self.milestone
+        } else {
+            0
+        }
+    }
+
+    pub fn order(&self) -> LaneOrder {
         (
-            self.level,
+            self.tier(),
             self.not_fix,
             self.fixes_main_at,
+            !self.lead,
+            self.ranked(),
+            self.level,
             self.unplaced,
             self.resumed,
             self.at,
@@ -326,17 +395,26 @@ impl LaneKey {
     /// The first key on which `self`, given a lane first, went before
     /// `behind`.
     pub fn ahead_on(&self, behind: &LaneKey) -> &'static str {
-        if self.level != behind.level {
+        if self.tier() != behind.tier() {
             "priority"
         } else if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
             "main_fix"
+        } else if self.lead != behind.lead {
+            match self.resumed.is_some() {
+                true => "placed",
+                false => "started",
+            }
+        } else if self.ranked() != behind.ranked() {
+            "milestone"
+        } else if self.level != behind.level {
+            "priority"
         } else if self.unplaced != behind.unplaced {
             "placed"
         } else if self.resumed != behind.resumed {
             "waited_longer"
         } else if self.urgent_at != behind.urgent_at {
             "urgent_time"
-        } else if self.milestone != behind.milestone {
+        } else if self.tier() == 2 && self.milestone != behind.milestone {
             "milestone"
         } else {
             "id"
@@ -357,6 +435,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             Waiting::new(Reason::Github)
         }
         Wait::MergeRefused(why) => Waiting::new(Reason::Merge).detail(why.clone()),
+        Wait::MergeHeld(why) => Waiting::new(Reason::Merge)
+            .cause("merge_hold")
+            .detail(why.clone()),
         Wait::ChecksPending if queued => Waiting::new(Reason::CiQueued),
         Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone => Waiting::new(Reason::Ci),
         Wait::Held(_, held_by) => match held_by {
@@ -365,6 +446,10 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
                 .cause(*cause)
                 .detail(detail.clone())),
             HeldBy::MainRed => Waiting::new(Reason::MainRed),
+            HeldBy::MergeLock { repo, holder } => Waiting::new(Reason::MergeLock)
+                .cause(holder.to_string())
+                .detail(repo.clone()),
+            HeldBy::ReleaseRed => Waiting::new(Reason::Merge).cause("release_red"),
             HeldBy::JobCap {
                 ahead: Some((ticket, key)),
                 host,

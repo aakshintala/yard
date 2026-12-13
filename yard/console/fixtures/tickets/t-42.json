@@ -1,6 +1,7 @@
 {
   "after": null,
   "decisions": [],
+  "threads": [],
   "done_when": [],
   "group": "done",
   "host": "box",
@@ -8,6 +9,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "merged, PR #50",
@@ -96,5 +98,6 @@
     }
   ],
   "labels": [],
+  "milestone": null,
   "waiting": null
 }

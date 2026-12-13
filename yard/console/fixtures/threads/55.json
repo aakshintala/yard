@@ -21,6 +21,8 @@
   "members": [
     "flywheel"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": 1,
   "last_id": 55,
   "last_from": "flywheel",
@@ -47,8 +49,15 @@
       "files": []
     }
   ],
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "continues": null,
+  "ci_failed": null,
   "continued_in": [],
   "reading": [],
   "root_text": "One sighting so far. Watching it.",

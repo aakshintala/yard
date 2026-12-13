@@ -9,7 +9,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{CLOSES, HEADLINE_MAX, NewPost, Post, PostKind};
+use super::posts::{CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -432,14 +432,14 @@ impl Store {
             .query_row(
                 &format!(
                     "SELECT r.id FROM posts r
-                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
+                     WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?3
                        AND ({KEYED} OR (?2 <> '' AND r.detail IS NULL
                                         AND substr(r.body, 1, length(?2)) = ?2))
                        AND NOT EXISTS (SELECT 1 FROM posts c
                                        WHERE c.topic = r.id AND {CLOSES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
-                params![key_line(key), legacy.unwrap_or("")],
+                params![key_line(key), legacy.unwrap_or(""), OWNER],
                 |row| row.get(0),
             )
             .optional()?)
@@ -475,7 +475,7 @@ impl Store {
         why: &str,
     ) -> Result<(), StoreError> {
         for (key, root) in self.open_cards(&red_check_prefix(ticket))? {
-            if keep.is_some_and(|head| key == red_check_key(ticket, head)) {
+            if keep.is_some_and(|head| red_check_of(&key, ticket, head)) {
                 continue;
             }
             self.close_topic(root, super::commitments::YARDD, Some(why))?;
@@ -488,13 +488,13 @@ impl Store {
     pub fn open_cards(&self, prefix: &str) -> Result<Vec<(String, i64)>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT r.id, r.detail FROM posts r
-             WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
+             WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?1
                AND r.detail IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
              ORDER BY r.id"
         ))?;
         let rows: Vec<(i64, String)> = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([OWNER], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let wanted = key_line(prefix);
         Ok(rows
@@ -709,51 +709,25 @@ pub fn wait_cleared(name: &str, open_ms: i64) -> String {
     }
 }
 
-/// A failed check, by name, linked when GitHub has a page for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailedCheck {
-    pub name: String,
-    pub url: Option<String>,
-}
-
-/// A pull request can merge only past a failing check. `role` has the
-/// failure.
-pub fn red_check_card(
-    title: &str,
-    id: TicketId,
-    pr: (i64, &str),
-    checks: &[FailedCheck],
-    role: &str,
-    seen: &str,
-) -> Card {
-    let [name, id_part] = ticket_parts(title, id);
-    let (number, url) = pr;
-    Card {
-        first: first_line(&[name, id_part, words(" can merge only past a failing check")]),
-        means: "Yard will not merge it.".to_string(),
-        act: vec![
-            format!(
-                "{} has the failure. Merging past it is yours alone, on GitHub: \
-                 [pull request #{number}]({url})",
-                cap(role)
-            ),
-            ask(role),
-        ],
-        evidence: checks
-            .iter()
-            .map(|check| match &check.url {
-                Some(url) => format!("[{}]({url}) failed", check.name),
-                None => format!("{} failed", check.name),
-            })
-            .collect(),
-        detail: Some(seen.to_string()),
-        key: None,
-    }
-}
-
-/// The key of the failing-check card of `ticket` at head `head`.
+/// The key of the failing-check card of `ticket` at head `head`. `yardd`
+/// no longer writes that card (a `ci_failed` park goes to its role alone);
+/// the key finds the ones written before, so they still close themselves.
 pub fn red_check_key(ticket: TicketId, head: &str) -> String {
     format!("{}{head}", red_check_prefix(ticket))
+}
+
+/// The key of the failing-check alert of `ticket` at head `head` for the
+/// park that began with event `park`.
+pub fn red_check_park_key(ticket: TicketId, head: &str, park: i64) -> String {
+    format!("{} park {park}", red_check_key(ticket, head))
+}
+
+/// Whether `key` is a failing-check card's of `ticket` at `head`: with a
+/// park, or written before alerts had one.
+fn red_check_of(key: &str, ticket: TicketId, head: &str) -> bool {
+    let base = red_check_key(ticket, head);
+    key.strip_prefix(&base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" park "))
 }
 
 fn red_check_prefix(ticket: TicketId) -> String {
@@ -805,6 +779,7 @@ pub fn ended_words(reason: &str) -> &'static str {
         "unsettled" => "without settling what it was started for",
         "timeout" => "out of time",
         "failed" => "with an error",
+        "compacted" => "compacted without its state put back",
         _ => "badly",
     }
 }
@@ -823,6 +798,116 @@ pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &st
         detail: None,
         key: None,
     }
+}
+
+/// The most of an activation's writes the evidence line of its alert lists;
+/// a longer list is whole under the detail, since the card's text is cut
+/// to fit its post.
+const WRITES_LINE_MAX: usize = 1000;
+
+/// The lines of a compacted activation's alert that list its writes
+/// (`docs/design/roles.md`, section 10): what it wrote between the
+/// compaction and the stop is among them. A list too long for the line has
+/// its first writes there and all of them in [`writes_detail`].
+pub fn writes_evidence(id: i64, writes: &[String]) -> String {
+    let joined = writes.join(", ");
+    match (writes.is_empty(), joined.len() <= WRITES_LINE_MAX) {
+        (true, _) => format!("A-{id} wrote nothing to the store"),
+        (false, true) => format!("A-{id} wrote: {joined}"),
+        (false, false) => {
+            let mut shown = 0;
+            let mut size = 0;
+            for write in writes {
+                size += write.len() + 2;
+                if size > WRITES_LINE_MAX {
+                    break;
+                }
+                shown += 1;
+            }
+            format!(
+                "A-{id} wrote (every write is listed under the detail): {}, and {} more",
+                writes[..shown].join(", "),
+                writes.len() - shown
+            )
+        }
+    }
+}
+
+/// Every write of a list [`writes_evidence`] cut, one to a line, for the
+/// card's detail; none for a list that line holds whole. `room` is what
+/// the detail may take of the post ([`fit_detail`] cuts the rest): a list
+/// longer than it is grouped by what was written, with runs of consecutive
+/// numbers as `P-5..P-9`, so that no write is cut.
+pub fn writes_detail(id: i64, writes: &[String], room: usize) -> Option<String> {
+    if writes.join(", ").len() <= WRITES_LINE_MAX {
+        return None;
+    }
+    let lines = writes.join("\n");
+    if lines.len() + 32 <= room {
+        return Some(format!("A-{id} wrote:\n{lines}"));
+    }
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for write in writes {
+        let (what, ident) = write.rsplit_once(' ').unwrap_or(("", write));
+        match groups.iter_mut().find(|(seen, _)| *seen == what) {
+            Some((_, idents)) => idents.push(ident),
+            None => groups.push((what, vec![ident])),
+        }
+    }
+    let lines: Vec<String> = groups
+        .iter()
+        .map(|(what, idents)| format!("{what} {}", runs(idents)).trim().to_string())
+        .collect();
+    Some(format!("A-{id} wrote, grouped:\n{}", lines.join("\n")))
+}
+
+/// `idents` joined by commas, each run of three or more consecutive numbers
+/// with one prefix (`P-5`, `P-6`, `P-7`) as `P-5..P-7`.
+fn runs(idents: &[&str]) -> String {
+    let split = |ident: &str| {
+        let (prefix, number) = ident.rsplit_once('-')?;
+        Some((prefix.to_string(), number.parse::<u64>().ok()?))
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < idents.len() {
+        let mut end = at;
+        if let Some((prefix, first)) = split(idents[at]) {
+            while idents.get(end + 1).and_then(|next| split(next))
+                == Some((prefix.clone(), first + (end - at) as u64 + 1))
+            {
+                end += 1;
+            }
+        }
+        match end - at >= 2 {
+            true => out.push(format!("{}..{}", idents[at], idents[end])),
+            false => out.extend(idents[at..=end].iter().map(|ident| ident.to_string())),
+        }
+        at = end + 1;
+    }
+    out.join(", ")
+}
+
+/// An activation was stopped because its session was compacted without
+/// its state put back, and was started again fresh. `doing` is what it was
+/// doing in words; `writes` its writes.
+pub fn compacted_card(role: &str, id: i64, doing: Vec<Part>, writes: &[String]) -> Card {
+    let mut parts = vec![fill(cap(role)), words(" was compacted on ")];
+    parts.extend(doing);
+    parts.push(words(" and was started again fresh"));
+    let mut card = Card {
+        first: first_line(&parts),
+        means: "What it wrote after the compaction may rest on context it had lost.".to_string(),
+        act: vec![format!("{} checks each write listed below.", cap(role))],
+        evidence: vec![
+            "The harness compacted its session and yard activation restore did not run".to_string(),
+            writes_evidence(id, writes),
+        ],
+        detail: None,
+        key: None,
+    };
+    card.detail = writes_detail(id, writes, POST_MAX_BYTES.saturating_sub(card.body().len()));
+    card
 }
 
 /// A role recorded an answer in the owner's name.
@@ -848,6 +933,33 @@ pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timest
 mod tests {
     use super::*;
     use crate::store::OWNER;
+
+    #[test]
+    fn a_list_over_the_details_room_is_grouped_and_loses_no_write() {
+        // 6000 writes at 12 bytes a line are 72 KB, over the post's room.
+        let writes: Vec<String> = (0..6000)
+            .map(|n| format!("post P-{}", 1000 + 2 * n))
+            .collect();
+        assert!(writes.join("\n").len() > POST_MAX_BYTES);
+        let card = compacted_card("surveyor", 7, vec![words("t-1")], &writes);
+        let stored = card.stored_detail();
+        assert!(card.body().len() + stored.len() <= POST_MAX_BYTES);
+        assert!(!stored.contains('…'), "the detail was cut");
+        let listed: std::collections::HashSet<&str> = stored
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .collect();
+        for write in &writes {
+            let ident = write.rsplit(' ').next().unwrap();
+            assert!(listed.contains(ident), "{ident} missing from the detail");
+        }
+    }
+
+    #[test]
+    fn consecutive_writes_are_a_range_in_a_grouped_detail() {
+        let writes: Vec<String> = (1..=9000).map(|n| format!("post P-{n}")).collect();
+        let detail = writes_detail(1, &writes, 20_000).unwrap();
+        assert_eq!(detail, "A-1 wrote, grouped:\npost P-1..P-9000");
+    }
 
     #[test]
     fn a_line_that_fits_is_left_whole() {
@@ -936,13 +1048,6 @@ mod tests {
         }
     }
 
-    fn checks() -> Vec<FailedCheck> {
-        vec![FailedCheck {
-            name: "test (ubuntu-latest)".into(),
-            url: Some("https://github.com/o/r/actions/runs/41822".into()),
-        }]
-    }
-
     /// Every card each builder makes, by name, fed the `seen` text, a full
     /// commit id and command lines wherever it takes them.
     fn every_card() -> Vec<(&'static str, Card)> {
@@ -1012,17 +1117,6 @@ mod tests {
             (
                 "queued",
                 queued_card("Fix it", TicketId(5), 45 * 60_000, 1, Some(SEEN)),
-            ),
-            (
-                "failing check",
-                red_check_card(
-                    "Fix it",
-                    TicketId(5),
-                    (42, "https://github.com/o/r/pull/42"),
-                    &checks(),
-                    "flywheel",
-                    &format!("head {SHA}\n{SEEN}"),
-                ),
             ),
             (
                 "token cap",
@@ -1197,40 +1291,6 @@ mod tests {
         assert_eq!(
             queued.act,
             vec![nothing_needed("Yard carries on when it starts.")]
-        );
-    }
-
-    #[test]
-    fn the_failing_check_card_names_the_role_and_links_the_pull_request() {
-        let long = "A title long enough that the first line cannot hold it whole ".repeat(4);
-        let card = red_check_card(
-            &long,
-            TicketId(5),
-            (42, "https://github.com/o/r/pull/42"),
-            &checks(),
-            "flywheel",
-            "head x",
-        );
-        assert!(
-            card.first
-                .ends_with("… (t-5) can merge only past a failing check"),
-            "{}",
-            card.first
-        );
-        assert_eq!(card.means, "Yard will not merge it.");
-        assert_eq!(
-            card.act,
-            vec![
-                "Flywheel has the failure. Merging past it is yours alone, on GitHub: [pull request #42](https://github.com/o/r/pull/42)".to_string(),
-                ask("flywheel"),
-            ]
-        );
-        assert_eq!(
-            card.evidence,
-            vec![
-                "[test (ubuntu-latest)](https://github.com/o/r/actions/runs/41822) failed"
-                    .to_string()
-            ]
         );
     }
 

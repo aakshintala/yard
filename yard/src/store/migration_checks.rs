@@ -438,6 +438,12 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ('x', 'topic', 'queued', 1);",
     ),
     (
+        // `why` is set only for an `expired` request, and a request starts `waiting`.
+        "permission_requests",
+        "INSERT INTO permission_requests (activation, role, tool, input, asked_at, expires_at)
+             VALUES ((SELECT MIN(id) FROM activations), 'x', 'x', 'x', 1, 1);",
+    ),
+    (
         // `issue` is 0 unless the kind is `issue`.
         "holds",
         "INSERT INTO holds (ticket_id, kind, issue, until, set_at)

@@ -120,16 +120,13 @@ Edit it. Set at least:
 | `[service] worker_listen` | The box's tailnet address and a port, for its worker |
 | `[hosts.<name>] worker_token` | `/etc/yard/yardd-worker.token`, in the table of the host `[service] host` names |
 
+`[jobs] path` is required: `yardd` will not start without it, and says so naming the key and the file, with the `PATH` it was started with as a line to copy in. Every job and check `yardd` starts, and `yardd`'s own git, run with it as their `PATH`, and with nothing of the `PATH` of the shell or unit that started `yardd`. Name every directory a check's programs and the harnesses live in; `yard doctor` names a check's program it does not find there.
+
 The `worker_token` is what keeps jobs off `yardd`'s user: with it, the host's jobs, checks and git commands run through the worker and its runner (section 9); without it they run inside `yardd`, as `yard`, which only a single-host install does. `[identity] enforce = "on"` is refused while the host has none.
 
 Every user in `yard-clients` reads the same file, so its `yard` command finds the socket.
 
-The worker token is an owner step. Make one (`openssl rand -hex 32`) and put it in two files, then remove the one you made it in: `yardd`'s copy, which only `yard` reads, and the worker's, which only `yard-worker` reads, not its group, which the runner shares:
-
-```sh
-sudo install -m 600 -o yard -g yard <token-file> /etc/yard/yardd-worker.token
-sudo install -m 400 -o yard-worker -g yard-worker <token-file> /etc/yard/worker.token
-```
+Write nothing to `/etc/yard/yardd-worker.token`. The worker registers with a token `yardd` issues (section 9), and `yardd` reads the file `worker_token` names only while it has issued no token for the host, so the file need not exist; `yardd` starts without it. An install from before that kept the same secret there and in the worker's file (`sudo install -m 600 -o yard -g yard <token-file> /etc/yard/yardd-worker.token`); it is used until a `worker:<host>` token is issued, and is not read after.
 
 ## 8. Start and check
 
@@ -158,13 +155,23 @@ sudo install -d -o yard-lane -g yard-lane -m 0700 \
   /var/lib/yard-lane/clones /var/lib/yard-lane/worktrees /var/lib/yard-lane/jobs /var/lib/yard-lane/tmp
 ```
 
-Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). `yard-lane` is in `yard-clients` (section 2), so that clone's credential helper reads `/etc/yard/yard.toml` and reaches the socket. Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install each harness's program in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
+Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). `yard-lane` is in `yard-clients` (section 2), so that clone's credential helper reads `/etc/yard/yard.toml` and reaches the socket. Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `worker.toml`'s `path` puts first on the `PATH` of every job and check; the `PATH` of the runner's unit reaches none of them. Install each harness's program in `/usr/local/bin`, which that `path` also has. Until harness.md H10, each lane host also needed the `delegate` wrapper, which named the ruling for each model; H10 removed it, and a lane host now needs no `delegate` program. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
 
 ```sh
 sudo loginctl enable-linger yard-lane
 ```
 
-The worker's token file is `/etc/yard/worker.token`, made in section 7.
+The worker's token. The two users of section 2 come first: with a worker and runner on one user, every job could read the token. Issue it through `yardd`, which runs since section 8, as admin, and write it to the worker's `token_file` only, in `/var/lib/yard-worker`, a directory the worker writes: it rotates the token itself before it ends, through `worker.token.next` beside it. Only `yard-worker` reads it, not its group, which the runner shares. `<host>` is the box's name in `[hosts]`. This is an owner step:
+
+```sh
+( umask 077; sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token issue --identity worker:<host> > worker.token )
+sudo install -m 400 -o yard-worker -g yard-worker worker.token /var/lib/yard-worker/worker.token
+rm worker.token
+```
+
+An install from before kept it in `/etc/yard/worker.token`, a directory the worker cannot write, and the worker says "cannot rotate: /etc/yard is not the worker's to write" until it moves. Issue a new token as above, set `token_file` to the new path, restart the worker, then remove the old file and revoke the old token (`yard token list`, then `yard token revoke <id>`, as admin).
+
+`yard status` and `yard doctor` on `yardd`'s host say when a worker's token was not issued, has under 7 days left or expired. An expired one cannot rotate: issue a new one as above.
 
 The worker refuses to start without a global git `user.name` and `user.email` of its own, so set them for `yard-worker` as for the lane user:
 
@@ -185,11 +192,12 @@ Edit it. Set at least:
 | --- | --- |
 | `yardd` | yardd's `worker_listen` address |
 | `host` | This host's name in `[hosts]` |
-| `token_file` | `/etc/yard/worker.token` |
+| `token_file` | `/var/lib/yard-worker/worker.token` |
 | `state` | `/var/lib/yard-lane/jobs` |
 | `check_tmp` | `/var/lib/yard-lane/tmp` |
 | `clones` | `/var/lib/yard-lane/clones` |
 | `worktrees` | `/var/lib/yard-lane/worktrees` |
+| `path` | `/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin`. Required: the worker and the runner will not start without it, and print the `PATH` they were started with as a line to copy in. Every job and check on this host runs with it as its `PATH` |
 
 If a harness must not run on this host, list it in `refuse_harness` now (section 4). Then add these three lines, which the example leaves commented out:
 
@@ -212,7 +220,7 @@ The runner refuses to start while it can read the token file or write the lease 
 
 ```sh
 systemctl status yard-runner yard-worker
-sudo -u yard-lane cat /etc/yard/worker.token    # Permission denied
+sudo -u yard-lane cat /var/lib/yard-worker/worker.token    # Permission denied
 sudo -u yard-worker stat -f /var/lib/yard-lane/worktrees   # prints the disk
 sudo -u yard-worker ls /var/lib/yard-lane/clones           # Permission denied
 yard status                                     # the host's worker is connected
@@ -236,28 +244,12 @@ A lane host whose `yardd` runs on another machine takes the same worker and runn
 
 On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml` sets `url`, and with it the worker, the runner's git and every job reach `yardd` with `YARD_URL` and a token; nothing reads `YARD_CONFIG`. The worker unit still sets `YARD_CONFIG=/etc/yard/yard.toml`, which is unused here, and the file need not exist. `yard check-perms` and `yard doctor` read a `yard.toml`, so neither runs here: step 10 checks by hand.
 
-1. On `yardd`'s host, issue the worker's token through `yardd` and give `yardd` its copy. The token must be one `yardd` issued: random bytes, such as `openssl rand` output, pass the worker's registration and fail every push and every `yard credential` call with `unauthorized`. Install `yardd`'s copy, then carry the file to the lane host:
-
-   ```sh
-   ( umask 077; sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token issue --identity worker:<host> > <host>.token )
-   sudo install -m 600 -o yard -g yard <host>.token /etc/yard/<host>-worker.token
-   ```
-
-   For a new host, add its table to `/etc/yard/yard.toml` and restart `yardd`, which will not start while the `worker_token` file is missing:
+1. On `yardd`'s host, for a new host, add its table to `/etc/yard/yard.toml` and restart `yardd`. The file `worker_token` names need not exist, and nothing is written to it: `yardd` reads it only while no `worker:<host>` token is issued, and with neither it refuses the host's worker.
 
    ```toml
    [hosts.<host>]
    worker_token = "/etc/yard/<host>-worker.token"
    ```
-
-   The order, for a first install and for a replacement: issue, write both files (`yardd`'s here, the host's `token_file` in step 5), start or restart the worker (step 9), then revoke the old token by its id, as admin:
-
-   ```sh
-   sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token list          # names the old id
-   sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token revoke <id>
-   ```
-
-   Remove the carried file once both copies are in place.
 
 2. On the lane host, install `yard` from the commit `yardd` runs (section 1; a worker whose version differs is refused). It needs no `yardd`, no briefs and no App keys.
 
@@ -286,11 +278,24 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
    done
    ```
 
-5. The worker's token, carried from step 1. Only `yard-worker` reads it, not its group, which the runner shares:
+5. The worker's token, after the users of step 3: with a worker and runner on one user, every job could read it. On `yardd`'s host, issue it through `yardd`. The token must be one `yardd` issued: random bytes, such as `openssl rand` output, are refused at registration. Carry the file to the lane host and remove it on `yardd`'s:
+
+   ```sh
+   ( umask 077; sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token issue --identity worker:<host> > <host>.token )
+   ```
+
+   On the lane host, write it to the worker's `token_file` only, in `/var/lib/yard-worker`, which the worker writes, so it can rotate the token. Only `yard-worker` reads it, not its group, which the runner shares. Then remove the carried file:
 
    ```sh
    sudo install -d -m 755 /etc/yard
-   sudo install -m 400 -o yard-worker -g yard-worker <the carried file> /etc/yard/worker.token
+   sudo install -m 400 -o yard-worker -g yard-worker <the carried file> /var/lib/yard-worker/worker.token
+   ```
+
+   The order, for a first install and for a replacement: issue, write the `token_file`, start or restart the worker (step 9), then revoke the old token by its id, as admin, on `yardd`'s host. An install from before kept the token in `/etc/yard/worker.token`, where the worker cannot rotate it: replace it this way at the new path, and set `token_file` to it.
+
+   ```sh
+   sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token list          # names the old id
+   sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token revoke <id>
    ```
 
 6. `worker.toml`. Install it as above (`sudo install -o root -g yard-worker -m 0640 worker.example.toml /etc/yard/worker.toml`) and set the keys of the table above, with `yardd` set to `<listen>`, `host` to `<host>`, and the `runner`, `lease` and `bare` lines. Add `url`, and set no `socket`:
@@ -299,18 +304,23 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
    url = "<url>"
    ```
 
-7. The lane user's tools. As `yard-lane`, install the toolchain (section 4, with its home in place of `/var/lib/yard`), each harness's program in `/usr/local/bin`, and log each harness in; keep its user session with `sudo loginctl enable-linger yard-lane`, as above. The runner unit's `PATH` has `/var/lib/yard-lane/.cargo/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` only. A harness installed per user, under `~/.local/bin`, needs a drop-in that extends it, and `TMPDIR` should be the lane user's own tmp directory, not the shared `/tmp`:
+7. The lane user's tools. As `yard-lane`, install the toolchain (section 4, with its home in place of `/var/lib/yard`), each harness's program in `/usr/local/bin`, and log each harness in; keep its user session with `sudo loginctl enable-linger yard-lane`, as above. Jobs and checks get `worker.toml`'s `path` as their `PATH`, and nothing of the runner unit's. A harness installed per user, under `~/.local/bin`, needs that directory in `path`:
+
+   ```toml
+   path = "/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+   ```
+
+   `TMPDIR` should be the lane user's own tmp directory, not the shared `/tmp`:
 
    ```sh
    sudo install -d -m 755 /etc/systemd/system/yard-runner.service.d
    sudo tee /etc/systemd/system/yard-runner.service.d/lane-env.conf >/dev/null <<'EOF'
    [Service]
-   Environment=PATH=/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin
    Environment=TMPDIR=/var/lib/yard-lane/tmp
    EOF
    ```
 
-   Give the login shell the same `PATH`, for a harness whose daemon reads it (step 3):
+   Give the login shell the same `PATH` as `path`, for a harness whose daemon reads it (step 3):
 
    ```sh
    sudo -u yard-lane tee /var/lib/yard-lane/.profile >/dev/null <<'EOF'
@@ -324,7 +334,7 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
 
    ```sh
    sudo install -d -o yard-lane -g yard-lane -m 0700 /var/lib/yard-lane/clones/owner
-   sudo -u yard-worker sh -c 'YARD_URL=<url> YARD_TOKEN="$(cat /etc/yard/worker.token)" \
+   sudo -u yard-worker sh -c 'YARD_URL=<url> YARD_TOKEN="$(cat /var/lib/yard-worker/worker.token)" \
        /usr/local/bin/yard gh-token --read-only --repo owner/name' |
      sudo -u yard-lane -H sh -c 'read -r YARD_GIT_TOKEN && export YARD_GIT_TOKEN &&
        git -c credential.helper= -c "credential.helper=!/usr/local/bin/yard credential" \
@@ -341,18 +351,18 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
    sudo systemctl enable --now yard-runner yard-worker
    ```
 
-   After any change to the drop-in, run `sudo systemctl daemon-reload` and restart both units. Then go back to step 1 and revoke the old token, if there was one.
+   After any change to the drop-in, run `sudo systemctl daemon-reload` and restart both units. Then revoke the old token, if there was one (step 5).
 
 10. Check by hand, in place of `yard check-perms` and `yard doctor`:
 
     ```sh
     systemctl is-active yard-runner yard-worker                   # active, twice
-    sudo -u yard-lane cat /etc/yard/worker.token                  # Permission denied
+    sudo -u yard-lane cat /var/lib/yard-worker/worker.token       # Permission denied
     sudo -u yard-lane touch /var/lib/yard-worker/probe            # Permission denied
     sudo -u yard-worker stat -f /var/lib/yard-lane/worktrees      # prints the disk
     sudo -u yard-worker ls /var/lib/yard-lane/clones              # Permission denied
     sudo stat -c '%U %a' /var/lib/yard-worker/bare                # yard-worker 700
-    sudo -u yard-worker sh -c 'YARD_URL=<url> YARD_TOKEN="$(cat /etc/yard/worker.token)" \
+    sudo -u yard-worker sh -c 'YARD_URL=<url> YARD_TOKEN="$(cat /var/lib/yard-worker/worker.token)" \
       /usr/local/bin/yard gh-token --read-only --repo owner/name >/dev/null' && echo ok   # ok
     ```
 
@@ -372,8 +382,9 @@ This table is what the steps above make, and what `yard check-perms` checks. A p
 | `/var/lib/yard/worktrees`: `yardd`'s worktrees root | `worktrees` | `yard` | 0750 |
 | `/var/lib/yard-lane`: the lane user's home | the lane user's home (section 2) | `yard-lane`, group `yard-worker` | 0710 |
 | `/var/lib/yard-lane/worktrees`: the runner's worktrees root | `worktrees` in `worker.toml` | `yard-lane` | 0700 |
-| `/etc/yard/yardd-worker.token`: `yardd`'s copy of the worker token | `[hosts.<name>] worker_token` | `yard` | 0600 |
-| `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |
+| `/etc/yard/yardd-worker.token`: `yardd`'s copy of the worker token, only on an install from before the worker's token was issued; `yard check-perms` skips it when absent | `[hosts.<name>] worker_token` | `yard` | 0600 |
+| `/var/lib/yard-worker/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |
+| `/var/lib/yard-worker`: the token's directory, where the worker rotates it, and the lease's | the directory of `token_file` | `yard-worker` | 0750 |
 | `/run/yard-runner/runner.send`: a job's send socket, one a job | `runner` in `worker.toml`, extension `send` | `yard-lane`, group `yard-worker` | 0750, sockets 0660 |
 | `/var/lib/yard-worker/bare`: the worker's bare repositories | `bare` in `worker.toml` | `yard-worker` | 0700 |
 | A role's token file | the role's `[client] token_file` | `yard-role-<name>` | 0600 |
@@ -408,16 +419,15 @@ sudo systemctl restart yardd
 sudo tailscale serve --bg --https=443 http://127.0.0.1:7878
 ```
 
-3. Issue the Mac's token through `yardd`. A token made any other way, such as random bytes, passes the worker's registration but is refused by the network API, so every `yard credential` call on the Mac fails with `unauthorized`. The token is the Mac's own `worker:mac` identity and lasts 30 days (`--expires-days` changes that): when it ends, issue another, replace both files and restart the worker. Install `yardd`'s copy, then carry the file to the Mac and remove it here. This is an owner step.
+3. Issue the Mac's token through `yardd`. A token made any other way, such as random bytes, passes the worker's registration but is refused by the network API, so every `yard credential` call on the Mac fails with `unauthorized`. The token is the Mac's own `worker:mac` identity and lasts 30 days (`--expires-days` changes that). The worker rotates it with under 7 days left. One that expired, with the Mac off past its end, cannot rotate: issue another and replace the Mac's file. Carry the file to the Mac and remove it here. This is an owner step.
 
 ```sh
 ( umask 077; sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token issue --identity worker:mac > mac.token )
-sudo install -m 600 -o yard -g yard mac.token /etc/yard/mac-worker.token
 # copy mac.token to the Mac's ~/yard/worker.token, then:
 rm mac.token
 ```
 
-4. Add the host to `/etc/yard/yard.toml` and restart `yardd`. It will not start while the file named by `worker_token` is missing:
+4. Add the host to `/etc/yard/yard.toml` and restart `yardd`. The file `worker_token` names need not exist and nothing is written to it: `yardd` reads it only while no `worker:mac` token is issued.
 
 ```toml
 [hosts.mac]
@@ -454,12 +464,13 @@ state = "jobs"
 check_tmp = "tmp"
 clones = "clones"
 worktrees = "worktrees"
+path = "/Users/<you>/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 url = "https://box.example.ts.net"
 only_marked = true
 runner = "run/runner.sock"
 ```
 
-`yardd` is the box's `worker_listen`. `url` is the box's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have.
+`yardd` is the box's `worker_listen`. `url` is the box's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have. `path` is the `PATH` every job and check on the Mac runs with, whatever the shell that starts the worker has: name the directories of `cargo`, `git` and each harness's program (`command -v cargo` shows one).
 
 4. Set the identity yard commits as. yard's git ignores the owner's own git config except `user.name` and `user.email`, which it copies from the global one, and `yard worker` refuses to start without both:
 
@@ -534,6 +545,7 @@ Config. Copy `worker.example.toml` to `/etc/yard/review-worker.toml` (owner root
 | `check_tmp` | `/var/lib/yard-review-run/tmp` |
 | `clones` | `/var/lib/yard-review-run/clones`, left empty |
 | `worktrees` | `/var/lib/yard-review-run/worktrees` |
+| `path` | The directories of `git` and each harness's program, such as `/usr/local/bin:/usr/bin:/bin`: every review job runs with it as its `PATH` |
 
 and add:
 
@@ -737,7 +749,7 @@ sudo install -m 644 deploy/systemd/yardd.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
 
-If your config still has the old example's relative `briefs = "briefs"`, yardd will not start, because that path is read against `/etc/yard`, where no briefs are. Before the start, set `briefs` to the absolute path: edit `/etc/yard/yard.toml` by hand, and in the `[jobs]` table set `briefs = "/usr/local/share/yard/briefs"`. If your config has no `[tickets]` table, yardd will not start either: add one naming the role that hears about tickets whose filer is not a role, such as `[tickets]` with `unknown_filer = "surveyor"`. Then start the service and check it:
+If your config still has the old example's relative `briefs = "briefs"`, yardd will not start, because that path is read against `/etc/yard`, where no briefs are. Before the start, set `briefs` to the absolute path: edit `/etc/yard/yard.toml` by hand, and in the `[jobs]` table set `briefs = "/usr/local/share/yard/briefs"`. If your config has no `[jobs] path`, yardd will not start either: add it in the `[jobs]` table with the `PATH` jobs run with today, which the refusal prints (`journalctl -u yardd`), and add `path` to each host's `worker.toml` with the `PATH` its runner's jobs had, before that host's new `yard` is installed. If your config has no `[tickets]` table, yardd will not start either: add one naming the role that hears about tickets whose filer is not a role, such as `[tickets]` with `unknown_filer = "surveyor"`. Then start the service and check it:
 
 ```sh
 sudo systemctl start yardd
@@ -758,9 +770,9 @@ An install from before lanes left `yardd`'s user has no `yard-clients` group, a 
 
    The next start reruns the passes this ended.
 2. Make the group and users, with `yard` and `yard-lane` in the group (section 2), before any unit that names the group is installed.
-3. Install the new binaries, briefs and units: the steps above, the drop-in and `yard-lanes.slice`, `yard-runner.service` and `yard-worker.service` (sections 8 and 9). Set the config as section 7 says: `[service] socket_group`, `worker_listen`, `worker_token`, group `yard-clients` on the file (`sudo chgrp yard-clients /etc/yard/yard.toml`), and `sudo chmod 600 /var/lib/yard/yard.db`. Make a new worker token and its two files (section 7).
+3. Install the new binaries, briefs and units: the steps above, the drop-in and `yard-lanes.slice`, `yard-runner.service` and `yard-worker.service` (sections 8 and 9). Set the config as section 7 says: `[service] socket_group`, `worker_listen`, `worker_token`, group `yard-clients` on the file (`sudo chgrp yard-clients /etc/yard/yard.toml`), and `sudo chmod 600 /var/lib/yard/yard.db`. Write no worker token yet: step 5 issues it.
 4. Start `yardd`, then set up the worker and its runner as section 9 says, which makes the lane user's clones (they need `yardd` up, section 6) and starts both units.
-5. Void every credential issued before the move, as admin (`sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard token revoke --all`), then issue each role a new token (`yard token issue --identity role:<name> --bind-uid <uid>`) and put it in that role's token file, owner `yard-role-<name>`, mode 0600. The worker token made in step 3 replaces the old one, which no file holds now. Nothing resumes before this: a credential a check could read as `yard` stays valid until it is revoked.
+5. Void every credential issued before the move, as admin (`sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard token revoke --all`), then issue each role a new token (`yard token issue --identity role:<name> --bind-uid <uid>`) and put it in that role's token file, owner `yard-role-<name>`, mode 0600. Issue the worker's token and write it to its `token_file` only (section 9), then restart the worker; it replaces the old one, which no file holds now. Nothing resumes before this: a credential a check could read as `yard` stays valid until it is revoked.
 6. Run `yard check-perms` (section 10), then let lanes run.
 
 An install from before the keys moved has them in `/etc/yard/keys`: move them to `/etc/yard/credentials` as in section 5, and set `key_credential` in place of `key_path`, before installing the new unit, which will not start without them.

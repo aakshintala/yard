@@ -215,7 +215,7 @@ impl Store {
         );
         let post = self.new_post(&NewPost {
             sender: YARDD.to_string(),
-            addressee: Some("owner".to_string()),
+            addressee: Some(super::OWNER.to_string()),
             kind: PostKind::Question,
             ticket: Some(ticket),
             reply_to: None,
@@ -409,7 +409,7 @@ impl Store {
         // Admin stands in for a role only while that role shares yardd's uid:
         // a live token of the role bound to another uid ends it (D-419-1).
         let admin_stands_in = admin
-            && (taker == "owner"
+            && (taker == super::OWNER
                 || !self.role_has_own_uid(&taker, crate::service::actor::own_uid())?);
         if caller != taker && !admin_stands_in {
             return Err(refuse(format!(

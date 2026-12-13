@@ -65,6 +65,8 @@ fn checked(st: &mut State, origin: String, answer: Result<nav::Nav, ReadError>) 
                 return;
             }
             super::reset(st, Screen::Home(home::Home::ready(origin, nav)));
+            // A session kept for this origin is sent; one kept for another is not.
+            super::signin::restore(st);
             // The check read the nav; Needs you and System are read now.
             home::refresh(st);
         }

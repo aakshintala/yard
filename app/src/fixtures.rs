@@ -2,9 +2,12 @@
 //! serves them.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+
+use serde_json::{Value, json};
 
 use crate::client::{Answer, Bytes, Fetch, Method, NoAnswer};
+use crate::platform::{Passkey, PasskeyError};
 
 /// A file of the console's fixtures, `yard/console/fixtures/<path>`.
 macro_rules! fixture {
@@ -32,8 +35,10 @@ reads! {
     direct,
     nav,
     needs_you,
+    settings,
     system,
     thread,
+    tickets,
     topics,
 }
 
@@ -55,6 +60,13 @@ pub struct Fake {
     /// Pictures, by path with its query.
     pictures: Mutex<HashMap<String, Vec<u8>>>,
     written: Mutex<Vec<(Method, String, Vec<u8>)>>,
+    /// Paths a write needs signing for: sent plain, it is refused 401 `challenge_required`.
+    signing: Mutex<Vec<String>>,
+    /// Every challenge asked for: the request body, and the answer to each.
+    challenges: Mutex<Vec<String>>,
+    challenge: Mutex<Option<(u16, String)>>,
+    /// The header each signed write carried, as `name: value`, by URL.
+    headers: Mutex<Vec<(String, String)>>,
     /// The answer to every write.
     writes: Mutex<(u16, String)>,
     /// A write that is lost: `Some(true)` is stored and never answered, `Some(false)` never
@@ -62,6 +74,34 @@ pub struct Fake {
     lost: Mutex<Option<bool>>,
     /// What a stored write changes: each body is served at its path from then on.
     after: Mutex<Vec<(String, String)>>,
+    /// The challenges given and not yet used, by id: the path and body each was asked for.
+    issued: Mutex<HashMap<String, (String, String)>>,
+    /// Every challenge asked for, as `(path, body)`.
+    challenged: Mutex<Vec<(String, String)>>,
+    /// Answer challenges as a console with `signed_writes` on does.
+    assertion: Mutex<bool>,
+    /// The session tokens the app holds, by origin, sent as `Authorization: Bearer` to that
+    /// origin alone.
+    token: Mutex<HashMap<String, String>>,
+    /// Each write's headers, the token's among them, in the order of [`Fake::written`].
+    heads: Mutex<Vec<Vec<(String, String)>>>,
+    /// The answers to `/auth/` paths, by path: each is given once and the last one stays.
+    auth: Mutex<HashMap<String, Vec<(u16, String)>>>,
+    /// The token of the console's live session: with one, a write under `/api/` that does not
+    /// carry it is 401 `sign_in`.
+    session: Mutex<Option<String>>,
+    /// While set, a write is recorded but its answer is held back.
+    writes_held: (Mutex<bool>, Condvar),
+    /// While set, a read of this path is recorded but its answer is held back.
+    reads_held: (Mutex<Option<String>>, Condvar),
+    /// Every upload: its URL, its `X-Yard-File-Name` and its bytes.
+    uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
+    /// The answer to every upload, or `None` to store each under the next id.
+    upload_answer: Mutex<Option<(u16, String)>>,
+    /// Uploads wait here, half sent, while it holds true.
+    held: (Mutex<bool>, Condvar),
+    /// How many uploads have reported half sent.
+    halfway: (Mutex<u32>, Condvar),
 }
 
 impl Fake {
@@ -72,10 +112,102 @@ impl Fake {
             bodies: Mutex::default(),
             pictures: Mutex::default(),
             written: Mutex::default(),
+            signing: Mutex::default(),
+            challenges: Mutex::default(),
+            challenge: Mutex::new(None),
+            headers: Mutex::default(),
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
             after: Mutex::default(),
+            issued: Mutex::default(),
+            challenged: Mutex::default(),
+            assertion: Mutex::new(false),
+            token: Mutex::default(),
+            heads: Mutex::default(),
+            auth: Mutex::default(),
+            session: Mutex::default(),
+            writes_held: (Mutex::new(false), Condvar::new()),
+            reads_held: (Mutex::new(None), Condvar::new()),
+            uploads: Mutex::default(),
+            upload_answer: Mutex::default(),
+            held: (Mutex::new(false), Condvar::new()),
+            halfway: (Mutex::new(0), Condvar::new()),
         }
+    }
+
+    /// From now on, answer a challenge as a console with `signed_writes` on does: it asks for
+    /// the passkey.
+    pub fn require_assertion(&self) {
+        *self.assertion.lock().unwrap() = true;
+    }
+
+    /// From now on, answer `path` under `/auth/` with `status` and `body`.
+    pub fn answer_auth(&self, path: &str, status: u16, body: &str) {
+        self.answer_auth_each(path, status, &[body]);
+    }
+
+    /// Answers `path` under `/auth/` with each of `bodies` in turn, then the last from then on.
+    pub fn answer_auth_each(&self, path: &str, status: u16, bodies: &[&str]) {
+        let answers = bodies.iter().map(|b| (status, (*b).to_owned())).collect();
+        self.auth.lock().unwrap().insert(path.to_owned(), answers);
+    }
+
+    /// From now on, take a write under `/api/` only with `token` as its bearer, and answer any
+    /// other with 401 `sign_in`.
+    pub fn require_session(&self, token: &str) {
+        *self.session.lock().unwrap() = Some(token.to_owned());
+    }
+
+    /// Each write's headers.
+    pub fn heads(&self) -> Vec<Vec<(String, String)>> {
+        self.heads.lock().unwrap().clone()
+    }
+
+    /// The token the app holds for `origin`.
+    pub fn token(&self, origin: &str) -> Option<String> {
+        self.token.lock().unwrap().get(origin).cloned()
+    }
+
+    /// Serves `bytes` as file `id`.
+    pub fn file(&self, id: u64, bytes: &[u8]) {
+        self.pictures
+            .lock()
+            .unwrap()
+            .insert(format!("/api/files/{id}"), bytes.to_vec());
+    }
+
+    /// From now on, answer every upload with `status` and `body`; `None` stores each under the
+    /// next id.
+    pub fn answer_uploads(&self, answer: Option<(u16, &str)>) {
+        *self.upload_answer.lock().unwrap() = answer.map(|(s, b)| (s, b.to_owned()));
+    }
+
+    /// Holds every upload half sent until [`Fake::release_uploads`].
+    pub fn hold_uploads(&self) {
+        *self.held.0.lock().unwrap() = true;
+    }
+
+    /// Blocks until an upload has reported half sent: a condition, not a clock.
+    pub fn wait_for_half_sent(&self) {
+        let mut n = self.halfway.0.lock().unwrap();
+        while *n == 0 {
+            n = self.halfway.1.wait(n).unwrap();
+        }
+    }
+
+    pub fn release_uploads(&self) {
+        *self.held.0.lock().unwrap() = false;
+        self.held.1.notify_all();
+    }
+
+    /// Every challenge asked for, as `(path, body)` of the write it was for.
+    pub fn challenged(&self) -> Vec<(String, String)> {
+        self.challenged.lock().unwrap().clone()
+    }
+
+    /// Every upload: its URL, its encoded name and its bytes.
+    pub fn uploads(&self) -> Vec<(String, String, Vec<u8>)> {
+        self.uploads.lock().unwrap().clone()
     }
 
     /// From now on, serve `body` at `path` in place of its fixture.
@@ -106,6 +238,28 @@ impl Fake {
         *self.lost.lock().unwrap() = Some(stored);
     }
 
+    /// Holds back the answer to every write, once it is recorded, until `release_writes`.
+    pub fn hold_writes(&self) {
+        *self.writes_held.0.lock().unwrap() = true;
+    }
+
+    /// Holds back the answer to every read of `path`, once it is recorded, until `release_reads`.
+    pub fn hold_reads(&self, path: &str) {
+        *self.reads_held.0.lock().unwrap() = Some(path.to_owned());
+    }
+
+    /// Lets the held reads go.
+    pub fn release_reads(&self) {
+        *self.reads_held.0.lock().unwrap() = None;
+        self.reads_held.1.notify_all();
+    }
+
+    /// Lets the held answers go.
+    pub fn release_writes(&self) {
+        *self.writes_held.0.lock().unwrap() = false;
+        self.writes_held.1.notify_all();
+    }
+
     /// From now on, when a write is stored serve `body` at `path`, as the console's list would
     /// then read.
     pub fn after_write(&self, path: &str, body: impl Into<String>) {
@@ -113,6 +267,27 @@ impl Fake {
             .lock()
             .unwrap()
             .push((path.to_owned(), body.into()));
+    }
+
+    /// From now on, a write to a URL holding `path` is refused as needing a challenge unless it
+    /// is signed.
+    pub fn require_signing(&self, path: &str) {
+        self.signing.lock().unwrap().push(path.to_owned());
+    }
+
+    /// From now on, answer a request for a challenge with `status` and `body`.
+    pub fn answer_challenges(&self, status: u16, body: &str) {
+        *self.challenge.lock().unwrap() = Some((status, body.to_owned()));
+    }
+
+    /// Every request for a challenge: its body.
+    pub fn challenges(&self) -> Vec<String> {
+        self.challenges.lock().unwrap().clone()
+    }
+
+    /// The header of each signed write, as `name: value`, by URL.
+    pub fn headers(&self) -> Vec<(String, String)> {
+        self.headers.lock().unwrap().clone()
     }
 
     /// Every write: its method, URL and body.
@@ -159,6 +334,11 @@ impl Fetch for Fake {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
         let path = path(url);
+        let mut held = self.reads_held.0.lock().unwrap();
+        while held.as_deref() == Some(path.as_str()) {
+            held = self.reads_held.1.wait(held).unwrap();
+        }
+        drop(held);
         if let (Mode::Console, Some(body)) = (
             &*self.mode.lock().unwrap(),
             self.bodies.lock().unwrap().get(&path),
@@ -207,10 +387,188 @@ impl Fetch for Fake {
         })
     }
 
-    fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+    fn set_token(&self, origin: &str, token: Option<String>) {
+        let mut tokens = self.token.lock().unwrap();
+        match token.filter(|t| !t.is_empty()) {
+            Some(token) => tokens.insert(origin.to_owned(), token),
+            None => tokens.remove(origin),
+        };
+    }
+
+    fn send_with(
+        &self,
+        method: Method,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+    ) -> Result<Answer, NoAnswer> {
         if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
             return Err(NoAnswer);
         }
+        let path = path(url);
+        let scripted = self.auth.lock().unwrap().contains_key(&path);
+        if path == "/auth/challenge" && !scripted {
+            // A console that answers one thing to everything answers that.
+            if let Mode::Answering(status, body) = &*self.mode.lock().unwrap() {
+                return Ok(Answer {
+                    status: *status,
+                    body: body.clone(),
+                });
+            }
+            return Ok(self.challenge(body));
+        }
+        // An action button's write is one-use: with no challenge the console refuses it.
+        if path.starts_with("/api/actions/")
+            && let Err(refusal) = self.one_use(&path, body, headers)
+        {
+            return Ok(refusal);
+        }
+        self.store(method, url, body, headers)
+    }
+
+    fn send_signed(&self, url: &str, body: &[u8], challenge: &str) -> Result<Answer, NoAnswer> {
+        if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
+            return Err(NoAnswer);
+        }
+        let asked = self.issued.lock().unwrap().remove(challenge);
+        let body_text = String::from_utf8_lossy(body);
+        if asked != Some((path(url), body_text.into_owned())) {
+            return Ok(Answer {
+                status: 401,
+                body: r#"{"ok":false,"error":"challenge_required","detail":"the challenge is for another request"}"#.into(),
+            });
+        }
+        self.store(Method::Json, url, body, &[("X-Yard-Challenge", challenge)])
+    }
+
+    fn upload(
+        &self,
+        url: &str,
+        name: &str,
+        body: &[u8],
+        sent: &(dyn Fn(u64) + Sync),
+    ) -> Result<Answer, NoAnswer> {
+        if matches!(*self.mode.lock().unwrap(), Mode::Silent)
+            || *self.lost.lock().unwrap() == Some(false)
+        {
+            return Err(NoAnswer);
+        }
+        sent(body.len() as u64 / 2);
+        *self.halfway.0.lock().unwrap() += 1;
+        self.halfway.1.notify_all();
+        let mut held = self.held.0.lock().unwrap();
+        while *held {
+            held = self.held.1.wait(held).unwrap();
+        }
+        drop(held);
+        sent(body.len() as u64);
+        let mut uploads = self.uploads.lock().unwrap();
+        uploads.push((url.to_owned(), name.to_owned(), body.to_vec()));
+        let (status, body) = match &*self.upload_answer.lock().unwrap() {
+            Some(answer) => answer.clone(),
+            None => (
+                200,
+                format!(
+                    r#"{{"id":{},"name":"{name}","kind":"png","size":{}}}"#,
+                    100 + uploads.len(),
+                    body.len()
+                ),
+            ),
+        };
+        Ok(Answer { status, body })
+    }
+}
+
+impl Fake {
+    /// `POST /auth/challenge`: one for the request described, or the passkey's options.
+    fn challenge(&self, body: &[u8]) -> Answer {
+        self.challenges
+            .lock()
+            .unwrap()
+            .push(String::from_utf8_lossy(body).into_owned());
+        if let Some((status, body)) = self.challenge.lock().unwrap().clone() {
+            return Answer { status, body };
+        }
+        let Ok(ask) = serde_json::from_slice::<serde_json::Value>(body) else {
+            return Answer {
+                status: 400,
+                body: "{}".into(),
+            };
+        };
+        let (path, text) = (
+            ask["path"].as_str().unwrap_or_default().to_owned(),
+            ask["body"].as_str().unwrap_or_default().to_owned(),
+        );
+        let mut asked = self.challenged.lock().unwrap();
+        let id = format!("c-{}", asked.len() + 1);
+        asked.push((path.clone(), text.clone()));
+        self.issued.lock().unwrap().insert(id.clone(), (path, text));
+        let body = if *self.assertion.lock().unwrap() {
+            format!(r#"{{"publicKey":{{"challenge":"{id}"}},"assertion":true}}"#)
+        } else {
+            format!(r#"{{"id":"{id}","assertion":false}}"#)
+        };
+        Answer { status: 200, body }
+    }
+
+    /// An action button's write is one-use: it carries the challenge given for this very path and
+    /// body, or, when the console wants the passkey, an assertion over that challenge. Each
+    /// challenge is good once.
+    fn one_use(&self, path: &str, body: &[u8], headers: &[(&str, &str)]) -> Result<(), Answer> {
+        let refuse = |detail: &str| Answer {
+            status: 401,
+            body: format!(r#"{{"ok":false,"error":"challenge_required","detail":"{detail}"}}"#),
+        };
+        let head = |name: &str| headers.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+        // A test that scripts its own challenges is checked by what it scripts: the write need
+        // only carry one.
+        if self.auth.lock().unwrap().contains_key("/auth/challenge") {
+            let one = head("X-Yard-Challenge").or(head("X-Yard-Assertion"));
+            return one
+                .map(|_| ())
+                .ok_or_else(|| refuse("this needs a one-use challenge from /auth/challenge"));
+        }
+        let given = if let Some(id) = head("X-Yard-Challenge") {
+            if *self.assertion.lock().unwrap() {
+                return Err(refuse("this console wants the passkey"));
+            }
+            id.to_owned()
+        } else if let Some(assertion) = head("X-Yard-Assertion") {
+            use base64::Engine;
+            let signed = base64::engine::general_purpose::STANDARD
+                .decode(assertion)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|v| v["for"].as_str().map(str::to_owned));
+            match signed {
+                Some(id) if *self.assertion.lock().unwrap() => id,
+                _ => {
+                    return Err(refuse(
+                        "the assertion is not for a challenge of this console",
+                    ));
+                }
+            }
+        } else {
+            return Err(refuse(
+                "this needs a one-use challenge from /auth/challenge",
+            ));
+        };
+        let asked = self.issued.lock().unwrap().remove(&given);
+        let body = String::from_utf8_lossy(body).into_owned();
+        if asked != Some((path.to_owned(), body)) {
+            return Err(refuse("the challenge is for another request"));
+        }
+        Ok(())
+    }
+
+    /// A write that reached the console: recorded, and answered as every write is.
+    fn store(
+        &self,
+        method: Method,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+    ) -> Result<Answer, NoAnswer> {
         let lost = *self.lost.lock().unwrap();
         if lost == Some(false) {
             return Err(NoAnswer);
@@ -219,13 +577,121 @@ impl Fetch for Fake {
             .lock()
             .unwrap()
             .push((method, url.to_owned(), body.to_vec()));
+        for (name, value) in headers.iter().filter(|(n, _)| n.starts_with("X-Yard-")) {
+            self.headers
+                .lock()
+                .unwrap()
+                .push((url.to_owned(), format!("{name}: {value}")));
+        }
+        let token = self.token(crate::client::origin_of(url));
+        let mut head: Vec<(String, String)> = headers
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect();
+        if let Some(token) = &token {
+            head.push(("Authorization".into(), format!("Bearer {token}")));
+        }
+        self.heads.lock().unwrap().push(head);
+        let path = path(url);
+        if let Some(answers) = self.auth.lock().unwrap().get_mut(&path) {
+            let (status, body) = match answers.len() {
+                0 | 1 => answers.first().cloned().unwrap_or_default(),
+                _ => answers.remove(0),
+            };
+            return Ok(Answer { status, body });
+        }
+        let session = self.session.lock().unwrap().clone();
+        if path.starts_with("/api/") && session.is_some() && session != token {
+            return Ok(Answer {
+                status: 401,
+                body: r#"{"ok":false,"error":"sign_in","detail":"sign in with your passkey"}"#
+                    .into(),
+            });
+        }
+        // A write sent with no challenge or assertion to a path that needs one is refused.
+        if headers.is_empty()
+            && self
+                .signing
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| url.contains(p.as_str()))
+        {
+            return Ok(Answer {
+                status: 401,
+                body: r#"{"ok":false,"error":"challenge_required","detail":"this needs a one-use challenge from /auth/challenge"}"#.into(),
+            });
+        }
         for (path, body) in self.after.lock().unwrap().clone() {
             self.serve(&path, body);
         }
+        let mut held = self.writes_held.0.lock().unwrap();
+        while *held {
+            held = self.writes_held.1.wait(held).unwrap();
+        }
+        drop(held);
         if lost.is_some() {
             return Err(NoAnswer);
         }
         let (status, body) = self.writes.lock().unwrap().clone();
         Ok(Answer { status, body })
+    }
+}
+
+/// A device's passkey in tests: it signs each challenge as `{"id": "cred", "for": <challenge>}`,
+/// or answers as told, and records each challenge it is asked to sign.
+#[derive(Default)]
+pub struct Passkeys {
+    refuse: Mutex<Option<PasskeyError>>,
+    asked: Mutex<Vec<String>>,
+    /// The owner's answer, awaited after the challenge is recorded: [`Passkeys::held`].
+    hold: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Passkeys {
+    /// Signs every challenge.
+    pub fn signing() -> Passkeys {
+        Passkeys::default()
+    }
+
+    /// The owner closes every prompt.
+    pub fn cancelling() -> Passkeys {
+        let p = Passkeys::default();
+        p.answer(Some(PasskeyError::Cancelled));
+        p
+    }
+
+    /// Signs, but only once the sender is sent to: the prompt stays up until the owner answers.
+    pub fn held() -> (Passkeys, std::sync::mpsc::Sender<()>) {
+        let (answer, hold) = std::sync::mpsc::channel();
+        let p = Passkeys {
+            hold: Some(Mutex::new(hold)),
+            ..Passkeys::default()
+        };
+        (p, answer)
+    }
+
+    /// From now on, refuse with `refuse`, or sign with `None`.
+    pub fn answer(&self, refuse: Option<PasskeyError>) {
+        *self.refuse.lock().unwrap() = refuse;
+    }
+
+    /// The challenges asked, in turn.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Passkey for Passkeys {
+    fn get(&self, options: &Value) -> Result<Value, PasskeyError> {
+        let challenge = options["challenge"].as_str().unwrap_or_default().to_owned();
+        self.asked.lock().unwrap().push(challenge.clone());
+        if let Some(hold) = &self.hold {
+            let _ = hold.lock().unwrap().recv();
+        }
+        match self.refuse.lock().unwrap().clone() {
+            Some(refused) => Err(refused),
+            None => Ok(json!({ "id": "cred", "for": challenge })),
+        }
     }
 }
