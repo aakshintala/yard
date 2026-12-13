@@ -143,8 +143,8 @@ struct Limit {
 /// reset, and one under `<id>#<key>` for each of its quotas. The tightest
 /// limit is chosen on the percent as the feed gives it; a reading keeps
 /// its whole part, so a floor read against it is never passed by rounding
-/// up. A disabled provider gives none. A body not of the feed's shape is an
-/// error.
+/// up. A disabled provider gives none, but is validated like the rest. A
+/// body not of the feed's shape is an error.
 pub fn parse(body: &str) -> Result<Vec<QuotaReading>, String> {
     let feed: Feed =
         serde_json::from_str(body).map_err(|e| format!("not the feed's shape: {e}"))?;
@@ -152,12 +152,10 @@ pub fn parse(body: &str) -> Result<Vec<QuotaReading>, String> {
         .ok_or_else(|| format!("generatedAt {:?} is not a time", feed.generated_at))?;
     let mut readings = Vec::new();
     for provider in feed.providers {
-        if feed.disabled_provider_ids.contains(&provider.id) {
-            continue;
-        }
         let at = rfc3339(&provider.captured_at)
             .ok_or_else(|| format!("{}: capturedAt {:?}", provider.id, provider.captured_at))?;
         let mut limits = Vec::new();
+        let mut own = Vec::new();
         for limit in &provider.quotas {
             let reset = rfc3339(&limit.resets_at)
                 .ok_or_else(|| format!("{}: resetsAt {:?}", provider.id, limit.resets_at))?;
@@ -165,7 +163,7 @@ pub fn parse(body: &str) -> Result<Vec<QuotaReading>, String> {
                 return Err(format!("{}: percentRemaining is not a number", provider.id));
             }
             limits.push((limit.percent_remaining, reset));
-            readings.push(reading(
+            own.push(reading(
                 QuotaView::key(&provider.id, Some(&limit.key)),
                 &limit.status,
                 Some(limit.percent_remaining),
@@ -173,6 +171,10 @@ pub fn parse(body: &str) -> Result<Vec<QuotaReading>, String> {
                 at,
             ));
         }
+        if feed.disabled_provider_ids.contains(&provider.id) {
+            continue;
+        }
+        readings.append(&mut own);
         let lowest = limits.iter().min_by(|a, b| a.0.total_cmp(&b.0));
         readings.push(reading(
             provider.id,

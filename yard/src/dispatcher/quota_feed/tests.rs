@@ -451,6 +451,26 @@ fn a_body_missing_a_named_field_is_a_failed_read() {
     }
 }
 
+/// A provider the feed lists as disabled is read like any other: a bad time
+/// in it is a failed read, so the last readings stand, and a good one gives
+/// no readings.
+#[test]
+fn a_disabled_provider_with_a_bad_time_is_a_failed_read() {
+    let body = |captured: &str, resets: &str| {
+        json!({
+            "generatedAt": NOW,
+            "providers": [{"id": "a", "status": "healthy", "capturedAt": captured,
+                           "quotas": [{"key": "weekly", "percentRemaining": 50,
+                                       "resetsAt": resets, "status": "healthy"}]}],
+            "disabledProviderIds": ["a"]
+        })
+        .to_string()
+    };
+    assert!(parse(&body("noon", NOW)).is_err());
+    assert!(parse(&body(NOW, "noon")).is_err());
+    assert_eq!(parse(&body(NOW, NOW)).unwrap(), vec![]);
+}
+
 /// A floor reads the percent left as the feed gives it: 9.6 is under a
 /// `min_left` of 10 and 19.6 under 20, and the provider's reset is its
 /// tightest quota's even when two quotas round to one whole percent.
