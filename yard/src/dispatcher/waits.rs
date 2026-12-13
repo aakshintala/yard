@@ -309,6 +309,7 @@ fn limit_reason(limit: Limit) -> Reason {
     match limit {
         Limit::Disk => Reason::Disk,
         Limit::Memory => Reason::Memory,
+        Limit::Cpu => Reason::Cpu,
     }
 }
 

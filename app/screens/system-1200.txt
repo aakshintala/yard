@@ -81,3 +81,12 @@ confirm-state-D-118-2 "Holds" 328 502 844 20 bg=#e0e0e0 ink=#606060
 - "Recorded by" 328 871 96 20 empty
 - "Surveyor, said 10 Sep 00:26" 436 871 736 20 empty
 - "Holds" 328 899 844 20 empty
+- "Running" 316 943 868 29 empty
+- "t-41 Console 45: System: what is running" 316 984 868 20 empty
+- "building on box" 316 1006 868 12 empty
+- "t-49 Console 46: System: the page" 316 1030 868 20 empty
+- "in review on box" 316 1052 868 12 empty
+- "t-39 Retry the flaky upload test" 316 1076 868 20 empty
+- "waiting on CI on box" 316 1098 868 12 empty
+- "t-44 Lane cap per host" 316 1122 868 20 empty
+- "fixing 2 review findings on mac" 316 1144 868 12 empty

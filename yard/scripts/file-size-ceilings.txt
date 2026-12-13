@@ -16,7 +16,9 @@
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
 3030 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
-1656 app/src/ui_tests.rs
+# t-327 (D-327-2): the drawing leaves out the colours of what the floating bar covers, the bar's glyphs differing with the host's fonts
+# t-327: the merge of main left this file one line over; the ticket's drawing-harness change (D-327-2) stays with the shared test helpers
+1671 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 3882 yard/console/app.js
@@ -47,7 +49,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 3186 yard/docs/design/console-api.md
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
-3327 yard/docs/design/console-api.md
+# t-667 (repos.md S7): System's hosts[] gains cpu_pressure beside the other host fields
+1828 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: briefs per repo; raised to the size after the change
@@ -147,12 +150,23 @@
 # t-608: lease_override lets tests run a claim lease of milliseconds
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+# t-667 (repos.md S7): [hosts.<name>] max_cpu_pressure and build_threads live beside the host's other guard keys
+7087 yard/src/config.rs
+# t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
+# t-717: declares the main-read test module (its tests live in dispatcher/tests/main_read.rs)
+7408 yard/src/dispatcher.rs
+2603 yard/src/import.rs
+7405 yard/src/dispatcher.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 7005 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 # t-149: [parks] stale_hours must live beside absent_minutes in the Parks table, with its load check and test; its default test also covers an omitted key and an omitted [parks] table
-6850 yard/src/config.rs
+6872 yard/src/config.rs
 # t-149: the tick calls the stale-park alert beside the other owner alerts
+7405 yard/src/dispatcher.rs
+6872 yard/src/config.rs
+# t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
+7405 yard/src/dispatcher.rs
 7401 yard/src/dispatcher.rs
 6799 yard/src/config.rs
 7393 yard/src/dispatcher.rs
@@ -192,6 +206,13 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2876 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
+# t-667 (repos.md S7): a check's build_threads sit in its order and the runner's thread share
+3659 yard/src/ports/job_runner/live.rs
+# t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
+# t-649: briefs per repo; raised to the size after the change
+# t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
+# t-667 (repos.md S7): the new tests live in tests/threads.rs; the merge with main adds its mod line
+7146 yard/src/ports/job_runner/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
 3589 yard/src/ports/job_runner/live.rs
@@ -260,6 +281,8 @@
 2217 yard/src/service/authz.rs
 # routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+# t-667 (repos.md S7): GET /api/system gives each host's cpu_pressure beside its other host fields
+1715 yard/src/service/console.rs
 # t-184: GET /api/system gains `models`, section 5's measures (models.md), one line beside `quota`
 1706 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
@@ -280,6 +303,8 @@
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 1872 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+# t-667 (repos.md S7): the 30-second build start spacing, its start rule (a check at its slot, a slot run at its claim) and the CPU guard live in the build slots; the first claim rechecks the CPU guard and each claim restamps the start; a refused claim records its ticket for the CPU condition; a CPU-held claim keeps its slot and says so (CPU_HELD)
+4369 yard/src/service/gate.rs
 4184 yard/src/service/gate.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 4185 yard/src/service/gate.rs
@@ -289,6 +314,10 @@
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+# t-667 (repos.md S7): an in-process host's runner takes its build_threads where it takes test_threads; a restart restores the last build start; a running guard's unclaimed hold stays unclaimed
+2757 yard/src/service/mod.rs
+# t-597: LiveLanes::pass_on split out of pass so a test drives the production pass wiring
+2724 yard/src/service/mod.rs
 2670 yard/src/service/mod.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 2671 yard/src/service/mod.rs
@@ -297,6 +326,7 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2740 yard/src/service/mod.rs
 # t-550: Shared holds the disk lock that serializes clears and local disk reads
+2724 yard/src/service/mod.rs
 2676 yard/src/service/mod.rs
 # t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
 2709 yard/src/service/mod.rs
@@ -345,12 +375,15 @@
 1761 yard/src/store/handoffs.rs
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-667 (repos.md S7): the cpu_readings module and its export
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 1538 yard/src/store/mod.rs
 # t-149: declares the new store module stale_parks
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 1538 yard/src/store/mod.rs
 # t-634: the supersede module and the migration's data step add two lines
+# t-667 (repos.md S7): the cpu_readings module and its re-export, after the merge with main, beside the t-149 stale_parks line
+1586 yard/src/store/mod.rs
 # t-618: the park_offers module
 # t-603: folding checks (unknown newer migration, squash generation) and their backup rule
 1584 yard/src/store/mod.rs
@@ -373,9 +406,14 @@
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 5762 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
-2716 yard/src/store/tickets.rs
+# t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
+2750 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-667 (repos.md S7): worker.toml max_cpu_pressure and build_threads, reread on SIGHUP with the ceilings
+2704 yard/src/worker/mod.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+1734 yard/src/worker/runner.rs
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
 2750 yard/src/worker/mod.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
@@ -386,6 +424,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: the Order literal gains the order's ending brief field
+# t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
+9376 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-638: test_report fields in its check orders and results (one line each)
 9361 yard/src/worker/tests.rs
@@ -464,15 +504,38 @@
 1941 yard/tests/position_fold.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+# t-667 (repos.md S7): the CPU guard's placement test module, in tests/service/cpu.rs
+12643 yard/tests/service.rs
+12637 yard/tests/service.rs
+# t-640: a move after a review needs only the save after the build
+12637 yard/tests/service.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
-1703 app/src/ui_tests.rs
+1720 app/src/ui_tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
 12635 yard/tests/service.rs
+# t-565: tests that a merge call which times out is read back before the merge lock goes (merged, third try, never, open, closed); they need this file's World and merge helpers
+17811 yard/tests/end_to_end.rs
+# t-565: after merging main (main grew it after this ticket's read-back change)
+9368 yard/src/conductor/drive.rs
+# t-565: after merging main (main grew it after this ticket's read-back change)
+17815 yard/tests/end_to_end.rs
+# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+12638 yard/tests/service.rs
+# t-565: after merging main (main grew it again after this ticket's read-back change)
+9768 yard/src/conductor/drive.rs
+# t-565: after merging main (main grew it again after this ticket's read-back change)
+1589 yard/src/store/mod.rs
+# t-565: after merging main (main's new tests joined this ticket's read-back tests)
+18364 yard/tests/end_to_end.rs
+# t-565: tests for the merge read-back lock ordering and the clock-measured bound
+18489 yard/tests/end_to_end.rs
+# t-565: tests for the read bound and the unrecorded park
+18520 yard/tests/end_to_end.rs
 # t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12638 yard/tests/service.rs
@@ -500,8 +563,19 @@
 18217 yard/tests/end_to_end.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 12641 yard/tests/service.rs
+# t-565: the merge lock is kept a day when the unknown-outcome park cannot be recorded
+9791 yard/src/conductor/drive.rs
+# t-565: a bounded PR read (fetch_pr_within) cuts each request to the time left
+2673 yard/src/ports/github/live.rs
+# t-565: tests for the bounded read-back and the kept lock
+18535 yard/tests/end_to_end.rs
+# t-711: a failed check on a merge-made head records check.failed and parks, so a ruling starts a fix; the arm sits in check_failed's match
+9806 yard/src/conductor/drive.rs
+# t-711: the reproduction test of a ruling on a failed check after the CI wait merged main
+18270 yard/tests/end_to_end.rs
 # t-638: test_report setting and its fields, on top of merges of main
-18557 yard/src/cli.rs
+# t-717: a test's fake GitHub answers the two reads of main's head and push runs the main read now makes
+18566 yard/src/cli.rs
 # t-638: test_report setting and its fields, on top of merges of main
 7065 yard/src/config.rs
 # t-638: test_report setting and its fields, on top of merges of main
@@ -514,3 +588,13 @@
 9370 yard/src/worker/tests.rs
 # t-638: test_report setting and its fields, on top of merges of main
 18221 yard/tests/end_to_end.rs
+# t-565: after merging main, this ticket's read-back changes sit on top of main's growth
+9822 yard/src/conductor/drive.rs
+# t-565: after merging main, Store::sleep sits on top of main's growth
+1591 yard/src/store/mod.rs
+# t-565: after merging main, the read-back tests sit on top of main's new tests
+18588 yard/tests/end_to_end.rs
+# t-714: the check's YARD_WORKTREE is made canonical where it is set, beside the other check env
+3662 yard/src/ports/job_runner/live.rs
+# t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
+7174 yard/src/ports/job_runner/live/tests.rs

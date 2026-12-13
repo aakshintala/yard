@@ -183,6 +183,15 @@ impl GitHub for HoldMerges<'_> {
         self.github.fetch_pr(repo, pr)
     }
 
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.github.fetch_pr_within(repo, pr, within)
+    }
+
     fn post_status(
         &self,
         repo: &str,

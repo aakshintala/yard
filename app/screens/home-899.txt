@@ -36,11 +36,11 @@ needs-recorded "" 12 94 875 36 bg=#e0e0e0 ink=#202020 label="An answer a role re
 - "Fiber cutover" 48 654 835 20 bg=#e0e0e0 ink=#202020
 - "◇" 16 690 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 690 835 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 726 22 20 bg=#e0e0e0 ink=#e0e0e0
-- "Flaky tests" 48 726 835 20 bg=#e0e0e0 ink=#202020
-- "Yard" 0 754 899 32 bg=#e0e0e0 ink=#202020
-home-system "" 0 786 899 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
-- "System" 16 794 867 20 bg=#e0e0e0 ink=#e0e0e0
+- "≈" 16 726 22 20 under the bar
+- "Flaky tests" 48 726 835 20 under the bar
+- "Yard" 0 754 899 32 under the bar
+home-system "" 0 786 899 36 under the bar label="System"
+- "System" 16 794 867 20 under the bar
 home-new "" 831 674 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
 - "+" 852 690 9 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#202020

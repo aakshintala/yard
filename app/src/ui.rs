@@ -60,6 +60,8 @@ screens! {
     Stub: stub,
     System: system,
     Thread: thread,
+    Ticket: ticket,
+    TicketSheet: ticket_sheet,
 }
 
 pub mod attach;
@@ -69,6 +71,7 @@ pub mod compose;
 pub mod mac;
 pub mod mark;
 pub mod signin;
+pub mod ticket_link;
 
 #[cfg(test)]
 mod foot_tests;
@@ -435,6 +438,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= home::tick(st);
             changed |= channel::tick(st);
             changed |= system::tick(st);
+            changed |= ticket::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
