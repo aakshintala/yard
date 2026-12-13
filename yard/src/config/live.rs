@@ -114,7 +114,7 @@ fn table(value: Option<&toml::Value>) -> Option<&toml::Table> {
 }
 
 /// A key as the file writes it: bare when it can be, else quoted.
-fn key_name(key: &str) -> String {
+pub(crate) fn key_name(key: &str) -> String {
     let bare = !key.is_empty()
         && key
             .chars()

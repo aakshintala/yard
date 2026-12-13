@@ -39,7 +39,9 @@ use crate::store::{
     PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
     WIP_SAVED, command_hash,
 };
-use crate::types::{CommitSha, FindingId, JobId, LockWatch, RunId, TicketId, Tier, Timestamp};
+use crate::types::{
+    CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
+};
 use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +89,10 @@ pub struct Config {
     /// How long the repo's merge lock lasts without renewal; renewed at a
     /// third of it. Taken only when `merge_check` is set (t-473).
     pub merge_lock_lease: Duration,
+    /// The repo's `[pull_requests]`: whether PRs open as drafts, with which
+    /// labels, and the checks a draft's head is judged against (move.md,
+    /// Amendment 2026-12-12, F9).
+    pub pull_requests: crate::config::PullRequests,
     /// The repo's `check_timeout_secs`, named in a park on a check killed
     /// at it.
     pub check_timeout: Duration,
@@ -95,6 +101,10 @@ pub struct Config {
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
+    /// The repo's `failed_test_pattern`, with which main's failed CI logs
+    /// are read for the known failing tests a brief names. `None`: the
+    /// libtest line.
+    pub failed_test_pattern: Option<crate::ports::github::TestPatterns>,
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
@@ -329,7 +339,7 @@ pub fn checks_queued(rows: &[EventRow]) -> bool {
 }
 
 /// The records that begin a wait on a head's checks: a push, an adopted
-/// head, the PR opening, a rerun, a merge of main, a finished review, fix
+/// head, the PR opening or being marked ready, a rerun, a merge of main, a finished review, fix
 /// or verify, a settle, a repaired check or an unpark. The checks of the
 /// head start or start again at each; a note, a tier, a mark, a queue
 /// sighting or a spend stop starts nothing.
@@ -339,6 +349,7 @@ fn begins_checks_wait(name: &str) -> bool {
         "push.done"
             | "head.adopted"
             | "open_pr.done"
+            | "pr.ready"
             | "wait_ci.rerun"
             | "wait_ci.merged_main"
             | "wait_ci.merged_main_before_rerun"
@@ -809,9 +820,9 @@ impl Conductor<'_> {
         // conditions; `None` when the read does not show them.
         let pending = match on_checks {
             true => self.pending_checks(ticket)?,
-            false => Some(Vec::new()),
+            false => Some((Vec::new(), false)),
         };
-        let Some(pending) = pending else {
+        let Some((pending, is_draft)) = pending else {
             return Ok(());
         };
         // `ci:<repo>`: the ticket's own clock on the head's checks, from the
@@ -860,8 +871,12 @@ impl Conductor<'_> {
         // sees a required check queued on that head (`ci.queued_seen`). A check
         // that starts running ends the stretch (`ci.queued_gone`); a new head
         // has no sighting. The ticket holds `ci-queued:<repo>` only once its
-        // own clock has run `ci_minutes`.
-        let required = &self.config().required_checks;
+        // own clock has run `ci_minutes`. A PR GitHub shows as a draft
+        // counts its `draft_checks`.
+        let config = self.config();
+        let required = config
+            .pull_requests
+            .expected(&config.required_checks, is_draft);
         let queued_now = matches!(
             outcome,
             Outcome::Wait {
@@ -929,18 +944,23 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// The checks on the ticket's head not yet finished, read now; `None`
-    /// when the read does not show them.
-    fn pending_checks(&self, ticket: &Ticket) -> Result<Option<Vec<Check>>, ConductorError> {
+    /// The checks on the ticket's head not yet finished, read now, with
+    /// whether GitHub shows the PR as a draft; `None` when the read does not
+    /// show them.
+    fn pending_checks(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Option<(Vec<Check>, bool)>, ConductorError> {
         let facts = Facts::fold(&self.events(ticket.id)?);
         Ok(match self.read_pr(ticket, &facts)? {
-            Some(PrRead::Ready(snapshot)) => Some(
+            Some(PrRead::Ready(snapshot)) => Some((
                 snapshot
                     .checks
                     .into_iter()
                     .filter(|check| check.state == CheckState::Pending)
                     .collect(),
-            ),
+                snapshot.draft,
+            )),
             _ => None,
         })
     }
@@ -1912,7 +1932,12 @@ impl Conductor<'_> {
                     && snapshot.state == PrState::Open
                     && !snapshot.conflicting
                 {
-                    snapshot.expect(&self.config().required_checks);
+                    let config = self.config();
+                    snapshot.expect(
+                        config
+                            .pull_requests
+                            .expected(&config.required_checks, snapshot.draft),
+                    );
                 }
                 Ok(Some(read))
             }
@@ -1977,13 +2002,22 @@ impl Conductor<'_> {
         // Only the jobs that write to the branch are told of the work on it:
         // build, diagnose and fix, the repairs of a failed check and of a
         // conflicting merge of main included, which run as a build or fix job.
-        let existing = match step {
-            Step::Diagnose | Step::Build | Step::Fix => self.existing_work(ticket)?,
-            Step::Check if facts.check_failed.is_some() => self.existing_work(ticket)?,
-            Step::MergeMain if facts.merge_repair.is_some() => self.existing_work(ticket)?,
-            _ => None,
+        // They are also the jobs that run the tests, and are told main's
+        // known failing tests (order.md section 4).
+        let writes = match step {
+            Step::Diagnose | Step::Build | Step::Fix => true,
+            Step::Check => facts.check_failed.is_some(),
+            Step::MergeMain => facts.merge_repair.is_some(),
+            _ => false,
         };
-        let brief = self.brief(ticket, existing.as_deref())?;
+        let existing = match writes {
+            true => self.existing_work(ticket)?,
+            false => None,
+        };
+        let mut brief = self.brief(ticket, existing.as_deref())?;
+        if writes {
+            brief.push_str(&known_failures_note(&self.known_failures(ticket)?));
+        }
         let event = match step {
             Step::Claim => {
                 // The host goes in the record before anything touches its
@@ -2197,6 +2231,8 @@ impl Conductor<'_> {
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: current.title.clone(),
                     body: self.pr_body(&current, None)?,
+                    draft: self.config().pull_requests.draft,
+                    labels: self.config().pull_requests.labels.clone(),
                 })?;
                 // `open_pr` sets the body on a PR already open for the branch,
                 // opened before `pr.opened` was recorded or by hand. A role
@@ -2283,6 +2319,14 @@ impl Conductor<'_> {
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
+                // A draft PR reaches merge once its last review round ends
+                // with no open finding, its head green on `draft_checks`.
+                // Yard marks it ready with its own credentials; the next pass
+                // expects `required_checks`, so the merge waits on them
+                // (move.md, "Draft pull requests").
+                if self.config().pull_requests.draft && !facts.marked_ready {
+                    return self.mark_ready(ticket.id, &ticket.repo, pr, facts);
+                }
                 // One merge at a time per repo that sets `merge_check`: the
                 // check and the merge call run under the repo's merge lock,
                 // so no other yard merge lands between them (t-473). A
@@ -3539,6 +3583,41 @@ impl Conductor<'_> {
         Ok(false)
     }
 
+    /// Mark the draft PR `pr` ready and record it. An error that may clear
+    /// (a 5xx, a timeout, a rate limit) is recorded and waited out once, as
+    /// any GitHub call's is; a refusal, or a second such error, parks
+    /// `ready_failed` with GitHub's status and message (D-631-1).
+    fn mark_ready(
+        &self,
+        ticket: TicketId,
+        repo: &str,
+        pr: PrNumber,
+        facts: &Facts,
+    ) -> Result<(), Halt> {
+        let error = match self.github.for_ticket(ticket).mark_ready(repo, pr) {
+            Ok(()) => {
+                self.append(ticket, &Event::PrMarkedReady { pr })?;
+                return Ok(());
+            }
+            Err(error) => error,
+        };
+        if matches!(error, PortError::RateLimited { .. }) && !facts.ready_retried {
+            let message = error.to_string();
+            self.append(ticket, &Event::PrReadyRetry { pr, message })?;
+            return Err(error.into());
+        }
+        // A lost claim is no answer from GitHub: the pass stops.
+        if matches!(error, PortError::ClaimLost { .. }) {
+            return Err(error.into());
+        }
+        Err(Halt::Park(ParkReport {
+            step: Step::Merge,
+            reason: ParkReason::ReadyFailed,
+            seen: format!("yard could not mark PR #{pr} ready: {error}"),
+            logs: Vec::new(),
+        }))
+    }
+
     /// A wait at merge if the ticket carries a merge hold.
     fn check_merge_hold(&self, ticket: TicketId) -> Result<(), Halt> {
         match self.store.merge_hold(ticket)? {
@@ -3710,6 +3789,45 @@ impl Conductor<'_> {
             brief.push_str(&override_section(found));
         }
         Ok(brief)
+    }
+
+    /// Main's known failing tests (order.md section 4, DECISION-trial-1),
+    /// read fresh for each brief, each by exact name once with the ticket
+    /// that owns it: first each test an open host ticket of the repo names
+    /// (the check's base run filed it, `host.filed`), with that ticket;
+    /// then, while main is red, each test main's head's failed CI logs name,
+    /// read with the repo's `failed_test_pattern`, with the ticket marked
+    /// `fixes_main` (`None`: no fix ticket yet). Empty with neither: a test
+    /// whose host ticket closed, or that main's CI no longer fails, is not
+    /// listed.
+    fn known_failures(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Vec<(String, Option<TicketId>)>, ConductorError> {
+        let mut known: Vec<(String, Option<TicketId>)> = self
+            .store
+            .open_host_failures(&ticket.repo)?
+            .into_iter()
+            .map(|(test, host)| (test, Some(host)))
+            .collect();
+        let Some(commit) = self.red_main(ticket)?.and_then(|red| red.commit) else {
+            return Ok(known);
+        };
+        let pattern = self
+            .config()
+            .failed_test_pattern
+            .as_ref()
+            .and_then(|patterns| patterns.compile().ok());
+        let fix = self.store.red_main_fix(&ticket.repo)?;
+        let github = self.github.for_ticket(ticket.id);
+        for FailedLog { log, .. } in github.failed_logs(&ticket.repo, &commit)? {
+            for test in crate::ports::github::log_failed_tests(pattern.as_ref(), &log) {
+                if !known.iter().any(|(listed, _)| *listed == test) {
+                    known.push((test, fix));
+                }
+            }
+        }
+        Ok(known)
     }
 
     /// For a ticket whose work exists on its `branch`, the paragraph that
@@ -6822,6 +6940,29 @@ fn main_red_note(repo: &str, red: &RedMain) -> String {
          and its check runs again once main is green.\n",
         red.what()
     )
+}
+
+/// The section a brief of a job that runs the tests gets listing main's
+/// known failing tests (order.md section 4); nothing when there are none.
+fn known_failures_note(known: &[(String, Option<TicketId>)]) -> String {
+    if known.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from(
+        "\n\n## Main's known failing tests\n\nThese tests fail on main now, each with the \
+         ticket that owns it:\n\n",
+    );
+    for (test, owner) in known {
+        let owner = owner.map_or_else(|| "no fix ticket yet".to_string(), |id| id.to_string());
+        text.push_str(&format!("- `{test}`: {owner}\n"));
+    }
+    text.push_str(
+        "\nWhen your test run fails only on tests named here, by exact name, the failures are \
+         main's, not yours: do not end blocked for them. Finish the ticket and end `done`, with \
+         a line in `check` naming them as main's known failures, each with its ticket. A failure \
+         of any test not named here is yours.\n",
+    );
+    text
 }
 
 /// The job whose `no_block` retry is recorded: its log and runner handle.

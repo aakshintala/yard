@@ -2,7 +2,7 @@
 //! reload`"): `yardd` reads its config file again and puts it in force in
 //! one step, with no restart.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use super::Shared;
 use crate::config::{Config, Live, live::changed_keys};
@@ -32,9 +32,26 @@ pub fn reload(
     shared: &Shared,
     by: &str,
 ) -> Result<Vec<String>, String> {
-    let _one = RELOADING
+    reload_held(&hold(), live, store, shared, by)
+}
+
+/// The one-reload-at-a-time lock. A caller that changes the config's files
+/// holds it from before the change to after its reload, so no other reload
+/// reads the files half changed.
+pub(super) fn hold() -> MutexGuard<'static, ()> {
+    RELOADING
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// [`reload`], for a caller that holds [`hold`]'s guard.
+pub(super) fn reload_held(
+    _held: &MutexGuard<'static, ()>,
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+) -> Result<Vec<String>, String> {
     let old = live.get();
     let path = old
         .source
