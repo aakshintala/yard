@@ -158,6 +158,9 @@ pub struct ParkRouting {
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
     pub triage: String,
+    /// Each repo's `[repos.<name>.import] triage`: it takes a `spec_gap`
+    /// park on a ticket of that repo no role filed (parks.md section 2).
+    pub repo_triage: BTreeMap<String, String>,
     /// The roles with `activations` on, a charter and a model, and what the
     /// store needs of each (`docs/design/roles.md`, sections 3 and 5).
     pub activating: BTreeMap<String, super::Activating>,
@@ -186,6 +189,7 @@ impl Default for ParkRouting {
             budgeted: Vec::new(),
             starting: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
+            repo_triage: BTreeMap::new(),
             activating: BTreeMap::new(),
             attach_stale_secs: BTreeMap::new(),
             charters: BTreeMap::new(),
@@ -200,6 +204,13 @@ impl ParkRouting {
     /// `host_fit` park is `[alerts] host`'s whatever a `parks` list holds
     /// (models.md M6), as its alert is.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
+        self.taker_in(reason, filed_by, None)
+    }
+
+    /// As `taker`, for a ticket of `repo`: a `spec_gap` park no role's
+    /// filing claims goes to the repo's `import.triage` role when that is a
+    /// configured role, else surveyor (parks.md section 2, yard#1244).
+    pub fn taker_in(&self, reason: &str, filed_by: Option<&str>, repo: Option<&str>) -> String {
         // A `spec_gap` park goes to the filer whatever a `parks` list holds
         // (review-rounds.md, section 1d): the filer is the role that can rule.
         // A stop by hand follows a `parks` list like any other reason, and
@@ -210,8 +221,16 @@ impl ParkRouting {
             return role.clone();
         }
         let taker = match reason {
-            "questions" | "spec_gap" => filed_by
-                .filter(|filer| self.roles.iter().any(|role| role == filer))
+            "questions" => filed_by
+                .filter(|filer| self.is_role(filer))
+                .unwrap_or("surveyor"),
+            "spec_gap" => filed_by
+                .filter(|filer| self.is_role(filer))
+                .or_else(|| {
+                    repo.and_then(|repo| self.repo_triage.get(repo))
+                        .map(String::as_str)
+                        .filter(|triage| self.is_role(triage))
+                })
                 .unwrap_or("surveyor"),
             "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => {
                 "surveyor"
@@ -230,6 +249,10 @@ impl ParkRouting {
             _ => "flywheel",
         };
         taker.to_string()
+    }
+
+    fn is_role(&self, name: &str) -> bool {
+        self.roles.iter().any(|role| role == name)
     }
 }
 
@@ -384,9 +407,26 @@ impl Store {
         {
             return Ok(role.to_string());
         }
+        let repo = if reason == "spec_gap" {
+            self.ticket_repo(ticket)?
+        } else {
+            None
+        };
         Ok(self
             .routing
-            .taker(reason, self.filed_by(ticket)?.as_deref()))
+            .taker_in(reason, self.filed_by(ticket)?.as_deref(), repo.as_deref()))
+    }
+
+    /// The ticket's repo, when the ticket is in the store.
+    fn ticket_repo(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT repo FROM tickets WHERE id = ?1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Who a `stopped` park of `ticket` would go to if parked now: the
@@ -1504,6 +1544,57 @@ mod tests {
         assert_eq!(taker(&store, filed, &row), "flywheel");
         let unknown = store.new_ticket_by(Some("owner"), &new).unwrap().id;
         assert_eq!(store.park_taker("spec_gap", unknown).unwrap(), "surveyor");
+    }
+
+    /// parks.md section 2 (yard#1244): a `spec_gap` park on a ticket no
+    /// role filed goes to its repo's `import.triage` role, surveyor when the
+    /// repo sets none; a role's filing still takes it first.
+    #[test]
+    fn a_spec_gap_park_on_an_unfiled_ticket_goes_to_the_repos_triage_role() {
+        let roles = ["surveyor", "flywheel", "switchyard", "design"];
+        let mut routed = routing(&roles, &[], &[]);
+        routed
+            .repo_triage
+            .insert("example/yard".to_string(), "design".to_string());
+        routed
+            .repo_triage
+            .insert("example/widgets".to_string(), "surveyor".to_string());
+        routed
+            .repo_triage
+            .insert("example/ghost".to_string(), "nonexistent".to_string());
+        let (store, _) = store();
+        let store = store.with_routing(routed);
+        let mut yard = crate::store::testing::new_ticket("yard gap", &[]);
+        yard.repo = "example/yard".to_string();
+        let admin = store.new_ticket_by(Some("admin"), &yard).unwrap().id;
+        assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "design");
+        let row = park(&store, admin, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, admin, &row), "design");
+
+        let widgets = crate::store::testing::new_ticket("widgets gap", &[]);
+        let admin = store.new_ticket_by(Some("admin"), &widgets).unwrap().id;
+        let row = park(&store, admin, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, admin, &row), "surveyor");
+
+        let mut other = crate::store::testing::new_ticket("unlisted gap", &[]);
+        other.repo = "example/other".to_string();
+        let admin = store.new_ticket_by(Some("admin"), &other).unwrap().id;
+        assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "surveyor");
+
+        // A repo whose triage role is not configured falls back to surveyor.
+        let mut ghost = crate::store::testing::new_ticket("ghost gap", &[]);
+        ghost.repo = "example/ghost".to_string();
+        let admin = store.new_ticket_by(Some("admin"), &ghost).unwrap().id;
+        let row = park(&store, admin, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, admin, &row), "surveyor");
+
+        let filed = store.new_ticket_by(Some("flywheel"), &yard).unwrap().id;
+        let row = park(&store, filed, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, filed, &row), "flywheel");
+
+        // A `questions` park keeps its own row: the filer, else surveyor.
+        let admin = store.new_ticket_by(Some("admin"), &yard).unwrap().id;
+        assert_eq!(store.park_taker("questions", admin).unwrap(), "surveyor");
     }
 
     #[test]
