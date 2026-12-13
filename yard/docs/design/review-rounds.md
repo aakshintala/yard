@@ -132,7 +132,7 @@ The role's moves:
 
 | Move | Command | Effect |
 |---|---|---|
-| Rule | `yard unpark <ticket> --ruling <text> [--doc <path>]` | Records `<text>` as a `role` decision (`D-<ticket>-<n>`) and appends `unparked` with `ruling` (the decision's name) and `findings` (the `spec_gap` ids it answers), in one transaction. The finding stays open with cause `spec_gap`; the next fix job gets the decision in its Amendments and implements it, and the verify closes it as usual |
+| Rule | `yard unpark <ticket> --ruling <text> [--doc <path>]` | Records `<text>` as a `role` decision (`D-<ticket>-<n>`) and appends `unparked` with `ruling` (the decision's name) and `findings` (the `spec_gap` ids it answers), in one transaction. The finding stays open with cause `spec_gap`; the next fix job gets the decision in its Amendments and implements it, and the verify closes it as usual. The ruling decides the finding: a surveyor hold a verify put on it is answered too, now and after any later verify, so the fix step fixes it and parks no `surveyor` asking again (t-616). The alert names this command as the one that rules |
 | The reviewer is wrong | `yard settle <ticket> <finding> --text <why>` (needs #85) | Closes the finding as `disputed`; when no unanswered `spec_gap` finding is left, it also releases the park |
 | The ticket is wrong | `yard ticket close <ticket> --reason <why>` | The ticket closes; the role files the corrected ticket |
 
