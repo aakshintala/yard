@@ -32,6 +32,13 @@ fn the_cpu_ceiling_and_build_threads_load_and_a_reread_takes_new_ones() {
         (Some(40), Some(6))
     );
 
+    // The worker requires its bare root and the directory above it private: made so here, not left to
+    // the runner's umask.
+    let bare = config.bare.clone().unwrap();
+    fs::create_dir_all(&bare).unwrap();
+    for private in [&*dir, bare.parent().unwrap(), bare.as_path()] {
+        fs::set_permissions(private, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    }
     let mut worker = Worker::new(config.clone()).unwrap();
     worker.path = Some(file.clone());
     let mut order = check_order(&dir);

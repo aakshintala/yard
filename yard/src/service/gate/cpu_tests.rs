@@ -178,3 +178,60 @@ fn a_remembered_start_spaces_the_next_build() {
     clock.advance(Duration::from_secs(18));
     assert_eq!(slots.take("b1", Duration::ZERO, &need(1)), Ok(1));
 }
+
+/// The first claim of a `yard slot run` is its start: a host that went past
+/// its CPU ceiling between the grant and the claim refuses it and takes the
+/// slot back, and starts again once it is within the ceiling.
+#[test]
+fn a_claim_past_the_cpu_ceiling_is_refused_and_gives_the_slot_back() {
+    let run = Need {
+        claim_within: Some(Duration::from_secs(60)),
+        ..need(1)
+    };
+    let (slots, _clock) = slots(4);
+    slots.set_gauges(Some(reading(Some(10), Some(40))));
+    assert_eq!(slots.take("run1", Duration::ZERO, &run), Ok(1));
+    slots.set_gauges(Some(reading(Some(80), Some(40))));
+    let refused = slots.claim("run1", Some(7)).unwrap_err();
+    assert!(
+        refused.contains("CPU") && refused.contains("80"),
+        "{refused}"
+    );
+    assert_eq!(slots.number("run1"), None);
+    assert_eq!(slots.claim("run1", Some(7)), Ok(false));
+    slots.set_gauges(Some(reading(Some(30), Some(40))));
+    assert_eq!(slots.take("run2", Duration::ZERO, &run), Ok(1));
+    assert_eq!(slots.claim("run2", Some(7)), Ok(true));
+}
+
+/// A reconnect restores the oldest start among the slots still held: it
+/// does not move back a newer start the gate saw.
+#[test]
+fn a_restored_start_does_not_move_a_newer_one_back() {
+    let (slots, clock) = slots(4);
+    slots.set_gauges(Some(reading(Some(10), None)));
+    assert_eq!(slots.take("b1", Duration::ZERO, &need(1)), Ok(1));
+    clock.advance(Duration::from_secs(10));
+    slots.restore_start(Duration::from_secs(300));
+    assert_eq!(
+        slots.take("b2", Duration::ZERO, &need(2)),
+        Err(HeldBack::Spacing { left_secs: 20 })
+    );
+}
+
+/// A hold a restart found already claimed starts its command when its guard
+/// names the command's group: the next build waits from then.
+#[test]
+fn a_claim_of_a_recovered_hold_restarts_the_spacing() {
+    let (slots, clock) = slots(4);
+    slots.set_gauges(Some(reading(Some(10), None)));
+    slots.reserve_numbered("run1", None, need(1), None);
+    clock.advance(Duration::from_secs(40));
+    assert_eq!(slots.take("b2", Duration::ZERO, &need(2)), Ok(2));
+    clock.advance(Duration::from_secs(40));
+    assert_eq!(slots.claim("run1", Some(9)), Ok(true));
+    assert_eq!(
+        slots.take("b3", Duration::ZERO, &need(3)),
+        Err(HeldBack::Spacing { left_secs: 30 })
+    );
+}

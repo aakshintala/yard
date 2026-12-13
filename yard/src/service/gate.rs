@@ -1284,15 +1284,31 @@ impl BuildSlots {
         if !taken.keys.contains_key(key) {
             return Ok(false);
         }
+        // The first claim is the build's start: a host that went past its CPU
+        // ceiling since the slot was granted starts nothing, and the slot is
+        // given back.
+        if taken.unclaimed.contains_key(key)
+            && let Some(why) = taken
+                .gauges
+                .as_ref()
+                .and_then(|gauges| gauges.passed(Limit::Cpu))
+        {
+            taken.give_back(key);
+            self.forget(key);
+            self.changed.notify_all();
+            return Err(format!("the host is past its CPU ceiling: {why}"));
+        }
         // A claimed hold is written again when its guard names a new `pid`:
         // the command's group, once the command runs.
         if taken.unclaimed.contains_key(key) || pid.is_some() {
             if let Some((_, ledger)) = self.ledger.get() {
                 ledger.claimed(key, pid)?;
             }
-            if taken.unclaimed.remove(key).is_some() {
-                taken.started();
-            }
+            // Each claim that is kept is the command's start (or, with the
+            // group's pid, its running): the next build waits from the
+            // latest, also for a hold a restart found already claimed.
+            taken.unclaimed.remove(key);
+            taken.started();
         }
         Ok(true)
     }
@@ -1301,7 +1317,10 @@ impl BuildSlots {
     /// restart: the next start waits out what remains of its 30 seconds.
     pub fn restore_start(&self, ago: Duration) {
         let mut taken = self.lock();
-        taken.last_start = Some(taken.monotonic().as_nanos() as i128 - ago.as_nanos() as i128);
+        let at = taken.monotonic().as_nanos() as i128 - ago.as_nanos() as i128;
+        // A start the gate saw since is newer than the oldest build the store
+        // still holds a slot for: a reconnect does not move the clock back.
+        taken.last_start = Some(taken.last_start.map_or(at, |last| last.max(at)));
     }
 
     /// Whether the slot `key` holds waits for its guard to claim it.

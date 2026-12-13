@@ -60,12 +60,12 @@ impl Store {
         Ok(())
     }
 
-    /// Record that a hold's guard claimed it, running as `pid`. A hold
-    /// claimed for the first time started its build now.
+    /// Record that a hold's guard claimed it, running as `pid`: its build
+    /// started now, as each later claim (the command's group) restarts it.
     pub fn claim_slot_hold(&self, key: &str, pid: Option<i64>) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE slot_holds SET claim_by_ms = NULL, guard_pid = ?2,
-                    started_ms = COALESCE(started_ms, ?3)
+                    started_ms = ?3
              WHERE key = ?1",
             params![key, pid, self.now().0],
         )?;

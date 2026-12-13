@@ -947,6 +947,7 @@ mod tests {
         clock.advance(Duration::from_secs(12));
         let shared = Shared::new(4);
         let slots = shared.slots(&host);
+        slots.set_clock(clock.clone());
         slots.set_gauges(Some(crate::gauges::Gauges {
             cpu_pressure: Some(5),
             ..Default::default()
