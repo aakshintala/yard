@@ -139,6 +139,7 @@ impl World {
     /// `changed` and `check`.
     fn fix_says(&self, ticket: TicketId, changed: &str, check: &str) {
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "The widget drops its fourth item.".to_string(),
                 Cause::TestGap,

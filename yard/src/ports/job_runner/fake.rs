@@ -505,6 +505,7 @@ extern "C" fn remove_written() {
 fn default_output(kind: JobKind) -> JobOutput {
     match kind {
         JobKind::Review | JobKind::Behaviour => JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: Vec::new(),
         },
         JobKind::Verify => JobOutput::Verify {

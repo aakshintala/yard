@@ -489,6 +489,11 @@ pub enum JobOutput {
     /// means it approves.
     Review {
         findings: Vec<(String, Cause)>,
+        /// The places in `findings` of those the reviewer marked
+        /// `blocks_main`: the change does not fix its repo's red main
+        /// (order.md, Amendment 2026-12-12).
+        #[serde(default)]
+        blocks_main: Vec<usize>,
     },
     /// A verify: the findings that are still open; new findings on lines
     /// the fix diff changed; of the open ones, the `UNDECIDED` ones whose

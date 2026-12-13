@@ -560,6 +560,9 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
                     closed.entry(*id).or_insert(round);
                 }
             }
+            Event::FindingDeferred { finding, .. } => {
+                closed.entry(*finding).or_insert(round);
+            }
             _ => {}
         }
     }
@@ -948,6 +951,9 @@ fn step_text(event: &Event) -> Option<String> {
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
         Event::HostFiled { test, ticket } => format!("Filed {ticket} for host failure {test}"),
         Event::FindingFiled { ticket, .. } => format!("Filed {ticket} for an older finding"),
+        Event::FindingDeferred { finding, ticket } => {
+            format!("Deferred finding {} to {ticket}: main is red", finding.0)
+        }
         Event::SightingFiled { ticket, .. } => {
             format!("Filed {ticket} for a defect outside the fix")
         }

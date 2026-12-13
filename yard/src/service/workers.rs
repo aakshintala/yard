@@ -2920,6 +2920,7 @@ mod tests {
                 usage: Default::default(),
                 output: JobOutput::Review {
                     findings: Vec::new(),
+                    blocks_main: Vec::new(),
                 },
                 files: Vec::new(),
                 cut: false,

@@ -2977,7 +2977,17 @@ impl Conductor<'_> {
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
         let commit = need(&facts.head, "a commit")?.clone();
-        let brief = format!("{brief}\n\n{}", self.author_claims(ticket)?);
+        let mut brief = format!("{brief}\n\n{}", self.author_claims(ticket)?);
+        // A review of a red main's fix is told so, with main's failing
+        // checks, and marks what says the change leaves main red (order.md,
+        // Amendment 2026-12-12).
+        let asked = match self.fixing_red_main(ticket)? {
+            Some(red) => {
+                brief.push_str(&format!("\n\n{}", red_main_review(&ticket.repo, &red)));
+                true
+            }
+            None => false,
+        };
         // The code review, then the behaviour review: one per pass
         // of the loop, each recorded with its findings.
         // Then the review of a merge of main's resolution, when one
@@ -3007,7 +3017,7 @@ impl Conductor<'_> {
                     .iter()
                     .any(|node| node == SECOND_REVIEW) =>
             {
-                return self.second_review_step(at, brief);
+                return self.second_review_step(at, brief, asked);
             }
             None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
         };
@@ -3060,7 +3070,11 @@ impl Conductor<'_> {
             }
             _ => self.step_job(at, job_kind, worktree, brief, Vec::new(), Some(&commit))?,
         };
-        let JobOutput::Review { findings } = result.output else {
+        let JobOutput::Review {
+            findings,
+            blocks_main,
+        } = result.output
+        else {
             return Err(unusable(step, job_kind, result));
         };
         // The findings and `review.done` go in together, so the record
@@ -3084,16 +3098,71 @@ impl Conductor<'_> {
             event(review, findings).map(|record| recorded_by(record, by.as_deref()))
         };
         let held = self.held(ticket.id);
-        self.store
-            .record_review(held, kind, &commit, job, &findings, event)?;
+        self.store.record_review_marked(
+            held,
+            kind,
+            &commit,
+            job,
+            &findings,
+            &blocks_main,
+            !asked,
+            event,
+        )?;
+        self.defer_for_red_main(ticket)?;
         Ok(())
+    }
+
+    /// Main of `ticket`'s repo when the ticket carries the `fixes_main`
+    /// mark and main is red; `None` otherwise, and then the normal rounds
+    /// apply.
+    fn fixing_red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
+        if !ticket.fixes_main {
+            return Ok(None);
+        }
+        self.red_main(ticket)
+    }
+
+    /// While `ticket` fixes a red main, settle each open finding the
+    /// reviewer did not mark `blocks_main` as a follow-up ticket, so only
+    /// those go back to a fix (order.md, Amendment 2026-12-12). A `spec_gap`
+    /// finding is deferred the same way; one marked `blocks_main` parks as
+    /// any. Nothing is deferred while an open finding has the cause
+    /// `environment`: that verify ran on a broken host and runs again. A
+    /// finding of a review whose brief did not ask about red main (`unasked`)
+    /// is not deferred: the reviewer never assessed `blocks_main`.
+    /// How many findings it deferred.
+    fn defer_for_red_main(&self, ticket: &Ticket) -> Result<usize, Halt> {
+        let open = self.store.open_findings(ticket.id)?;
+        if open.is_empty() || self.fixing_red_main(ticket)?.is_none() {
+            return Ok(0);
+        }
+        if open
+            .iter()
+            .any(|finding| finding.cause == crate::store::Cause::Environment)
+        {
+            return Ok(0);
+        }
+        let max = self.config().title_max;
+        let deferred: Vec<(FindingId, NewTicket)> = open
+            .iter()
+            .filter(|finding| !finding.blocks_main && !finding.unasked)
+            .map(|finding| (finding.id, follow_up_ticket(ticket, finding, max)))
+            .collect();
+        if !deferred.is_empty() {
+            self.store.defer_findings(
+                self.held(ticket.id),
+                &deferred,
+                ticket.milestone.as_deref(),
+            )?;
+        }
+        Ok(deferred.len())
     }
 
     /// The `second_review` node's review: a code review by a model family
     /// none of the ticket's build, fix and first review jobs used, of a head
     /// that touches the repo's `second_review` paths. With no family left
     /// it waits as a second review does, until `role` approves.
-    fn second_review_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
+    fn second_review_step(&self, at: StepRun<'_>, brief: String, asked: bool) -> Result<(), Halt> {
         let StepRun {
             step,
             ticket,
@@ -3186,7 +3255,11 @@ impl Conductor<'_> {
             }
             Err(halt) => return Err(halt),
         };
-        let JobOutput::Review { findings } = result.output else {
+        let JobOutput::Review {
+            findings,
+            blocks_main,
+        } = result.output
+        else {
             return Err(unusable(step, JobKind::Review, result));
         };
         let kind = ReviewKind::Code;
@@ -3209,8 +3282,17 @@ impl Conductor<'_> {
             event(review, findings).map(|record| recorded_by(record, by.as_deref()))
         };
         let held = self.held(ticket.id);
-        self.store
-            .record_review(held, kind, &commit, job, &findings, event)?;
+        self.store.record_review_marked(
+            held,
+            kind,
+            &commit,
+            job,
+            &findings,
+            &blocks_main,
+            !asked,
+            event,
+        )?;
+        self.defer_for_red_main(ticket)?;
         Ok(())
     }
 
@@ -3218,6 +3300,15 @@ impl Conductor<'_> {
     fn fix_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
         let StepRun { ticket, facts, .. } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
+        // A red main's fix sends only what leaves main red to a fix: a
+        // pass that stopped after a review, or a mark set since, defers the
+        // rest here. With nothing left, the next pass moves on.
+        if facts.fix_owed.is_none()
+            && self.defer_for_red_main(ticket)? > 0
+            && self.store.open_findings(ticket.id)?.is_empty()
+        {
+            return Ok(());
+        }
         // Findings held for surveyor wait on it, not on a fix.
         let mut findings = self.store.open_findings(ticket.id)?;
         findings.retain(|finding| !facts.surveyor.contains(&finding.id));
@@ -3531,6 +3622,7 @@ impl Conductor<'_> {
         };
         self.store
             .record_verify(self.held(ticket.id), verdict, event)?;
+        self.defer_for_red_main(ticket)?;
         Ok(())
     }
 
@@ -6777,8 +6869,7 @@ impl Conductor<'_> {
             let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
             let output = match kind {
                 JobKind::Verify => reviewer_forms::verify_verdict(&handoff.form, &sent),
-                _ => reviewer_forms::review_findings(&handoff.form)
-                    .map(|findings| JobOutput::Review { findings }),
+                _ => reviewer_forms::review_output(&handoff.form),
             };
             // The form decides, as an author's `done` does: a reviewer killed
             // after recording it, while it wrote its closing text, ended its
@@ -8218,6 +8309,44 @@ fn preexisting_ticket(
         finding.body, from.id, finding.id
     );
     filed(from, filed_title(title, &finding.body, max), body)
+}
+
+/// The follow-up ticket for a finding deferred while `from` fixes a red
+/// main (order.md, Amendment 2026-12-12), linking the finding.
+fn follow_up_ticket(from: &Ticket, finding: &Finding, max: usize) -> NewTicket {
+    let body = format!(
+        "{}\n\nA review of {} found this (finding {}) while that ticket was the fix for \
+         {}'s red main. The finding did not say the change leaves main red, so it was \
+         deferred here instead of holding the fix for another round (DECISION-trial-1).",
+        finding.body, from.id, finding.id, from.repo
+    );
+    filed(from, filed_title(None, &finding.body, max), body)
+}
+
+/// The section a review of a red main's fix is given: main's failing
+/// checks, and how to mark a finding that says the change does not fix
+/// them.
+fn red_main_review(repo: &str, red: &RedMain) -> String {
+    let checks = match red.failed.is_empty() {
+        true => "no check named".to_string(),
+        false => red
+            .failed
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let at = red
+        .commit
+        .as_ref()
+        .map_or(String::new(), |commit| format!(" at {}", commit.0));
+    format!(
+        "## Main is red\n\nThis ticket is marked as the fix for {repo}'s red main. \
+         Main fails{at}: {checks}. While main is red, only a finding that says this change \
+         does not fix that failure goes back to a fix round; every other finding is filed \
+         as a follow-up ticket. Set `\"blocks_main\": true` on each finding that says \
+         the change does not fix that failure, and on no other."
+    )
 }
 
 /// The ticket for a defect a verify saw in code the fix did not touch,
