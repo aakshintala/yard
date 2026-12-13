@@ -18249,9 +18249,17 @@ fn a_ruling_on_a_failed_check_after_the_ci_wait_merged_main_starts_a_fix_with_th
             .contains(&"wait_ci.merged_main".to_string())
     );
 
+    let before = world.jobs.started().len();
     unpark_ruling(&world, ticket, "raise that entry");
     world.run(ticket);
 
+    // The first job after the unpark is the fix; a check follows it.
+    let after: Vec<JobKind> = world.jobs.started()[before..]
+        .iter()
+        .map(|spec| spec.kind)
+        .collect();
+    assert_eq!(after.first(), Some(&JobKind::Fix), "{after:?}");
+    assert!(after[1..].contains(&JobKind::Check), "{after:?}");
     let fixes = jobs_of(&world, JobKind::Fix);
     assert_eq!(fixes.len(), 1, "{:?}", world.record(ticket));
     assert!(
