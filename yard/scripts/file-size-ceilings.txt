@@ -694,8 +694,8 @@
 9813 yard/src/conductor/drive.rs
 # t-565: after merging main, Store::sleep sits on top of main's growth
 1591 yard/src/store/mod.rs
-# t-682: merged with main; the head count after the merge (t-683 verify literals sit on top of main's read-back tests)
-18623 yard/tests/end_to_end.rs
+# t-642: after merging main; this ticket removed the no_block tests, so the head count is lower than the union of ceilings
+18412 yard/tests/end_to_end.rs
 # t-714: the check's YARD_WORKTREE is made canonical where it is set, beside the other check env
 3662 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
@@ -714,6 +714,9 @@
 9434 yard/src/worker/tests.rs
 # t-350: grew with its D15-D28 fixes and the merge of main at 9a6d0814e
 12686 yard/tests/service.rs
+# t-642: the no_result ask that waits for tests, and a clean exit with STATUS: DONE but no form being no_result, are pinned beside the no_result retry test
+2828 yard/tests/job_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-544: cli.rs now holds the dispatch and the mod lines; its modules are under src/cli/. Its size at the head
 2189 yard/src/cli.rs
 # t-350: D27 lets YARD_URL and YARD_TOKEN decide before the config (run_in, send_to, send_to_within), on top of main's split
