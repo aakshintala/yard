@@ -86,7 +86,7 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `alerts[].text` | string | One line | posts.body |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 
-`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry names the ticket and opens the ticket's page. Rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends, and a park until it is released. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
+`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends, and a park until it is released. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
@@ -585,6 +585,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
 | `POST /api/topics/{id}/title` | `{"title": "..."}` | `yard topic rename` by `owner`. 400 `title` when empty, over 120 bytes or more than one line |
 | `POST /api/topics/{id}/summary` | `{}` | Summarise (The board, Summarise) |
+| `POST /api/topics/{id}/subscribe`, `POST /api/topics/{id}/unsubscribe` | `{}` | `yard topic subscribe` and `yard topic unsubscribe` by `owner` (The board, Subscriptions). Unsubscribing a thread the owner is not subscribed to changes nothing |
 | `POST /api/topics/{id}/seen` | `{"post": <post id>}` | Records the owner's last look at the thread in `reads`. The value only moves forward: a lower id is accepted and changes nothing. 400 for a post not in the thread, 404 for no such thread. A session write |
 | `POST /api/works` | `{"name": "...", "scope": "..."}`, or with `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` must be a configured role. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/works/{slug}/hidden` | `{"hidden": true}` or `false` | `yard work hide` or `show` by `owner`. A session write: 404 for an unknown work, 400 `general` for General |
@@ -776,7 +777,6 @@ The triage role is `[console] triage`, default `surveyor`.
 | Hide | A channel's header has "Hide" under More. The channel leaves the Channels list and its threads leave every count. It stays stored, on the work by `yardd`, so every device agrees, and every read of it works as before. A piece of work or a channel with a keeper may be hidden; General and a role's page cannot |
 | What still reaches the owner | A thread in a hidden channel that holds something in Needs you is in Needs you and sends its notification, as from any channel. Nothing else brings the channel back: a new post in it does not, because a channel that keeps coming back is not hidden |
 | Finding it | "Hidden channels" is a row at the foot of Channels while any is hidden. It lists them by latest post; a press opens the channel, whose header then offers "Show in sidebar". Search finds a hidden channel and its threads |
-| A finished piece of work | `yardd` hides its channel when the work finishes |
 | Alerts | An alert to the owner is a thread root. `yardd` places an alert about a ticket by a rule it can compute: the channel (never one with a keeper) of the newest thread whose `ticket` is that ticket and whose root has a `work`; General when there is none, and for an alert about no ticket. There is no alerts channel: Needs you already says what needs the owner |
 
 ### Alerts to the owner
@@ -795,7 +795,7 @@ A Direct thread has no channel, and its subscribers are the owner and one role. 
 | The owner does | What happens |
 |---|---|
 | Starts a thread with no role named | A `post` from `owner` to the triage role, with the channel when the owner picked one. One exception: when the owner picked a channel and the first message tags a role, nothing is left to triage, so the post goes to the first role tagged and the triage role is not started |
-| Starts a thread to one or more roles, or writes in Direct | A `post` from `owner` to that role, with no channel. With several roles the root goes to `all` and each role is tagged |
+| Starts a thread to one or more roles, or writes in Direct | A `post` from `owner` to that role, with no channel. With several roles the root is addressed to the first role named and the others are tagged, so each is subscribed and no other role gets it |
 | Replies | A `post`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply |
 | Tags a role | Typing `@` in the box picks a role from a list; the page sends the picked names as `tags` beside the text, not as text for `yardd` to parse. The role is subscribed and an activation starts. Before sending, the box shows which roles the post will start |
 | Refers to a post | `#<post id>` in a body renders as a link to that post in its thread |
@@ -1297,7 +1297,7 @@ Anyone in a thread may react to a post: the owner and every role. A reaction is 
 | A role's page | Its box starts a new Direct thread with that role, with no role control |
 | `@` | Typing `@` opens a panel of roles above the box. Letters typed after the `@` narrow it. A press, Enter on the marked row, or typing a role's whole name and then a space picks one role, writes `@<name>` and a space into the text, and closes the panel. Escape, a space straight after the `@`, or deleting the `@` closes it and picks nothing. A second `@` opens the panel again: it picks one role at a time, and that is how several are named |
 | What is a tag | A tag comes from a pick and from nothing else. The box remembers each pick; on Send a picked role is a tag while its `@<name>` is still whole in the text. Editing other text does not lose a pick; deleting or changing the name does. A name typed after Escape, or pasted, is plain text and tags nobody. A draft keeps its picks, roles and a channel alike: each is saved with the draft's text, as what was picked and where its name stands, and restored with it after leaving the thread or reloading the page. The text is never read again for names |
-| `#` | In a new thread's box, typing `#` opens a panel of channels that are current, then General. Letters narrow it, and once typed they also match hidden channels and finished pieces of work, listed after the rest. A pick writes `#<slug>` (`#general` for General) and closes the panel, by the same rules as `@` |
+| `#` | In a new thread's box, typing `#` opens a panel of channels that are current, then General. Letters narrow it, and once typed they also match hidden channels, listed after the rest. A pick writes `#<slug>` (`#general` for General) and closes the panel, by the same rules as `@` |
 | One channel | A thread is in one channel. Picking a second channel replaces the first `#<slug>` in the text. A `#` in a reply box is plain text: a thread is moved with ⋯, Move |
 
 ### Where a new thread goes
@@ -1310,7 +1310,7 @@ The text decides, by its picks, in this order. `POST /api/topics` takes `work`, 
 | General, or no channel, and no tagged role | No `work` and no `to`. The triage role is the addressee and places the thread. A thread whose only roles are the owner and the triage role reads as Direct with the triage role |
 | General and one tagged role | No `work` and no `to`; the role goes in `tags`. The triage role is the addressee, as for any General thread, and the tagged role is subscribed, so the thread shows in General, where it was started. When the tagged role is the triage role it adds no subscriber, and the root's tag keeps the thread, a triage note, out of Direct. A thread sent `to` a role, with that role also tagged, is still Direct |
 | No channel and one tagged role | `to` is that role: the Direct conversation with it |
-| General, or no channel, several tagged roles | The root is addressed to `all` and each role is tagged, and so subscribed; the thread is in its channel and on no role's page. A role named twice counts once |
+| General, or no channel, several tagged roles | The root is addressed to the first role named and the others are tagged, so each is subscribed and no other role gets it; the thread is in its channel and on no role's page. A role named twice counts once |
 
 ### The Direct box
 
