@@ -103,7 +103,8 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
 /// The squash commit's message (descriptions.md, section 4a): `template`
 /// filled with the link line and the `CHANGED:` and `CHECK:` blocks only,
 /// so it shows them where and under what text the PR body does, and
-/// nothing else of the body. Closing keywords in the blocks are made plain
+/// nothing else of the body: text the template holds for another part is
+/// cut with that part. Closing keywords in the blocks are made plain
 /// as in the body, so only the link line closes an issue, and no branch
 /// commit's message reaches main's log.
 pub fn squash_message(template: &PrTemplate, parts: &Parts<'_>) -> String {
@@ -112,7 +113,7 @@ pub fn squash_message(template: &PrTemplate, parts: &Parts<'_>) -> String {
         text,
         headless: false,
     };
-    template.fill(
+    template.keeping(&["link", "changed", "check"]).fill(
         |name| match name {
             "link" => text(parts.link.clone().unwrap_or_default()),
             "changed" => text(block(&parts.changed)),
@@ -415,6 +416,22 @@ mod tests {
             squash_message(&around, &full_parts()),
             "Closes #4\n\nChecked by: - `cargo test widget`: 3 pass done"
         );
+    }
+
+    #[test]
+    fn text_a_template_holds_for_an_excluded_part_stays_out_of_the_squash_message() {
+        let template = PrTemplate::parse(
+            "{link}\n\n## Problem\nInternal problem details\n{problem}\n\n\
+             ## Notes\nMore internal text\n\n## What changed\n{changed}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            squash_message(&template, &full_parts()),
+            "Closes #4\n\n## What changed\n- The widget holds three.\n- It fixes `#9`."
+        );
+        // The PR body keeps all of it.
+        let body = render(&template, &full_parts());
+        assert!(body.contains("Internal problem details"), "{body}");
     }
 
     #[test]
