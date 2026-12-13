@@ -934,7 +934,10 @@ fn a_retry_survives_a_tick_whose_key_cannot_be_read() {
     let good = std::fs::read(&path).unwrap();
     std::fs::write(&path, b"short").unwrap();
     bench.pass(Duration::from_secs(30));
-    assert!(bench.pusher.tick(&bench.store).is_err(), "the key is corrupt");
+    assert!(
+        bench.pusher.tick(&bench.store).is_err(),
+        "the key is corrupt"
+    );
     std::fs::write(&path, good).unwrap();
     assert_eq!(bench.tick().len(), 1, "the retry is still queued");
 }
