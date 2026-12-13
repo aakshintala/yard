@@ -13691,14 +13691,27 @@ fn a_park_names_the_cause_of_the_stopping_job_then_of_the_reason_then_its_headli
         cause(ticket),
         "The machine or a tool failed, not the change"
     );
-    // The job's handoff, stored as `yard job end` stores it, gives its summary.
-    let job = world.store.jobs(ticket).unwrap().pop().unwrap();
-    let form = serde_json::json!({"summary": "the box was overloaded"});
+    // A job that ended through `yard job end` with a summary, then a stop: the
+    // notice and the row name that summary.
+    let said = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(said, "lane-host").unwrap();
+    let job = world.store.new_job(run, said, JobKind::Build).unwrap();
+    let form = serde_json::json!({
+        "blocked": {"kind": "environment", "details": "cargo was killed."},
+        "summary": "the box was overloaded"});
     world
         .store
-        .insert_handoff(job.id, ticket, "build", "blocked", &form)
+        .end_job_with_form(said, Some(&job.key), &job.key, "blocked", &form.to_string())
         .unwrap();
-    assert_eq!(cause(ticket), "the box was overloaded");
+    world
+        .store
+        .append_event(
+            said,
+            "parked",
+            &serde_json::json!({"step": "build", "reason": "environment", "seen": "x", "logs": []}),
+        )
+        .unwrap();
+    assert_eq!(cause(said), "the box was overloaded");
 
     // A park no job wrote names what the stop recorded: the short commit.
     let waiting = no_checks_at_the_pushed_head(&world);

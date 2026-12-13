@@ -41,7 +41,6 @@ system "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "running" 374 42 47 20 bg=#e0e0e0 ink=#606060
 - "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
-- "!" 341 -573 3 12 empty
 - "Yard is running, with 6 things to watch." 358 -577 806 21 empty
 - "✓" 338 -539 10 12 empty
 - "yardd up 6 h 20 min" 355 -539 104 12 empty
@@ -55,19 +54,14 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "!" 353 -473 3 12 empty
 - "mac is past its disk guard" 372 -474 780 20 empty
 - "No new lane starts there until it is back under." 372 -452 780 12 empty
-- "!" 353 -423 3 12 empty
 - "t-49 is running longer than it should" 372 -424 780 20 empty
 - "It holds its lane until it ends." 372 -402 780 12 empty
-- "!" 353 -373 3 12 empty
 - "github" 372 -374 780 20 empty
 - "Switchyard has it; t-41, t-49 wait on it." 372 -352 780 12 empty
-- "!" 353 -323 3 12 empty
 - "Failed: test (run 7 on ubuntu-latest)." 372 -324 780 20 empty
 - "Flywheel has it; t-39 wait on it." 372 -302 780 12 empty
-- "!" 353 -273 3 12 empty
 - "3 tickets wait for Design to start them" 372 -274 780 20 empty
 - "Since 2 Dec 09:50." 372 -252 780 12 empty
-- "!" 353 -223 3 12 empty
 - "A topic waits for Surveyor to triage it" 372 -224 780 20 empty
 - "Since 2 Dec 10:06." 372 -202 780 12 empty
 - "Machines" 336 -166 65 21 empty
@@ -90,7 +84,6 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "✓" 838 -85 10 12 empty
 - "6 GB free" 855 -85 49 12 empty
 - "0.1.0, 2 threads" 944 -93 139 12 empty
-- "!" 949 -78 3 12 empty
 - "token expires in 3 days" 963 -78 120 12 empty
 - "Work" 336 -48 35 21 empty
 - "4 running, 2 parked, 3 waiting" 379 -43 524 12 empty

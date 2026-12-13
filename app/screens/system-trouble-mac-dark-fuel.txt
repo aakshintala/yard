@@ -41,7 +41,6 @@ system "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 - "running" 374 42 47 20 bg=#202020 ink=#a0a0a0
 - "⋯" 1163 42 9 20 bg=#202020 ink=#e0e0e0
 system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
-- "!" 341 22 3 12 bg=#202020 ink=#202020
 - "Yard is running, with 7 things to watch." 358 17 806 21 bg=#202020 ink=#202020
 - "✓" 338 55 10 12 bg=#202020 ink=#e0e0e0
 - "yardd up 6 h 20 min" 355 55 104 12 bg=#202020 ink=#e0e0e0
@@ -51,7 +50,6 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "backup 38 h ago" 605 55 87 12 bg=#202020 ink=#202020
 - "!" 710 55 3 12 bg=#202020 ink=#202020
 - "1 of 2 machines connected" 723 55 139 12 bg=#202020 ink=#202020
-- "!" 880 55 3 12 bg=#202020 ink=#202020
 - "Surveyor silent 1 h 20 min" 894 55 133 12 bg=#202020 ink=#202020
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 84 828 12 bg=#202020 ink=#808080
 - "!" 353 121 3 12 bg=#e08080 ink=#202020
@@ -66,13 +64,10 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "!" 353 271 3 12 bg=#e08080 ink=#202020
 - "Last night's backup failed" 372 270 780 20 bg=#202020 ink=#e0e0e0
 - "The last good one to second disk is 38 h old." 372 292 780 12 bg=#202020 ink=#a0a0a0
-- "!" 353 321 3 12 bg=#e0a020 ink=#202020
 - "t-49 is running longer than it should" 372 320 780 20 bg=#202020 ink=#e0e0e0
 - "It holds its lane until it ends." 372 342 780 12 bg=#202020 ink=#a0a0a0
-- "!" 353 371 3 12 bg=#e0a020 ink=#202020
 - "3 tickets wait for Design to start them" 372 370 780 20 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 09:50." 372 392 780 12 bg=#202020 ink=#a0a0a0
-- "!" 353 421 3 12 bg=#e0a020 ink=#202020
 - "A topic waits for Surveyor to triage it" 372 420 780 20 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 10:06." 372 442 780 12 bg=#202020 ink=#a0a0a0
 - "Machines" 336 478 65 21 bg=#202020 ink=#e0e0e0

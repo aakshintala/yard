@@ -5,7 +5,6 @@ back "" 16 12 55 24 bg=#c0c0c0 ink=#202020 label="Back"
 - "running" 137 14 47 20 bg=#c0c0c0 ink=#404040
 - "⋯" 353 14 9 20 bg=#c0c0c0 ink=#202020
 system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
-- "!" 21 53 3 12 bg=#604000 ink=#c0c0c0
 - "Yard is running, with 6 things to watch." 38 48 336 21 bg=#c0c0c0 ink=#202020
 - "✓" 18 86 10 12 bg=#006020 ink=#c0c0c0
 - "yardd up 6 h 20 min" 35 86 104 12 bg=#c0c0c0 ink=#202020
@@ -19,10 +18,8 @@ system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "!" 33 178 3 12 bg=#802020 ink=#c0c0c0
 - "mac is past its disk guard" 52 177 310 20 bg=#c0c0c0 ink=#202020
 - "No new lane starts there until it is back under." 52 199 310 12 bg=#c0c0c0 ink=#404040
-- "!" 33 228 3 12 bg=#604000 ink=#c0c0c0
 - "t-49 is running longer than it should" 52 227 310 20 bg=#c0c0c0 ink=#202020
 - "It holds its lane until it ends." 52 249 310 12 bg=#c0c0c0 ink=#404040
-- "!" 33 278 3 12 bg=#604000 ink=#c0c0c0
 - "github" 52 277 310 20 bg=#c0c0c0 ink=#202020
 - "Switchyard has it; t-41, t-49 wait on it." 52 299 310 12 bg=#c0c0c0 ink=#404040
 - "box" 16 514 358 20 bg=#e0e0e0 ink=#202020
@@ -48,89 +45,88 @@ system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "6 GB free" 84 638 49 12 bg=#c0c0c0 ink=#202020
 - "Worker" 145 638 38 12 bg=#c0c0c0 ink=#606060
 - "0.1.0, 2 threads" 189 630 139 12 bg=#c0c0c0 ink=#404040
-- "!" 194 645 3 12 bg=#604000 ink=#c0c0c0
 - "token expires in 3 days" 208 645 120 12 bg=#c0c0c0 ink=#202020
 - "Work" 16 674 35 21 bg=#c0c0c0 ink=#202020
 - "4 running, 2 parked, 3 waiting" 59 679 315 12 bg=#c0c0c0 ink=#404040
 - "Running 4" 28 705 63 20 bg=#c0c0c0 ink=#202020
 - "Parked 2" 117 705 55 20 bg=#c0c0c0 ink=#202020
 - "Waiting 3" 198 705 58 20 bg=#c0c0c0 ink=#202020
-- "t-41" 16 753 44 12 bg=#c0c0c0 ink=#404040
-- "Console 45: System: what is running" 70 739 185 40 under the bar
-- "building" 265 753 41 12 bg=#c0c0c0 ink=#404040
-- "box" 316 753 19 12 bg=#c0c0c0 ink=#404040
-- "0 min" 345 753 29 12 bg=#c0c0c0 ink=#404040
-- "t-49" 16 803 44 12 under the bar
-- "Console 46: System: the page" 70 789 180 40 under the bar
-- "in review" 260 803 46 12 under the bar
-- "box" 316 803 19 12 under the bar
-- "0 min" 345 803 29 12 under the bar
-- "t-39" 16 853 44 12 empty
-- "Retry the flaky upload test" 70 839 158 40 under the bar
-- "waiting on CI" 238 853 68 12 empty
-- "box" 316 853 19 12 empty
-- "0 min" 345 853 29 12 empty
-- "t-44" 16 903 44 12 empty
-- "Lane cap per host" 70 889 103 40 empty
-- "fixing 2 review findings" 183 903 121 12 empty
-- "mac" 313 903 22 12 empty
-- "0 min" 345 903 29 12 empty
-- "Fuel" 16 949 28 21 empty
-- "0 of 4 run out before their reset" 52 954 322 12 empty
-- "Codex" 16 978 90 20 empty
-- "31% left" 116 982 64 12 empty
-- "resets Fri 00:00" 190 982 82 12 empty
-- "Claude" 16 1006 90 20 empty
-- "58% left" 116 1010 64 12 empty
-- "resets Mon 09:00" 190 1010 92 12 empty
-- "OpenCode" 16 1034 90 20 empty
-- "74% left" 116 1038 64 12 empty
-- "resets in 3 h" 190 1038 64 12 empty
-- "Muse" 16 1062 90 20 empty
-- "88% left" 116 1066 64 12 empty
-- "resets Dec 14" 190 1066 70 12 empty
-- "Answers recorded for you" 16 1098 358 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 1135 358 48 empty
-confirm-D-131-1 "" 16 1199 358 210 empty
-- "May I rotate the deploy key for the docs repo?" 28 1211 334 20 empty
-- "Yes, rotate the deploy key." 28 1239 334 22 empty
-- "Covers" 28 1269 96 40 empty
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 1269 226 40 empty
-- "Lasts" 28 1317 96 20 empty
-- "Once" 136 1317 226 20 empty
-- "Recorded by" 28 1345 96 20 empty
-- "Coordinator, said 2 Dec 11:30" 136 1345 226 20 empty
-confirm-D-131-1-yes "" 28 1373 74 24 empty label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 40 1375 50 20 empty
-confirm-D-131-1-no "" 110 1373 116 24 empty label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 122 1375 92 20 empty
-- "Ship t-118 with the flag, or without it?" 28 1437 334 20 empty
-- "Yes, ship it without the flag." 28 1465 334 22 empty
-- "Covers" 28 1496 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1496 226 40 empty
-- "Lasts" 28 1544 96 20 empty
-- "Once" 136 1544 226 20 empty
-- "Recorded by" 28 1572 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1572 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1600 334 20 empty
-- "Which disk should nightly backups go to?" 28 1660 334 20 empty
-- "Use the second disk for backups." 28 1688 334 22 empty
-- "Covers" 28 1718 96 40 empty
-- "pointing nightly backups at the second disk." 136 1718 226 40 empty
-- "Lasts" 28 1766 96 20 empty
-- "Once" 136 1766 226 20 empty
-- "Recorded by" 28 1794 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1794 226 20 empty
-- "Not what I said" 28 1822 334 20 empty
-- "Do docs-only tickets need your look before merging?" 28 1882 334 20 empty
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 1910 334 45 empty
-- "Covers" 28 1963 96 40 empty
-- "merging docs-only tickets once their checks are green." 136 1963 226 40 empty
-- "Lasts" 28 2011 96 40 empty
-- "Standing, until the docs move to their own repo" 136 2011 226 40 empty
-- "Recorded by" 28 2059 96 20 empty
-- "Surveyor, said 10 Sep 00:26" 136 2059 226 20 empty
-- "Holds" 28 2087 334 20 empty
+- "t-41" 16 743 44 12 bg=#c0c0c0 ink=#404040
+- "Console 45: System: what is running" 70 739 304 20 bg=#c0c0c0 ink=#202020
+- "building" 70 761 41 12 bg=#c0c0c0 ink=#404040
+- "box" 121 761 19 12 bg=#c0c0c0 ink=#404040
+- "0 min" 150 761 29 12 bg=#c0c0c0 ink=#404040
+- "t-49" 16 787 44 12 under the bar
+- "Console 46: System: the page" 70 783 304 20 under the bar
+- "in review" 70 805 46 12 under the bar
+- "box" 126 805 19 12 under the bar
+- "0 min" 156 805 29 12 under the bar
+- "t-39" 16 831 44 12 under the bar
+- "Retry the flaky upload test" 70 827 304 20 under the bar
+- "waiting on CI" 70 849 68 12 empty
+- "box" 148 849 19 12 empty
+- "0 min" 177 849 29 12 empty
+- "t-44" 16 875 44 12 empty
+- "Lane cap per host" 70 871 304 20 empty
+- "fixing 2 review findings" 70 893 121 12 empty
+- "mac" 201 893 22 12 empty
+- "0 min" 233 893 29 12 empty
+- "Fuel" 16 925 28 21 empty
+- "0 of 4 run out before their reset" 52 930 322 12 empty
+- "Codex" 16 954 90 20 empty
+- "31% left" 116 958 64 12 empty
+- "resets Fri 00:00" 190 958 82 12 empty
+- "Claude" 16 982 90 20 empty
+- "58% left" 116 986 64 12 empty
+- "resets Mon 09:00" 190 986 92 12 empty
+- "OpenCode" 16 1010 90 20 empty
+- "74% left" 116 1014 64 12 empty
+- "resets in 3 h" 190 1014 64 12 empty
+- "Muse" 16 1038 90 20 empty
+- "88% left" 116 1042 64 12 empty
+- "resets Dec 14" 190 1042 70 12 empty
+- "Answers recorded for you" 16 1074 358 21 empty
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 1111 358 48 empty
+confirm-D-131-1 "" 16 1175 358 210 empty
+- "May I rotate the deploy key for the docs repo?" 28 1187 334 20 empty
+- "Yes, rotate the deploy key." 28 1215 334 22 empty
+- "Covers" 28 1245 96 40 empty
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 1245 226 40 empty
+- "Lasts" 28 1293 96 20 empty
+- "Once" 136 1293 226 20 empty
+- "Recorded by" 28 1321 96 20 empty
+- "Coordinator, said 2 Dec 11:30" 136 1321 226 20 empty
+confirm-D-131-1-yes "" 28 1349 74 24 empty label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 40 1351 50 20 empty
+confirm-D-131-1-no "" 110 1349 116 24 empty label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 122 1351 92 20 empty
+- "Ship t-118 with the flag, or without it?" 28 1413 334 20 empty
+- "Yes, ship it without the flag." 28 1441 334 22 empty
+- "Covers" 28 1472 96 40 empty
+- "merging t-118 without the feature flag, for t-118 only." 136 1472 226 40 empty
+- "Lasts" 28 1520 96 20 empty
+- "Once" 136 1520 226 20 empty
+- "Recorded by" 28 1548 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 136 1548 226 20 empty
+confirm-state-D-118-2 "Holds" 28 1576 334 20 empty
+- "Which disk should nightly backups go to?" 28 1636 334 20 empty
+- "Use the second disk for backups." 28 1664 334 22 empty
+- "Covers" 28 1694 96 40 empty
+- "pointing nightly backups at the second disk." 136 1694 226 40 empty
+- "Lasts" 28 1742 96 20 empty
+- "Once" 136 1742 226 20 empty
+- "Recorded by" 28 1770 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 136 1770 226 20 empty
+- "Not what I said" 28 1798 334 20 empty
+- "Do docs-only tickets need your look before merging?" 28 1858 334 20 empty
+- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 1886 334 45 empty
+- "Covers" 28 1939 96 40 empty
+- "merging docs-only tickets once their checks are green." 136 1939 226 40 empty
+- "Lasts" 28 1987 96 40 empty
+- "Standing, until the docs move to their own repo" 136 1987 226 40 empty
+- "Recorded by" 28 2035 96 20 empty
+- "Surveyor, said 10 Sep 00:26" 136 2035 226 20 empty
+- "Holds" 28 2063 334 20 empty
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#202020
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#202020 label="Home"
 - "⌂" 56 792 9 21 bg=#a0a0a0 ink=#202020

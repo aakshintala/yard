@@ -41,7 +41,6 @@ system "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 - "running" 374 42 47 20 bg=#202020 ink=#a0a0a0
 - "⋯" 1163 42 9 20 bg=#202020 ink=#e0e0e0
 system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
-- "!" 341 81 3 12 bg=#e0a020 ink=#202020
 - "Yard is running, with 6 things to watch." 358 76 806 21 bg=#202020 ink=#e0e0e0
 - "✓" 338 114 10 12 bg=#60c080 ink=#202020
 - "yardd up 6 h 20 min" 355 114 104 12 bg=#202020 ink=#e0e0e0
@@ -55,19 +54,14 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "!" 353 180 3 12 bg=#e08080 ink=#202020
 - "mac is past its disk guard" 372 179 780 20 bg=#202020 ink=#e0e0e0
 - "No new lane starts there until it is back under." 372 201 780 12 bg=#202020 ink=#a0a0a0
-- "!" 353 230 3 12 bg=#e0a020 ink=#202020
 - "t-49 is running longer than it should" 372 229 780 20 bg=#202020 ink=#e0e0e0
 - "It holds its lane until it ends." 372 251 780 12 bg=#202020 ink=#a0a0a0
-- "!" 353 280 3 12 bg=#e0a020 ink=#202020
 - "github" 372 279 780 20 bg=#202020 ink=#e0e0e0
 - "Switchyard has it; t-41, t-49 wait on it." 372 301 780 12 bg=#202020 ink=#a0a0a0
-- "!" 353 330 3 12 bg=#e0a020 ink=#202020
 - "Failed: test (run 7 on ubuntu-latest)." 372 329 780 20 bg=#202020 ink=#e0e0e0
 - "Flywheel has it; t-39 wait on it." 372 351 780 12 bg=#202020 ink=#a0a0a0
-- "!" 353 380 3 12 bg=#e0a020 ink=#202020
 - "3 tickets wait for Design to start them" 372 379 780 20 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 09:50." 372 401 780 12 bg=#202020 ink=#a0a0a0
-- "!" 353 430 3 12 bg=#e0a020 ink=#202020
 - "A topic waits for Surveyor to triage it" 372 429 780 20 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 10:06." 372 451 780 12 bg=#202020 ink=#a0a0a0
 - "Machines" 336 487 65 21 bg=#202020 ink=#e0e0e0
@@ -90,7 +84,6 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "✓" 838 568 10 12 bg=#60c080 ink=#202020
 - "6 GB free" 855 568 49 12 bg=#202020 ink=#e0e0e0
 - "0.1.0, 2 threads" 944 560 139 12 bg=#202020 ink=#a0a0a0
-- "!" 949 575 3 12 bg=#e0a020 ink=#202020
 - "token expires in 3 days" 963 575 120 12 bg=#202020 ink=#e0e0e0
 - "Work" 336 606 35 21 bg=#202020 ink=#e0e0e0
 - "4 running, 2 parked, 3 waiting" 379 610 524 12 bg=#202020 ink=#a0a0a0

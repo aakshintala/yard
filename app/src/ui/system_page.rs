@@ -2,7 +2,8 @@
 //! facts line, Needs attention, Machines, Work and Fuel, and the page `yardd` not answering
 //! leaves. The head and its Pause sheet are in `pause.rs`; the confirm cards in `system.rs`.
 
-use rune::{El, col, el, row, text};
+use rune::shape::Shape;
+use rune::{El, FillRule, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::system::{List, System};
@@ -33,12 +34,25 @@ impl Mark {
     }
 }
 
-/// The mark: a disc holding a check or "!", a triangle's stand-in holding "!", a grey disc holding
-/// two bars, or a hollow ring holding a check. Its word is its accessible name.
+/// The triangle of a Watch mark in a 24 by 24 box, with the "!" cut out of it: even-odd fill leaves
+/// the bar and the dot as the page behind, which the warning colour stands out from.
+const WATCH: &str =
+    "M12 2.5 L22.5 21.5 L1.5 21.5 Z M10.5 8.5 H13.5 V14.5 H10.5 Z M10.5 16.5 H13.5 V19.5 H10.5 Z";
+
+/// The mark: a disc holding a check or "!", a triangle holding "!", a grey disc holding two bars,
+/// or a hollow ring holding a check. Its word is its accessible name.
 pub(super) fn mark(m: Mark, k: &Kit) -> El {
     let (fill, sign, ink) = match m {
         Mark::Good => (Some(k.c.success.fg), "✓", k.c.bg_base),
-        Mark::Watch => (Some(k.c.warning.fg), "!", k.c.bg_base),
+        Mark::Watch => {
+            return el().w(14.0).h(14.0).role("img").label(m.word()).shape(
+                Shape::new().view_box(24.0, 24.0).fill_svg_with(
+                    WATCH,
+                    FillRule::EvenOdd,
+                    k.c.warning.fg,
+                ),
+            );
+        }
         Mark::Bad => (Some(k.c.danger.fg), "!", k.c.bg_base),
         Mark::Paused => (Some(k.c.text_faint), "‖", k.c.bg_base),
         Mark::Known => (None, "✓", k.c.text_faint),
@@ -46,7 +60,7 @@ pub(super) fn mark(m: Mark, k: &Kit) -> El {
     let mut out = el()
         .w(14.0)
         .h(14.0)
-        .radius(if m == Mark::Watch { 3.0 } else { 7.0 })
+        .radius(7.0)
         .center()
         .role("img")
         .label(m.word())
@@ -933,22 +947,28 @@ fn ready(sys: &client::System) -> Vec<&client::Waiting> {
     sys.waiting.iter().filter(|w| w.kind == "ready").collect()
 }
 
-fn work_row(key: String, ticket: &str, title: &str, rest: Vec<String>, k: &Kit) -> El {
+/// A work row: the ticket, its title and what is known of it. Under 900 points the cause, taker
+/// and age take a line of their own under the title, wrapping there, so the title keeps the width
+/// that is left of the ticket's number (console-api.md, the phone's reflow).
+fn work_row(
+    key: String,
+    ticket: &str,
+    title: &str,
+    rest: Vec<String>,
+    narrow: bool,
+    k: &Kit,
+) -> El {
     let id = ticket.to_owned();
-    let mut r = row()
-        .key(key)
+    let number = k.text_size(44.0);
+    let mut head = row()
         .w_full()
         .gap(10.0)
-        .py(4.0)
         .center_y()
-        .role("button")
-        .label(format!("{ticket} {title}"))
-        .on_press(opener(Opens::Ticket(id)))
         .child(
             text(ticket.to_owned())
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted)
-                .w(k.text_size(44.0)),
+                .w(number),
         )
         .child(
             text(title.to_owned())
@@ -958,14 +978,45 @@ fn work_row(key: String, ticket: &str, title: &str, rest: Vec<String>, k: &Kit) 
                 .grow(1.0)
                 .min_w(0.0),
         );
-    for part in rest {
-        r = r.child(text(part).font(k.ty.small).color(k.c.text_muted).wrap());
+    let parts = rest
+        .into_iter()
+        .map(|part| text(part).font(k.ty.small).color(k.c.text_muted).wrap());
+    let outer = col()
+        .key(key)
+        .w_full()
+        .py(4.0)
+        .role("button")
+        .label(format!("{ticket} {title}"))
+        .on_press(opener(Opens::Ticket(id)));
+    if narrow {
+        let mut line = row()
+            .w_full()
+            .min_w(0.0)
+            .pl(number + 10.0)
+            .gap(10.0)
+            .flex_wrap();
+        for part in parts {
+            line = line.child(part);
+        }
+        outer.gap(2.0).child(head).child(line)
+    } else {
+        for part in parts {
+            head = head.child(part);
+        }
+        outer.child(head)
     }
-    r
 }
 
 /// Work: the three counts and a switch between the lists, Running first.
-fn work(s: &System, sys: &client::System, now: i64, down: Option<i64>, at: i64, k: &Kit) -> El {
+fn work(
+    s: &System,
+    sys: &client::System,
+    now: i64,
+    down: Option<i64>,
+    at: i64,
+    narrow: bool,
+    k: &Kit,
+) -> El {
     let parked = parked(sys);
     let ready = ready(sys);
     let counts = [
@@ -1014,6 +1065,7 @@ fn work(s: &System, sys: &client::System, now: i64, down: Option<i64>, at: i64, 
                     &r.ticket,
                     &r.title,
                     rest,
+                    narrow,
                     k,
                 ));
             }
@@ -1032,6 +1084,7 @@ fn work(s: &System, sys: &client::System, now: i64, down: Option<i64>, at: i64, 
                     &w.ticket,
                     &w.title,
                     rest,
+                    narrow,
                     k,
                 ));
             }
@@ -1051,6 +1104,7 @@ fn work(s: &System, sys: &client::System, now: i64, down: Option<i64>, at: i64, 
                     &w.ticket,
                     &w.title,
                     vec![why],
+                    narrow,
                     k,
                 ));
             }
@@ -1254,7 +1308,7 @@ pub(super) fn page(
         out.push(attention_card(sys, now, k));
     }
     out.push(machines(sys, wide, down, at, k));
-    out.push(work(s, sys, now, down, at, k));
+    out.push(work(s, sys, now, down, at, device.pane[0] < super::WIDE, k));
     out.push(fuel(sys, now, wide, down, at, k));
     out
 }

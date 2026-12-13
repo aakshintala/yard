@@ -733,4 +733,4 @@
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
 # t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
-19279 yard/tests/end_to_end.rs
+19292 yard/tests/end_to_end.rs

@@ -204,6 +204,23 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
 /// `ParkReport`, which has no summary, and the owner is the taker.
 fn stopped(world: &World, title: &str, reason: ParkReason, seen: &str) -> TicketId {
     let id = ticket(world, title, &[]);
+    stop_at(world, id, reason, seen)
+}
+
+/// `stopped`, after a job that ended `blocked` with `summary` (see `handoff`).
+fn stopped_by_job(
+    world: &World,
+    title: &str,
+    reason: ParkReason,
+    seen: &str,
+    summary: &str,
+) -> TicketId {
+    let id = ticket(world, title, &[]);
+    handoff(world, id, summary);
+    stop_at(world, id, reason, seen)
+}
+
+fn stop_at(world: &World, id: TicketId, reason: ParkReason, seen: &str) -> TicketId {
     let report = ParkReport {
         step: Step::Build,
         reason,
@@ -218,18 +235,21 @@ fn stopped(world: &World, title: &str, reason: ParkReason, seen: &str) -> Ticket
     id
 }
 
-/// The handoff of a job that ran on `ticket`, as `yard job end` stores it.
+/// The job that stopped `ticket`: it ended `blocked` with `summary`, as `yard job
+/// end` records it, before the conductor parked the ticket.
 fn handoff(world: &World, ticket: TicketId, summary: &str) {
     let run = world.store.start_run(ticket, "lane-host").unwrap();
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let form = json!({"blocked": {"kind": "environment", "details": "cargo was killed."},
+        "summary": summary});
     world
         .store
-        .insert_handoff(
-            job.id,
+        .end_job_with_form(
             ticket,
-            "build",
+            Some(&job.key),
+            &job.key,
             "blocked",
-            &json!({"summary": summary}),
+            &form.to_string(),
         )
         .unwrap();
 }
@@ -241,10 +261,22 @@ fn handoff(world: &World, ticket: TicketId, summary: &str) {
 #[test]
 fn api_system_waiting_park_carries_the_reason_and_the_cause() {
     let world = world("system-park-cause", Duration::from_secs(5));
-    let said = stopped(&world, "Said why", ParkReason::Environment, "no space left");
-    handoff(&world, said, "the box was overloaded");
-    let silent = stopped(&world, "Said nothing", ParkReason::Environment, "x");
-    handoff(&world, silent, "  ");
+    let said = stopped_by_job(
+        &world,
+        "Said why",
+        ParkReason::Environment,
+        "no space left",
+        "the box was overloaded",
+    );
+    // An earlier job's summary is not the cause of a later job's stop: the later job
+    // started and wrote no form.
+    let silent = ticket(&world, "Said nothing", &[]);
+    handoff(&world, silent, "an old cause");
+    world
+        .store
+        .append_event(silent, "job.started", &json!({"job": 99, "revision": 1}))
+        .unwrap();
+    stop_at(&world, silent, ParkReason::Environment, "x");
     let missing = stopped(
         &world,
         "No check",

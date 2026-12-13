@@ -49,47 +49,47 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "Running 2" 28 435 63 20 bg=#e0e0e0 ink=#202020
 - "Parked 0" 117 435 55 20 bg=#e0e0e0 ink=#202020
 - "Waiting 0" 198 435 58 20 bg=#e0e0e0 ink=#202020
-- "t-41" 16 483 44 12 bg=#e0e0e0 ink=#606060
-- "Console 45: System: what is running" 70 469 185 40 bg=#e0e0e0 ink=#202020
-- "building" 265 483 41 12 bg=#e0e0e0 ink=#606060
-- "box" 316 483 19 12 bg=#e0e0e0 ink=#606060
-- "0 min" 345 483 29 12 bg=#e0e0e0 ink=#606060
-- "t-49" 16 533 44 12 bg=#e0e0e0 ink=#606060
-- "Console 46: System: the page" 70 519 180 40 bg=#e0e0e0 ink=#202020
-- "in review" 260 533 46 12 bg=#e0e0e0 ink=#606060
-- "box" 316 533 19 12 bg=#e0e0e0 ink=#606060
-- "0 min" 345 533 29 12 bg=#e0e0e0 ink=#606060
-- "Fuel" 16 579 28 21 bg=#e0e0e0 ink=#202020
-- "0 of 3 run out before their reset" 52 584 322 12 bg=#e0e0e0 ink=#606060
-- "Codex" 16 608 90 20 bg=#e0e0e0 ink=#202020
-- "12% left" 116 612 64 12 bg=#e0e0e0 ink=#202020
-- "resets Fri 00:00" 190 612 82 12 bg=#e0e0e0 ink=#606060
-- "Muse" 16 636 90 20 bg=#e0e0e0 ink=#202020
-- "17% left" 116 640 64 12 bg=#e0e0e0 ink=#202020
-- "resets Dec 14" 190 640 70 12 bg=#e0e0e0 ink=#606060
-- "Claude" 16 664 90 20 bg=#e0e0e0 ink=#202020
-- "58% left" 116 668 64 12 bg=#e0e0e0 ink=#202020
-- "resets Mon 09:00" 190 668 92 12 bg=#e0e0e0 ink=#606060
-- "Answers recorded for you" 16 700 358 21 bg=#e0e0e0 ink=#202020
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 737 358 36 bg=#e0e0e0 ink=#606060
-- "Ship t-118 with the flag, or without it?" 28 801 334 20 under the bar
-- "Yes, ship it without the flag." 28 829 334 22 under the bar
-- "Covers" 28 859 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 859 226 40 empty
-- "Lasts" 28 907 96 20 empty
-- "Once" 136 907 226 20 empty
-- "Recorded by" 28 935 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 935 226 20 empty
-confirm-state-D-118-2 "Holds" 28 963 334 20 empty
-- "Which disk should nightly backups go to?" 28 1023 334 20 empty
-- "Use the second disk for backups." 28 1051 334 22 empty
-- "Covers" 28 1082 96 40 empty
-- "pointing nightly backups at the second disk." 136 1082 226 40 empty
-- "Lasts" 28 1130 96 20 empty
-- "Once" 136 1130 226 20 empty
-- "Recorded by" 28 1158 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1158 226 20 empty
-- "Not what I said" 28 1186 334 20 empty
+- "t-41" 16 473 44 12 bg=#e0e0e0 ink=#606060
+- "Console 45: System: what is running" 70 469 304 20 bg=#e0e0e0 ink=#202020
+- "building" 70 491 41 12 bg=#e0e0e0 ink=#606060
+- "box" 121 491 19 12 bg=#e0e0e0 ink=#606060
+- "0 min" 150 491 29 12 bg=#e0e0e0 ink=#606060
+- "t-49" 16 517 44 12 bg=#e0e0e0 ink=#606060
+- "Console 46: System: the page" 70 513 304 20 bg=#e0e0e0 ink=#202020
+- "in review" 70 535 46 12 bg=#e0e0e0 ink=#606060
+- "box" 126 535 19 12 bg=#e0e0e0 ink=#606060
+- "0 min" 156 535 29 12 bg=#e0e0e0 ink=#606060
+- "Fuel" 16 567 28 21 bg=#e0e0e0 ink=#202020
+- "0 of 3 run out before their reset" 52 572 322 12 bg=#e0e0e0 ink=#606060
+- "Codex" 16 596 90 20 bg=#e0e0e0 ink=#202020
+- "12% left" 116 600 64 12 bg=#e0e0e0 ink=#202020
+- "resets Fri 00:00" 190 600 82 12 bg=#e0e0e0 ink=#606060
+- "Muse" 16 624 90 20 bg=#e0e0e0 ink=#202020
+- "17% left" 116 628 64 12 bg=#e0e0e0 ink=#202020
+- "resets Dec 14" 190 628 70 12 bg=#e0e0e0 ink=#606060
+- "Claude" 16 652 90 20 bg=#e0e0e0 ink=#202020
+- "58% left" 116 656 64 12 bg=#e0e0e0 ink=#202020
+- "resets Mon 09:00" 190 656 92 12 bg=#e0e0e0 ink=#606060
+- "Answers recorded for you" 16 688 358 21 bg=#e0e0e0 ink=#202020
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 725 358 36 bg=#e0e0e0 ink=#606060
+- "Ship t-118 with the flag, or without it?" 28 789 334 20 under the bar
+- "Yes, ship it without the flag." 28 817 334 22 under the bar
+- "Covers" 28 847 96 40 empty
+- "merging t-118 without the feature flag, for t-118 only." 136 847 226 40 empty
+- "Lasts" 28 895 96 20 empty
+- "Once" 136 895 226 20 empty
+- "Recorded by" 28 923 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 136 923 226 20 empty
+confirm-state-D-118-2 "Holds" 28 951 334 20 empty
+- "Which disk should nightly backups go to?" 28 1011 334 20 empty
+- "Use the second disk for backups." 28 1039 334 22 empty
+- "Covers" 28 1070 96 40 empty
+- "pointing nightly backups at the second disk." 136 1070 226 40 empty
+- "Lasts" 28 1118 96 20 empty
+- "Once" 136 1118 226 20 empty
+- "Recorded by" 28 1146 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 136 1146 226 20 empty
+- "Not what I said" 28 1174 334 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
 - "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020

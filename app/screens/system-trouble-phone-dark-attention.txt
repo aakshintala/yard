@@ -5,7 +5,6 @@ back "" 16 12 55 24 bg=#202020 ink=#e0e0e0 label="Back"
 - "running" 137 14 47 20 bg=#202020 ink=#a0a0a0
 - "⋯" 353 14 9 20 bg=#202020 ink=#e0e0e0
 system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
-- "!" 21 53 3 12 bg=#e0a020 ink=#202020
 - "Yard is running, with 7 things to watch." 38 48 336 21 bg=#202020 ink=#e0e0e0
 - "✓" 18 86 10 12 bg=#60c080 ink=#202020
 - "yardd up 6 h 20 min" 35 86 104 12 bg=#202020 ink=#e0e0e0
@@ -15,7 +14,6 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "backup 38 h ago" 285 86 87 12 bg=#202020 ink=#e0e0e0
 - "!" 21 112 3 12 bg=#e08080 ink=#202020
 - "1 of 2 machines connected" 35 112 139 12 bg=#202020 ink=#e0e0e0
-- "!" 192 112 3 12 bg=#e0a020 ink=#202020
 - "Surveyor silent 1 h 20 min" 205 112 133 12 bg=#202020 ink=#e0e0e0
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 141 358 12 bg=#202020 ink=#808080
 - "!" 33 178 3 12 bg=#e08080 ink=#202020
@@ -30,13 +28,10 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "!" 33 364 3 12 bg=#e08080 ink=#202020
 - "Last night's backup failed" 52 363 310 20 bg=#202020 ink=#e0e0e0
 - "The last good one to second disk is 38 h old." 52 385 310 12 bg=#202020 ink=#a0a0a0
-- "!" 33 414 3 12 bg=#e0a020 ink=#202020
 - "t-49 is running longer than it should" 52 413 310 20 bg=#202020 ink=#e0e0e0
 - "It holds its lane until it ends." 52 435 310 12 bg=#202020 ink=#a0a0a0
-- "!" 33 464 3 12 bg=#e0a020 ink=#202020
 - "3 tickets wait for Design to start them" 52 463 310 20 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 09:50." 52 485 310 12 bg=#202020 ink=#a0a0a0
-- "!" 33 514 3 12 bg=#e0a020 ink=#202020
 - "A topic waits for Surveyor to triage it" 52 513 310 20 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 10:06." 52 535 310 12 bg=#202020 ink=#a0a0a0
 - "Machines" 16 571 65 21 bg=#202020 ink=#e0e0e0
@@ -61,49 +56,49 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Running 3" 28 737 63 20 bg=#202020 ink=#e0e0e0
 - "Parked 0" 117 737 55 20 bg=#202020 ink=#e0e0e0
 - "Waiting 0" 198 737 58 20 bg=#202020 ink=#e0e0e0
-- "t-49" 16 785 44 12 under the bar
-- "Console 46: System: the page" 70 771 180 40 under the bar
-- "in review" 260 785 46 12 under the bar
-- "box" 316 785 19 12 under the bar
-- "0 min" 345 785 29 12 under the bar
-- "t-41" 16 835 44 12 under the bar
-- "Console 45: System: what is running" 70 821 185 40 under the bar
-- "building" 265 835 41 12 under the bar
-- "box" 316 835 19 12 under the bar
-- "0 min" 345 835 29 12 under the bar
-- "t-39" 16 885 44 12 empty
-- "Retry the flaky upload test" 70 871 158 40 empty
-- "waiting on CI" 238 885 68 12 empty
-- "box" 316 885 19 12 empty
-- "0 min" 345 885 29 12 empty
-- "Fuel" 16 931 28 21 empty
-- "0 of 2 run out before their reset" 52 936 322 12 empty
-- "Codex" 16 960 90 20 empty
-- "44% left" 116 964 64 12 empty
-- "resets Fri 00:00" 190 964 82 12 empty
-- "Claude" 16 988 90 20 empty
-- "58% left" 116 992 64 12 empty
-- "resets Mon 09:00" 190 992 92 12 empty
-- "Answers recorded for you" 16 1024 358 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 1061 358 36 empty
-- "Ship t-118 with the flag, or without it?" 28 1125 334 20 empty
-- "Yes, ship it without the flag." 28 1153 334 22 empty
-- "Covers" 28 1183 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1183 226 40 empty
-- "Lasts" 28 1231 96 20 empty
-- "Once" 136 1231 226 20 empty
-- "Recorded by" 28 1259 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1259 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1287 334 20 empty
-- "Which disk should nightly backups go to?" 28 1347 334 20 empty
-- "Use the second disk for backups." 28 1375 334 22 empty
-- "Covers" 28 1406 96 40 empty
-- "pointing nightly backups at the second disk." 136 1406 226 40 empty
-- "Lasts" 28 1454 96 20 empty
-- "Once" 136 1454 226 20 empty
-- "Recorded by" 28 1482 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1482 226 20 empty
-- "Not what I said" 28 1510 334 20 empty
+- "t-49" 16 775 44 12 under the bar
+- "Console 46: System: the page" 70 771 304 20 under the bar
+- "in review" 70 793 46 12 under the bar
+- "box" 126 793 19 12 under the bar
+- "0 min" 156 793 29 12 under the bar
+- "t-41" 16 819 44 12 under the bar
+- "Console 45: System: what is running" 70 815 304 20 under the bar
+- "building" 70 837 41 12 under the bar
+- "box" 121 837 19 12 under the bar
+- "0 min" 150 837 29 12 under the bar
+- "t-39" 16 863 44 12 empty
+- "Retry the flaky upload test" 70 859 304 20 empty
+- "waiting on CI" 70 881 68 12 empty
+- "box" 148 881 19 12 empty
+- "0 min" 177 881 29 12 empty
+- "Fuel" 16 913 28 21 empty
+- "0 of 2 run out before their reset" 52 918 322 12 empty
+- "Codex" 16 942 90 20 empty
+- "44% left" 116 946 64 12 empty
+- "resets Fri 00:00" 190 946 82 12 empty
+- "Claude" 16 970 90 20 empty
+- "58% left" 116 974 64 12 empty
+- "resets Mon 09:00" 190 974 92 12 empty
+- "Answers recorded for you" 16 1006 358 21 empty
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 1043 358 36 empty
+- "Ship t-118 with the flag, or without it?" 28 1107 334 20 empty
+- "Yes, ship it without the flag." 28 1135 334 22 empty
+- "Covers" 28 1165 96 40 empty
+- "merging t-118 without the feature flag, for t-118 only." 136 1165 226 40 empty
+- "Lasts" 28 1213 96 20 empty
+- "Once" 136 1213 226 20 empty
+- "Recorded by" 28 1241 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 136 1241 226 20 empty
+confirm-state-D-118-2 "Holds" 28 1269 334 20 empty
+- "Which disk should nightly backups go to?" 28 1329 334 20 empty
+- "Use the second disk for backups." 28 1357 334 22 empty
+- "Covers" 28 1388 96 40 empty
+- "pointing nightly backups at the second disk." 136 1388 226 40 empty
+- "Lasts" 28 1436 96 20 empty
+- "Once" 136 1436 226 20 empty
+- "Recorded by" 28 1464 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 136 1464 226 20 empty
+- "Not what I said" 28 1492 334 20 empty
 home-bar "" 0 778 390 66 bg=#202020 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#204040 ink=#e0e0e0 label="Home"
 - "⌂" 56 792 9 21 bg=#204040 ink=#e0e0e0

@@ -181,6 +181,7 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                     // Work's other two lists, each drawn while on screen.
                     for (button, part) in [("work-parked", "parked"), ("work-waiting", "waiting")] {
                         click(&mut rt, button);
+                        titles_are_readable(&rt, on, part);
                         compare(&mut rt, &format!("system-{name}-{on}-{shade}-work-{part}"));
                     }
                 }
@@ -190,6 +191,71 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                     "{name} {on}: Resume only while paused"
                 );
                 assert!(!has(&rt, "system-start") && !has(&rt, "system-last-known"));
+            }
+        }
+    }
+}
+
+/// Each ticket in Work's list of `part` shows its title with width, and every word of its row sits
+/// inside the window (finding 3224: on the phone the cause, taker and age took the title's width).
+fn titles_are_readable(rt: &Runtime<State>, on: &str, part: &str) {
+    let all: Value = serde_json::from_str(SYSTEM).unwrap();
+    let kind = |k: &str| {
+        if part == "parked" {
+            k == "owner" || k == "role"
+        } else {
+            k == "ready"
+        }
+    };
+    let titles: Vec<&str> = all["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| kind(w["kind"].as_str().unwrap_or_default()))
+        .map(|w| w["title"].as_str().unwrap())
+        .collect();
+    assert!(!titles.is_empty(), "no {part} rows to check");
+    let window = if on == "phone" { PHONE.0 } else { WIDE.0 };
+    let drawn = rt.elements();
+    for title in titles {
+        let e = drawn
+            .iter()
+            .filter(|e| !e.exiting)
+            .find(|e| e.text.as_deref() == Some(title))
+            .unwrap_or_else(|| panic!("{on} {part}: no title {title:?}"));
+        assert!(
+            e.rect[2] > 40.0,
+            "{on} {part}: {title:?} is {} wide",
+            e.rect[2]
+        );
+        assert!(
+            e.rect[0] + e.rect[2] <= window,
+            "{on} {part}: {title:?} runs past the window"
+        );
+    }
+    for key in drawn.iter().filter(|e| !e.exiting).filter(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with(&format!("{part}-")))
+    }) {
+        assert!(
+            key.rect[0] + key.rect[2] <= window + 0.5,
+            "{on} {part}: a row runs past the window: {:?}",
+            key.key
+        );
+    }
+    // The row's words each end inside the window, the age among them.
+    if on == "phone" {
+        for e in drawn.iter().filter(|e| !e.exiting && e.text.is_some()) {
+            let [x, y, w, _] = e.rect;
+            let [_, top, _, h] = rect(rt, "system-list");
+            if y >= top && y <= top + h {
+                assert!(
+                    x + w <= window + 0.5,
+                    "{part}: {:?} ends at {}",
+                    e.text,
+                    x + w
+                );
             }
         }
     }
@@ -810,4 +876,126 @@ fn machines_is_a_table_only_when_the_content_column_holds_all_its_columns() {
     assert!(!table);
     assert!(super::system_page::content(900.0) < super::system_page::table());
     assert!(super::system_page::content(1200.0) >= super::system_page::table());
+}
+
+/// The colour at the point `(x, y)`, in points, of what is drawn.
+fn pixel(rt: &mut Runtime<State>, at: [f32; 2]) -> [u8; 3] {
+    let root = rect(rt, "kit-root");
+    let (w, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let scale = w as f32 / root[2];
+    let i = ((at[1] * scale) as usize * w as usize + (at[0] * scale) as usize) * 4;
+    [rgba[i], rgba[i + 1], rgba[i + 2]]
+}
+
+fn apart(a: [u8; 3], b: [u8; 3]) -> i32 {
+    (0..3).map(|i| (a[i] as i32 - b[i] as i32).abs()).sum()
+}
+
+#[test]
+fn a_watch_mark_is_a_triangle_holding_an_exclamation_mark() {
+    for dark in [false, true] {
+        let (_, mut rt) = system(TROUBLE, WIDE);
+        rt.set_system_dark(dark);
+        rt.frame(1.0 / 60.0);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let mark = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.label.as_deref() == Some("Watch"))
+            .map(|e| e.rect)
+            .find(|[_, y, _, h]| {
+                let [_, top, _, list_h] = rect(&rt, "system-list");
+                *y >= top && y + h <= top + list_h
+            })
+            .expect("a Watch mark on screen");
+        assert_eq!(&mark[2..], &[14.0, 14.0]);
+        let at = |rt: &mut Runtime<State>, x: f32, y: f32| pixel(rt, [mark[0] + x, mark[1] + y]);
+        // Where the triangle is, the warning colour: its apex and its foot.
+        let apex = at(&mut rt, 7.0, 3.6);
+        let foot = at(&mut rt, 3.0, 11.5);
+        assert!(
+            apart(apex, foot) < 48,
+            "{dark}: apex {apex:?}, foot {foot:?}"
+        );
+        // Where it is not, the page: the corners a disc or a rounded square would fill, and the
+        // bar and dot of the "!".
+        for (x, y) in [(1.5, 3.5), (12.5, 3.5), (0.5, 0.5), (13.5, 0.5)] {
+            let out = at(&mut rt, x, y);
+            assert!(
+                apart(out, apex) > 120,
+                "{dark}: ({x}, {y}) is {out:?}, drawn like the triangle {apex:?}"
+            );
+        }
+        for (x, y) in [(7.0, 6.5), (7.0, 10.5)] {
+            let sign = at(&mut rt, x, y);
+            assert!(
+                apart(sign, apex) > 120,
+                "{dark}: the sign at ({x}, {y}) is {sign:?}, drawn like the triangle {apex:?}"
+            );
+        }
+    }
+}
+
+/// A pause or resume whose reply is lost, then the read that follows it.
+fn lost_write(body: &str, then: &str, stored: bool, press: &[&str]) -> (Arc<Fake>, Runtime<State>) {
+    let (fake, mut rt) = system(body, WIDE);
+    fake.lose_writes(stored);
+    fake.after_write("/api/system", then);
+    for key in press {
+        click(&mut rt, key);
+    }
+    until(&mut rt, |st| {
+        settled(st) && find_ref(st).is_some_and(|s| s.unanswered.is_none())
+    });
+    rt.frame(1.0 / 60.0);
+    (fake, rt)
+}
+
+#[test]
+fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet() {
+    let (_, mut rt) = lost_write(
+        SYSTEM,
+        PAUSED,
+        true,
+        &["system-more", "system-menu-pause", "pause-go"],
+    );
+    assert!(
+        !has(&rt, "pause-why"),
+        "the sheet is open: {:?}",
+        texts(&rt)
+    );
+    assert!(has(&rt, "system-resume"), "{:?}", texts(&rt));
+    assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| s.note.is_none())));
+}
+
+#[test]
+fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
+    let (_, mut rt) = lost_write(PAUSED, SYSTEM, true, &["system-resume"]);
+    assert!(!has(&rt, "system-resume"), "{:?}", texts(&rt));
+    assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| s.note.is_none())));
+}
+
+#[test]
+fn a_pause_that_never_arrived_says_so_once_the_read_shows_yard_still_running() {
+    let (_, mut rt) = lost_write(
+        SYSTEM,
+        SYSTEM,
+        false,
+        &["system-more", "system-menu-pause", "pause-go"],
+    );
+    assert!(has(&rt, "pause-why"), "the sheet closed: {:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Not sent: Yard did not answer"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(!has(&rt, "system-resume"));
 }

@@ -45,7 +45,6 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "not known" 65 426 54 12 bg=#202020 ink=#808080
 - "Worker" 131 426 38 12 bg=#202020 ink=#808080
 - "0.1.0, 2 threads" 175 418 101 12 bg=#202020 ink=#a0a0a0
-- "!" 180 433 3 12 bg=#e0a020 ink=#202020
 - "no token issued" 194 433 82 12 bg=#202020 ink=#e0e0e0
 - "Work" 16 462 35 21 bg=#202020 ink=#e0e0e0
 - "0 running, 0 parked, 0 waiting" 59 467 315 12 bg=#202020 ink=#a0a0a0

@@ -5,87 +5,80 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "running" 137 14 47 20 bg=#e0e0e0 ink=#606060
 - "⋯" 353 14 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
-- "!" 21 -839 3 12 empty
-- "Yard is running, with 6 things to watch." 38 -843 336 21 empty
-- "✓" 18 -805 10 12 empty
-- "yardd up 6 h 20 min" 35 -805 104 12 empty
-- "✓" 153 -805 10 12 empty
-- "main green" 170 -805 58 12 empty
-- "✓" 242 -805 10 12 empty
-- "backup 0 min ago" 259 -805 93 12 empty
-- "✓" 18 -779 10 12 empty
-- "2 machines connected" 35 -779 118 12 empty
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 -750 358 12 empty
-- "!" 33 -713 3 12 empty
-- "mac is past its disk guard" 52 -714 310 20 empty
-- "No new lane starts there until it is back under." 52 -692 310 12 empty
-- "!" 33 -663 3 12 empty
-- "t-49 is running longer than it should" 52 -664 310 20 empty
-- "It holds its lane until it ends." 52 -642 310 12 empty
-- "!" 33 -613 3 12 empty
-- "github" 52 -614 310 20 empty
-- "Switchyard has it; t-41, t-49 wait on it." 52 -592 310 12 empty
-- "!" 33 -563 3 12 empty
-- "Failed: test (run 7 on ubuntu-latest)." 52 -564 310 20 empty
-- "Flywheel has it; t-39 wait on it." 52 -542 310 12 empty
-- "!" 33 -513 3 12 empty
-- "3 tickets wait for Design to start them" 52 -514 310 20 empty
-- "Since 2 Dec 09:50." 52 -492 310 12 empty
-- "!" 33 -463 3 12 empty
-- "A topic waits for Surveyor to triage it" 52 -464 310 20 empty
-- "Since 2 Dec 10:06." 52 -442 310 12 empty
-- "Machines" 16 -406 65 21 empty
-- "2 connected" 89 -402 285 12 empty
-- "box" 16 -377 358 20 empty
-- "Lanes" 16 -353 31 12 empty
-- "+2 waiting" 97 -353 54 12 empty
-- "Builds" 163 -353 32 12 empty
-- "Jobs" 232 -353 25 12 empty
-- "Disk" 16 -329 22 12 empty
-- "not known" 44 -329 54 12 empty
-- "Memory" 111 -329 43 12 empty
-- "not known" 160 -329 54 12 empty
-- "Worker" 226 -329 38 12 empty
-- "0.1.0, 4 threads" 270 -329 79 12 empty
-- "mac" 16 -311 358 20 empty
-- "Lanes" 16 -286 31 12 empty
-- "Builds" 84 -286 32 12 empty
-- "Jobs" 142 -286 25 12 empty
-- "Disk" 204 -286 22 12 empty
-- "!" 238 -286 3 12 empty
-- "12 GB free" 252 -286 54 12 empty
-- "Memory" 16 -253 43 12 empty
-- "✓" 67 -253 10 12 empty
-- "6 GB free" 84 -253 49 12 empty
-- "Worker" 145 -253 38 12 empty
-- "0.1.0, 2 threads" 189 -261 139 12 empty
-- "!" 194 -246 3 12 empty
-- "token expires in 3 days" 208 -246 120 12 empty
-- "Work" 16 -217 35 21 empty
-- "4 running, 2 parked, 3 waiting" 59 -213 315 12 empty
-- "Running 4" 28 -186 63 20 empty
-- "Parked 2" 117 -186 55 20 empty
-- "Waiting 3" 198 -186 58 20 empty
-- "t-41" 16 -138 44 12 empty
-- "Console 45: System: what is running" 70 -152 185 40 empty
-- "building" 265 -138 41 12 empty
-- "box" 316 -138 19 12 empty
-- "0 min" 345 -138 29 12 empty
-- "t-49" 16 -88 44 12 empty
-- "Console 46: System: the page" 70 -102 180 40 empty
-- "in review" 260 -88 46 12 empty
-- "box" 316 -88 19 12 empty
-- "0 min" 345 -88 29 12 empty
-- "t-39" 16 -38 44 12 empty
-- "Retry the flaky upload test" 70 -52 158 40 empty
-- "waiting on CI" 238 -38 68 12 empty
-- "box" 316 -38 19 12 empty
-- "0 min" 345 -38 29 12 empty
-- "t-44" 16 12 44 12 bg=#e0e0e0 ink=#202020
-- "Lane cap per host" 70 -2 103 40 bg=#e0e0e0 ink=#202020
-- "fixing 2 review findings" 183 12 121 12 bg=#e0e0e0 ink=#e0e0e0
-- "mac" 313 12 22 12 bg=#e0e0e0 ink=#e0e0e0
-- "0 min" 345 12 29 12 bg=#e0e0e0 ink=#202020
+- "Yard is running, with 6 things to watch." 38 -819 336 21 empty
+- "✓" 18 -781 10 12 empty
+- "yardd up 6 h 20 min" 35 -781 104 12 empty
+- "✓" 153 -781 10 12 empty
+- "main green" 170 -781 58 12 empty
+- "✓" 242 -781 10 12 empty
+- "backup 0 min ago" 259 -781 93 12 empty
+- "✓" 18 -755 10 12 empty
+- "2 machines connected" 35 -755 118 12 empty
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 -726 358 12 empty
+- "!" 33 -689 3 12 empty
+- "mac is past its disk guard" 52 -690 310 20 empty
+- "No new lane starts there until it is back under." 52 -668 310 12 empty
+- "t-49 is running longer than it should" 52 -640 310 20 empty
+- "It holds its lane until it ends." 52 -618 310 12 empty
+- "github" 52 -590 310 20 empty
+- "Switchyard has it; t-41, t-49 wait on it." 52 -568 310 12 empty
+- "Failed: test (run 7 on ubuntu-latest)." 52 -540 310 20 empty
+- "Flywheel has it; t-39 wait on it." 52 -518 310 12 empty
+- "3 tickets wait for Design to start them" 52 -490 310 20 empty
+- "Since 2 Dec 09:50." 52 -468 310 12 empty
+- "A topic waits for Surveyor to triage it" 52 -440 310 20 empty
+- "Since 2 Dec 10:06." 52 -418 310 12 empty
+- "Machines" 16 -382 65 21 empty
+- "2 connected" 89 -378 285 12 empty
+- "box" 16 -353 358 20 empty
+- "Lanes" 16 -329 31 12 empty
+- "+2 waiting" 97 -329 54 12 empty
+- "Builds" 163 -329 32 12 empty
+- "Jobs" 232 -329 25 12 empty
+- "Disk" 16 -305 22 12 empty
+- "not known" 44 -305 54 12 empty
+- "Memory" 111 -305 43 12 empty
+- "not known" 160 -305 54 12 empty
+- "Worker" 226 -305 38 12 empty
+- "0.1.0, 4 threads" 270 -305 79 12 empty
+- "mac" 16 -287 358 20 empty
+- "Lanes" 16 -262 31 12 empty
+- "Builds" 84 -262 32 12 empty
+- "Jobs" 142 -262 25 12 empty
+- "Disk" 204 -262 22 12 empty
+- "!" 238 -262 3 12 empty
+- "12 GB free" 252 -262 54 12 empty
+- "Memory" 16 -229 43 12 empty
+- "✓" 67 -229 10 12 empty
+- "6 GB free" 84 -229 49 12 empty
+- "Worker" 145 -229 38 12 empty
+- "0.1.0, 2 threads" 189 -237 139 12 empty
+- "token expires in 3 days" 208 -222 120 12 empty
+- "Work" 16 -193 35 21 empty
+- "4 running, 2 parked, 3 waiting" 59 -189 315 12 empty
+- "Running 4" 28 -162 63 20 empty
+- "Parked 2" 117 -162 55 20 empty
+- "Waiting 3" 198 -162 58 20 empty
+- "t-41" 16 -124 44 12 empty
+- "Console 45: System: what is running" 70 -128 304 20 empty
+- "building" 70 -106 41 12 empty
+- "box" 121 -106 19 12 empty
+- "0 min" 150 -106 29 12 empty
+- "t-49" 16 -80 44 12 empty
+- "Console 46: System: the page" 70 -84 304 20 empty
+- "in review" 70 -62 46 12 empty
+- "box" 126 -62 19 12 empty
+- "0 min" 156 -62 29 12 empty
+- "t-39" 16 -36 44 12 empty
+- "Retry the flaky upload test" 70 -40 304 20 empty
+- "waiting on CI" 70 -18 68 12 empty
+- "box" 148 -18 19 12 empty
+- "0 min" 177 -18 29 12 empty
+- "t-44" 16 8 44 12 bg=#e0e0e0 ink=#202020
+- "Lane cap per host" 70 4 304 20 bg=#e0e0e0 ink=#202020
+- "fixing 2 review findings" 70 26 121 12 bg=#e0e0e0 ink=#202020
+- "mac" 201 26 22 12 bg=#e0e0e0 ink=#e0e0e0
+- "0 min" 233 26 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Fuel" 16 58 28 21 bg=#e0e0e0 ink=#202020
 - "0 of 4 run out before their reset" 52 62 322 12 bg=#e0e0e0 ink=#606060
 - "Codex" 16 87 90 20 bg=#e0e0e0 ink=#202020

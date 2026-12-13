@@ -52,7 +52,6 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "✓" 687 114 10 12 bg=#008020 ink=#e0e0e0
 - "2 machines connected" 703 114 118 12 bg=#e0e0e0 ink=#202020
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 143 828 12 bg=#e0e0e0 ink=#808080
-- "!" 353 180 3 12 bg=#806000 ink=#e0e0e0
 - "Codex runs out Thu morning, 2 days before it resets" 372 179 780 20 bg=#e0e0e0 ink=#202020
 - "Work goes to the other subscriptions first." 372 201 780 12 bg=#e0e0e0 ink=#606060
 - "Machines" 336 237 65 21 bg=#e0e0e0 ink=#202020
@@ -96,10 +95,8 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "1 of 3 run out before their reset" 372 457 792 12 bg=#e0e0e0 ink=#606060
 - "Codex" 336 490 90 20 bg=#e0e0e0 ink=#202020
 - "12% left" 436 494 64 12 bg=#e0e0e0 ink=#806000
-- "!" 540 492 3 12 bg=#806000 ink=#e0e0e0
 - "now" 510 507 134 12 bg=#e0e0e0 ink=#808080
 - "reset" 644 507 26 12 bg=#e0e0e0 ink=#808080
-- "!" 685 494 3 12 bg=#806000 ink=#e0e0e0
 - "runs out Thu morning, 2 days early" 699 494 182 12 bg=#e0e0e0 ink=#202020
 - "resets Fri 00:00" 891 494 82 12 bg=#e0e0e0 ink=#606060
 - "Muse" 336 527 90 20 bg=#e0e0e0 ink=#202020

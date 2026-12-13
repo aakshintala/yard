@@ -72,7 +72,6 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "✓" 838 280 10 12 bg=#80c080 ink=#e0e0e0
 - "6 GB free" 855 280 49 12 bg=#e0e0e0 ink=#808080
 - "0.1.0, 2 threads" 944 272 139 12 bg=#e0e0e0 ink=#a0a0a0
-- "!" 949 287 3 12 bg=#c0a080 ink=#e0e0e0
 - "token expires in 3 days" 963 287 120 12 bg=#e0e0e0 ink=#808080
 - "Work" 336 318 35 21 bg=#e0e0e0 ink=#808080
 - "4 running, 2 parked, 3 waiting, as of 2 Dec 12:00" 379 322 524 12 bg=#e0e0e0 ink=#a0a0a0

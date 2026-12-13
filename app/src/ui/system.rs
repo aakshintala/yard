@@ -48,6 +48,9 @@ pub struct System {
     error: Option<(String, String)>,
     /// A write that got no reply: the console may have it, and the next read says.
     checking: Option<String>,
+    /// A pause (true) or resume (false) that got no reply: the next read says whether the console
+    /// took it.
+    pub(super) unanswered: Option<bool>,
     /// Counts the reads; only the newest one lands.
     seq: u64,
     /// The newest read has not landed.
@@ -124,6 +127,7 @@ pub fn open(st: &mut State) {
             sending: false,
             error: None,
             checking: None,
+            unanswered: None,
             seq: 0,
             reading: false,
         }),
@@ -197,8 +201,20 @@ fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
     }
     s.reading = false;
     let checking = s.checking.take();
+    let unanswered = s.unanswered.take();
     match answer {
         Some(sys) => {
+            // A pause or resume that got no reply: the read says whether it took effect. If it
+            // did, the sheet has done its work; if not, the owner may press it again.
+            if let Some(wants_paused) = unanswered {
+                if system_page::paused(&sys) == wants_paused {
+                    s.pause = None;
+                    s.resume = None;
+                    s.note = None;
+                } else {
+                    s.note = Some(WriteError::NoAnswer.line());
+                }
+            }
             let pending = |d: &str| {
                 sys.recorded_answers
                     .iter()
@@ -222,6 +238,7 @@ fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
             // known, so it keeps checking with the next read and says "Not sent" only when a
             // read shows its card still waits.
             s.checking = checking;
+            s.unanswered = unanswered;
             if matches!(s.read, Read::Ready(_)) {
                 s.failed_at.get_or_insert(at);
             } else {

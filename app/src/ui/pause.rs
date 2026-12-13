@@ -297,6 +297,7 @@ fn send(st: &mut State, what: Write, again: Option<Sent>) {
             };
             s.acting = true;
             s.note = None;
+            s.unanswered = None;
             sent.clone()
         }
         None => {
@@ -305,6 +306,7 @@ fn send(st: &mut State, what: Write, again: Option<Sent>) {
             };
             s.acting = true;
             s.note = None;
+            s.unanswered = None;
             s.write += 1;
             Sent {
                 screen,
@@ -353,6 +355,13 @@ fn done(st: &mut State, sent: Sent, what: Write, answer: Result<Resumed, WriteEr
                 }
             });
             super::signin::refused(st, then);
+        }
+        // Nothing answered: yardd may have taken it. The read that follows says, and closes the
+        // sheet if it did.
+        Err(WriteError::NoAnswer) => {
+            s.note = Some("Yard did not answer. Checking whether it took this".into());
+            s.unanswered = Some(matches!(what, Write::Pause(_)));
+            system::refresh(st);
         }
         Err(e) => s.note = Some(e.line()),
     }

@@ -41,9 +41,15 @@ pub(super) fn summary_fault(value: &Value, required: bool) -> Option<String> {
 }
 
 impl Store {
-    /// The notice of the stop `row`, a park with `reason`.
-    pub(super) fn stop_notice(&self, row: &EventRow, reason: &str) -> Result<Stop, StoreError> {
-        let title = self.ticket(row.ticket)?.title;
+    /// The job that stopped at `row`, the cause built for `reason` from the
+    /// stop's record, and the Cause (the stopping job's `summary`, else the
+    /// built cause, else the reason's headline). The one place the Cause is
+    /// worked out: the notice and `GET /api/system`'s Parked row both read it.
+    fn stop_basis(
+        &self,
+        row: &EventRow,
+        reason: &str,
+    ) -> Result<(Option<Handoff>, Option<(String, String)>, String), StoreError> {
         let events = self.events(row.ticket)?;
         let before: Vec<&EventRow> = events.iter().filter(|e| e.seq < row.seq).collect();
         let job = self.stopping_handoff(&before)?;
@@ -56,6 +62,18 @@ impl Store {
         let cause = summary
             .or_else(|| built.as_ref().map(|(cause, _)| cause.clone()))
             .unwrap_or_else(|| park_headline(reason).to_string());
+        Ok((job, built, cause))
+    }
+
+    /// The park alert's Cause of the stop `row`, a park with `reason`.
+    pub(super) fn stop_cause(&self, row: &EventRow, reason: &str) -> Result<String, StoreError> {
+        Ok(self.stop_basis(row, reason)?.2)
+    }
+
+    /// The notice of the stop `row`, a park with `reason`.
+    pub(super) fn stop_notice(&self, row: &EventRow, reason: &str) -> Result<Stop, StoreError> {
+        let title = self.ticket(row.ticket)?.title;
+        let (job, built, cause) = self.stop_basis(row, reason)?;
         let happened = match &job {
             Some(job) => {
                 let said = match job.outcome.as_str() {
@@ -249,8 +267,8 @@ fn other_cause(
             format!("{name} failed after a fix")
         }
         "ci_missing" => {
-            let sha = seen
-                .strip_prefix("no check started on ")?
+            // The record reads "<cause>; no check started on <sha> in <n> minutes".
+            let sha = seen[seen.find("no check started on ")? + "no check started on ".len()..]
                 .split(' ')
                 .next()?;
             match seen.contains("conflicts with main") {
@@ -258,7 +276,15 @@ fn other_cause(
                 false => format!("no check started on {sha}"),
             }
         }
-        "merge_refused" => format!("GitHub refused the merge: {first}"),
+        "merge_refused" => {
+            // The record reads "GitHub refused the merge <n> times; last: <message>".
+            let message = seen.split_once("last: ").map_or(first, |(_, rest)| rest);
+            let message = message.lines().next().unwrap_or_default().trim();
+            format!(
+                "GitHub refused the merge: {}",
+                message.trim_end_matches('.')
+            )
+        }
         "finding_stuck" => format!("still open after two fixes: {first}"),
         "workflow_edit" => {
             let (_, rest) = seen.split_once(" edits ")?;
