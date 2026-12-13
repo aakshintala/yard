@@ -130,6 +130,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 3,
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
                 title_max: 80,
@@ -738,6 +739,182 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
     assert_eq!(conductor.run(ticket).unwrap(), done());
 }
 
+/// A conductor for a repo whose PRs open as drafts labelled `yard`. The
+/// draft waits for `ci` only; once ready, for `ci` and `late`, which GitHub
+/// also requires to merge.
+fn draft_conductor(world: &World) -> Conductor<'_> {
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.required_checks = vec!["ci".to_string(), "late".to_string()];
+    conductor.config.pull_requests = yard::config::PullRequests {
+        draft: true,
+        labels: vec!["yard".to_string()],
+        draft_checks: vec!["ci".to_string()],
+    };
+    world.github.require_check("late");
+    conductor
+}
+
+/// The fake's PR at `c1` with `ci` and `late` both passed.
+fn late_passed() -> PrSnapshot {
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    snapshot.checks.push(Check {
+        name: "late".to_string(),
+        state: CheckState::Passed,
+        run: None,
+        queued: false,
+        platform: None,
+        conclusion: CheckState::Passed.conclusion(),
+    });
+    snapshot
+}
+
+#[test]
+fn a_draft_pr_is_reviewed_on_its_draft_checks_marked_ready_after_the_last_round_and_merged_on_the_required_ones()
+ {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = draft_conductor(&world);
+
+    // `late` is not listed: a draft head is judged on `ci` alone, so it goes
+    // to review, and the PR is marked ready after the last round. The merge
+    // then waits for `late`.
+    let report = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::ChecksPending,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    let opened = &world.github.opened()[0];
+    assert!(opened.draft);
+    assert_eq!(opened.labels, ["yard"]);
+    assert_eq!(world.github.marked_ready(), [PrNumber(1)]);
+    assert!(!world.github.is_draft(PrNumber(1)));
+    let record = world.record(ticket);
+    let at = |name: &str| record.iter().position(|n| n == name).unwrap();
+    assert!(at("wait_ci.done") < at("review.done"));
+    assert!(record.iter().rposition(|n| n == "review.done").unwrap() < at("pr.ready"));
+    assert!(!record.contains(&"merge.done".to_string()), "{record:?}");
+
+    // Another pass with `late` still missing waits again and marks nothing.
+    conductor.run(ticket).unwrap();
+    assert_eq!(world.github.marked_ready(), [PrNumber(1)]);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+
+    world.github.set_pr(PrNumber(1), late_passed()).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    let pr = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    assert_eq!(pr.state, PrState::Merged);
+    assert_eq!(world.github.marked_ready(), [PrNumber(1)]);
+}
+
+#[test]
+fn a_pr_that_is_ready_on_github_is_judged_on_the_required_checks_whatever_yards_record_says() {
+    // Fiber's names: a draft reports `ci-draft`, a ready PR `ci`. A PR made
+    // ready by hand, or adopted ready, never shows `ci-draft`, so judging it
+    // on `draft_checks` would wait for ever.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut conductor = draft_conductor(&world);
+    conductor.config.pull_requests.draft_checks = vec!["ci-draft".to_string()];
+
+    let report = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::ChecksPending,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert!(world.github.is_draft(PrNumber(1)));
+
+    // Someone marks it ready; GitHub reruns CI, which reports `ci` and `late`.
+    world.github.mark_ready(REPO, PrNumber(1)).unwrap();
+    world.github.set_pr(PrNumber(1), late_passed()).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    assert!(world.record(ticket).contains(&"pr.ready".to_string()));
+    let pr = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    assert_eq!(pr.state, PrState::Merged);
+}
+
+#[test]
+fn a_repo_without_pull_requests_opens_its_pr_ready_and_marks_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert_eq!(world.run(ticket), done());
+    let opened = &world.github.opened()[0];
+    assert!(!opened.draft);
+    assert!(opened.labels.is_empty());
+    assert!(world.github.marked_ready().is_empty());
+    assert!(!world.record(ticket).contains(&"pr.ready".to_string()));
+}
+
+#[test]
+fn a_refused_mark_ready_parks_ready_failed_to_switchyard_with_githubs_answer() {
+    use yard::ports::github::fake::ReadyFailure;
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = draft_conductor(&world);
+    world.github.fail_next_ready(ReadyFailure::Refused);
+
+    let report = conductor.run(ticket).unwrap();
+    let Outcome::Park(park) = report.outcome else {
+        panic!("{report:?}");
+    };
+    assert_eq!(park.step, Step::Merge);
+    assert_eq!(park.reason, ParkReason::ReadyFailed);
+    assert!(park.seen.contains("GitHub answered 403"), "{}", park.seen);
+    assert!(world.github.marked_ready().is_empty());
+    let parks = world.store.parks().unwrap();
+    assert_eq!(parks[0].reason, "ready_failed");
+    assert_eq!(parks[0].taker, "switchyard");
+}
+
+#[test]
+fn a_transient_mark_ready_failure_is_tried_once_more_then_parks() {
+    use yard::ports::github::fake::ReadyFailure;
+    // Once: a wait, and the next pass marks it ready.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = draft_conductor(&world);
+    world.github.fail_next_ready(ReadyFailure::Transient);
+    let report = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::Merge,
+                on: Wait::RateLimited(_),
+            }
+        ),
+        "{report:?}"
+    );
+    assert!(world.record(ticket).contains(&"pr.ready_retry".to_string()));
+    conductor.run(ticket).unwrap();
+    assert_eq!(world.github.marked_ready(), [PrNumber(1)]);
+
+    // Twice in a row: the second parks `ready_failed`.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = draft_conductor(&world);
+    world.github.fail_next_ready(ReadyFailure::Transient);
+    world.github.fail_next_ready(ReadyFailure::Transient);
+    conductor.run(ticket).unwrap();
+    let report = conductor.run(ticket).unwrap();
+    let Outcome::Park(park) = report.outcome else {
+        panic!("{report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::ReadyFailed);
+    assert!(park.seen.contains("GitHub answered 502"), "{}", park.seen);
+}
+
 #[test]
 fn an_unpark_gives_ci_the_full_window_again() {
     let world = World::new();
@@ -822,6 +999,8 @@ fn a_conflicting_pr_with_no_checks_merges_main_and_is_not_ci_missing() {
 
 fn open_pr(worktree: &Worktree, head: &str) -> OpenPr {
     OpenPr {
+        draft: false,
+        labels: Vec::new(),
         repo: REPO.to_string(),
         branch: worktree.branch.clone(),
         head: sha(head),
@@ -1916,6 +2095,10 @@ impl GitHub for Limited<'_> {
 
     fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
         self.inner.set_pr_title(repo, pr, title)
+    }
+
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.inner.mark_ready(repo, pr)
     }
 
     fn merge(
@@ -9687,6 +9870,7 @@ fn try_run_with_deep_paths(
             merge: Default::default(),
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
+            pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
             pr_template: Default::default(),
             title_max: 80,
@@ -11257,6 +11441,8 @@ fn a_ticket_on_a_branch_with_an_open_pr_is_built_checked_reviewed_and_merged_thr
     let existing = world
         .github
         .open_pr(&OpenPr {
+            draft: false,
+            labels: Vec::new(),
             repo: REPO.to_string(),
             branch: branch.to_string(),
             head: sha("c0"),
@@ -11833,6 +12019,8 @@ fn a_moved_ticket_closed_before_its_first_claim_closes_the_pr_its_branch_already
     let existing = world
         .github
         .open_pr(&OpenPr {
+            draft: false,
+            labels: Vec::new(),
             repo: REPO.to_string(),
             branch: branch.to_string(),
             head: sha("c0"),
@@ -15879,6 +16067,7 @@ fn merge_checked_for<'a>(world: &'a World, lease: Duration) -> Conductor<'a> {
     Conductor {
         config: Config {
             merge_lock_lease: lease,
+            pull_requests: Default::default(),
             ..conductor.config.clone()
         },
         ..conductor

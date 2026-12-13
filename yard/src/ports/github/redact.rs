@@ -452,6 +452,10 @@ impl GitHub for Redacting<'_> {
         self.github.merge(repo, pr, head, &self.squash(squash))
     }
 
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.github.mark_ready(repo, pr)
+    }
+
     fn merge_unless_lost(
         &self,
         repo: &str,
