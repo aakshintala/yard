@@ -2666,6 +2666,49 @@ test("the gear goes to #settings, and each Settings row opens a screen of its ow
   assert.doesNotMatch(page.el("#thread").innerHTML, /class="back"/);
 });
 
+/* ---------- Hidden channels (console-api.md Amendment 2026-12-06 (10), ticket 39) ---------- */
+test("Hidden channels at 390px and 1280px: a row at the foot of Channels only while one is hidden, listing them by latest post; a hidden channel offers Show in sidebar and a shown one Hide under More", async () => {
+  for (const wide of [false, true]) {
+    const at = wide ? "1280px" : "390px", posts = [], base = live(posts);
+    const hiding = slugs => async (url, opt) => {
+      if (String(url).replace("https://yard.example/", "") !== "api/nav") return base(url, opt);
+      const nav = fixture("nav.json");
+      for (const w of nav.works) if (slugs.includes(w.slug)) Object.assign(w, { hidden: true, unread: 0 });
+      return { ok: true, status: 200, text: async () => JSON.stringify(nav) };
+    };
+    const none = await liveAt("#needs", posts, undefined, { wide, fetch: hiding([]) });
+    assert.doesNotMatch(none.el("#nav").innerHTML, /Hidden channels|data-go="hidden"/, `${at}: no row while none is hidden`);
+    const page = await liveAt("#needs", posts, undefined, { wide, fetch: hiding(["fiber-cutover", "eval"]) });
+    const nav = page.el("#nav").innerHTML;
+    assert.match(nav, /data-go="hidden" >\s*<span>Hidden channels<\/span><span class="n">2<\/span>/, `${at}: the row with its count`);
+    assert.ok(nav.indexOf('data-go="new-stream"') < nav.indexOf('data-go="hidden"') && nav.indexOf('data-go="hidden"') < nav.indexOf("<h2>Direct</h2>"), `${at}: at the foot of Channels`);
+    assert.doesNotMatch(nav, /data-go="w\/(eval|fiber-cutover)"/, `${at}: a hidden channel is not in Channels`);
+    assert.match(nav, /data-go="w\/identities"/);
+    await page.click({ dataset: { go: "hidden" } });
+    assert.equal(page.ctx.location.hash, "hidden");
+    page.go("#hidden"); await settle();
+    assert.equal(page.el("#app").dataset.view, "pane", `${at}: Hidden channels is a place of its own`);
+    const list = page.el("#thread").innerHTML;
+    assert.match(list, /<h2>Hidden channels<\/h2>/);
+    assert.deepEqual([...list.matchAll(/href="#w\/([^"]+)"/g)].map(m => m[1]), ["eval", "fiber-cutover"], `${at}: by latest post`);
+    page.go("#w/fiber-cutover"); await settle();
+    assert.match(page.el("#thread").innerHTML, /data-hide="fiber-cutover" data-hide-to="false">Show in sidebar<\/button>/, `${at}: a hidden channel offers Show in sidebar`);
+    assert.doesNotMatch(page.el("#thread").innerHTML, /data-chanmore/);
+    await page.click({ dataset: { hide: "fiber-cutover", hideTo: "false" } });
+    assert.deepEqual(posts.splice(0), [["api/works/fiber-cutover/hidden", { hidden: false }, false]]);
+    page.go("#w/identities"); await settle();
+    assert.doesNotMatch(page.el("#thread").innerHTML, /Show in sidebar/, `${at}: a shown channel has no Show in sidebar`);
+    assert.match(page.el("#thread").innerHTML, /data-chanmore="identities" aria-haspopup="dialog" aria-label="More"/);
+    await page.click({ dataset: { chanmore: "identities" } });
+    assert.equal(page.el("#sheet").open, true);
+    assert.match(page.el("#sheet-body").innerHTML, /data-hide="identities" data-hide-to="true">Hide<\/button>/);
+    await page.click({ dataset: { hide: "identities", hideTo: "true" } });
+    assert.deepEqual(posts.splice(0), [["api/works/identities/hidden", { hidden: true }, false]]);
+    page.go("#general"); await settle();
+    assert.doesNotMatch(page.el("#thread").innerHTML, /data-chanmore|data-hide=/, `${at}: General cannot be hidden`);
+  }
+});
+
 test("a row with nothing to show says so and still opens; a passkey whose kind is unknown draws no kind; the last passkey cannot be removed", async () => {
   const fetch = systemWith([], j => { j.passkeys = [{ id: 7, label: "only", kind: "unknown", created_at: 1796200000000, last_used_at: null }]; j.recorded_answers = []; });
   const page = boot({ fixtures: false, fetch, hash: "#settings", wide: true });
