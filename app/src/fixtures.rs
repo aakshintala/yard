@@ -206,7 +206,11 @@ impl Fake {
     /// False if `limit` passes first.
     pub fn wait_for_writes(&self, n: u32, limit: std::time::Duration) -> bool {
         let tried = self.tried.0.lock().unwrap();
-        let (tried, _) = self.tried.1.wait_timeout_while(tried, limit, |t| *t < n).unwrap();
+        let (tried, _) = self
+            .tried
+            .1
+            .wait_timeout_while(tried, limit, |t| *t < n)
+            .unwrap();
         *tried >= n
     }
 
