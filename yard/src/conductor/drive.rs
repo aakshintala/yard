@@ -3944,7 +3944,18 @@ impl Conductor<'_> {
         // The newest author handoff's four fields. A ticket whose jobs
         // ended before handoffs has none, and its description none of them.
         let newest = self.store.newest_author_handoff(ticket.id)?;
-        let lines = |field| {
+        // A handoff of a configured form gives the PR only the fields that
+        // form marks for `pr`.
+        let for_pr = newest
+            .as_ref()
+            .and_then(|handoff| self.store.configured_fields(handoff, "pr"));
+        let lines = |field: &str| {
+            if for_pr
+                .as_ref()
+                .is_some_and(|fields| !fields.iter().any(|name| name == field))
+            {
+                return None;
+            }
             let text: &str = newest.as_ref().map_or("", |handoff| handoff.text(field));
             let lines: Vec<String> = text
                 .lines()

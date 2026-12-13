@@ -1425,7 +1425,11 @@ impl Facts {
             if facts.head != head
                 || matches!(
                     event,
-                    Event::Checked { .. } | Event::CheckFailed { .. } | Event::CheckMainRed { .. }
+                    Event::Checked { .. }
+                        | Event::CheckFailed { .. }
+                        | Event::CheckMainRed { .. }
+                        | Event::CommandPassed { .. }
+                        | Event::CommandFailed { .. }
                 )
             {
                 facts.lost.clear();
@@ -2088,6 +2092,29 @@ mod tests {
         let passed = shipped("c1")[0].clone();
         let events = [built("c1"), lost("c1"), lost("c1"), passed, lost("c1")];
         assert_eq!(Facts::fold(&events).lost.len(), 1);
+    }
+
+    /// A command's result ends the streak of lost runs on one head, as a
+    /// check's does.
+    #[test]
+    fn a_command_result_ends_the_streak_of_lost_checks() {
+        let passed = Event::CommandPassed {
+            job: JobId(3),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            receipt: None,
+        };
+        let failed = Event::CommandFailed {
+            job: JobId(3),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            files: Vec::new(),
+            log: String::new(),
+        };
+        for between in [passed, failed] {
+            let events = [built("c1"), lost("c1"), lost("c1"), between, lost("c1")];
+            assert_eq!(Facts::fold(&events).lost.len(), 1);
+        }
     }
 
     #[test]
@@ -5113,6 +5140,29 @@ mod tests {
         }));
         events.push(unparked(None));
         assert_eq!(walked(pipeline, &events), Step::Check);
+    }
+
+    /// A park visited a third time in a cycle still waits for its own
+    /// release: the walk does not leave it for the merge guard.
+    #[test]
+    fn a_park_node_on_a_third_visit_still_waits_for_its_release() {
+        use super::super::pipeline::{Node, NodeType};
+        let mut pipeline = edited("build", &[("done", "hold")]);
+        let mut hold = Node::new("hold", NodeType::Park, &[("released", "hold")]);
+        hold.reason = Some(ParkReason::Environment);
+        pipeline.nodes.insert(3, hold);
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        let mut events = built_to("c1");
+        for _ in 0..2 {
+            events.push(Event::Parked(ParkReport {
+                step: Step::Park,
+                reason: ParkReason::Environment,
+                seen: "hold".to_string(),
+                logs: Vec::new(),
+            }));
+            events.push(unparked(None));
+        }
+        assert_eq!(walked(pipeline, &events), Step::Park);
     }
 
     /// An unpark's release of a `park` node survives the results of the

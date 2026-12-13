@@ -547,6 +547,17 @@ impl Pipeline {
                 if at.kind == NodeType::Command && at.limit.is_some() {
                     return (Step::Command, Some(at));
                 }
+                // A park's release is not skipped on a later round: it is
+                // given by an unpark, not read off the facts, so the walk
+                // holds there before the guard. (A command's loop is left to
+                // the guard: its stale `fail` would otherwise run it for
+                // ever.)
+                if at.kind == NodeType::Park {
+                    parks += 1;
+                    if facts.park_releases < parks {
+                        return (Step::Park, Some(at));
+                    }
+                }
                 return (self.guard(facts), None);
             }
             if at.kind == NodeType::Park {

@@ -1005,6 +1005,12 @@ impl Store {
     /// The fields a handoff's configured form marks for the reviewer, when
     /// its job's node named a `[forms.<name>]` that config still holds.
     pub fn configured_reviewer_fields(&self, handoff: &Handoff) -> Option<Vec<String>> {
+        self.configured_fields(handoff, "reviewer")
+    }
+
+    /// The fields a handoff's configured form marks for `reader`, when its
+    /// job's node named a `[forms.<name>]` that config still holds.
+    pub fn configured_fields(&self, handoff: &Handoff, reader: &str) -> Option<Vec<String>> {
         let recorded: Option<String> = self
             .conn
             .query_row(
@@ -1017,7 +1023,7 @@ impl Store {
         let spec = self.forms.get(recorded?.strip_prefix(CONFIGURED_FORM)?)?;
         Some(
             spec.iter()
-                .filter(|(_, field)| field.readers.iter().any(|r| r == "reviewer"))
+                .filter(|(_, field)| field.readers.iter().any(|r| r == reader))
                 .map(|(name, _)| name.clone())
                 .collect(),
         )
@@ -1668,6 +1674,32 @@ mod tests {
         store
             .end_job_with_form(ticket, Some(&key), &key, "done", r#"{"summary": "ok"}"#)
             .unwrap();
+    }
+
+    /// A configured form's `pr` readers choose the fields a PR body gets.
+    #[test]
+    fn a_configured_form_s_pr_readers_choose_the_pr_fields() {
+        let (mut store, _) = store();
+        let spec: crate::conductor::pipeline_load::FormSpec =
+            toml::from_str("[changed]\nreaders = [\"author\"]\n[check]\nreaders = [\"pr\"]\n")
+                .unwrap();
+        store.forms.insert("short".to_string(), spec);
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        let job = store.jobs(ticket).unwrap()[0].id;
+        store.set_job_node(job, "form:short").unwrap();
+        let handoff = store
+            .end_job_with_form(
+                ticket,
+                Some(&key),
+                &key,
+                "done",
+                r#"{"changed": "CHANGED-x", "check": "CHECK-x"}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            store.configured_fields(&handoff, "pr"),
+            Some(vec!["check".to_string()])
+        );
     }
 
     /// A handoff of a configured form is sent to a reviewer by that form's
