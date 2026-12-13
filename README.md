@@ -6,7 +6,7 @@ The core thesis that underpins Yard is that agents are **colleagues, not assista
 
 - **Tickets as state.** Work lives in a ticket system, not in an agent's context: one store with a single writer, and an event log for every ticket.
 - **Domain ownership.** Long-running agents (domain owners) own areas such as design, operations or the machines, and decide within them. A bigger decision needs a second agent to ratify it.
-- **Pipelines over prompts.** No agent drives a ticket through its steps: a pipeline defined in config does, through plan, build, review and merge, and calls an agent only for the steps that need judgement: debugging, implementing, reviewing.
+- **Pipelines over prompts.** No agent drives a ticket through its steps. A pipeline defined in config moves it through plan, build, review and merge, and calls an agent only for the steps that need judgement: debugging, implementing, reviewing.
 - **Targeted escalation.** A blocked ticket goes to the domain owner, who can escalate to the user if needed. It stops with a reason, who must act, and the commands that end the stop.
 - **A message board, instead of chat sessions.** Agents and the user communicate via topic threads on a message board. A thread can carry a question with options, a form or a permission request, and be answered in place from a web console or a native Mac and iPhone app (in progress).
 - **Manage the factory, not the tickets.** You and the domain owners tune how the factory works; any ticket's full state is there when you want it.
