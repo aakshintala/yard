@@ -78,14 +78,28 @@ fn baseline_tables() -> Vec<String> {
 /// is about. A table a later migration adds is left out, so it cannot change
 /// a comparison with the pre-squash fixtures (t-715).
 fn baseline_rows(conn: &Connection) -> String {
-    let tables = baseline_tables();
+    let baseline = baseline_tables();
+    let all: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table'
+               AND name NOT LIKE 'sqlite_%' AND name <> 'migrations' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
     let mut out = String::new();
     let mut keep = false;
-    // `dump_conn` writes each table as a `name:` line, then its rows, each
-    // ending in `|`, so a line naming a table with a colon is a header.
+    let mut next = all.iter();
+    let mut upcoming = next.next();
+    // `dump_conn` writes the tables in name order, each as a `name:` line then
+    // its rows. A header is the next table's name, not a line's look, so a
+    // table name with a `|` or a `:` is still told from a row.
     for line in dump_conn(conn).split_inclusive('\n') {
-        if let Some(table) = line.strip_suffix(":\n").filter(|t| !t.contains('|')) {
-            keep = tables.iter().any(|known| known == table);
+        if let Some(table) = upcoming.filter(|t| line == format!("{t}:\n")) {
+            keep = baseline.contains(table);
+            upcoming = next.next();
         }
         if keep {
             out += line;
@@ -131,7 +145,8 @@ fn the_baseline_seeds_the_rows_the_replaced_migrations_seeded() {
 /// A migration after the baseline that adds a table, and a row in it.
 const THROWAWAY: (&str, &str) = (
     "299912312359_throwaway",
-    "CREATE TABLE throwaway (x INTEGER) STRICT; INSERT INTO throwaway (x) VALUES (7);",
+    "CREATE TABLE throwaway (x INTEGER) STRICT; INSERT INTO throwaway (x) VALUES (7);
+     CREATE TABLE \"z|later:\" (x INTEGER) STRICT; INSERT INTO \"z|later:\" (x) VALUES (8);",
 );
 
 #[test]
@@ -142,6 +157,7 @@ fn a_table_a_later_migration_adds_changes_neither_row_comparison() {
     let (fresh, _) = store();
     fresh.migrate_with(&list).unwrap();
     assert!(dump(&fresh).contains("throwaway:\nInteger(7)|\n"));
+    assert!(dump(&fresh).contains("z|later::\nInteger(8)|\n"));
     assert_eq!(baseline_rows(&fresh.conn), PRE_SQUASH_ROWS);
     // A folded store: every row the replaced migrations left is kept.
     let dir = crate::testing::temp_path("fold-throwaway");
