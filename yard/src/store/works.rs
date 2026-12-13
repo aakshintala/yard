@@ -16,6 +16,10 @@ use crate::types::{TicketId, Timestamp};
 /// thread was last started in or placed into it.
 pub const CURRENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
+/// The name the console gives the channel of threads with no work; no work
+/// it names can be hidden.
+const GENERAL: &str = "general";
+
 /// The most bytes a name or scope may have.
 pub const LINE_MAX_BYTES: usize = 140;
 
@@ -56,6 +60,10 @@ pub struct Work {
     /// A stream always; a piece of work while it holds an open thread or
     /// `last_at` is under 7 days old. Otherwise it is listed as finished.
     pub current: bool,
+    /// Its channel is hidden (console-api.md, Amendment 2026-12-06 (10)):
+    /// out of the Channels list and every count, every read of it working
+    /// as before.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +79,7 @@ pub struct NewWork {
 
 const COLUMNS: &str = "w.id, w.slug, w.name, w.kind, w.scope, w.opened_by, w.keeper, w.at, \
      w.last_at, (SELECT COUNT(*) FROM posts r WHERE r.work = w.id AND r.topic IS NULL \
-       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES}))";
+       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})), w.hidden";
 
 fn columns() -> String {
     COLUMNS.replace("{CLOSES}", CLOSES)
@@ -96,6 +104,7 @@ fn row_work(row: &Row<'_>, now: Timestamp) -> rusqlite::Result<Work> {
         last_at,
         open,
         current: kind == WorkKind::Stream || open > 0 || now.0 - last_at.0 < CURRENT_MS,
+        hidden: row.get(10)?,
     })
 }
 
@@ -288,6 +297,57 @@ impl Store {
             params![id, self.now().0],
         )?;
         Ok(())
+    }
+
+    /// Hide or show the channel of the piece of work or stream `slug`
+    /// (console-api.md, Amendment 2026-12-06 (10)): `yard work hide` and
+    /// `show`, and the console's `POST /api/works/{slug}/hidden`. Only the
+    /// owner, or admin, the owner over SSH, may. General is no work and
+    /// cannot be hidden. Refused, writing nothing, for a slug no work has.
+    pub fn set_hidden(&self, slug: &str, hidden: bool, by: &str) -> Result<Work, StoreError> {
+        if by != OWNER && by != super::ADMIN {
+            return Err(StoreError::Board(format!(
+                "{by} may not hide or show a channel: only the owner may"
+            )));
+        }
+        let work = match self.work(slug) {
+            Err(_) if slug == GENERAL => {
+                return Err(StoreError::Board("General cannot be hidden".into()));
+            }
+            work => work?,
+        };
+        self.conn.execute(
+            "UPDATE works SET hidden = ?2 WHERE id = ?1",
+            params![work.id, hidden],
+        )?;
+        self.work(slug)
+    }
+
+    /// Hide the channel of each piece of work that has finished since
+    /// `yardd` last hid it (console-api.md, Amendment 2026-12-06 (10), "A
+    /// finished piece of work"). Once per finish: a work the owner shows
+    /// again stays shown until a thread starts in it and it finishes again.
+    /// Returns the slugs it hid.
+    pub fn hide_finished(&self) -> Result<Vec<String>, StoreError> {
+        let tx = self.join()?;
+        let mut hid = Vec::new();
+        for work in self.works()? {
+            if work.kind != WorkKind::Work || work.current {
+                continue;
+            }
+            let changed = self.conn.execute(
+                "UPDATE works SET hidden = 1, finish_hidden = last_at
+                 WHERE id = ?1 AND finish_hidden IS NOT last_at",
+                [work.id],
+            )?;
+            if changed > 0 && !work.hidden {
+                hid.push(work.slug);
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(hid)
     }
 
     /// Put `ticket` in the piece of work `slug` (console-api.md, Amendment
@@ -894,5 +954,47 @@ mod tests {
             store.open_topics_in("nope"),
             "no piece of work or stream has slug nope",
         );
+    }
+    #[test]
+    fn the_owner_hides_and_shows_a_channel_and_nobody_else_and_not_general() {
+        let (store, _) = store();
+        store.open_work(&work("design", "flywheel")).unwrap();
+        store.open_work(&stream("flakes", "flywheel", "owner")).unwrap();
+        assert!(!store.work("design").unwrap().hidden);
+        assert!(store.set_hidden("design", true, "owner").unwrap().hidden);
+        assert!(store.work("design").unwrap().hidden, "stored on the work");
+        assert!(store.set_hidden("flakes", true, "admin").unwrap().hidden, "a stream too");
+        assert!(!store.set_hidden("design", false, "owner").unwrap().hidden);
+        refused(store.set_hidden("flakes", false, "flywheel"), "only the owner");
+        assert!(store.work("flakes").unwrap().hidden, "a refusal writes nothing");
+        refused(store.set_hidden("general", true, "owner"), "General cannot be hidden");
+        refused(store.set_hidden("nope", true, "owner"), "no piece of work or stream has slug nope");
+    }
+
+    #[test]
+    fn a_finished_piece_of_work_is_hidden_once_per_finish_and_a_new_thread_does_not_show_it() {
+        let (store, clock) = store();
+        store.open_work(&work("design", "flywheel")).unwrap();
+        store.open_work(&stream("flakes", "flywheel", "owner")).unwrap();
+        assert!(store.hide_finished().unwrap().is_empty(), "current: nothing to hide");
+        clock.advance(DAY * 8);
+        assert_eq!(store.hide_finished().unwrap(), ["design"]);
+        assert!(store.work("design").unwrap().hidden);
+        assert!(!store.work("flakes").unwrap().hidden, "a stream never finishes");
+        // A new thread in it does not bring it back.
+        let root = post_in(&store, "flywheel", "design", None).unwrap();
+        assert!(store.work("design").unwrap().hidden);
+        // Shown by the owner while finished: it stays shown.
+        store.close_topic(root.id, "flywheel", None).unwrap();
+        clock.advance(DAY * 8);
+        store.hide_finished().unwrap();
+        store.set_hidden("design", false, "owner").unwrap();
+        assert!(store.hide_finished().unwrap().is_empty());
+        assert!(!store.work("design").unwrap().hidden, "shown stays shown");
+        // It finishes again after a new thread: hidden again.
+        let root = post_in(&store, "flywheel", "design", None).unwrap();
+        store.close_topic(root.id, "flywheel", None).unwrap();
+        clock.advance(DAY * 8);
+        assert_eq!(store.hide_finished().unwrap(), ["design"]);
     }
 }
