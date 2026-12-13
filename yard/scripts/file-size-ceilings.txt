@@ -714,3 +714,9 @@
 18407 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
+# t-730 (harness.md S1): prepare_refusing puts every-job.md in the order, and its brief name and the order's field sit with the others
+3684 yard/src/ports/job_runner/live.rs
+# t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
+7175 yard/src/ports/job_runner/live/tests.rs
+# t-730: the test order literal gains the new `every_job` field
+9424 yard/src/worker/tests.rs
