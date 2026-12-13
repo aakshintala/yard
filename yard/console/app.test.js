@@ -181,6 +181,39 @@ test("a park topic the owner owes offers unpark and move; each is a signed write
   ]);
 });
 
+test("a workflow_edit park offers no bare continue: a held push is sent back with a ruling, a close's is only handed on", async () => {
+  const park = offer => `{ id: 7, kind: "park", state: "open", from: "yardd", to: "owner", owes: ["owner"], title: "t-5 parked", ticket: "t-5", label: "yard",
+    keep_list: false, question: null, replies: 0, posts: [], members: ["owner", "yardd"], work: null, summary: null, continues: null,
+    continued_in: [], reading: [], park_offer: "${offer}" }`;
+  const sent = [];
+  const page = boot({ fixtures: false, get: async () => ({ toJSON: () => ({ id: "cred" }) }), fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    if (/auth\/challenge$/.test(String(url))) return { ok: true, status: 200, json: async () => ({ assertion: true, publicKey: { challenge: "c" } }) };
+    sent.push([String(url).replace("https://yard.example/", ""), JSON.parse(opt.body)]);
+    return { ok: true, status: 200, json: async () => ({ ok: true, text: "done" }) };
+  } });
+  await tick();
+  const push = page.run(`topicView(${park("push")})`);
+  assert.doesNotMatch(push, /Let it continue/);
+  assert.match(push, /needs the workflows permission/);
+  assert.match(push, /data-unpark="7" data-ruling="1">Send back without the workflow change</);
+  assert.match(push, /data-parkmove="7">Hand to a role</);
+  const close = page.run(`topicView(${park("close")})`);
+  assert.doesNotMatch(close, /Let it continue|Send back|data-unpark/);
+  assert.match(close, /refs\/yard\/closed\/t-5/);
+  assert.match(close, /data-parkmove="7">Hand to a role</);
+  assert.match(page.run(`topicView(${park("plain")})`), /data-unpark="7">Let it continue</);
+  page.run(`data["topics/7"] = ${park("push")}`);
+  await page.click({ dataset: { unpark: "7", ruling: "1" }, disabled: false });
+  assert.match(page.el("#sheet-body").innerHTML, /Ruling/);
+  page.el("#unpark-note").value = " ";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });   // no ruling: not sent
+  assert.deepEqual(sent, []);
+  page.el("#unpark-note").value = "drop the workflow edit";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(sent, [["api/tickets/t-5/unpark", { note: "drop the workflow edit", topic: 7 }]]);
+});
+
 test("a write refused with sign_in signs in with the passkey and is sent once more", async () => {
   const calls = [];
   let session = false;

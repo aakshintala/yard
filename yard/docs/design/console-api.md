@@ -911,6 +911,7 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `continues` | object or null | `id` and `title` of the thread its root points at | the root's reply_to |
 | `continued_in[]` | object | `id` and `title` of each thread whose root points at this one | posts.reply_to |
 | `ci_failed` | object or null | While the thread's ticket's last record is a `ci_failed` park: `pr` and `pr_url` (each null when no pull request is known), so the console adds its line on merging past a failing check under a question to the owner (the cards table, "A role asks to merge past a failing check"); else null | events |
+| `park_offer` | string or null | On a park thread, what the owner's park bar offers (t-618): `plain` (let it continue, hand to a role); `push`, a `workflow_edit` park whose held push is not recorded (send back without the workflow change, hand to a role); `close`, a `workflow_edit` park a close opened (hand to a role only, with the note to push to `refs/yard/closed/<ticket>`, D-618-1). Null off a park thread | events |
 | `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
 

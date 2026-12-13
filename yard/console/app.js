@@ -1786,11 +1786,19 @@ function composerCtx() {
 }
 const BACK = `<button type="button" class="back" data-back aria-label="Back">Back</button>`;
 /* The owner's part in an open park thread they owe: end the park or hand it to a role. Redrawn on each poll, so it goes
-   when the park is moved or ended elsewhere. */
+   when the park is moved or ended elsewhere. A workflow_edit park offers no bare continue, which yardd would refuse
+   (park_offer, t-618): one on a held push sends it back with a ruling; one a close opened is only handed on (D-618-1). */
 function parkBar(t) {
   if (t.kind !== "park" || !t.ticket || t.state !== "open" || !t.owes.includes(OWNER)) return "";
-  return `<div class="archbar"><p>${esc(t.ticket)} is stopped. Let it continue: it runs again from where it stopped, with your note if you give one. Hand to a role: the stop and this thread go to the role you pick, with your reason.</p>
-    <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Hand to a role</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Let it continue</button></span></div>`;
+  const id = esc(t.id), k = esc(t.ticket), hand = "Hand to a role: the stop and this thread go to the role you pick, with your reason.";
+  const button = (label, data) => ` <button type="button" class="send" data-unpark="${id}"${data}>${label}</button>`;
+  const [say, more] = t.park_offer === "push"
+    ? [`${k} cannot simply continue: the push changes a workflow, which needs the workflows permission, and no push of it is recorded yet. Send back without the workflow change: it runs again with your ruling, to make the change without editing the workflow. ${hand}`, button("Send back without the workflow change", ` data-ruling="1"`)]
+    : t.park_offer === "close"
+      ? [`${k} cannot simply continue: the close's save changes a workflow, which needs the workflows permission. A holder of it pushes the commit to refs/yard/closed/${k} and then unparks. ${hand}`, ""]
+      : [`${k} is stopped. Let it continue: it runs again from where it stopped, with your note if you give one. ${hand}`, button("Let it continue", "")];
+  return `<div class="archbar"><p>${say}</p>
+    <span><button type="button" class="new" data-parkmove="${id}">Hand to a role</button>${more}</span></div>`;
 }
 /* The thread's first block: "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them
    (Amendment 2026-12-07 (19)). The title, the place and the members are the bar's. */
@@ -3594,8 +3602,9 @@ document.addEventListener("click", async e => {
     const t = data[`topics/${d.unpark}`];
     if (!t || t.state !== "open") { toast("Already closed"); return; }
     let confirm = false;
-    openSheet(`<h3 id="sheet-title">Unpark ${esc(t.ticket)}</h3><p class="q">${esc(t.title)}</p><p>The ticket runs again from where it parked.</p>
-      <div class="field"><label for="unpark-note">Note <span class="note">Optional.</span></label>
+    const ruling = !!d.ruling;   // a send-back: the note is the ruling, and needed
+    openSheet(`<h3 id="sheet-title">${ruling ? "Send back" : "Unpark"} ${esc(t.ticket)}</h3><p class="q">${esc(t.title)}</p><p>${ruling ? "It runs again with your ruling, to make the change without editing the workflow." : "The ticket runs again from where it parked."}</p>
+      <div class="field"><label for="unpark-note">${ruling ? "Ruling" : `Note <span class="note">Optional.</span>`}</label>
       <textarea id="unpark-note" rows="3" placeholder="What the next run should know"></textarea></div><div id="unpark-confirm"></div>`,
       async () => {
         const note = $("#unpark-note").value.trim(), body = note ? { note, topic: t.id } : { topic: t.id };
@@ -3608,7 +3617,8 @@ document.addEventListener("click", async e => {
           return false;
         }
         return sent;
-      }, "Unpark");
+      }, ruling ? "Send back" : "Unpark", false,
+      () => { const ta = $("#unpark-note"); if (!ruling || ta.value.trim()) return true; ta.focus(); toast("Give the ruling first"); return false; });
     return;
   }
   if (d.parkmove) {
