@@ -108,6 +108,10 @@ impl Conductor<'_> {
             let left = Duration::from_millis((deadline.0 - now.0).max(0) as u64);
             let wait = BACKOFF.get(tries).copied().unwrap_or(EVERY).min(left);
             self.wait_holding(ticket, lock, wait)?;
+            // No read starts at or after the bound.
+            if self.store.now() >= deadline {
+                break;
+            }
             tries += 1;
         }
         let mut report = ParkReport {
@@ -132,9 +136,17 @@ impl Conductor<'_> {
                         ticket.id
                     );
                     attempts += 1;
-                    self.wait_holding(ticket, lock, BACKOFF[0])?;
+                    // A failed renewal here does not end the retries.
+                    if let Err(Halt::Error(error)) = self.wait_holding(ticket, lock, BACKOFF[0]) {
+                        eprintln!("yardd: renewing during the park retries: {error}");
+                    }
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    // Outcome unknown and unrecorded: the lock is not
+                    // released; its lease ends it.
+                    lock.keep_to_lease();
+                    return Err(error.into());
+                }
             }
         }
     }

@@ -254,9 +254,17 @@ struct MergeLock<'a> {
     holder: &'a str,
     lease: Duration,
     keeper: Option<crate::store::MergeLockKeeper>,
+    /// Set when the merge's outcome is unknown and could not be recorded:
+    /// the drop leaves the lock to its lease, so no other ticket merges first.
+    keep_to_lease: std::cell::Cell<bool>,
 }
 
 impl MergeLock<'_> {
+    /// Leave the lock to its lease when dropped (t-565).
+    fn keep_to_lease(&self) {
+        self.keep_to_lease.set(true);
+    }
+
     /// Renew the lease. False when it ran out, another ticket took it, or
     /// the keeper could not renew it for a lease (then the lock may run out
     /// during the merge call, so the pass does not make it).
@@ -291,6 +299,9 @@ impl Drop for MergeLock<'_> {
     fn drop(&mut self) {
         // The keeper stops first, so no renewal follows the release.
         drop(self.keeper.take());
+        if self.keep_to_lease.get() {
+            return;
+        }
         if let Err(error) = self
             .store
             .release_merge_lock(self.repo, self.ticket, self.holder)
@@ -1598,6 +1609,7 @@ impl Conductor<'_> {
             .store
             .keep_merge_lock(&ticket.repo, ticket.id, holder, lease);
         Ok(MergeLock {
+            keep_to_lease: std::cell::Cell::new(false),
             store: self.store,
             repo: &ticket.repo,
             ticket: ticket.id,
