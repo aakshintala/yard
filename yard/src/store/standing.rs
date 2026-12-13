@@ -149,7 +149,7 @@ impl Store {
 
     /// [`Store::standing_for`]'s post as the reply it is written as, when it
     /// lands in a standing topic: its addressee is derived there.
-    pub(super) fn into_standing(
+    pub(super) fn standing_post(
         &self,
         new: &NewPost,
         tags: &[String],

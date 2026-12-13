@@ -1126,7 +1126,7 @@ impl Store {
         check_sender(&new.sender)?;
         // The owner's plain note to a role is a reply in its standing topic
         // (roles.md section 10, D-208-1).
-        let standing = self.into_standing(new, tags, cc, work, quiet)?;
+        let standing = self.standing_post(new, tags, cc, work, quiet)?;
         let new = standing.as_ref().unwrap_or(new);
         if quiet {
             self.check_quiet(new, tags, cc)?;
