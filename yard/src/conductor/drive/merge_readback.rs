@@ -36,6 +36,9 @@ const BACKOFF: [Duration; 3] = [
 ];
 const EVERY: Duration = Duration::from_secs(60);
 
+/// Extra tries to write the unknown-outcome park while the lock is kept.
+const PARK_TRIES: u32 = 5;
+
 /// How long the read-back is tried before the outcome is parked unknown.
 const BOUND: Duration = Duration::from_secs(10 * 60);
 
@@ -61,7 +64,8 @@ impl Conductor<'_> {
         error: PortError,
     ) -> Result<CommitSha, Halt> {
         let github = self.github.for_ticket(ticket.id);
-        let mut waited = Duration::ZERO;
+        // The bound runs on the store's clock, reads included.
+        let deadline = self.store.now().plus(BOUND);
         let mut tries = 0;
         loop {
             match github.fetch_pr(&ticket.repo, pr) {
@@ -95,13 +99,15 @@ impl Conductor<'_> {
                     ticket.id, pr.0
                 ),
             }
-            if waited >= BOUND {
+            // A slow read counts against the bound, and the lease goes on.
+            let now = self.store.now();
+            if now >= deadline {
                 break;
             }
-            let wait = BACKOFF.get(tries).copied().unwrap_or(EVERY);
-            let wait = wait.min(BOUND - waited);
+            self.renew_holding(ticket, lock)?;
+            let left = Duration::from_millis((deadline.0 - now.0).max(0) as u64);
+            let wait = BACKOFF.get(tries).copied().unwrap_or(EVERY).min(left);
             self.wait_holding(ticket, lock, wait)?;
-            waited += wait;
             tries += 1;
         }
         let mut report = ParkReport {
@@ -111,9 +117,40 @@ impl Conductor<'_> {
             logs: Vec::new(),
         };
         let (name, payload) = self.parked_row(&mut report)?;
+        // The lock stays until the park is recorded: a failed write is tried
+        // again, the lease renewed between tries, before giving up.
+        let mut attempts = 0;
+        loop {
+            match self
+                .store
+                .append_held(self.held(ticket.id), &name, &payload)
+            {
+                Ok(_) => return Err(Halt::Parked(report)),
+                Err(error) if attempts < PARK_TRIES => {
+                    eprintln!(
+                        "yardd: recording {}'s unknown-merge park: {error}",
+                        ticket.id
+                    );
+                    attempts += 1;
+                    self.wait_holding(ticket, lock, BACKOFF[0])?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// Renew the merge lock and the ticket's claim now.
+    fn renew_holding(&self, ticket: &Ticket, lock: &MergeLock<'_>) -> Result<(), Halt> {
+        let config = self.config();
+        if !lock.renew()? {
+            eprintln!(
+                "yardd: {}'s merge lock on {} could not be renewed during the read-back",
+                ticket.id, ticket.repo
+            );
+        }
         self.store
-            .append_held(self.held(ticket.id), &name, &payload)?;
-        Err(Halt::Parked(report))
+            .renew_claim(ticket.id, &config.holder, config.lease)?;
+        Ok(())
     }
 
     /// Let `wait` pass with the merge lock and the ticket's claim renewed

@@ -18248,6 +18248,131 @@ fn a_merge_read_back_that_never_answers_parks_and_then_reads_first() {
     assert_eq!(world.github.squashes().len(), 1);
 }
 
+/// t-565: log, in the database, what the ticket's record holds the moment
+/// its merge lock row is deleted: `(merge.done count, parked count)`.
+fn log_lock_release(world: &World, ticket: TicketId) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(world.passes.join("yard.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE release_log (done INTEGER, parked INTEGER);
+         CREATE TRIGGER release_seen AFTER DELETE ON merge_locks BEGIN
+           INSERT INTO release_log VALUES (
+             (SELECT COUNT(*) FROM events WHERE ticket_id = {id} AND name = 'merge.done'),
+             (SELECT COUNT(*) FROM events WHERE ticket_id = {id} AND name = 'parked'));
+         END;",
+        id = ticket.0
+    ))
+    .unwrap();
+    db
+}
+
+/// t-565: a second ticket asks for the repo's merge lock before every PR
+/// read; each answer (who holds it) is logged.
+fn second_asks_at_reads(
+    world: &World,
+    repo: &str,
+    second: TicketId,
+) -> Arc<Mutex<Vec<Option<TicketId>>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Store::open(&world.passes.join("yard.db"), world.clock.clone()).unwrap();
+    let (repo, log) = (repo.to_string(), seen.clone());
+    world.github.on_read(move || {
+        // Reads before the merge step find the lock free: not asked then.
+        if store.merge_lock_holder(&repo).unwrap().is_none() {
+            return;
+        }
+        let held = store
+            .take_merge_lock(&repo, second, "lane-b", MERGE_LOCK)
+            .unwrap();
+        log.lock().unwrap().push(held);
+    });
+    seen
+}
+
+/// t-565: the lock is let go only after the merge is recorded, and a second
+/// ticket asking at each read finds it held by the first, never free.
+#[test]
+fn a_second_ticket_cannot_merge_before_a_timed_out_merge_is_recorded() {
+    let (world, _) = file_world("merge-readback-second");
+    let first = world.ticket(TicketKind::Task, &[]);
+    let second = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, first);
+    let log = log_lock_release(&world, first);
+    world.github.time_out_next_merge(PrState::Merged, 2);
+    let asked = second_asks_at_reads(&world, &repo, second);
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), first),
+        Outcome::Done
+    );
+
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        asked.len() >= 3 && asked.iter().all(|by| *by == Some(first)),
+        "{asked:?}"
+    );
+    let (done, parked): (i64, i64) = log
+        .query_row("SELECT done, parked FROM release_log", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((done, parked), (1, 0));
+}
+
+/// t-565: with no answer for the bound, the park is recorded before the lock
+/// is released, and the second ticket was held off through the whole wait.
+#[test]
+fn an_unknown_merge_outcome_is_parked_before_the_lock_is_released() {
+    let (world, _) = file_world("merge-readback-second-never");
+    let first = world.ticket(TicketKind::Task, &[]);
+    let second = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, first);
+    let log = log_lock_release(&world, first);
+    world.github.time_out_next_merge(PrState::Merged, u32::MAX);
+    let asked = second_asks_at_reads(&world, &repo, second);
+
+    let outcome = drive_with(&world, &merge_checked(&world), first);
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        asked.len() >= 14 && asked.iter().all(|by| *by == Some(first)),
+        "{asked:?}"
+    );
+    let (done, parked): (i64, i64) = log
+        .query_row("SELECT done, parked FROM release_log", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((done, parked), (0, 1));
+}
+
+/// t-565: the ten minutes count the time reads take: reads that each take
+/// 30s end the wait at the bound, not fourteen reads and 600s of sleeps on.
+#[test]
+fn slow_read_backs_count_against_the_ten_minute_bound() {
+    let (world, _) = file_world("merge-readback-slow");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.time_out_next_merge(PrState::Merged, u32::MAX);
+    let clock = world.clock.clone();
+    let first_locked = Arc::new(Mutex::new(None));
+    let at = first_locked.clone();
+    let reader = Store::open(&world.passes.join("yard.db"), world.clock.clone()).unwrap();
+    let repo = repo_of(&world, ticket);
+    world.github.on_read(move || {
+        if reader.merge_lock_holder(&repo).unwrap().is_some() {
+            at.lock().unwrap().get_or_insert(clock.now().0);
+        }
+        clock.sleep(Duration::from_secs(30));
+    });
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let began = first_locked.lock().unwrap().unwrap();
+    let took = world.clock.now().0 - began;
+    assert!((600_000..=640_000).contains(&took), "{took}");
+}
+
 /// t-565: a merge call that errors with the PR still open releases the lock
 /// and fails the pass as before; the next pass merges. One closed meanwhile
 /// parks `pr_closed`, the lock released (D-565-1).

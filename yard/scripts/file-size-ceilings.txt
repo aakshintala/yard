@@ -409,3 +409,5 @@
 1697 yard/src/store/mod.rs
 # t-565: after merging main (main's new tests joined this ticket's read-back tests)
 18364 yard/tests/end_to_end.rs
+# t-565: tests for the merge read-back lock ordering and the clock-measured bound
+18489 yard/tests/end_to_end.rs
