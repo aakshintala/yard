@@ -25,6 +25,7 @@ use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 mod pasted_text;
 mod sccache;
 mod test_report;
+mod threads;
 mod witness;
 use witness::{Witness, wait_for_session};
 
@@ -1687,6 +1688,34 @@ fn the_check_is_told_its_worktree() {
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2, "{log}");
     assert!(Path::new(lines[1]).ends_with("worktree"), "{log}");
+    // `/tmp` is a link on macOS: compare the directories, not the spellings.
+    assert_eq!(
+        fs::canonicalize(lines[0]).unwrap(),
+        fs::canonicalize(lines[1]).unwrap(),
+        "{log}"
+    );
+}
+
+/// The same as `the_check_is_told_its_worktree`, with the root behind a link
+/// as `/tmp` is on macOS.
+#[test]
+fn the_check_worktree_compares_equal_behind_a_link() {
+    let base = crate::testing::temp_path("live-link-base");
+    let _ = fs::remove_dir_all(&base);
+    crate::testing::remove_at_exit(&base);
+    fs::create_dir_all(base.join("real")).unwrap();
+    std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+    let setup = Setup::at(base.join("link/root"));
+    let mut config = setup.config();
+    config.check = "pwd; echo \"$YARD_WORKTREE\"".to_string();
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
     assert_eq!(lines[0], lines[1], "{log}");
 }
 
@@ -3513,6 +3542,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
     let setup = Setup::new("order-timeouts");
     let order = CheckOrder {
         builds: Some(5),
+        build_threads: None,
         check: "true".to_string(),
         check_tests: None,
         base_branch: "develop".to_string(),
@@ -5778,6 +5808,7 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         running_test_pattern: None,
         test_report: None,
         cache_max_gb: None,
+        build_threads: None,
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
     let both = |n: &str| {

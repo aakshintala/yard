@@ -197,6 +197,7 @@ impl Rig {
             min_avail_mem_pct: 0,
             max_mem_pressure: None,
             clear_below_gb,
+            ..Default::default()
         }));
     }
 

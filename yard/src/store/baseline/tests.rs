@@ -36,10 +36,50 @@ fn schema(conn: &Connection) -> String {
         .collect()
 }
 
+/// The schema of main's whole chain as the replaced migrations left it: the
+/// store they built, then each migration after the baseline. A migration
+/// that lands on main while a squash is open stays after the baseline, so it
+/// is in this chain and in a fresh store's alike.
+fn chain_schema() -> String {
+    let dir = crate::testing::temp_path("chain");
+    let conn = Connection::open(store_from_before(&dir)).unwrap();
+    assert_eq!(schema(&conn), PRE_SQUASH_SCHEMA);
+    for (name, sql) in MIGRATIONS.iter().filter(|(name, _)| *name != BASELINE) {
+        conn.execute_batch(sql)
+            .unwrap_or_else(|e| panic!("{name} fails after the replaced migrations: {e}"));
+    }
+    let chain = schema(&conn);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+    chain
+}
+
 #[test]
 fn the_baseline_builds_the_schema_the_replaced_migrations_built() {
     let (store, _) = store();
-    assert_eq!(schema(&store.conn), PRE_SQUASH_SCHEMA);
+    assert_eq!(schema(&store.conn), chain_schema());
+}
+
+/// The migration #1348 added while the squash was open (t-712).
+const STOPPING: &str = "202612131230_summary_stopping";
+
+#[test]
+fn a_store_from_a_build_that_had_summary_stopping_folds_without_adding_it_again() {
+    let dir = crate::testing::temp_path("fold-stopping");
+    let path = store_from_before(&dir);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "ALTER TABLE summary_jobs ADD COLUMN stopping TEXT;
+             INSERT INTO migrations (name, applied_at) VALUES ('{STOPPING}', 1000);"
+        ))
+        .unwrap();
+    let (fresh, _) = store();
+    let opened = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    assert_eq!(names(&opened), known());
+    assert_eq!(schema(&opened.conn), schema(&fresh.conn));
+    drop(opened);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -74,7 +114,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
     let backup_dir = dir.join("backups");
     let store = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap();
     assert_eq!(names(&store), known());
-    assert_eq!(schema(&store.conn), PRE_SQUASH_SCHEMA);
+    assert_eq!(schema(&store.conn), chain_schema());
     // Every row is kept; the waits report's start moves into the cut.
     let spans_added = "condition_spans_cut:\nInteger(1)|Integer(1000)|\n";
     let expected = before.replace("condition_spans_cut:\n\n", spans_added);
