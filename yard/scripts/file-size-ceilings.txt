@@ -135,7 +135,8 @@
 7393 yard/src/dispatcher.rs
 2606 yard/src/import.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests; review fixes added a concurrency test and a pick test
-6698 yard/src/ports/git/live.rs
+# t-648: the clone check reads the repo's base branch on origin
+6703 yard/src/ports/git/live.rs
 # t-634: Facts keeps the newest review per node and calls supersede; the rule and its tests are in conductor/supersede.rs
 # t-616: a spec_gap ruling clears the surveyor hold in the fold (Facts::gap_ruled); its test lives in conductor/position/tests/gap_ruling.rs
 4793 yard/src/conductor/position.rs
@@ -296,7 +297,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-3382 yard/src/service/server.rs
+# t-648: import opens its GitHub port against the imported repo's base branch
+3383 yard/src/service/server.rs
 # `yard work hide` and `show` name their actor by --by (t-313)
 3376 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
