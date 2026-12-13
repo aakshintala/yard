@@ -7,6 +7,7 @@ pub mod fake;
 pub mod format;
 pub mod live;
 pub mod permission;
+pub mod pin;
 pub mod reading;
 pub mod remote;
 pub mod slots;
@@ -255,6 +256,12 @@ pub struct QuotaView {
     /// dispatch there until a resume (models.md, amendment 2026-12-11). A
     /// pick passes them over, a retry's `same` too.
     pub stopped: std::collections::BTreeMap<String, String>,
+    /// The entry a role pinned the step to with `yard unpark --model`: the
+    /// job runs on it alone, waiting on quota while its provider is out
+    /// (models.md, section 3; D-185-1).
+    /// Boxed: `JobSpec` holds a `QuotaView`, and `run_job`'s frame sits near
+    /// the stack lint.
+    pub pin: Option<Box<crate::store::ModelPin>>,
 }
 
 impl QuotaView {

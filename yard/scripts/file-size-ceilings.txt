@@ -715,24 +715,38 @@
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
-9836 yard/src/conductor/drive.rs
+9815 yard/src/conductor/drive.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 7179 yard/src/config.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
 7603 yard/src/dispatcher.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-3673 yard/src/ports/job_runner/live.rs
+3690 yard/src/ports/job_runner/live.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-7176 yard/src/ports/job_runner/live/tests.rs
+7177 yard/src/ports/job_runner/live/tests.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 2764 yard/src/service/mod.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 1613 yard/src/store/conditions.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-1602 yard/src/store/mod.rs
+1604 yard/src/store/mod.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-9425 yard/src/worker/tests.rs
+9426 yard/src/worker/tests.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (a node-list quota test)
 19342 yard/tests/end_to_end.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 2831 yard/tests/job_end.rs
+# t-185: the `unpark --model` dispatch arm; the command itself lives in cli/park/model.rs
+2233 yard/src/cli.rs
+# t-185: the explicit UnparkArgs gains `model: None`
+2304 yard/src/cli/tests/parks.rs
+# t-185: the `unpark --model` arm (a lane is refused) and its table row
+2252 yard/src/service/authz.rs
+# t-185: registering model_pins.rs and its ModelPin
+1599 yard/src/store/mod.rs
+# t-730 (harness.md S1): prepare_refusing puts every-job.md in the order, and its brief name and the order's field sit with the others
+3684 yard/src/ports/job_runner/live.rs
+# t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
+7175 yard/src/ports/job_runner/live/tests.rs
+# t-730: the test order literal gains the new `every_job` field
+9424 yard/src/worker/tests.rs

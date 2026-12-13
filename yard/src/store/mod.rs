@@ -44,7 +44,9 @@ mod lessons;
 mod major;
 mod marks;
 mod merge_holds;
+mod model_pins;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
+pub use model_pins::ModelPin;
 mod milestones;
 pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
 #[cfg(test)]

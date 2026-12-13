@@ -45,6 +45,9 @@ use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
 mod merge_readback;
+mod model_pin;
+pub(crate) use model_pin::{ParkedJob, parked_job};
+use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod red_main_brief;
 mod strays;
 
@@ -6055,8 +6058,10 @@ impl Conductor<'_> {
                     .collect();
                 let wait = match (stopped.is_empty(), out.is_empty()) {
                     (false, _) => Wait::DispatchStopped(spec.kind, stopped),
-                    (true, true) => Wait::NoModel(why),
-                    (true, false) => Wait::Quota(spec.kind, out),
+                    (true, true) => {
+                        Wait::NoModel(pin_gone_why(&spec.quota, skipped.is_empty(), why))
+                    }
+                    (true, false) => Wait::Quota(spec.kind, pinned_why(&spec.quota, out)),
                 };
                 return Err(Halt::Wait(step, wait));
             }
@@ -6112,6 +6117,7 @@ impl Conductor<'_> {
                 }
                 let event = match model {
                     Some((model, skipped, list)) => Event::JobModelPicked {
+                        chosen_by: chosen_by(&spec.quota, &model.model),
                         job: job.id,
                         model: model.model,
                         provider: model.provider,
@@ -6256,6 +6262,7 @@ impl Conductor<'_> {
             skipped,
             revision,
             list,
+            chosen_by,
             ..
         }) = picked
         {
@@ -6268,6 +6275,7 @@ impl Conductor<'_> {
                     skipped,
                     revision,
                     list,
+                    chosen_by,
                     session: Some("new".to_string()),
                     why: Some("refused".to_string()),
                 },
@@ -6465,27 +6473,17 @@ impl Conductor<'_> {
 
     /// The step whose model list the job's node names with `models`.
     fn node_models(&self, spec: &JobSpec, step: Step) -> Result<Option<JobKind>, Halt> {
-        use crate::conductor::pipeline::{Brief, NodeType};
         let Some(author) = author_node(spec) else {
             return Ok(None);
         };
-        if author == "merge" {
-            return Ok(None);
-        }
         let ticket = self.store.ticket(spec.ticket)?;
         let facts = Facts::fold(&self.events(spec.ticket)?);
-        let shape = self.shape(&ticket);
-        let node = match author {
-            "repair" => shape
-                .pipeline
-                .nodes
-                .iter()
-                .find(|node| node.kind == NodeType::Job(Brief::Repair)),
-            _ => shape.pipeline.job_due(shape, &facts, step),
-        };
-        Ok(node
-            .and_then(|node| node.models.as_deref())
-            .and_then(crate::conductor::pipeline_load::models_step))
+        Ok(model_pin::node_list(
+            self.shape(&ticket),
+            &facts,
+            author,
+            step,
+        ))
     }
 
     /// The ticket's worktree as its record gives it. Kept out of line: the
@@ -6493,22 +6491,6 @@ impl Conductor<'_> {
     #[inline(never)]
     fn worktree_of(&self, ticket: TicketId) -> Result<Option<Worktree>, ConductorError> {
         Ok(Facts::fold(&self.events(ticket)?).worktree)
-    }
-
-    /// Fill `job.quota` with the readings its pick reads, and its retry
-    /// chain. A `critical` reading is kept for tickets in flight: one with
-    /// no job started yet is launching (models.md section 3). Apart from
-    /// `run_job` to keep its frame under the stack lint.
-    #[inline(never)]
-    fn fill_quota(&self, job: &mut JobSpec, run: RunId) -> Result<(), Halt> {
-        let view = self.store.quota_view(&self.config.quota)?;
-        job.quota = if self.store.jobs(job.ticket)?.is_empty() {
-            view.launching()
-        } else {
-            view
-        };
-        (job.quota.tried, job.quota.same) = self.retry_chain(job.ticket, run, job.kind)?;
-        Ok(())
     }
 
     fn run_job(
@@ -6529,16 +6511,7 @@ impl Conductor<'_> {
             })?;
         }
         let mut filled = spec.clone();
-        // A fix prefers the family of the ticket's build.
-        if kind == JobKind::Fix {
-            filled.builder = self.store.build_family(spec.ticket)?;
-        }
-        if kind != JobKind::Check {
-            filled.docs = self.docs(spec.ticket, kind)?;
-            self.fill_quota(&mut filled, run)?;
-        }
-        // The model list a job node of the pipeline names.
-        filled.models = self.node_models(spec, step)?;
+        self.fill_pick(&mut filled, step, run)?;
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
         // A `command` node runs in the lane's worktree, the tree whose
@@ -7972,9 +7945,15 @@ fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<String>) -> Stri
 /// merge repair (each a build or fix job), else its kind's. `None` for a
 /// job that is not an author's.
 fn author_node(spec: &JobSpec) -> Option<&'static str> {
-    match spec.kind {
-        JobKind::Build | JobKind::Fix if spec.repair.is_some() => Some("repair"),
-        JobKind::Build | JobKind::Fix if spec.conflict.is_some() => Some("merge"),
+    author_name(spec.kind, spec.repair.is_some(), spec.conflict.is_some())
+}
+
+/// [`author_node`] for a job of `kind`, a check repair or a merge repair
+/// when `repair` or `conflict`.
+fn author_name(kind: JobKind, repair: bool, conflict: bool) -> Option<&'static str> {
+    match kind {
+        JobKind::Build | JobKind::Fix if repair => Some("repair"),
+        JobKind::Build | JobKind::Fix if conflict => Some("merge"),
         JobKind::Build => Some("build"),
         JobKind::Fix => Some("fix"),
         JobKind::Diagnose => Some("diagnose"),

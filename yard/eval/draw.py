@@ -6,6 +6,7 @@
   draw.py pass-over    before either arm starts, replace a drawn issue or reserve whose frozen text failed the check
   draw.py start        record that the first pair is about to be claimed: nothing is passed over after it
   draw.py use-reserve  give a stratum's next reserve the next pair number, 11 to 16; none left logs an empty place
+  draw.py bench        a bench suite's draw from yard's own tickets, into bench/<suite>/tasks/ (bench.md section 4)
 
 The pool is the file `pool.py build` writes from the product repo's closed issues,
 with `user_visible` written by the triage role for each bug. A seed orders each
@@ -15,6 +16,7 @@ for the frozen-text check and calls nothing on GitHub.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -529,10 +531,179 @@ def cmd_use_reserve(args):
     print(json.dumps({"pair": nn, "issue": r["issue"], "stratum": stratum}))
 
 
+# --- the bench's draw (docs/design/bench.md, section 4; D-567-1) -----------
+
+BENCH_SIZE = {"run": 8}
+BENCH_MINIMUM = {"bug": 2, "task": 2}
+BENCH_TIERS = ("small", "normal", "deep")
+PRIVATE = 4
+
+
+class PrivateString(Exception):
+    """A written suite file holds a private string: the draw fails and writes nothing."""
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bench_scan = _load("bench_scan")
+
+
+def read_suite(suite):
+    """suite.toml's top-level `key = "text"` and `key = number` lines, before its first
+    table: all the draw reads (kind, tier, seed). Python 3.9 has no TOML reader."""
+    out = {}
+    with open(os.path.join(suite, "suite.toml")) as f:
+        for line in f:
+            if line.lstrip().startswith("["):
+                break
+            m = re.fullmatch(r'\s*([A-Za-z_][\w-]*)\s*=\s*(?:"([^"]*)"|(-?\d+))\s*(?:#.*)?', line.rstrip("\n"))
+            if m:
+                out[m.group(1)] = m.group(2) if m.group(2) is not None else int(m.group(3))
+    if out.get("kind") not in BENCH_SIZE:
+        raise SystemExit("suite.toml: kind %r is not drawn here; only %s (a review suite is t-569)" % (out.get("kind"), ", ".join(BENCH_SIZE)))
+    if out.get("tier") not in BENCH_TIERS:
+        raise SystemExit("suite.toml: tier %r is not one of %s" % (out.get("tier"), ", ".join(BENCH_TIERS)))
+    if not isinstance(out.get("seed"), int):
+        raise SystemExit("suite.toml: no whole-number seed")
+    return out
+
+
+def load_bench_pool(path):
+    """The pool `pool_yard.py build` wrote."""
+    with open(path) as f:
+        pool = json.load(f)
+    if pool.get("source") != "yard":
+        raise SystemExit("pool: not written by pool_yard.py")
+    for i in pool["issues"]:
+        missing = [k for k in ("number", "pin", "kind", "tier", "fix", "merge_commit", "branch", "title_at_start", "body_at_start", "rulings", "late_rulings") if k not in i]
+        if missing:
+            raise SystemExit("pool: ticket %s has no %s" % (i.get("number"), ", ".join(missing)))
+        if not re.fullmatch(r"[0-9a-f]{40}", str(i["pin"])):
+            raise SystemExit("pool: ticket %s has pin %r, not a full commit id" % (i["number"], i["pin"]))
+    return pool
+
+
+def task_text(i):
+    """A ticket's frozen text: its pin on the first line, then its title and body at its
+    first claim.done, then each ruling posted on it before then."""
+    parts = [i["pin"], "# " + i["title_at_start"].strip(), i["body_at_start"].strip()]
+    for r in i["rulings"]:
+        parts += ["## %s" % r["name"], r["text"].strip()]
+    return "\n\n".join(p for p in parts if p) + "\n"
+
+
+def bench_rejects(text, i, repo_dir):
+    """Why a yard ticket's frozen text fails the check, as reasons, never the strings.
+    Other tickets' ids, PR numbers and ruling ids are let through (D-567-1)."""
+    why = []
+    if re.search(r"(?:#|GH-|/pull/|\bPR\s*#?|\bpull request\s*#?)%d\b" % int(i["fix"]), text, re.I):
+        why.append("its own PR number")
+    for m in re.finditer(r"\b[0-9a-fA-F]{7,40}\b", text):
+        s = m.group(0).lower()
+        if i["merge_commit"].startswith(s):
+            why.append("its merge commit")
+        elif after_pin(repo_dir, s, i["pin"]):
+            why.append("a commit after the pin")
+    for name in i["late_rulings"]:
+        t, n = name.split("-")[1:]
+        if re.search(r"\b(?:D|DECISION|RULING)-%s-%s\b" % (t, n), text):
+            why.append("a ruling posted after its first claim.done")
+    if i["branch"] and re.search(r"(?<![\w/.-])%s(?![\w/-])" % re.escape(i["branch"]), text):
+        why.append("its lane branch name")
+    return sorted(set(why), key=why.index)
+
+
+def draw_bench(pool, suite, repo_dir, patterns):
+    """The suite's draw: one pass down the seed's order of the pool's tickets at the
+    suite's tier, skipping those left out. A ticket takes a minimum's place while its
+    kind is short, else one of the free places; one whose text fails the check or the
+    scan is passed over and the walk goes on. In one pass this takes the first 2 bugs
+    and first 2 tasks, then the next tickets of any kind. No retries, no reserves."""
+    size = BENCH_SIZE[suite["kind"]]
+    need, free = dict(BENCH_MINIMUM), size - sum(BENCH_MINIMUM.values())
+    left_out = {e["issue"] for e in pool.get("left_out", [])}
+    cands = order(suite["seed"], [i for i in pool["issues"] if i["tier"] == suite["tier"] and i["number"] not in left_out])
+    check_clone(repo_dir, [i["pin"] for i in cands])
+    picks, passed = [], []
+    for i in cands:
+        if len(picks) == size:
+            break
+        minimum = need.get(i["kind"], 0) > 0
+        if not minimum and not free:
+            continue
+        text = task_text(i)
+        why = bench_rejects(text, i, repo_dir) + ["a private string: %s" % c for c in bench_scan.classes(text, patterns)]
+        if why:
+            passed.append({"ticket": "t-%d" % i["number"], "why": why})
+            continue
+        if minimum:
+            need[i["kind"]] -= 1
+        else:
+            free -= 1
+        picks.append((i, text))
+    if len(picks) < size:
+        short = ["%d more %s" % (k, kind) for kind, k in need.items() if k] + (["%d of any kind" % free] if free else [])
+        raise ShortPool("the pool at tier %s cannot fill %d: %s short" % (suite["tier"], size, ", ".join(short)))
+    out = {"seed": suite["seed"], "kind": suite["kind"], "tier": suite["tier"],
+           "picks": [{"ticket": "t-%d" % i["number"], "kind": i["kind"], "pin": i["pin"]} for i, _ in picks],
+           "passed_over": passed}
+    return out, {"t-%d.md" % i["number"]: text for i, text in picks}
+
+
+def write_text(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def write_bench(suite, out, texts, patterns):
+    """Write the tasks and draw.json into a staging directory, scan every written file,
+    then put them in place of the suite's tasks/ and draw.json. A match writes nothing."""
+    stage = os.path.join(suite, ".draw.new")
+    shutil.rmtree(stage, ignore_errors=True)
+    os.makedirs(os.path.join(stage, "tasks"))
+    try:
+        for name, text in sorted(texts.items()):
+            write_text(os.path.join(stage, "tasks", name), text)
+        write_text(os.path.join(stage, "draw.json"), json.dumps(out, indent=2) + "\n")
+        for root, _, files in os.walk(stage):
+            for name in sorted(files):
+                with open(os.path.join(root, name)) as f:
+                    found = bench_scan.classes(f.read(), patterns)
+                if found:
+                    raise PrivateString("%s holds a private string: %s" % (name, ", ".join(found)))
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    shutil.rmtree(os.path.join(suite, "tasks"), ignore_errors=True)
+    os.replace(os.path.join(stage, "tasks"), os.path.join(suite, "tasks"))
+    os.replace(os.path.join(stage, "draw.json"), os.path.join(suite, "draw.json"))
+    os.rmdir(stage)
+
+
+def cmd_bench(args):
+    suite = read_suite(args.suite)
+    try:
+        patterns = bench_scan.listed()
+    except bench_scan.PatternsFault as e:
+        raise SetupFault(str(e))
+    out, texts = draw_bench(load_bench_pool(args.pool), suite, args.repo_dir, patterns)
+    write_bench(args.suite, out, texts, patterns)
+    print(json.dumps({"picks": [p["ticket"] for p in out["picks"]], "passed_over": [p["ticket"] for p in out["passed_over"]]}))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", default=os.path.join(HERE, "config"))
     sub = p.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("bench")
+    b.add_argument("--suite", required=True, help="the suite's directory, bench/<suite>, holding suite.toml")
+    b.add_argument("--pool", required=True, help="the pool pool_yard.py wrote")
+    b.add_argument("--repo-dir", required=True, help="a full clone of yard's repo")
     for name in ("draw", "check", "pass-over", "start", "use-reserve"):
         s = sub.add_parser(name)
         s.add_argument("--dir", required=True, help="the run's directory under eval/, holding draw.json and the frozen texts")
@@ -549,13 +720,16 @@ def main(argv=None):
             s.add_argument("--replaces", required=True, help="the dropped pair, two digits")
     args = p.parse_args(argv)
     try:
-        {"draw": cmd_draw, "check": cmd_check, "pass-over": cmd_pass_over, "start": cmd_start, "use-reserve": cmd_use_reserve}[args.cmd](args)
+        {"bench": cmd_bench, "draw": cmd_draw, "check": cmd_check, "pass-over": cmd_pass_over, "start": cmd_start, "use-reserve": cmd_use_reserve}[args.cmd](args)
     except ShortPool as e:
         print("short pool: %s" % e, file=sys.stderr)
         return 2
     except SetupFault as e:
         print("setup fault: %s" % e, file=sys.stderr)
         return SETUP_FAULT
+    except PrivateString as e:
+        print("private string: %s" % e, file=sys.stderr)
+        return PRIVATE
     return 0
 
 
