@@ -98,6 +98,18 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 - The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request, ends early when nothing under `app/` changed, and is a required check.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
 
+## Budget
+
+The Mac app's memory and idle CPU, measured as `app-footprint.md` says, stay within these. A screen or change that crosses a line is fixed, or the line is raised here with the reason, in the same PR. The numbers come from the first measurement (`app-footprint.md`, 2026-12-13): 121 MB at rest, three quarters of it the window's drawing surfaces.
+
+| State | Physical footprint | CPU, averaged over a minute |
+|---|---|---|
+| At rest, window open, a window filling a 16-inch Retina screen | 140 MB | 1% |
+| After an hour of normal use, the same window | 200 MB (OPEN: provisional until measured) | 1% |
+| Hidden or minimised | 140 MB, lowered once the drawing surfaces are released (`app-footprint.md`, Causes and targets) | 0.5% (OPEN: provisional until measured) |
+
+The footprint is `footprint -p`, the number Activity Monitor shows; resident size is not the measure, since most of the footprint sits compressed. Rejected: a budget on resident size, which moves with the system's memory pressure and not with the app.
+
 ## Setting up the address
 
 At first launch the app shows one field: the console's address.
