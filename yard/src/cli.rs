@@ -814,6 +814,17 @@ impl Output {
     }
 }
 
+/// `yard host resume`: end the dispatch stops of `step` on `host`, as `by`.
+pub fn host_resume(store: &Store, host: &str, step: &str, by: &str) -> Result<Output, CliError> {
+    let ended = store.resume_dispatch(host, step, by)?;
+    let text = ended
+        .iter()
+        .map(|stop| format!("{} resumed on {host}", stop.step()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(json!({ "host": host, "resumed": ended, "by": by }), text)
+}
+
 /// What a command runs against: the store, the config and the ports.
 pub struct Env<'a> {
     pub store: &'a Store,
@@ -1707,6 +1718,9 @@ pub fn execute_store_on(
         Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
+        Command::Host {
+            command: HostCommand::Resume { host, step, by },
+        } => host_resume(store, host, step, by.as_deref().unwrap_or("admin")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
         Command::Config { .. } => Err(CliError::NeedsService("config reload")),

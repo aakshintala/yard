@@ -565,6 +565,7 @@ pub(super) fn run_pass(
             pr_template: env.config.templates.pr(&repo).clone(),
             briefs: env.config.briefs_for(&repo),
             title_max: env.config.tickets.title_max,
+            dispatch_stop_after: env.config.dispatch_stop_after,
             failed_test_pattern: env
                 .config
                 .repos
@@ -638,6 +639,10 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         Wait::Quota(kind, out) => format!(
             "no entry of the {kind} list may run on quota: {}",
             out.join(", ")
+        ),
+        Wait::DispatchStopped(kind, whys) => format!(
+            "no entry of the {kind} list may run on this host: {}",
+            whys.join(", ")
         ),
         Wait::StaleConflict => {
             "GitHub still reports a conflict with main that is already merged".to_string()
