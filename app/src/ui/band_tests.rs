@@ -187,16 +187,29 @@ fn mac_window(rt: &mut Runtime<State>, top: f32) {
 
 /// Every element of the whole laid-out tree, the screen's own content included, that draws text
 /// or takes focus and lies in the band at the top of the window, `width` wide and `band` high
-/// (D-430-3, D-430-4). The window-band itself is empty. The image's page, which holds the
-/// picture that draws under the band by design (D-430-1), is named and left out; the controls
-/// and text on it are not.
-fn in_the_band(elements: &[ElementInfo], width: f32, band: f32) -> Vec<String> {
+/// (D-430-3, D-430-4). The window-band itself is empty. Only on the image screen is its own page
+/// (the `stack-page-` container holding `image-bar`), which holds the picture that draws under
+/// the band by design (D-430-1), named and left out; the controls and text on it are not. A page
+/// container of any other screen is checked like the rest.
+fn in_the_band(elements: &[ElementInfo], width: f32, band: f32, image: bool) -> Vec<String> {
+    let image_page = image
+        .then(|| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("image-bar"))
+        })
+        .flatten()
+        .map(|bar| bar.path.clone());
     elements
         .iter()
         .filter(|e| !e.exiting && (e.text.is_some() || e.focusable))
         .filter(|e| {
             let key = e.key.as_deref().unwrap_or("");
-            key != "window-band" && !key.starts_with("stack-page-")
+            let its_page = key.starts_with("stack-page-")
+                && image_page
+                    .as_ref()
+                    .is_some_and(|bar| bar.starts_with(&format!("{}/", e.path)));
+            key != "window-band" && !its_page
         })
         .filter(|e| overlap(e.rect, [0.0, 0.0, width, band]))
         .map(|e| format!("{:?} {:?} at {}", e.key, e.rect, e.path))
@@ -208,7 +221,7 @@ fn the_band_check_reaches_a_focusable_element_inside_a_screens_content() {
     let rt = home_ready(WIDE);
     let mut all = rt.elements();
     assert!(
-        in_the_band(&all, WIDE.0, 28.0).is_empty(),
+        in_the_band(&all, WIDE.0, 28.0, false).is_empty(),
         "a real Home is clear"
     );
     let inside = all
@@ -231,9 +244,29 @@ fn the_band_check_reaches_a_focusable_element_inside_a_screens_content() {
     stray.focusable = true;
     stray.rect = [100.0, 10.0, 50.0, 20.0];
     all.push(stray);
-    let found = in_the_band(&all, WIDE.0, 28.0);
+    let found = in_the_band(&all, WIDE.0, 28.0, false);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("stray"), "{found:?}");
+
+    // A focusable page container of a screen that is not the image is not exempt (D-430-3).
+    let mut page = all.pop().expect("the stray");
+    page.key = Some("stack-page-s9".into());
+    all.push(page);
+    let found = in_the_band(&all, WIDE.0, 28.0, false);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("stack-page-s9"), "{found:?}");
+    // The image's own page is the one exemption: it holds `image-bar` and so is left out.
+    let mut bar = all.pop().expect("the page");
+    bar.path = "x/stack-page-s9".into();
+    let mut under = bar.clone();
+    under.key = Some("image-bar".into());
+    under.path = "x/stack-page-s9/image-bar".into();
+    under.focusable = false;
+    under.text = None;
+    all.push(bar);
+    all.push(under);
+    assert!(in_the_band(&all, WIDE.0, 28.0, true).is_empty());
+    assert_eq!(in_the_band(&all, WIDE.0, 28.0, false).len(), 1);
 }
 
 #[test]
@@ -279,7 +312,7 @@ fn no_screen_draws_anything_in_the_band() {
                     .iter()
                     .filter(|e| e.text.is_some() || e.focusable)
                     .count();
-                let found = in_the_band(&all, size.0, band);
+                let found = in_the_band(&all, size.0, band, image);
                 assert!(
                     found.is_empty(),
                     "{name} at {size:?}, top {top}: in the band: {found:?}"
@@ -296,6 +329,7 @@ fn the_phone_has_no_band_on_any_screen_and_its_content_starts_at_the_top() {
 }
 
 fn the_phone_has_no_band() {
+    let mut layout = String::new();
     for (name, rt) in every_screen(PHONE) {
         assert!(!has(&rt, "window-band"), "{name}");
         let [_, y, _, _] = rect(&rt, "screen");
@@ -305,7 +339,48 @@ fn the_phone_has_no_band() {
             "home" => assert_eq!(rect(&rt, "home-title")[1].round(), 14.0, "as before t-430"),
             _ => {}
         }
+        layout.push_str(&layout_of(name, &rt));
     }
+    // Every text and control of every screen sits where it did before the band existed. The
+    // kept layout is rewritten with UPDATE_SCREENS=1.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("screens")
+        .join("phone-layout.txt");
+    if std::env::var_os("UPDATE_SCREENS").is_some() {
+        std::fs::write(&path, &layout).unwrap();
+        return;
+    }
+    let kept = std::fs::read_to_string(&path).expect("run with UPDATE_SCREENS=1");
+    if let Some(i) = kept.lines().zip(layout.lines()).position(|(a, b)| a != b) {
+        panic!(
+            "the phone layout changed at line {}:\n kept {}\n  now {}",
+            i + 1,
+            kept.lines().nth(i).unwrap_or(""),
+            layout.lines().nth(i).unwrap_or("")
+        );
+    }
+    assert_eq!(
+        kept.lines().count(),
+        layout.lines().count(),
+        "the phone layout's length"
+    );
+}
+
+/// The position, size and text of every text and control of a screen, one per line.
+fn layout_of(name: &str, rt: &Runtime<State>) -> String {
+    let mut out = String::new();
+    for e in rt.elements() {
+        if e.exiting || !(e.text.is_some() || e.focusable) {
+            continue;
+        }
+        let [x, y, w, h] = e.rect;
+        out.push_str(&format!(
+            "{name} {} {x:.1} {y:.1} {w:.1} {h:.1} {:?}\n",
+            e.key.as_deref().unwrap_or("-"),
+            e.text.as_deref().unwrap_or("")
+        ));
+    }
+    out
 }
 
 #[test]
