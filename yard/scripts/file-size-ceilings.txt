@@ -520,3 +520,13 @@
 9370 yard/src/worker/tests.rs
 # t-638: test_report setting and its fields, on top of merges of main
 18221 yard/tests/end_to_end.rs
+# t-659: park_clean keys and the clear's path list, as merged with main (D-659-2)
+18559 yard/src/cli.rs
+# t-659: Repo gains park_clean and park_clean_after and load checks the paths, as merged with main
+7077 yard/src/config.rs
+# t-659: clear_build takes the park_clean paths and its test covers skipped paths, as merged with main (D-659-2)
+6716 yard/src/ports/git/live.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main (D-659-2)
+2751 yard/src/service/mod.rs
+# t-659: parse_with's deserialize moves into a boxed, non-inlined read_config to keep its frame under clippy's stack threshold (D-659-3)
+7084 yard/src/config.rs

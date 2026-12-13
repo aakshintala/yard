@@ -3640,13 +3640,9 @@ impl Config {
         let (mut config, standup, chair_given): (Config, Standup, bool) =
             match standup_keys(&mut table)? {
                 // As written, so an error names its line.
-                None if sets.is_empty() => (toml::from_str(text)?, Standup::default(), false),
-                None => (
-                    toml::Value::Table(table).try_into()?,
-                    Standup::default(),
-                    false,
-                ),
-                Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
+                None if sets.is_empty() => (*read_config(text, None)?, Standup::default(), false),
+                None => (*read_config(text, Some(table))?, Standup::default(), false),
+                Some((standup, given)) => (*read_config(text, Some(table))?, standup, given),
             };
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
@@ -4225,6 +4221,17 @@ fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> 
     .collect();
     keys.sort_by_key(|key| key.span().start);
     Ok(keys.into_iter().map(toml::Spanned::into_inner).collect())
+}
+
+/// `table` as a config, or `text` as written when there is no table, so an
+/// error names its line. Boxed and not inlined, to keep the deserializer's
+/// frame out of `Config::parse_with`'s (clippy's stack-size threshold).
+#[inline(never)]
+fn read_config(text: &str, table: Option<toml::Table>) -> Result<Box<Config>, toml::de::Error> {
+    Ok(Box::new(match table {
+        None => toml::from_str(text)?,
+        Some(table) => toml::Value::Table(table).try_into()?,
+    }))
 }
 
 #[cfg(test)]
