@@ -61,8 +61,6 @@
 5846 yard/src/activations.rs
 4964 yard/src/brief.rs
 # t-350: grew with its D15-D28 fixes and the merge of main
-17599 yard/src/cli.rs
-# t-350: grew with its D15-D28 fixes and the merge of main
 9171 yard/src/conductor/drive.rs
 # t-350: grew with its D15-D28 fixes and the merge of main
 4756 yard/src/conductor/position.rs
@@ -555,8 +553,6 @@
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
 # t-350: grew with its D15-D28 fixes and the merge of main
-17931 yard/src/cli.rs
-# t-350: grew with its D15-D28 fixes and the merge of main
 6849 yard/src/config.rs
 # t-350: grew with its D15-D28 fixes and the merge of main
 3629 yard/src/ports/job_runner/live.rs
@@ -568,8 +564,6 @@
 9360 yard/src/worker/tests.rs
 # t-350: grew with its D15-D28 fixes and the merge of main
 12646 yard/tests/service.rs
-# t-350: grew with its D15-D28 fixes and the merge of main
-17936 yard/src/cli.rs
 # t-350: grew with its D15-D28 fixes and the merge of main (settings.rs holds both main's console keys and store.github_call_days)
 2034 yard/src/settings.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
@@ -714,8 +708,6 @@
 1608 yard/src/store/mod.rs
 # t-350: the parse_with lint allow and its reason line
 7144 yard/src/config.rs
-# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
-18583 yard/src/cli.rs
 # t-350: grew with its D15-D28 fixes and the merge of main at 3f2668376 (D-350-24)
 7708 yard/src/dispatcher.rs
 # t-350: grew with its D15-D28 fixes and the merge of main at 9a6d0814e
@@ -724,6 +716,8 @@
 12686 yard/tests/service.rs
 # t-544: cli.rs now holds the dispatch and the mod lines; its modules are under src/cli/. Its size at the head
 2189 yard/src/cli.rs
+# t-350: D27 lets YARD_URL and YARD_TOKEN decide before the config (run_in, send_to, send_to_within), on top of main's split
+2213 yard/src/cli.rs
 # split from cli.rs by t-544
 1926 yard/src/cli/tests/board.rs
 # split from cli.rs by t-544
