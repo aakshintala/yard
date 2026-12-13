@@ -1685,6 +1685,7 @@ mod tests {
                     running: Vec::new(),
                     base_timed_out: false,
                     token_lost: false,
+                    test_report: None,
                 },
                 files: Vec::new(),
             },

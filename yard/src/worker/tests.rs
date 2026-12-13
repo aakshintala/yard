@@ -278,6 +278,7 @@ fn check_order(lane: &Path) -> Order {
             failed_test_pattern: None,
             cache_max_gb: None,
             running_test_pattern: None,
+            test_report: None,
         }),
         job_timeout_ms: None,
         resume: None,
@@ -1939,6 +1940,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
     });
 
     let key = "t-1-check-1000-1";
@@ -2018,6 +2020,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
         "yard_lane_w".to_string(),
@@ -2489,6 +2492,7 @@ fn runner_with_files(
                             running: Vec::new(),
                             base_timed_out: false,
                             token_lost: false,
+                            test_report: None,
                         },
                         files: files
                             .iter()
@@ -3281,6 +3285,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             running: Vec::new(),
                             base_timed_out: false,
                             token_lost: false,
+                            test_report: None,
                         },
                         files: Vec::new(),
                     };

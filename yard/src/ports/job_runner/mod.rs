@@ -11,6 +11,7 @@ pub mod reading;
 pub mod remote;
 pub mod slots;
 pub mod supervise;
+pub mod test_report;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -576,6 +577,12 @@ pub enum JobOutput {
         base_timed_out: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         token_lost: bool,
+        /// For a repo that sets `test_report`, what was wrong with the
+        /// report its run (or rerun) left: `test report missing` or `test
+        /// report unreadable: <reason>`. Such a run names no test, so none
+        /// is flaky. `None` when the report was read, or none is set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_report: Option<String>,
     },
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).

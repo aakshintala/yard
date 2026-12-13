@@ -596,6 +596,7 @@ fn the_description_holds_the_check_repairs_four_fields() {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The repair's row, seeded with all four fields.
@@ -1815,6 +1816,7 @@ fn an_answered_question_check_repair_is_not_adopted_as_done() {
         base_timed_out: false,
         token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The build ends done, its repair asks, the repair again ends done.
@@ -1941,6 +1943,7 @@ fn a_check_repair_ends_with_the_repair_form() {
         base_timed_out: false,
         token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     let open = world.opener();
@@ -2132,6 +2135,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
         running_test_pattern: None,
+        test_report: None,
         cache_max_gb: None,
         job_timeout: Some(Duration::from_secs(600)),
         session_keep_days: 60,
@@ -2762,6 +2766,7 @@ fn a_failed_check_resumes_the_authors_session() {
         base_timed_out: false,
         token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     world.ends_with(JobKind::Build, ticket, "done", done_form("- The repair's."));

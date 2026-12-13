@@ -63,6 +63,7 @@ use crate::config::Harness;
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::{FailedTestPattern, RUNNING_TEST_PATTERN, TestPatterns, failed_tests};
+use crate::ports::job_runner::test_report::Report;
 use crate::store::{Finding, TicketKind};
 use crate::types::{TicketId, Tier};
 
@@ -283,6 +284,9 @@ pub struct LiveConfig {
     /// test still running when a check was killed at its timeout. `None`:
     /// libtest's `has been running for over 60 seconds` line.
     pub running_test_pattern: Option<String>,
+    /// The repo's `test_report`: the JUnit file, from the checkout's root,
+    /// a check run's failed and passed tests are read from. `None`: the log.
+    pub test_report: Option<String>,
     /// The host's build cap a check's order recorded, which sets its
     /// threads ([`CheckOrder::builds`]). `None` for a config's own checks.
     pub builds: Option<u32>,
@@ -607,6 +611,9 @@ pub struct CheckOrder {
     /// The repo's `running_test_pattern`. Absent: libtest's line.
     #[serde(default)]
     pub running_test_pattern: Option<String>,
+    /// The repo's `test_report`. Absent: the log is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_report: Option<String>,
     /// The host's build cap in effect as the check started: the check gets
     /// `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of the host's cores over
     /// it unless its `check_env` names them. Absent: neither is set.
@@ -627,6 +634,7 @@ impl LiveConfig {
         self.failed_test_pattern = check.failed_test_pattern.clone();
         self.cache_max_gb = check.cache_max_gb;
         self.running_test_pattern = check.running_test_pattern.clone();
+        self.test_report = check.test_report.clone();
         self.builds = check.builds;
         self
     }
@@ -1200,6 +1208,9 @@ impl LiveJobRunner {
             .arg("--timeout-ms")
             .arg(check.check_timeout_ms.to_string())
             .arg("--merge-stderr");
+        if let Some(report) = &check.test_report {
+            command.arg("--test-report").arg(report);
+        }
         command.env_clear();
         let names = CHECK_ENV
             .into_iter()
@@ -1426,14 +1437,16 @@ impl LiveJobRunner {
         Ok(self.check_named(key)?.0)
     }
 
-    /// The tests a check's log names as failed, and, when it was killed at
-    /// its timeout, the tests it names as still running then. Each empty
-    /// when it has no log.
+    /// The tests a check's log names as failed (its test report, when the
+    /// repo sets `test_report`), and, when it was killed at its timeout, the
+    /// tests its log names as still running then. Each empty when it has no
+    /// log or report.
     fn check_named(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
-        let named = match &self.config.failed_test_pattern {
-            Some(patterns) => patterns.compile().map_err(failed)?.failed_tests(&log),
-            None => failed_tests(&log),
+        let named = match (self.report(key), &self.config.failed_test_pattern) {
+            (Some(report), _) => report.failed(),
+            (None, Some(patterns)) => patterns.compile().map_err(failed)?.failed_tests(&log),
+            (None, None) => failed_tests(&log),
         };
         if !self.timed_out_check(key)? {
             return Ok((named, Vec::new()));
@@ -1459,6 +1472,21 @@ impl LiveJobRunner {
         Ok((named, running))
     }
 
+    /// The test report the run under `key` left, when the repo sets one.
+    fn report(&self, key: &str) -> Option<Report> {
+        let _ = self.config.test_report.as_ref()?;
+        Some(Report::of_dir(&self.dir(key)))
+    }
+
+    /// What was wrong with the check's report, else its rerun's: `None` when
+    /// each that ran was read, or the repo sets none.
+    fn report_problem(&self, key: &str) -> Result<Option<String>, PortError> {
+        let rerun = rerun_key(key);
+        let reran = read(&self.dir(&rerun).join("exit"))?.is_some();
+        let problem = |key: &str| self.report(key).and_then(|report| report.problem());
+        Ok(problem(key).or_else(|| reran.then(|| problem(&rerun)).flatten()))
+    }
+
     /// Whether the check (or base run) under `key` was killed at its timeout.
     fn timed_out_check(&self, key: &str) -> Result<bool, PortError> {
         let exit = read(&self.dir(key).join("exit"))?.unwrap_or_default();
@@ -1474,7 +1502,8 @@ impl LiveJobRunner {
     /// as a run leaves flaky each test of the check that its log shows passing
     /// (its own `test <name> ... ok` line): a test it never reached, because
     /// an earlier command failed first, is not shown to pass, and stays
-    /// failed. A rerun
+    /// failed. With `test_report` set, the rerun's report says which passed;
+    /// one with no readable report shows none passing. A rerun
     /// that ended some other way (lost, timed out, stopped) leaves them all
     /// failed. A test the rerun names failed that the first run did not goes
     /// on beside the first run's unresolved ones. When every test is flaky
@@ -1496,9 +1525,14 @@ impl LiveJobRunner {
         }
         let named = self.check_failed(&rerun)?;
         let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
-        let (flaky, still): (Vec<String>, Vec<String>) = first
-            .into_iter()
-            .partition(|test| !named.contains(test) && passes_in(&log, test));
+        let report = self.report(&rerun);
+        let (flaky, still): (Vec<String>, Vec<String>) = first.into_iter().partition(|test| {
+            !named.contains(test)
+                && match &report {
+                    Some(report) => report.passes(test),
+                    None => passes_in(&log, test),
+                }
+        });
         if still.is_empty() {
             return Ok((named, flaky));
         }
@@ -1824,6 +1858,7 @@ impl LiveJobRunner {
             failed_test_pattern: config.failed_test_pattern.clone(),
             cache_max_gb: config.cache_max_gb,
             running_test_pattern: config.running_test_pattern.clone(),
+            test_report: config.test_report.clone(),
             builds: config.builds,
         }
     }
@@ -3500,6 +3535,7 @@ impl JobRunner for LiveJobRunner {
                     running,
                     base_timed_out,
                     token_lost: dir.join(TOKEN_LOST).exists(),
+                    test_report: self.report_problem(key)?,
                 },
             });
         }

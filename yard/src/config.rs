@@ -1709,6 +1709,13 @@ pub struct Repo {
     /// `failed_test_pattern` is.
     #[serde(default)]
     pub running_test_pattern: Option<String>,
+    /// The path, from the worktree root, of the JUnit XML file the check
+    /// writes (cargo-nextest's, say). Set, the job runner reads a check
+    /// run's failed and passed tests from it in place of
+    /// `failed_test_pattern`; a run whose report is missing or does not
+    /// parse names no test (repos.md section 2). Unset: the log is read.
+    #[serde(default)]
+    pub test_report: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -3673,6 +3680,19 @@ impl Config {
                         serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                     })?;
             }
+            // A report is a path inside the checkout: none outside it is read.
+            if let Some(report) = &repo.test_report {
+                let path = Path::new(report);
+                let outside = path.is_absolute()
+                    || path
+                        .components()
+                        .any(|c| c == std::path::Component::ParentDir);
+                if report.trim().is_empty() || outside {
+                    return Err(serde::de::Error::custom(format!(
+                        "[repos.{name:?}] test_report {report:?} is not a path inside the worktree"
+                    )));
+                }
+            }
         }
         config.role_order = table_order(text, "roles")?;
         config
@@ -5195,6 +5215,22 @@ type = "merge"
                 "{error}"
             );
         }
+        // `test_report` is unset unless named, and must stay in the worktree.
+        assert_eq!(config.repos["example/widgets"].test_report, None);
+        let set = with("test_report = 'target/nextest/default/junit.xml'");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].test_report.as_deref(),
+            Some("target/nextest/default/junit.xml")
+        );
+        for bad in [
+            "test_report = ''",
+            "test_report = '/tmp/junit.xml'",
+            "test_report = '../junit.xml'",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("test_report"), "{error}");
+        }
     }
 
     #[test]
@@ -5211,6 +5247,7 @@ type = "merge"
             check_env: None,
             failed_test_pattern: None,
             running_test_pattern: None,
+            test_report: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
