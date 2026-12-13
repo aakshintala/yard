@@ -7,8 +7,13 @@
 2214 app/src/ui/cards.rs
 2000 app/src/ui/channel.rs
 2003 app/src/ui/search.rs
-2786 app/src/ui/thread.rs
+# t-604: the regression tests for the fake console's write wait must stay beside the restart helper
+2820 app/src/ui/thread.rs
 1654 app/src/ui_tests.rs
+# the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
+3870 yard/console/app.js
+# tests for Hidden channels at 390px and 1280px (t-313) beside the screens they share helpers with
+6248 yard/console/app.test.js
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
 # t-285: the permission card, beside the Settings screen
 3859 yard/console/app.js
@@ -39,6 +44,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+# `yard work hide` and `show`, and their test (t-313)
+18153 yard/src/cli.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
@@ -167,6 +174,9 @@
 1683 yard/src/service/console.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2207 yard/src/service/authz.rs
+6959 yard/src/ports/job_runner/live/tests.rs
+# `yard work hide` and `show` are always-applied rows (t-313)
+2217 yard/src/service/authz.rs
 # routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 1705 yard/src/service/console.rs
@@ -198,6 +208,8 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 3379 yard/src/service/server.rs
+# `yard work hide` and `show` name their actor by --by (t-313)
+3376 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests

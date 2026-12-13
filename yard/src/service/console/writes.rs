@@ -25,6 +25,8 @@ pub enum Target {
     Open,
     /// `POST /api/works`: open a piece of work or a stream.
     Works,
+    /// `POST /api/works/{slug}/hidden`: hide or show a channel.
+    Hidden(String),
     /// `POST /api/topics/{id}/place`.
     Place(String),
     /// `POST /api/topics/{id}/mute`.
@@ -95,6 +97,7 @@ impl Target {
         };
         let id = id.to_string();
         match (base, action) {
+            ("works", "hidden") => Some(Target::Hidden(id)),
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "mute") => Some(Target::Mute(id)),
@@ -327,6 +330,37 @@ struct Mute {
     muted: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hidden {
+    hidden: bool,
+}
+
+/// `POST /api/works/{slug}/hidden`: `yard work hide` or `show` by `owner`
+/// (console-api.md, Amendment 2026-12-06 (10)). 404 for a slug no work has,
+/// 400 `general` for General.
+fn hidden_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    let Hidden { hidden } = parse(body)?;
+    if slug == "general" {
+        return Err(Refusal::coded(400, "general", "General cannot be hidden"));
+    }
+    if store.work(slug).is_err() {
+        return Err(Refusal::new(
+            404,
+            format!("no piece of work or stream has slug {slug}"),
+        ));
+    }
+    let work = store.set_hidden(slug, hidden, OWNER)?;
+    let text = match hidden {
+        true => format!("{} is hidden", work.name),
+        false => format!("{} is in the sidebar", work.name),
+    };
+    Ok((
+        json!({ "ok": true, "text": text, "slug": work.slug, "hidden": work.hidden }),
+        None,
+    ))
+}
+
 /// `POST /api/topics/{id}/summary` takes an empty object.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -541,6 +575,7 @@ pub fn run(
                     })?;
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
+        Target::Hidden(slug) => hidden_write(store, slug, body),
         Target::Mute(id) => {
             let Mute { muted } = parse(body)?;
             store.set_muted(post_id(id)?, OWNER, muted)?;

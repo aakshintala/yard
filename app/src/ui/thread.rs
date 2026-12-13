@@ -2055,12 +2055,8 @@ mod tests {
         });
         drop(rt);
         // The request the old app made reaches the console, or is lost, after it is gone.
-        for _ in 0..400 {
-            if !writes(fake, 10, "reply").is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let sent = fake.wait_for_writes(1, std::time::Duration::from_secs(30));
+        assert!(sent, "the reply never reached the fake console");
         let mut rt = runtime(fake, rune::prefs::Prefs::at(file), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
@@ -2073,6 +2069,44 @@ mod tests {
         assert!(send_disabled(&mut rt));
         fake.release_reads();
         rt
+    }
+
+    fn write_to(fake: &Fake) {
+        use crate::client::Fetch;
+        let _ = fake.send_with(Method::Json, "http://h/api/topics/10/reply", b"{}", &[]);
+    }
+
+    /// t-604: with no write sent, the wait fails: it does not pass on its own.
+    #[test]
+    fn wait_for_writes_fails_when_no_write_is_sent() {
+        let fake = Fake::console();
+        assert!(!fake.wait_for_writes(1, std::time::Duration::from_millis(20)));
+        write_to(&fake);
+        assert!(!fake.wait_for_writes(2, std::time::Duration::from_millis(20)), "one write is not two");
+    }
+
+    /// t-604: a write held back keeps the wait blocked until it reaches the fake, and a lost
+    /// write counts, though the fake never records it.
+    #[test]
+    fn wait_for_writes_blocks_until_the_write_reaches_the_fake() {
+        for stored in [true, false] {
+            let fake = Arc::new(Fake::console());
+            fake.lose_writes(stored);
+            let (go, held) = std::sync::mpsc::channel::<()>();
+            let sender = {
+                let fake = Arc::clone(&fake);
+                std::thread::spawn(move || {
+                    held.recv().unwrap();
+                    write_to(&fake);
+                })
+            };
+            // The write is held back: nothing has reached the fake, so the wait cannot be met.
+            assert!(!fake.wait_for_writes(1, std::time::Duration::from_millis(20)));
+            go.send(()).unwrap();
+            assert!(fake.wait_for_writes(1, std::time::Duration::from_secs(30)), "stored: {stored}");
+            sender.join().unwrap();
+            assert_eq!(fake.written().len(), usize::from(stored), "stored: {stored}");
+        }
     }
 
     #[test]
