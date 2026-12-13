@@ -622,3 +622,7 @@
 6733 yard/src/ports/git/live.rs
 # t-659: a test that a failed delete keeps the earlier path's result
 6757 yard/src/ports/git/live.rs
+# t-659: cli.rs as merged with main again
+18568 yard/src/cli.rs
+# t-659: live.rs after rustfmt of its tests
+6763 yard/src/ports/git/live.rs

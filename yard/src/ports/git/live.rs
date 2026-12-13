@@ -3186,7 +3186,13 @@ mod tests {
         assert!(cleared[0].skipped.is_none() && !path.join("target").exists());
         // A superuser can delete under a read-only parent.
         if path.join("ro/target").exists() {
-            assert!(cleared[1].skipped.as_deref().unwrap().starts_with("cannot clear"));
+            assert!(
+                cleared[1]
+                    .skipped
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("cannot clear")
+            );
         }
     }
 

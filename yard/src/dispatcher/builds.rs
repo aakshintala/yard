@@ -75,11 +75,7 @@ impl IdleWorktree {
             .any(|(_, at, left)| *left == 0 || settled(*at));
         match self.idle {
             Idle::Closing if !done("closed") => Some("closed"),
-            Idle::Parked
-                if !done("closed")
-                    && !park_done
-                    && now.0 - self.since.0 >= after =>
-            {
+            Idle::Parked if !done("closed") && !park_done && now.0 - self.since.0 >= after => {
                 Some("park")
             }
             _ => None,
