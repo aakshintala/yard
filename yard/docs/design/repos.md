@@ -65,6 +65,24 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 Briefs gain the placeholder `{{base}}`, filled with the repo's `base_branch`. `briefs/review.md` and `briefs/review-behaviour.md` use it where they name `main`.
 
+### A repo's own briefs
+
+`[repos."<owner>/<name>"] briefs` names a directory, resolved as `[jobs] briefs` is (relative to the config file). For a job of a ticket in that repo, each brief file is read from that directory when it has the file, and from `[jobs] briefs` when it does not, file by file, as `pr_template` wins over `[jobs] templates` (descriptions.md, section 7). A file in the repo's directory that exists but cannot be read fails the job, naming it; only an absent one falls through. Jobs with no ticket repo (activations, stand-up, triage, improve) read `[jobs] briefs` alone. Every file is read when its job's brief is built, so an edit reaches the next job without a restart. Unset, the repo reads `[jobs] briefs` alone.
+
+The shipped `briefs/build.md` and `briefs/fix.md` name no one repo's tools or paths. Yard's own repo keeps its advice (`cargo test <module>`, the one browser test in place of `console/check.sh`) in `deploy/briefs/yard/`, which its deployment names as that repo's `briefs`.
+
+Every word a job is told lives in a brief file, with its variable parts as `{{placeholders}}`. Besides one file per job kind, the runner and the conductor read these sections:
+
+| File | Added to | Placeholders |
+|---|---|---|
+| `repair.md` | A check repair's brief: the failure and the repair's end form | `{{tests}}`, `{{output}}`, `{{log}}` |
+| `resumed.md` | A resumed session's brief, in place of the ticket | `{{news}}` |
+| `ending.md` | What a session without the job's environment is told so it can end its job and run a build in a slot (harness.md, section 1); yardd puts it in the order and the supervisor fills it | `{{facts}}`, `{{command}}`, `{{build}}` |
+| `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
+| `standup-chair.md`, `standup-read.md` | The stand-up activation's ask, for the chair and for every other role | `{{standup}}`, `{{topic}}` |
+
+Headings and labels that wrap store data (`## Amendments`, `## How to end`, which a resumed brief cuts at, the list of failed tests) stay in code, since parsers key on them.
+
 `yard ticket new` refuses a repo the config does not name, naming the configured repos. The dispatcher logs once, and lists in `yard status`, each open ticket whose repo is not configured.
 
 Rejected: a config file per repo, checked in to that repo. A lane could then change its own check and its own required checks in the diff it is asking to merge.
@@ -133,6 +151,7 @@ UNVERIFIED, each measured by S0 on the large repo before S3 is built:
 | At the merge step | The checks are read and judged again; a pending one waits and a failed one goes to the rerun path (#171) |
 | When is main red | A check named in `main_checks` failed on main's head. A check that is still running is not red (#164). A failed check outside the list is not red. With `main_checks` empty, which needs `required_checks` empty too, any failed check on main's head is red, as today |
 | A red check outside a `main_checks` that names at least one | One `alert` to flywheel per check name per day, naming the run. Main is not held |
+| What a red main holds | Every merge but a `fixes_main` ticket's (order.md section 4), while `red_main_holds_merges` is `true`, the default. With `red_main_holds_merges = false` a red main holds no merge; it is red still, so its alert, the `main_red` wait and its fix's place first in the order stay (order.md, Amendment 2026-12-12). The key changes with `yard config reload` |
 
 A repo that runs only some jobs on the pull request and the rest after merge lists the pull-request jobs in both keys. Its after-merge jobs then alert a role and do not stop the factory; a role that judges one serious pauses launching itself.
 
@@ -273,3 +292,39 @@ Done when:
 - [ ] The worker records each build's peak memory.
 - [ ] `GET /api/system` returns the fields of section 6 per repo and host, and the System tab shows them.
 - [ ] Test: a store with known checks and slot holds gives the expected figures.
+
+## Amendment 2026-12-12: builds start on measured headroom
+
+### Why
+
+Section 5's `builds` cap is a count set by hand from what builds cost when it was set. On 12-11 a shared Linux host's yard builds went from 2 to 3, and another repo's session-timing tests timed out once the load passed 20, with 19 GB still available. The memory rules never fired. A count tracks only the work it was tuned for, and each change in what runs (another repo, a release, a repo moving to yard) means tuning it again.
+
+### The rule
+
+| Part | Rule |
+|---|---|
+| CPU pressure guard | A new guard, Linux only: `max_cpu_pressure` (default none), the ceiling on the 10-second `some` average of `/proc/pressure/cpu`, rounded up. The heartbeat carries `cpu_pressure`. Past the ceiling the host takes no new ticket and starts no build; running work goes on. It is a wait condition, `host:<name>:cpu`, as the memory guards are, and a host that runs in process takes the key from `[hosts.<name>]` |
+| One start at a time | After a build starts on a host, the next build on that host waits 30 seconds, so the reading it is admitted on includes the last start |
+| Caps | `lanes` and `builds` stay as safety limits. With `max_cpu_pressure` set, the role that owns the host sets them above what the guards allow, and the guards set the pace. Repo caps are unchanged |
+| Threads | Section 5 gives a check the host's cores over its `builds` cap, which starves each check once the cap is a high safety limit. A new host key, `build_threads`, when set, is what each check gets as `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`, unless `check_env` names them. Unset, section 5's division stands |
+| Setting the ceiling | The role that owns the host sets `max_cpu_pressure` below the pressure at which its most load-sensitive check starts failing, from a measured failure or a step test: with builds queued, raise the starts one at a time and read `cpu_pressure` when that check first fails. Section 6 gains `cpu_pressure`, median and 90th percentile per host |
+| macOS | There is no pressure file, so a macOS host's `builds` cap still sets its pace |
+
+A configured count then changes only when a host's hardware does, not when the work it runs changes.
+
+### Rejected
+
+Kernel CPU weights between repos (control groups): they decide which work slows down, not whether the host is overloaded, and they stop no build from running the host out of memory. Revisit if one repo's builds need protecting from another's on a shared host. Load average as the Linux signal: it counts tasks waiting on disk and averages over a minute; CPU pressure measures the time runnable work waited for a CPU.
+
+### S7. Builds start on measured headroom
+
+Depends on: S5.
+
+Done when:
+- [ ] `max_cpu_pressure` and `build_threads` load from `worker.toml` and `[hosts.<name>]`, default none, and reload.
+- [ ] On Linux the heartbeat carries `cpu_pressure` from `/proc/pressure/cpu`; on macOS it carries none and the guard never fires.
+- [ ] Past the ceiling the host is offered no ticket and starts no build, as the wait condition `host:<name>:cpu`; back within it, placement and starts resume (tests on a fake reading).
+- [ ] A second build on a host waits until 30 seconds after the first started (test on the fake clock).
+- [ ] With `build_threads` set, a check gets it as `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` unless `check_env` names them; unset, the section 5 division holds (tests).
+- [ ] `GET /api/system` gives `cpu_pressure` median and 90th percentile per host, and `yard status` shows a host held by it.
+- [ ] Section 5's guard table and contracts.md Configuration name the two keys.

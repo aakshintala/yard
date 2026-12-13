@@ -25,7 +25,9 @@ use yard::conductor::{
 use yard::dispatcher;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::Worktree;
-use yard::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, PrWait, RunAttempt};
+use yard::ports::github::{
+    Check, CheckState, Mergeable, PrRead, PrSnapshot, PrState, PrWait, RunAttempt,
+};
 use yard::ports::job_runner::JobKind;
 use yard::store::{EventRow, NewTicket, ReviewKind, Store, TicketKind};
 use yard::types::{
@@ -741,7 +743,9 @@ impl World {
         let pushed = facts.pushed.clone().unwrap_or_else(|| sha("c0"));
         let roll = self.rng.below(100);
         if roll < 5 {
-            return Some(PrRead::Wait(PrWait::NoChecks));
+            return Some(PrRead::Wait(PrWait::NoChecks {
+                mergeable: Mergeable::Unknown,
+            }));
         }
         if roll < 8 {
             let seen = sha("c0");
@@ -790,8 +794,12 @@ impl World {
             head: pushed,
             state,
             checks,
-            conflicting: self.rng.chance(8),
+            mergeable: match self.rng.chance(8) {
+                true => Mergeable::Conflicting,
+                false => Mergeable::Mergeable,
+            },
             behind: self.rng.chance(8),
+            draft: false,
             merge_commit: None,
         }))
     }
@@ -1518,8 +1526,9 @@ fn green(head: &str) -> PrRead {
             platform: None,
             conclusion: CheckState::Passed.conclusion(),
         }],
-        conflicting: false,
+        mergeable: Mergeable::Mergeable,
         behind: false,
+        draft: false,
         merge_commit: None,
     })
 }
@@ -1815,7 +1824,7 @@ fn a_conflict_park_holds_until_its_unpark() {
     let PrRead::Ready(mut snapshot) = green("c1") else {
         unreachable!()
     };
-    snapshot.conflicting = true;
+    snapshot.mergeable = Mergeable::Conflicting;
     let pr = PrRead::Ready(snapshot);
     assert!(holds(&A_PARK_HOLDS, the_fold, &events, Some(&pr)));
     // After its unpark the next conflict is merged, and repaired, again.

@@ -351,6 +351,10 @@ impl Console {
                 | Target::File(_)
                 | Target::React(_)
                 | Target::Unreact(_)
+                // The owner's settings and passkeys: session writes
+                // (console-api.md, Amendment 13).
+                | Target::Settings
+                | Target::Passkey(_)
                 // Session-only: the owner answers a waiting permission
                 // request from Needs you, and a request waits on no
                 // challenge (D-283-1, 3).

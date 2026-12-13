@@ -149,9 +149,14 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 0,
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
+                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("briefs")
+                    .into(),
                 title_max: 80,
+                failed_test_pattern: None,
                 second_review: None,
             },
         };
@@ -1968,7 +1973,9 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
         path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
-        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("briefs")
+            .into(),
         models,
         check: "true".to_string(),
         check_tests: None,

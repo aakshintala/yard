@@ -32,7 +32,11 @@ fn crate_briefs() -> PathBuf {
 fn install(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    for (program, version) in [("claude", "2.1.337 (Claude Code)"), ("fiber", "0.0.0")] {
+    for (program, version) in [
+        ("claude", "2.1.337 (Claude Code)"),
+        ("fiber", "0.0.0"),
+        ("muse", "Muse Code 1.4.28 (1.4.28-R10562.1)"),
+    ] {
         let file = bin.join(program);
         fs::write(&file, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
@@ -106,6 +110,7 @@ fn a_complete_install_passes_every_check() {
         "[github.agents] key_path",
         "[harness.claude] claude",
         "[harness.fiber] fiber",
+        "[harness.muse] muse",
         "clone example/widgets",
         "example/widgets check: test",
         "example/widgets check_tests: cd",
@@ -551,6 +556,20 @@ fn each_harness_is_listed_with_its_program_and_version() {
         found.note.as_deref(),
         Some(format!("{}: version 2.1.337 (Claude Code)", claude.display()).as_str())
     );
+    let muse = checks
+        .iter()
+        .find(|check| check.name == "[harness.muse] muse")
+        .unwrap();
+    assert_eq!(
+        muse.note.as_deref(),
+        Some(
+            format!(
+                "{}: version Muse Code 1.4.28 (1.4.28-R10562.1)",
+                dir.join("bin/muse").display()
+            )
+            .as_str()
+        )
+    );
     assert!(!checks.iter().any(|check| check.name.contains("delegate")));
 
     fs::remove_file(&claude).unwrap();
@@ -882,6 +901,32 @@ fn a_plain_doctor_reads_the_installed_worker_config() {
         worker_config_path(Some(&named), &installed),
         Some(named.as_path())
     );
+}
+
+#[test]
+fn doctor_reports_an_installation_that_cannot_mark_a_draft_ready() {
+    let grant = |access: &str| {
+        Ok(std::collections::BTreeMap::from([(
+            "pull_requests".to_string(),
+            access.to_string(),
+        )]))
+    };
+    let check = ready_access_check("o/r", grant("write"));
+    assert_eq!(check.problem, None);
+    let check = ready_access_check("o/r", grant("read"));
+    let problem = check.problem.expect("read cannot mark a PR ready");
+    assert!(problem.contains("pull_requests: read"), "{problem}");
+    let check = ready_access_check("o/r", Ok(Default::default()));
+    assert!(
+        check
+            .problem
+            .expect("no grant")
+            .contains("pull_requests: none")
+    );
+    // A key doctor cannot read is a note: yardd may still hold it.
+    let check = ready_access_check("o/r", Err("no key".to_string()));
+    assert_eq!(check.problem, None);
+    assert_eq!(check.note.as_deref(), Some("cannot check: no key"));
 }
 
 /// The check of a repo reads yardd's answer, not GitHub with a key of the

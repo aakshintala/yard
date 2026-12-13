@@ -100,7 +100,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
         path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
-        briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
         models: Default::default(),
         check: "true".to_string(),
         check_tests: None,
@@ -139,6 +139,7 @@ fn a_fiber_job_under_yardd_names_the_yard_cli_and_its_killed_supervisors_token_g
     let order = json!({
         "kind": "review", "ticket": "t-1", "worktree": root, "findings": [],
         "model": "fiber/m", "start_within_secs": null,
+        "ending": include_str!("../briefs/ending.md"),
         "harness": {"name": "fiber", "program": "fiber", "model": "fiber/m",
             "idle_secs": 3600, "tool_idle_secs": 3600, "carries_env": false},
     });
@@ -370,6 +371,7 @@ fn a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api() {
     let order = json!({
         "kind": "review", "ticket": ticket, "worktree": root, "findings": [],
         "model": "fiber/m", "start_within_secs": null,
+        "ending": include_str!("../briefs/ending.md"),
         "harness": {"name": "fiber", "program": "fiber", "model": "fiber/m",
             "idle_secs": 60, "tool_idle_secs": 60, "carries_env": false},
     });

@@ -16,7 +16,10 @@ use clap::Parser;
 use crate::config::{Config, Harness};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
-use crate::ports::job_runner::live::{MERGE_BRIEF, MERGE_REVIEW_BRIEF, TASK_QUESTIONS_BRIEF};
+use crate::ports::job_runner::live::{
+    ENDING_BRIEF, MERGE_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, RESUMED_BRIEF,
+    TASK_QUESTIONS_BRIEF,
+};
 
 /// One thing checked and what is wrong with it, if anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,8 +62,8 @@ fn job_api_check(config: &Config) -> Check {
 }
 
 /// The brief files `prepare` reads: one per model job kind, the merge
-/// repair brief, and the activation preamble
-/// `yard activation brief` reads.
+/// repair brief, the sections the runner and the conductor add, and the
+/// activation and stand-up files `yard activation brief` reads.
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
@@ -78,10 +81,16 @@ pub fn brief_files() -> Vec<String> {
             MERGE_BRIEF,
             MERGE_REVIEW_BRIEF,
             TASK_QUESTIONS_BRIEF,
+            REPAIR_BRIEF,
+            RESUMED_BRIEF,
+            ENDING_BRIEF,
+            crate::conductor::EXISTING_WORK_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
             crate::standup::BRIEF_FILE,
+            crate::standup::CHAIR_FILE,
+            crate::standup::READ_FILE,
         ]
         .map(str::to_string),
     );
@@ -246,6 +255,12 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         if !repo.milestones.is_empty() {
             checks.push(milestones_check(name));
         }
+        if repo.pull_requests.draft {
+            checks.push(ready_access_check(
+                name,
+                installation_permissions(config, name),
+            ));
+        }
         let clone = git.check_clone(name).map_err(|error| error.to_string());
         checks.push(Check::new(format!("clone {name}"), clone));
         let mut commands = vec![("check", &repo.check)];
@@ -262,6 +277,35 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         }
     }
     checks
+}
+
+/// Whether the agents App's installation on `repo` may mark its draft PRs
+/// ready: GitHub asks for `pull_requests: write`. Yard reports a missing
+/// grant and never widens the installation (move.md, "Draft pull
+/// requests"). `permissions` is the installation's grant, or why it could
+/// not be read: that is a note, not a failure.
+fn ready_access_check(
+    repo: &str,
+    permissions: Result<std::collections::BTreeMap<String, String>, String>,
+) -> Check {
+    let name = format!("[repos.{repo:?}.pull_requests] draft: marking PRs ready");
+    match permissions {
+        Ok(permissions) => {
+            let granted = permissions.get("pull_requests").map(String::as_str);
+            let result = match granted {
+                Some("write" | "admin") => Ok(()),
+                other => Err(format!(
+                    "the agents App's installation has pull_requests: {}; marking a draft                      ready needs write, granted on the App's installation",
+                    other.unwrap_or("none")
+                )),
+            };
+            Check::new(name, result)
+        }
+        Err(why) => Check {
+            note: Some(format!("cannot check: {why}")),
+            ..Check::new(name, Ok(()))
+        },
+    }
 }
 
 /// The auto-merge check of each configured repo, read through `yardd`,
@@ -348,6 +392,31 @@ pub fn auto_merge_check(repo: &str, read: Result<bool, String>) -> Check {
             ..Check::new(auto_merge_name(repo), Ok(()))
         },
     }
+}
+
+/// The agents App's installation grant on `repo`, read with the App's key.
+fn installation_permissions(
+    config: &Config,
+    repo: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    use crate::ports::github::live::{AppConfig, LiveConfig, LiveGitHub, TokenSource};
+    let app = |app: &crate::config::App| AppConfig {
+        app_id: app.app_id,
+        key_path: app.key_file(),
+    };
+    let github = LiveGitHub::new(
+        LiveConfig {
+            api: config.github.api.clone(),
+            base_branch: String::new(),
+            agents: TokenSource::Key(app(&config.github.agents)),
+            reviewer: app(&config.github.reviewer),
+        },
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+        Box::new(|_| Ok(())),
+    );
+    github
+        .installation_permissions(repo)
+        .map_err(|error| error.to_string())
 }
 
 /// `[repos.<repo>] milestones` is set: it is no longer read. The store's

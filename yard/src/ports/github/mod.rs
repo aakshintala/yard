@@ -21,6 +21,12 @@ pub struct OpenPr {
     pub head: CommitSha,
     pub title: String,
     pub body: String,
+    /// Open it as a draft. A PR already open for the branch is left as it
+    /// is: yard never turns a ready PR back into a draft.
+    pub draft: bool,
+    /// Labels the PR carries once opened, put on a PR already open too. One
+    /// it carries already stays.
+    pub labels: Vec<String>,
 }
 
 /// CI on the head of a repo's base branch. `Pending` while a check is
@@ -156,18 +162,50 @@ pub struct PrSnapshot {
     pub head: CommitSha,
     pub state: PrState,
     pub checks: Vec<Check>,
-    /// GitHub reports the PR as conflicting with its base. False while
-    /// GitHub is still working that out.
-    pub conflicting: bool,
+    /// Whether GitHub reports the PR as mergeable with its base, conflicting
+    /// with it, or has not worked that out yet.
+    pub mergeable: Mergeable,
     /// The commit the merge made on the base, once the PR is merged.
     pub merge_commit: Option<CommitSha>,
     /// GitHub reports the PR's branch as behind its base (`mergeable_state`
     /// `behind`). Under a ruleset that wants branches up to date, such a PR
     /// cannot merge until main is merged into it.
     pub behind: bool,
+    /// GitHub shows the PR as a draft. A draft repo's checks are chosen by
+    /// this, not by what yard's record says it did: a PR marked ready by
+    /// hand, or just before a crash, is judged against `required_checks`.
+    pub draft: bool,
+}
+
+/// GitHub's answer to whether a PR merges cleanly into its base (GraphQL's
+/// `mergeable`; REST gives `true`, `false` or `null`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mergeable {
+    Mergeable,
+    /// GitHub creates no `pull_request` run for such a PR.
+    Conflicting,
+    /// GitHub computes it lazily, after a push: read it again later.
+    Unknown,
+}
+
+impl Mergeable {
+    /// The word GitHub's GraphQL API uses for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Mergeable::Mergeable => "MERGEABLE",
+            Mergeable::Conflicting => "CONFLICTING",
+            Mergeable::Unknown => "UNKNOWN",
+        }
+    }
 }
 
 impl PrSnapshot {
+    /// GitHub reports the PR as conflicting with its base. False while
+    /// GitHub is still working that out.
+    pub fn conflicting(&self) -> bool {
+        self.mergeable == Mergeable::Conflicting
+    }
+
     /// Count each of `required` that GitHub lists no check for as pending.
     /// GitHub creates a check only when its job is queued, so a read can show
     /// some of a head's checks all green before a later one exists.
@@ -192,8 +230,9 @@ impl PrSnapshot {
 pub enum PrWait {
     /// GitHub still shows a head other than the commit that was pushed.
     StaleHead { seen: CommitSha, pushed: CommitSha },
-    /// GitHub lists no checks for the head yet.
-    NoChecks,
+    /// GitHub lists no checks for the head yet. `mergeable` is never
+    /// `Conflicting`: such a PR is ready, as it gets no checks.
+    NoChecks { mergeable: Mergeable },
 }
 
 /// A PR read, judged against the commit the conductor pushed.
@@ -228,8 +267,10 @@ impl PrRead {
                 seen: snapshot.head,
                 pushed: pushed.clone(),
             })
-        } else if snapshot.checks.is_empty() && !snapshot.conflicting {
-            PrRead::Wait(PrWait::NoChecks)
+        } else if snapshot.checks.is_empty() && !snapshot.conflicting() {
+            PrRead::Wait(PrWait::NoChecks {
+                mergeable: snapshot.mergeable,
+            })
         } else {
             PrRead::Ready(snapshot)
         }
@@ -427,6 +468,13 @@ pub trait GitHub {
 
     /// Set the PR's title to `title`. Idempotent.
     fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError>;
+
+    /// Mark a draft PR ready for review, with yardd's own credentials
+    /// (move.md, Amendment 2026-12-12, F9). Idempotent: a PR that is ready
+    /// already succeeds. A transient failure (5xx, timeout, rate limit) is
+    /// [`PortError::RateLimited`], as for every other call; a refusal is
+    /// [`PortError::Failed`] naming GitHub's status and message.
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError>;
 
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
@@ -752,6 +800,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.set_pr_title(repo, pr, title))
     }
 
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.scoped(|github| github.mark_ready(repo, pr))
+    }
+
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.scoped(|github| github.merge(repo, pr, head))
     }
@@ -921,6 +973,36 @@ impl GitHub for ForTicket<'_> {
     }
 }
 
+/// The tests a CI job log names as failed: with the repo's
+/// `failed_test_pattern` when it has one, else the libtest line. GitHub puts
+/// a timestamp before each line; a pattern is matched against the line
+/// without it.
+pub fn log_failed_tests(pattern: Option<&FailedTestPattern>, log: &str) -> Vec<String> {
+    let Some(pattern) = pattern else {
+        return failed_tests(log);
+    };
+    let plain: Vec<&str> = log
+        .lines()
+        .map(|line| match line.split_once(' ') {
+            Some((stamp, rest)) if is_log_timestamp(stamp) => rest,
+            _ => line,
+        })
+        .collect();
+    pattern.failed_tests(&plain.join("\n"))
+}
+
+/// Whether `word` is the timestamp GitHub puts before each line of a job log
+/// (`2026-12-01T10:00:01.1234567Z`).
+fn is_log_timestamp(word: &str) -> bool {
+    let b = word.as_bytes();
+    b.len() >= 20
+        && b.ends_with(b"Z")
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[..4].iter().all(u8::is_ascii_digit)
+}
+
 /// The tests a test log says failed, in the order it names them, each once.
 /// Reads the libtest line `test <name> ... FAILED`, with or without the
 /// timestamp prefix GitHub puts on each line of a job log.
@@ -1043,9 +1125,10 @@ mod tests {
             head: CommitSha(head.to_string()),
             state: PrState::Open,
             checks,
-            conflicting: false,
+            mergeable: Mergeable::Mergeable,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     }
 
@@ -1156,19 +1239,24 @@ mod tests {
     fn an_empty_check_list_means_wait() {
         let pushed = CommitSha("c1".to_string());
         let read = PrRead::judge(snapshot("c1", Vec::new()), &pushed);
-        assert_eq!(read, PrRead::Wait(PrWait::NoChecks));
+        assert_eq!(
+            read,
+            PrRead::Wait(PrWait::NoChecks {
+                mergeable: Mergeable::Mergeable
+            })
+        );
     }
 
     #[test]
     fn a_conflicting_pr_at_the_pushed_head_is_ready_with_no_checks() {
         let pushed = CommitSha("c1".to_string());
         let seen = PrSnapshot {
-            conflicting: true,
+            mergeable: Mergeable::Conflicting,
             ..snapshot("c1", Vec::new())
         };
         assert_eq!(PrRead::judge(seen.clone(), &pushed), PrRead::Ready(seen));
         let stale = PrSnapshot {
-            conflicting: true,
+            mergeable: Mergeable::Conflicting,
             ..snapshot("c0", Vec::new())
         };
         assert!(matches!(

@@ -70,6 +70,12 @@ pub enum Target {
     /// `POST /api/permissions/{id}`: the owner's answer to a tool call a
     /// role's session asked for (harness.md, H12; D-283-1, 3).
     Permission(String),
+    /// `POST /api/settings`: the owner's `yard set` (console-api.md,
+    /// Amendment 13). `Console` answers it, not [`run`].
+    Settings,
+    /// `POST /api/passkeys/{id}`: rename or remove a passkey. `Console`
+    /// answers it, not [`run`].
+    Passkey(String),
 }
 
 impl Target {
@@ -81,12 +87,14 @@ impl Target {
             "works" => return Some(Target::Works),
             "picture" => return Some(Target::Picture),
             "files" => return Some(Target::Files),
+            "settings" => return Some(Target::Settings),
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
         match parts[..] {
             ["files", id] => return Some(Target::File(id.to_string())),
             ["permissions", id] => return Some(Target::Permission(id.to_string())),
+            ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
             _ => {}
         }
         let [base, id, action] = parts[..] else {
@@ -493,7 +501,9 @@ pub fn run(
             415,
             "send the picture's bytes as Content-Type: application/octet-stream",
         )),
-        Target::Files | Target::File(_) => Err(Refusal::new(405, "Method Not Allowed")),
+        Target::Files | Target::File(_) | Target::Settings | Target::Passkey(_) => {
+            Err(Refusal::new(405, "Method Not Allowed"))
+        }
         Target::Open => open_write(store, roles, triage, body),
         Target::Works => works_write(store, roles, body),
         Target::Place(id) => place_write(store, id, body),

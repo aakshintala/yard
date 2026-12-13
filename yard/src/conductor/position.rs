@@ -162,6 +162,12 @@ pub struct Facts {
     /// How many times GitHub refused the merge since the last
     /// `merge_refused` park.
     pub merge_refusals: u32,
+    /// Yard marked the draft PR ready (`pr.ready`): heads wait for
+    /// `required_checks` from here on.
+    pub marked_ready: bool,
+    /// Marking the PR ready failed once on an error that may clear, since
+    /// the last `pr.ready` or `unparked`.
+    pub ready_retried: bool,
     /// The pushed commit and GitHub's message of the last refusal.
     pub refused: Option<(CommitSha, String)>,
     /// A merge of main that conflicted and was sent to a fix job, not yet
@@ -802,6 +808,11 @@ impl Facts {
                     facts.clear_reviews();
                 }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
+                Event::PrMarkedReady { .. } => {
+                    facts.marked_ready = true;
+                    facts.ready_retried = false;
+                }
+                Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
@@ -1054,6 +1065,14 @@ impl Facts {
                     facts.fix_unverified = !unquoted.is_empty();
                     facts.unquoted = unquoted;
                 }
+                // A deferred finding is closed for good, as a settled one
+                // is: a later verify that names it does not open it again.
+                Event::FindingDeferred { finding, .. } => {
+                    facts.settled.push(*finding);
+                    facts.open_findings.retain(|id| id != finding);
+                    facts.surveyor.retain(|id| id != finding);
+                    facts.left_open.retain(|(id, _)| id != finding);
+                }
                 Event::FindingsSettled { findings, .. } => {
                     facts.settled.extend(findings.iter().copied());
                     facts.open_findings.retain(|id| !findings.contains(id));
@@ -1284,6 +1303,7 @@ impl Facts {
                     if facts.fix_owed == Some(ParkReason::Surveyor) && facts.answering.is_none() {
                         facts.answering = ruling.clone().or(surveyor_fix);
                     }
+                    facts.ready_retried = false;
                     match facts.held_park.take() {
                         Some(ParkReason::MergeRefused) => facts.merge_refusals = 0,
                         Some(ParkReason::FindingStuck) => facts.left_open.clear(),
@@ -1470,7 +1490,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 ),
             ),
             Step::Merge => match trusted(Step::Merge, pr) {
-                Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
+                Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
                 // Checks can go red, or be created, after `wait_ci.done`:
                 // the merge judges them again as the CI wait does, before a
                 // branch behind main merges it, since a stale `behind` goes
@@ -1617,7 +1637,7 @@ pub const MERGE_REFUSALS: u32 = 5;
 /// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     match trusted(Step::WaitCi, pr) {
-        Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
+        Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
         Ok(snapshot) => match judge_checks(Step::WaitCi, facts, snapshot) {
             Position::Run(Step::WaitCi) => proven(facts, snapshot),
             position => position,
@@ -1841,7 +1861,7 @@ mod tests {
 
     use super::*;
     use crate::conductor::pipeline::Pipeline;
-    use crate::ports::github::{Check, PrWait};
+    use crate::ports::github::{Check, Mergeable, PrWait};
     use crate::store::Cause;
     use crate::types::{JobId, ReviewId, TicketId};
 
@@ -2051,9 +2071,10 @@ mod tests {
             head: sha(head),
             state,
             checks: checks.collect(),
-            conflicting: false,
+            mergeable: Mergeable::Mergeable,
             merge_commit: None,
             behind: false,
+            draft: false,
         })
     }
 
@@ -2602,8 +2623,12 @@ mod tests {
             (None, Wait::PrNotRead),
             (Some(PrRead::Wait(stale.clone())), Wait::Pr(stale)),
             (
-                Some(PrRead::Wait(PrWait::NoChecks)),
-                Wait::Pr(PrWait::NoChecks),
+                Some(PrRead::Wait(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                })),
+                Wait::Pr(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                }),
             ),
         ];
         for (pr, on) in cases {
@@ -3321,8 +3346,12 @@ mod tests {
             (None, Wait::PrNotRead),
             (Some(PrRead::Wait(stale.clone())), Wait::Pr(stale)),
             (
-                Some(PrRead::Wait(PrWait::NoChecks)),
-                Wait::Pr(PrWait::NoChecks),
+                Some(PrRead::Wait(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                })),
+                Wait::Pr(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                }),
             ),
             (
                 Some(pr_read("c1", PrState::Open, &pending)),
@@ -3542,6 +3571,7 @@ mod tests {
         let behind = match pr_read("c1", PrState::Open, &[CheckState::Passed]) {
             PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
                 behind: true,
+                draft: false,
                 ..snapshot
             }),
             other => other,
@@ -3559,6 +3589,7 @@ mod tests {
         let behind_with = |state| match pr_read("c1", PrState::Open, &[state]) {
             PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
                 behind: true,
+                draft: false,
                 ..snapshot
             }),
             other => other,
@@ -3578,9 +3609,10 @@ mod tests {
             head: sha("c1"),
             state: PrState::Open,
             checks: Vec::new(),
-            conflicting: true,
+            mergeable: Mergeable::Conflicting,
             merge_commit: None,
             behind: false,
+            draft: false,
         })
     }
 
@@ -4020,7 +4052,7 @@ mod tests {
         else {
             unreachable!()
         };
-        snapshot.conflicting = true;
+        snapshot.mergeable = Mergeable::Conflicting;
         PrRead::Ready(snapshot)
     }
 
