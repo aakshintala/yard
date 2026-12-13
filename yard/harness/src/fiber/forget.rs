@@ -34,7 +34,20 @@ pub fn forget(cwd: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), St
     let stream = match UnixStream::connect(&socket) {
         Ok(stream) => stream,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
-            return Ok(());
+            // A stopped hub does not mean no sessions: they persist in its
+            // home. Only a home that never recorded the worktree has
+            // nothing to delete; otherwise the error is retryable.
+            let recent = std::fs::read_to_string(home.join("recent.jsonl")).unwrap_or_default();
+            let quoted = json!(cwd.to_string_lossy()).to_string();
+            return if recent.contains(&quoted) {
+                Err(format!(
+                    "Fiber's hub at {} is not running and its sessions for {} remain; start it and retry",
+                    socket.display(),
+                    cwd.display()
+                ))
+            } else {
+                Ok(())
+            };
         }
         Err(e) => return Err(format!("cannot connect to {}: {e}", socket.display())),
     };
@@ -54,8 +67,38 @@ pub fn forget(cwd: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), St
             }
         }
     }
-    for id in ids {
-        match hub.ask("delete", json!({ "session": id, "cascade": true }))? {
+    // A cascade follows forks, rewinds and moves, even into other
+    // workspaces: preview it, and delete only when it stays inside the
+    // selected set. The delete then names that set in `expect`.
+    let mut kept = Vec::new();
+    for id in &ids {
+        let preview = match hub.ask(
+            "delete",
+            json!({ "session": id, "cascade": true, "dry_run": true }),
+        )? {
+            Ok(preview) => preview,
+            Err((code, _)) if code == "session_not_found" => continue,
+            Err((code, message)) => {
+                return Err(format!("the hub refused to delete {id}: {code}: {message}"));
+            }
+        };
+        let would: Vec<String> = preview
+            .get("sessions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                v.as_str()
+                    .or_else(|| v.get("session_id").and_then(Value::as_str))
+                    .map(String::from)
+            })
+            .collect();
+        if let Some(outside) = would.iter().find(|w| !ids.contains(w)) {
+            kept.push(format!("{id} (a cascade would remove {outside})"));
+            continue;
+        }
+        let args = json!({ "session": id, "cascade": true, "expect": would });
+        match hub.ask("delete", args)? {
             Ok(_) => {}
             Err((code, _)) if code == "session_not_found" => {}
             Err((code, message)) => {
@@ -63,7 +106,14 @@ pub fn forget(cwd: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), St
             }
         }
     }
-    Ok(())
+    if kept.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "kept sessions other workspaces depend on: {}",
+            kept.join(", ")
+        ))
+    }
 }
 
 /// One connection to the hub, past its `hub_hello`.
@@ -174,6 +224,7 @@ mod tests {
             for line in BufReader::new(conn).lines() {
                 let cmd: Value = serde_json::from_str(&line.unwrap()).unwrap();
                 let id = cmd["id"].clone();
+                let id_of = |c: &Value| c["id"].clone();
                 let answer = match cmd["command"].as_str().unwrap() {
                     "sessions" => {
                         let rows = if cmd["args"]["archived"] == true {
@@ -187,6 +238,15 @@ mod tests {
                     "delete" if cmd["args"]["session"] == gone => {
                         json!({"kind":"command_rejected","payload":{"command_id":id,
                             "code":"session_not_found","message":"gone"}})
+                    }
+                    "delete" if cmd["args"]["dry_run"] == true => {
+                        let id = cmd["args"]["session"].clone();
+                        let mut would = vec![id.clone()];
+                        if id == "s_fork" {
+                            would.push(json!("s_elsewhere"));
+                        }
+                        json!({"kind":"command_accepted","payload":{"command_id":id_of(&cmd),
+                            "result":{"sessions":would}}})
                     }
                     "delete" => {
                         log.lock().unwrap().push(cmd["args"].clone());
@@ -222,10 +282,45 @@ mod tests {
         assert_eq!(
             *deleted.lock().unwrap(),
             vec![
-                json!({"session": "s_build", "cascade": true}),
-                json!({"session": "s_old", "cascade": true}),
+                json!({"session": "s_build", "cascade": true, "expect": ["s_build"]}),
+                json!({"session": "s_old", "cascade": true, "expect": ["s_old"]}),
             ]
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_cascade_into_another_workspace_deletes_nothing() {
+        let home = home("fork");
+        let row = |id: &str, workspace: &str| json!({"session_id": id, "workspace": workspace});
+        let deleted = hub(
+            &home,
+            json!([row("s_fork", "/w/t-7"), row("s_ok", "/w/t-7")]),
+            json!([]),
+            "none",
+        );
+        let fiber_home = home.display().to_string();
+        let var = |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        let error = forget(Path::new("/w/t-7"), &var).unwrap_err();
+        assert!(error.contains("s_fork") && error.contains("s_elsewhere"), "{error}");
+        let sent = deleted.lock().unwrap().clone();
+        assert_eq!(
+            sent,
+            vec![json!({"session": "s_ok", "cascade": true, "expect": ["s_ok"]})]
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_stopped_hub_with_sessions_left_is_an_error() {
+        let home = home("down");
+        std::fs::write(home.join("recent.jsonl"), "{\"workspace\":\"/w/t-7\"}\n").unwrap();
+        let fiber_home = home.display().to_string();
+        let var = |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        let error = forget(Path::new("/w/t-7"), &var).unwrap_err();
+        assert!(error.contains("not running"), "{error}");
+        // A worktree the home never recorded has nothing to delete.
+        forget(Path::new("/w/t-9"), &var).unwrap();
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -254,6 +349,10 @@ mod tests {
                 let answer = match cmd["command"].as_str().unwrap() {
                     "sessions" => json!({"kind":"command_accepted","payload":{"command_id":id,
                         "result":{"live":[],"exited":[{"session_id":"s_1","workspace":"/w/t-7"}]}}}),
+                    "delete" if cmd["args"]["dry_run"] == true => {
+                        json!({"kind":"command_accepted","payload":{"command_id":id,
+                            "result":{"sessions":["s_1"]}}})
+                    }
                     _ => json!({"kind":"command_rejected","payload":{"command_id":id,
                         "code":"session_held","message":"held"}}),
                 };
