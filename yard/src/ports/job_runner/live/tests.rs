@@ -22,6 +22,7 @@ use crate::testing::wait::{self, wait_until};
 use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
+mod every_job;
 mod pasted_text;
 mod sccache;
 mod test_report;

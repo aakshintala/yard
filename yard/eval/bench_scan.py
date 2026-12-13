@@ -1,9 +1,9 @@
 """The bench's private-string scan (docs/design/bench.md, section 4; D-567-1).
 
 Every suite file passes it before it is written. It matches home paths
-(`/Users/<name>/`, `/home/<name>/`), host names ending `.local`, email addresses,
-and every non-blank line of the optional patterns file named by the environment
-variable `BENCH_PRIVATE_PATTERNS`, as a literal in any case. That file holds private
+(a user's directory under the Mac's or Linux's home root), host names ending
+`.local`, email addresses, and every non-blank line of the optional patterns file
+named by the environment variable `BENCH_PRIVATE_PATTERNS`, as a literal in any case. That file holds private
 names, so it lives outside the repo and is never committed. A match is reported by
 its class only, never by the string it matched. Standard library only.
 """
