@@ -108,14 +108,15 @@ The feed (D-183-1). `GET <[quota] feed>` returns JSON of this shape, the one the
 - Status: the provider's `status`; when the entry has a `quota_key`, that quota's own `status` instead. A `quota_key` the feed does not list is `unknown`.
 - Percent left (for `min_left`): the matched quota's `percentRemaining`, else the lowest across the provider's quotas. Reset time (for a job's `depleted` with no reset in its message): `resetsAt` of the same quota, else of the quota with the lowest `percentRemaining`.
 - `at` is the provider's `capturedAt`, the feed's own time for when it read that provider, not `yardd`'s fetch time. Staleness against `max_age_minutes` is now minus `capturedAt`, so a feed serving an old cached reading reads as stale.
-- A provider in `disabledProviderIds`, or absent, is `unknown`. Fields not named here are ignored, and an unknown status string is `unknown`. A response that is not this shape is a failed read: the last readings stand and age out.
+- A provider in `disabledProviderIds`, or absent, is `unknown`. Fields not named here are ignored, and an unknown status string is `unknown`. A response that is not this shape is a failed read: the last readings stand and age out. Every field shown above is required, at every level (a provider with no `quotas`, a quota with no `resetsAt`, no `disabledProviderIds`, a `generatedAt` or `capturedAt` that is not RFC 3339 are failed reads); only fields not named are optional. `percentRemaining` is compared as the feed gives it, fractions included: 9.6 is under a `min_left` of 10, and the lowest quota is chosen on the unrounded value. A reading with a status yard does not know is `unknown` but keeps its percent, so its `min_left` still applies.
 
 `yardd` stores one reading per provider and one per quota, the second keyed `<id>#<key>`, so an entry with a `quota_key` reads its own quota.
 
 Rules for a reading:
 - A feed reading older than `[quota] max_age_minutes` (default 30) is `unknown`. So is a provider the feed does not list, or lists as unavailable.
 - `unknown` is not empty. An unknown provider may be used; it is tried after the ones known to have room.
-- A `job` reading of `depleted` wins over a newer feed reading until its time passes: the provider refused a job, whatever the feed says.
+- A `job` reading of `depleted` wins over a newer feed reading until its time passes: the provider refused a job, whatever the feed says. The feed's newest reading is kept under it, so when the job's time passes the provider reads as the feed last said (`depleted` or under its floor stays out), not `unknown`.
+- The entry a job ran on, for its `quota_key` and so its reset, is found in the list its pipeline node picked from (the node's `models`, else the step's own list).
 
 Readings are stored, so `GET /api/system` `quota[]` is filled (console-api.md (Fuel)) and a restart does not forget a provider that refused.
 

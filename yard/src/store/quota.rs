@@ -51,8 +51,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO quota_readings (provider, status, left_pct, resets_at, at, source)
              VALUES (?1, 'depleted', 0, ?2, ?3, 'job')
-             ON CONFLICT (provider) DO UPDATE SET
-                status = 'depleted', left_pct = 0, resets_at = ?2, at = ?3, source = 'job'",
+             ON CONFLICT (provider, source) DO UPDATE SET
+                status = 'depleted', left_pct = 0, resets_at = ?2, at = ?3",
             params![provider, until.0, self.now().0],
         )?;
         Ok(())
@@ -105,27 +105,22 @@ impl Store {
 
     /// Replace the feed's readings with `readings`, one successful read of
     /// the feed: a provider it no longer lists has no reading, so is
-    /// `unknown`. A `job` reading of `depleted` still to reset is kept
-    /// over the feed's: the provider refused a job, whatever the feed says.
+    /// `unknown`. A `job` reading of `depleted` is a row of its own, so it
+    /// outlasts the feed's until its reset, and the feed's last reading
+    /// stands again after it.
     pub fn set_feed_readings(&self, readings: &[QuotaReading]) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         tx.execute("DELETE FROM quota_readings WHERE source = 'feed'", [])?;
         for reading in readings {
             tx.execute(
                 "INSERT INTO quota_readings (provider, status, left_pct, resets_at, at, source)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'feed')
-                 ON CONFLICT (provider) DO UPDATE SET
-                    status = ?2, left_pct = ?3, resets_at = ?4, at = ?5, source = 'feed'
-                 WHERE NOT (quota_readings.source = 'job'
-                    AND quota_readings.status = 'depleted'
-                    AND (quota_readings.resets_at IS NULL OR quota_readings.resets_at > ?6))",
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'feed')",
                 params![
                     reading.provider,
                     reading.status,
                     reading.left,
                     reading.resets_at.map(|at| at.0),
                     reading.at.0,
-                    self.now().0,
                 ],
             )?;
         }
@@ -200,7 +195,9 @@ impl Store {
                 "healthy" | "warning" => {
                     view.known.insert(key.clone());
                 }
-                _ => continue,
+                // Any other status reads as `unknown`: not known to have
+                // room, but its percent left still meets the floor.
+                _ => {}
             }
             let provider = key.split(QuotaView::KEY_SEP).next().unwrap_or_default();
             let floor = quota.providers.get(provider).and_then(|p| p.min_left);

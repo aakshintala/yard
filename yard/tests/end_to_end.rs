@@ -15841,7 +15841,11 @@ fn a_limit_on_the_healthy_entry_retries_on_the_unknown_one_before_it() {
     assert_eq!(retry_rules(&world, ticket), ["quota"]);
     // No reset in the message: out for `backoff_minutes` from now.
     let reading = world.store.quota_readings().unwrap();
-    let healthy = reading.iter().find(|r| r.provider == "p-h").unwrap();
+    // The feed's reading is kept beside the job's, which is the one that holds.
+    let healthy = reading
+        .iter()
+        .find(|r| r.provider == "p-h" && r.source == "job")
+        .unwrap();
     assert_eq!(healthy.status, "depleted");
     assert_eq!(healthy.resets_at, Some(Timestamp(1_000 + 30 * 60_000)));
 }
@@ -15877,11 +15881,87 @@ fn a_limit_with_no_reset_in_its_message_takes_the_feeds_reset() {
 
     assert_eq!(models_of(&world, ticket, JobKind::Build), ["h-1", "u-1"]);
     let readings = world.store.quota_readings().unwrap();
-    let hit = readings.iter().find(|r| r.provider == "p-h").unwrap();
+    let hit = readings
+        .iter()
+        .find(|r| r.provider == "p-h" && r.source == "job")
+        .unwrap();
     assert_eq!(
         (hit.status.as_str(), hit.source.as_str()),
         ("depleted", "job")
     );
+    assert_eq!(hit.resets_at, Some(Timestamp(9_000_000)));
+}
+
+/// models.md section 2, D-183-1: a limit whose message gives no reset takes
+/// the reset of the quota of the entry the job ran on, from the list its
+/// pipeline node named (`models = "diagnose"`), not its kind's list. The
+/// node's list has the entry on `weekly`; the build list has the same model
+/// on `session`.
+#[test]
+fn a_limit_on_a_node_s_own_list_takes_the_reset_of_that_entry_s_quota() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("h-1", "h")]);
+    let reading = |provider: &str, reset| yard::store::QuotaReading {
+        provider: provider.to_string(),
+        status: "healthy".to_string(),
+        left: Some(40),
+        resets_at: Some(Timestamp(reset)),
+        at: Timestamp(1_000),
+        source: "feed".to_string(),
+    };
+    world
+        .store
+        .set_feed_readings(&[
+            reading("p-h", 4_000_000),
+            reading("p-h#weekly", 9_000_000),
+            reading("p-h#session", 4_000_000),
+        ])
+        .unwrap();
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+    let on = |quota_key: &str| {
+        let listed = yard::config::Model {
+            model: "h-1".to_string(),
+            effort: None,
+            family: "h".to_string(),
+            provider: Some("p-h".to_string()),
+            quota_key: Some(quota_key.to_string()),
+            display: None,
+            harness: None,
+        };
+        yard::config::Step(yard::config::Tiers {
+            small: vec![listed.clone()],
+            normal: vec![listed.clone()],
+            deep: vec![listed],
+        })
+    };
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace(
+            "brief = \"build\"\ndone = \"format\"",
+            "brief = \"build\"\nmodels = \"diagnose\"\ndone = \"format\"",
+        );
+    let mut conductor = with_limits(&world);
+    conductor.config.models.build = on("session");
+    conductor.config.models.diagnose = on("weekly");
+    conductor.config.pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+
+    conductor.run(ticket).unwrap();
+
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["h-1"]);
+    let readings = world.store.quota_readings().unwrap();
+    let hit = readings
+        .iter()
+        .find(|r| r.provider == "p-h" && r.source == "job")
+        .unwrap();
+    assert_eq!(hit.status, "depleted");
     assert_eq!(hit.resets_at, Some(Timestamp(9_000_000)));
 }
 

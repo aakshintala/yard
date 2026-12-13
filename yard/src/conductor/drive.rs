@@ -6964,19 +6964,19 @@ impl Conductor<'_> {
         ))
     }
 
-    /// Whether the failed `job` hit its provider's limit: its output matches
-    /// one of `[quota] limit_patterns` or its provider's. When it did, the
-    /// provider is marked `depleted` until the reset the message gives, or
-    /// `[quota] backoff_minutes` from now when it gives none or one already
-    /// past (`docs/design/models.md`, section 2). A job that ran on no
-    /// model hit no limit.
-    /// The `quota_key` of the list entry job `row` ran on: the entry of its
-    /// step and tier with its model and `provider`.
-    fn entry_quota_key(&self, row: &crate::store::Job, provider: &str) -> Option<String> {
+    /// The `quota_key` of the list entry job `row` ran on: the entry of the
+    /// list its pick walked (the one its pipeline node's `models` names, else
+    /// its kind's) at its tier, with its model and `provider`.
+    fn entry_quota_key(
+        &self,
+        spec: &JobSpec,
+        row: &crate::store::Job,
+        provider: &str,
+    ) -> Option<String> {
         let model = row.model.as_deref()?;
         self.config
             .models
-            .of(row.kind)?
+            .of(spec.models.unwrap_or(row.kind))?
             .get(row.tier?)
             .iter()
             .find(|entry| entry.recorded() == model && entry.provider() == provider)?
@@ -6984,6 +6984,12 @@ impl Conductor<'_> {
             .clone()
     }
 
+    /// Whether the failed `job` hit its provider's limit: its output matches
+    /// one of `[quota] limit_patterns` or its provider's. When it did, the
+    /// provider is marked `depleted` until the reset the message gives, or
+    /// `[quota] backoff_minutes` from now when it gives none or one already
+    /// past (`docs/design/models.md`, section 2). A job that ran on no
+    /// model hit no limit.
     fn hit_limit(&self, spec: &JobSpec, job: JobId, result: &JobResult) -> Result<bool, Halt> {
         let row = self.store.jobs(spec.ticket)?;
         let Some(row) = row.into_iter().find(|row| row.id == job) else {
@@ -7020,7 +7026,7 @@ impl Conductor<'_> {
         // A message that gives no reset takes the feed's, for the entry's
         // own limit when it names one (models.md section 2).
         let feed = || -> Result<Option<Timestamp>, Halt> {
-            let quota_key = self.entry_quota_key(&row, &provider);
+            let quota_key = self.entry_quota_key(spec, &row, &provider);
             Ok(self
                 .store
                 .feed_reset(&provider, quota_key.as_deref(), quota)?)

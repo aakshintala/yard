@@ -109,13 +109,14 @@ fn get(url: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The feed's shape (D-183-1): every field named is required, so a body
+/// missing one is a failed read that leaves the last readings standing.
+/// Fields not named are ignored.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Feed {
-    #[allow(dead_code)]
     generated_at: String,
     providers: Vec<Provider>,
-    #[serde(default)]
     disabled_provider_ids: Vec<String>,
 }
 
@@ -123,10 +124,8 @@ struct Feed {
 #[serde(rename_all = "camelCase")]
 struct Provider {
     id: String,
-    #[serde(default)]
-    status: Option<String>,
+    status: String,
     captured_at: String,
-    #[serde(default)]
     quotas: Vec<Limit>,
 }
 
@@ -134,21 +133,23 @@ struct Provider {
 #[serde(rename_all = "camelCase")]
 struct Limit {
     key: String,
-    #[serde(default)]
-    percent_remaining: Option<f64>,
-    #[serde(default)]
-    resets_at: Option<String>,
-    #[serde(default)]
-    status: Option<String>,
+    percent_remaining: f64,
+    resets_at: String,
+    status: String,
 }
 
 /// The readings a feed body gives (D-183-1): per provider one reading under
 /// its `id`, with its status, the lowest percent left and that limit's
-/// reset, and one under `<id>#<key>` for each of its quotas. A disabled
-/// provider gives none. A body not of the feed's shape is an error.
+/// reset, and one under `<id>#<key>` for each of its quotas. The tightest
+/// limit is chosen on the percent as the feed gives it; a reading keeps
+/// its whole part, so a floor read against it is never passed by rounding
+/// up. A disabled provider gives none. A body not of the feed's shape is an
+/// error.
 pub fn parse(body: &str) -> Result<Vec<QuotaReading>, String> {
     let feed: Feed =
         serde_json::from_str(body).map_err(|e| format!("not the feed's shape: {e}"))?;
+    rfc3339(&feed.generated_at)
+        .ok_or_else(|| format!("generatedAt {:?} is not a time", feed.generated_at))?;
     let mut readings = Vec::new();
     for provider in feed.providers {
         if feed.disabled_provider_ids.contains(&provider.id) {
@@ -158,31 +159,26 @@ pub fn parse(body: &str) -> Result<Vec<QuotaReading>, String> {
             .ok_or_else(|| format!("{}: capturedAt {:?}", provider.id, provider.captured_at))?;
         let mut limits = Vec::new();
         for limit in &provider.quotas {
-            let reset = match &limit.resets_at {
-                Some(text) => Some(
-                    rfc3339(text).ok_or_else(|| format!("{}: resetsAt {text:?}", provider.id))?,
-                ),
-                None => None,
-            };
-            let left = limit.percent_remaining.map(|left| left.round() as i64);
-            limits.push((left, reset));
+            let reset = rfc3339(&limit.resets_at)
+                .ok_or_else(|| format!("{}: resetsAt {:?}", provider.id, limit.resets_at))?;
+            if !limit.percent_remaining.is_finite() {
+                return Err(format!("{}: percentRemaining is not a number", provider.id));
+            }
+            limits.push((limit.percent_remaining, reset));
             readings.push(reading(
                 QuotaView::key(&provider.id, Some(&limit.key)),
-                limit.status.as_deref(),
-                left,
-                reset,
+                &limit.status,
+                Some(limit.percent_remaining),
+                Some(reset),
                 at,
             ));
         }
-        let lowest = limits
-            .iter()
-            .filter(|(left, _)| left.is_some())
-            .min_by_key(|(left, _)| *left);
+        let lowest = limits.iter().min_by(|a, b| a.0.total_cmp(&b.0));
         readings.push(reading(
             provider.id,
-            provider.status.as_deref(),
-            lowest.and_then(|(left, _)| *left),
-            lowest.and_then(|(_, reset)| *reset),
+            &provider.status,
+            lowest.map(|(left, _)| *left),
+            lowest.map(|(_, reset)| *reset),
             at,
         ));
     }
@@ -191,18 +187,19 @@ pub fn parse(body: &str) -> Result<Vec<QuotaReading>, String> {
 
 fn reading(
     provider: String,
-    status: Option<&str>,
-    left: Option<i64>,
+    status: &str,
+    left: Option<f64>,
     resets_at: Option<Timestamp>,
     at: Timestamp,
 ) -> QuotaReading {
-    let status = status
-        .filter(|status| matches!(*status, "healthy" | "warning" | "critical" | "depleted"))
-        .unwrap_or("unknown");
+    let status = match status {
+        "healthy" | "warning" | "critical" | "depleted" => status,
+        _ => "unknown",
+    };
     QuotaReading {
         provider,
         status: status.to_string(),
-        left,
+        left: left.map(|left| left.floor() as i64),
         resets_at,
         at,
         source: "feed".to_string(),

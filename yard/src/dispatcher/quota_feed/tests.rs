@@ -139,15 +139,18 @@ fn the_feed_gives_a_reading_per_provider_and_per_quota() {
 fn a_body_not_of_the_feeds_shape_leaves_the_last_readings() {
     assert!(parse("{}").is_err());
     assert!(parse(r#"{"generatedAt": "x", "providers": [{"id": "a"}]}"#).is_err());
-    let bad_time = feed(json!([{"id": "a", "status": "healthy", "capturedAt": "noon"}]));
+    let bad_time = feed(
+        json!([{"id": "a", "status": "healthy", "capturedAt": "noon",
+                                "quotas": []}]),
+    );
     assert!(parse(&bad_time).is_err());
 
     let (store, _clock, _dir) = store_with("bad-shape", &feed(json!([])));
     let ticket = crate::store::testing::ticket(&store, "open", &[]);
     assert_eq!(ticket.state, crate::store::TicketState::Open);
     let bodies = Mutex::new(vec![
-        "not json".to_string(),
-        feed(json!([provider("a", "healthy", json!([]))])),
+        feed(json!([{"id": "b", "status": "healthy", "capturedAt": NOW}])),
+        feed(json!([provider("a", "depleted", json!([]))])),
     ]);
     let fetch: Fetch = Arc::new(move |_| Ok(bodies.lock().unwrap().pop().unwrap()));
     let mut reader = Reader::new(fetch);
@@ -276,7 +279,8 @@ fn unknown_is_tried_after_a_known_entry() {
         "providers": [
             provider("p-k", "healthy", json!([limit("weekly", 70, NOW, "healthy")])),
             provider("p-off", "healthy", json!([])),
-            {"id": "p-old", "status": "healthy", "capturedAt": "2026-12-13T11:00:00Z"},
+            {"id": "p-old", "status": "healthy", "quotas": [],
+             "capturedAt": "2026-12-13T11:00:00Z"},
         ],
         "disabledProviderIds": ["p-off"]
     })
@@ -370,6 +374,156 @@ fn an_entry_under_min_left_is_skipped() {
     assert_eq!(chosen(&keyed, view).as_deref(), Some("a-2"));
 }
 
+/// D-183-1: a body missing any field the contract names is a failed read,
+/// so the last readings stand; only fields it does not name are ignored.
+#[test]
+fn a_body_missing_a_named_field_is_a_failed_read() {
+    let whole = json!({
+        "generatedAt": NOW,
+        "providers": [{"id": "a", "status": "healthy", "capturedAt": NOW,
+                       "quotas": [{"key": "weekly", "percentRemaining": 50,
+                                   "resetsAt": NOW, "status": "healthy"}]}],
+        "disabledProviderIds": []
+    });
+    assert!(parse(&whole.to_string()).is_ok());
+    let without = |path: &[&str]| {
+        let mut body = whole.clone();
+        let (last, parents) = path.split_last().unwrap();
+        let mut at = &mut body;
+        for step in parents {
+            at = match step.parse::<usize>() {
+                Ok(index) => &mut at[index],
+                Err(_) => &mut at[*step],
+            };
+        }
+        at.as_object_mut().unwrap().remove(*last);
+        body.to_string()
+    };
+    for path in [
+        vec!["generatedAt"],
+        vec!["disabledProviderIds"],
+        vec!["providers", "0", "status"],
+        vec!["providers", "0", "quotas"],
+        vec!["providers", "0", "capturedAt"],
+        vec!["providers", "0", "quotas", "0", "key"],
+        vec!["providers", "0", "quotas", "0", "percentRemaining"],
+        vec!["providers", "0", "quotas", "0", "resetsAt"],
+        vec!["providers", "0", "quotas", "0", "status"],
+    ] {
+        let body = without(&path);
+        assert!(parse(&body).is_err(), "{path:?} missing, yet read: {body}");
+    }
+    let mut body = whole.clone();
+    body["generatedAt"] = json!("noon");
+    assert!(parse(&body.to_string()).is_err());
+}
+
+/// A floor reads the percent left as the feed gives it: 9.6 is under a
+/// `min_left` of 10 and 19.6 under 20, and the provider's reset is its
+/// tightest quota's even when two quotas round to one whole percent.
+#[test]
+fn a_floor_and_the_tightest_quota_read_the_percent_as_the_feed_gives_it() {
+    let fraction = |key: &str, left: f64, reset: &str| json!({"key": key, "percentRemaining": left, "resetsAt": reset, "status": "healthy"});
+    let body = feed(json!([
+        provider("p-a", "healthy", json!([fraction("weekly", 9.6, NOW)])),
+        provider("p-b", "healthy", json!([fraction("weekly", 19.6, NOW)])),
+        provider(
+            "p-c",
+            "healthy",
+            json!([
+                fraction("weekly", 40.7, "2026-12-16T00:00:00Z"),
+                fraction("session", 40.2, "2026-12-13T15:00:00Z"),
+            ])
+        ),
+    ]));
+    let (store, _clock, _dir) = store_with("fraction", &body);
+    let mut quota = Quota::default();
+    for (provider, floor) in [("p-a", 10), ("p-b", 20)] {
+        let min_left = Some(floor);
+        let floor = QuotaProvider {
+            min_left,
+            ..QuotaProvider::default()
+        };
+        quota.providers.insert(provider.to_string(), floor);
+    }
+
+    let view = store.quota_view(&quota).unwrap();
+
+    assert!(view.out.contains_key("p-a"), "{view:?}");
+    assert!(view.out.contains_key("p-b"), "{view:?}");
+    let reset = store.feed_reset("p-c", None, &quota).unwrap();
+    assert_eq!(
+        reset,
+        Some(crate::store::parse_stamp("2026-12-13T15:00:00Z").unwrap())
+    );
+}
+
+/// A status the feed does not define is `unknown`, but its percent left
+/// still meets the floor: with 5% left and a `min_left` of 20 its entry is
+/// out; with 50% it is not out, and not known to have room.
+#[test]
+fn an_unrecognised_status_still_meets_the_floor() {
+    let body = feed(json!([
+        provider(
+            "p-a",
+            "new-status",
+            json!([limit("weekly", 5, NOW, "new-status")])
+        ),
+        provider(
+            "p-b",
+            "new-status",
+            json!([limit("weekly", 50, NOW, "new-status")])
+        ),
+    ]));
+    let (store, _clock, _dir) = store_with("unknown-floor", &body);
+    let mut quota = Quota::default();
+    for provider in ["p-a", "p-b"] {
+        let floor = QuotaProvider {
+            min_left: Some(20),
+            ..QuotaProvider::default()
+        };
+        quota.providers.insert(provider.to_string(), floor);
+    }
+
+    let view = store.quota_view(&quota).unwrap();
+
+    assert!(view.out.contains_key("p-a"), "{view:?}");
+    assert!(!view.out.contains_key("p-b"), "{view:?}");
+    assert!(!view.is_known("p-b", None), "{view:?}");
+    let list = [entry("a-1", "p-a", None), entry("b-1", "p-b", None)];
+    assert_eq!(chosen(&list, view).as_deref(), Some("b-1"));
+}
+
+/// The feed's last reading stands again once a job's `depleted` has reset:
+/// a provider the feed read as depleted is not `unknown` after the job's
+/// time, so no job starts on it.
+#[test]
+fn a_feed_reading_held_under_a_job_reading_stands_when_the_job_reading_resets() {
+    let body = feed(json!([provider(
+        "p-a",
+        "depleted",
+        json!([limit("weekly", 0, "2026-12-14T00:00:00Z", "depleted")])
+    )]));
+    let (store, clock, _dir) = store_with("held-feed", &body);
+    let until = Timestamp(now().0 + 5 * 60_000);
+    store.quota_depleted("p-a", until).unwrap();
+    let quota = Quota {
+        max_age_minutes: 60,
+        ..Quota::default()
+    };
+    // The feed is read again while the job's reading holds.
+    store.set_feed_readings(&parse(&body).unwrap()).unwrap();
+    let view = store.quota_view(&quota).unwrap();
+    assert!(view.held.contains_key("p-a"), "{view:?}");
+
+    clock.step(Timestamp(until.0 + 1));
+    let view = store.quota_view(&quota).unwrap();
+    assert!(view.held.is_empty(), "{view:?}");
+    assert!(view.out.contains_key("p-a"), "{view:?}");
+    let list = [entry("a-1", "p-a", None), entry("b-1", "p-b", None)];
+    assert_eq!(chosen(&list, view).as_deref(), Some("b-1"));
+}
+
 /// A `job` reading of `depleted` outlasts a newer feed reading until its
 /// time, and the feed's reading holds after it.
 #[test]
@@ -381,7 +535,7 @@ fn a_job_depleted_reading_outlasts_a_newer_feed_reading_until_its_time() {
     let list = [entry("a-1", "p-a", None), entry("b-1", "p-b", None)];
 
     clock.step(Timestamp(now().0 + 10 * 60_000));
-    let later = feed(json!([{"id": "p-a", "status": "healthy",
+    let later = feed(json!([{"id": "p-a", "status": "healthy", "quotas": [],
                              "capturedAt": "2026-12-13T12:10:00Z"}]));
     store.set_feed_readings(&parse(&later).unwrap()).unwrap();
     let view = store.quota_view(&Quota::default()).unwrap();
@@ -389,7 +543,7 @@ fn a_job_depleted_reading_outlasts_a_newer_feed_reading_until_its_time() {
     assert_eq!(chosen(&list, view).as_deref(), Some("b-1"));
 
     clock.step(Timestamp(until.0 + 1));
-    let after = feed(json!([{"id": "p-a", "status": "healthy",
+    let after = feed(json!([{"id": "p-a", "status": "healthy", "quotas": [],
                              "capturedAt": "2026-12-13T13:00:00Z"}]));
     store.set_feed_readings(&parse(&after).unwrap()).unwrap();
     let view = store.quota_view(&Quota::default()).unwrap();

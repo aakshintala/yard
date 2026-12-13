@@ -1292,7 +1292,10 @@ impl Dispatcher {
         let now = self.clock.monotonic();
         // Launching reads `critical` as out: a ticket not yet in flight does
         // not start on a provider kept for those that are (models.md, section 3).
-        let quota = self.store.quota_view(&self.config.quota)?.launching();
+        // A ticket with a job already started is in flight, and is read with
+        // `critical` passing, as its conductor reads it.
+        let in_flight_quota = self.store.quota_view(&self.config.quota)?;
+        let quota = in_flight_quota.clone().launching();
         let mut out_of_quota_skipped: BTreeMap<String, Vec<(TicketId, Vec<String>)>> =
             BTreeMap::new();
         // The ready tickets no host fits, by the first step none can run,
@@ -1458,7 +1461,9 @@ impl Dispatcher {
                 if is_ready && !closing.contains(&id) {
                     let events = self.store.events(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
-                    if let Some((kind, out)) = self.out_of_quota(&quota, &ticket, &events, on) {
+                    let started = !self.store.jobs(id)?.is_empty();
+                    let view = if started { &in_flight_quota } else { &quota };
+                    if let Some((kind, out)) = self.out_of_quota(view, &ticket, &events, on) {
                         let waiting = Waiting::new(Reason::NoModel)
                             .on(on)
                             .cause(kind.to_string())
