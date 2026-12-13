@@ -37,7 +37,8 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 0 900 800 bg=#e0e0e0 ink=#202020
 channel "" 300 0 900 800 bg=#e0e0e0 ink=#202020
-- "Identities" 316 14 868 21 bg=#e0e0e0 ink=#202020
+- "Identities" 316 14 804 21 bg=#e0e0e0 ink=#202020
+- "More" 1140 14 32 20 bg=#e0e0e0 ink=#202020
 channel-list "" 300 49 900 702 bg=#e0e0e0 ink=#202020
 - "2 Dec" 735 175 30 12 bg=#e0e0e0 ink=#808080
 mark-owner "" 316 199 28 28 bg=#e0e0e0 ink=#202020

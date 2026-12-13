@@ -1,50 +1,147 @@
 system "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "System" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "System" 79 14 50 21 bg=#e0e0e0 ink=#202020
+- "running" 137 14 47 20 bg=#e0e0e0 ink=#606060
+- "⋯" 353 14 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
-- "Answers recorded for you" 16 48 358 21 bg=#e0e0e0 ink=#202020
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 81 358 48 bg=#e0e0e0 ink=#606060
-confirm-D-131-1 "" 16 141 358 210 bg=#e0e0e0 ink=#202020
-- "May I rotate the deploy key for the docs repo?" 28 153 334 20 bg=#e0e0e0 ink=#202020
-- "Yes, rotate the deploy key." 28 181 334 22 bg=#e0e0e0 ink=#202020
-- "Covers" 28 211 96 40 bg=#e0e0e0 ink=#606060
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 211 226 40 bg=#e0e0e0 ink=#202020
-- "Lasts" 28 259 96 20 bg=#e0e0e0 ink=#606060
-- "Once" 136 259 226 20 bg=#e0e0e0 ink=#202020
-- "Recorded by" 28 287 96 20 bg=#e0e0e0 ink=#606060
-- "Coordinator, said 2 Dec 11:30" 136 287 226 20 bg=#e0e0e0 ink=#202020
-confirm-D-131-1-yes "" 28 315 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 40 317 50 20 bg=#e0e0e0 ink=#202020
-confirm-D-131-1-no "" 110 315 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 122 317 92 20 bg=#e0e0e0 ink=#202020
-- "Ship t-118 with the flag, or without it?" 28 375 334 20 bg=#e0e0e0 ink=#202020
-- "Yes, ship it without the flag." 28 403 334 22 bg=#e0e0e0 ink=#202020
-- "Covers" 28 434 96 40 bg=#e0e0e0 ink=#606060
-- "merging t-118 without the feature flag, for t-118 only." 136 434 226 40 bg=#e0e0e0 ink=#202020
-- "Lasts" 28 482 96 20 bg=#e0e0e0 ink=#606060
-- "Once" 136 482 226 20 bg=#e0e0e0 ink=#202020
-- "Recorded by" 28 510 96 20 bg=#e0e0e0 ink=#606060
-- "Surveyor, said 2 Dec 11:13" 136 510 226 20 bg=#e0e0e0 ink=#202020
-confirm-state-D-118-2 "Holds" 28 538 334 20 bg=#e0e0e0 ink=#606060
-- "Which disk should nightly backups go to?" 28 594 334 20 bg=#e0e0e0 ink=#202020
-- "Use the second disk for backups." 28 622 334 22 bg=#e0e0e0 ink=#202020
-- "Covers" 28 652 96 40 bg=#e0e0e0 ink=#606060
-- "pointing nightly backups at the second disk." 136 652 226 40 bg=#e0e0e0 ink=#202020
-- "Lasts" 28 700 96 20 bg=#e0e0e0 ink=#606060
-- "Once" 136 700 226 20 bg=#e0e0e0 ink=#202020
-- "Recorded by" 28 728 96 20 bg=#e0e0e0 ink=#606060
-- "Flywheel, said 28 Nov 21:06" 136 728 226 20 bg=#e0e0e0 ink=#202020
-- "Not what I said" 28 756 334 20 bg=#e0e0e0 ink=#606060
-- "Do docs-only tickets need your look before merging?" 28 812 334 20 bg=#e0e0e0 ink=#202020
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 840 334 45 bg=#e0e0e0 ink=#e0e0e0
-- "Covers" 28 893 96 40 empty
-- "merging docs-only tickets once their checks are green." 136 893 226 40 empty
-- "Lasts" 28 941 96 40 empty
-- "Standing, until the docs move to their own repo" 136 941 226 40 empty
-- "Recorded by" 28 989 96 20 empty
-- "Surveyor, said 10 Sep 00:26" 136 989 226 20 empty
-- "Holds" 28 1017 334 20 empty
+- "!" 21 -759 3 12 empty
+- "Yard is running, with 6 things to watch." 38 -763 336 21 empty
+- "✓" 18 -725 10 12 empty
+- "yardd up 6 h 20 min" 35 -725 104 12 empty
+- "✓" 153 -725 10 12 empty
+- "main green" 170 -725 58 12 empty
+- "✓" 242 -725 10 12 empty
+- "backup 0 min ago" 259 -725 93 12 empty
+- "✓" 18 -699 10 12 empty
+- "2 machines connected" 35 -699 118 12 empty
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 -670 358 12 empty
+- "!" 33 -633 3 12 empty
+- "mac is past its disk guard" 52 -634 310 20 empty
+- "No new lane starts there until it is back under." 52 -612 310 12 empty
+- "!" 33 -583 3 12 empty
+- "A job is running longer than it should" 52 -584 310 20 empty
+- "It holds its lane until it ends." 52 -562 310 12 empty
+- "!" 33 -533 3 12 empty
+- "github" 52 -534 310 20 empty
+- "Switchyard has it; t-41, t-49 wait on it." 52 -512 310 12 empty
+- "!" 33 -483 3 12 empty
+- "Failed: test (run 7 on ubuntu-latest)." 52 -484 310 20 empty
+- "Flywheel has it; t-39 wait on it." 52 -462 310 12 empty
+- "!" 33 -433 3 12 empty
+- "3 tickets wait for Design to start them" 52 -434 310 20 empty
+- "Since 2 Dec 09:50." 52 -412 310 12 empty
+- "!" 33 -383 3 12 empty
+- "A topic waits for Surveyor to triage it" 52 -384 310 20 empty
+- "Since 2 Dec 10:06." 52 -362 310 12 empty
+- "Machines" 16 -326 65 21 empty
+- "2 connected" 89 -322 285 12 empty
+- "box" 16 -297 358 20 empty
+- "Lanes" 16 -273 31 12 empty
+- "+2 waiting" 97 -273 54 12 empty
+- "Builds" 163 -273 32 12 empty
+- "Jobs" 232 -273 25 12 empty
+- "Disk" 16 -249 22 12 empty
+- "not known" 44 -249 54 12 empty
+- "Memory" 111 -249 43 12 empty
+- "not known" 160 -249 54 12 empty
+- "Worker" 226 -249 38 12 empty
+- "0.1.0, 4 threads" 270 -249 79 12 empty
+- "mac" 16 -231 358 20 empty
+- "Lanes" 16 -206 31 12 empty
+- "Builds" 84 -206 32 12 empty
+- "Jobs" 142 -206 25 12 empty
+- "Disk" 204 -206 22 12 empty
+- "!" 238 -206 3 12 empty
+- "12 GB free" 252 -206 54 12 empty
+- "Memory" 16 -173 43 12 empty
+- "✓" 67 -173 10 12 empty
+- "6 GB free" 84 -173 49 12 empty
+- "Worker" 145 -173 38 12 empty
+- "0.1.0, 2 threads" 189 -181 139 12 empty
+- "!" 194 -166 3 12 empty
+- "token expires in 3 days" 208 -166 120 12 empty
+- "Work" 16 -137 35 21 empty
+- "4 running, 2 parked, 3 waiting" 59 -133 315 12 empty
+- "Running 4" 28 -106 63 20 empty
+- "Parked 2" 117 -106 55 20 empty
+- "Waiting 3" 198 -106 58 20 empty
+- "t-41" 16 -68 44 12 empty
+- "Console 45: System: what is running" 70 -72 185 20 empty
+- "building" 265 -68 41 12 empty
+- "box" 316 -68 19 12 empty
+- "0 min" 345 -68 29 12 empty
+- "t-49" 16 -38 44 12 empty
+- "Console 46: System: the page" 70 -42 180 20 empty
+- "in review" 260 -38 46 12 empty
+- "box" 316 -38 19 12 empty
+- "0 min" 345 -38 29 12 empty
+- "t-39" 16 -8 44 12 bg=#e0e0e0 ink=#e0e0e0
+- "Retry the flaky upload test" 70 -12 158 20 bg=#e0e0e0 ink=#e0e0e0
+- "waiting on CI" 238 -8 68 12 bg=#e0e0e0 ink=#e0e0e0
+- "box" 316 -8 19 12 bg=#e0e0e0 ink=#e0e0e0
+- "0 min" 345 -8 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "t-44" 16 22 44 12 bg=#e0e0e0 ink=#202020
+- "Lane cap per host" 70 18 103 20 bg=#e0e0e0 ink=#202020
+- "fixing 2 review findings" 183 22 121 12 bg=#e0e0e0 ink=#e0e0e0
+- "mac" 313 22 22 12 bg=#e0e0e0 ink=#e0e0e0
+- "0 min" 345 22 29 12 bg=#e0e0e0 ink=#202020
+- "Fuel" 16 58 28 21 bg=#e0e0e0 ink=#202020
+- "0 of 4 run out before their reset" 52 62 322 12 bg=#e0e0e0 ink=#606060
+- "Codex" 16 87 90 20 bg=#e0e0e0 ink=#202020
+- "31% left" 116 91 64 12 bg=#e0e0e0 ink=#202020
+- "resets Fri 00:00" 190 91 82 12 bg=#e0e0e0 ink=#606060
+- "Claude" 16 115 90 20 bg=#e0e0e0 ink=#202020
+- "58% left" 116 119 64 12 bg=#e0e0e0 ink=#202020
+- "resets Mon 09:00" 190 119 92 12 bg=#e0e0e0 ink=#606060
+- "OpenCode" 16 143 90 20 bg=#e0e0e0 ink=#202020
+- "74% left" 116 147 64 12 bg=#e0e0e0 ink=#202020
+- "resets in 3 h" 190 147 64 12 bg=#e0e0e0 ink=#606060
+- "Muse" 16 171 90 20 bg=#e0e0e0 ink=#202020
+- "88% left" 116 175 64 12 bg=#e0e0e0 ink=#202020
+- "resets Dec 14" 190 175 70 12 bg=#e0e0e0 ink=#606060
+- "Answers recorded for you" 16 207 358 21 bg=#e0e0e0 ink=#202020
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 244 358 48 bg=#e0e0e0 ink=#606060
+confirm-D-131-1 "" 16 308 358 210 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 28 320 334 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 28 348 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 378 96 40 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 378 226 40 bg=#e0e0e0 ink=#202020
+- "Lasts" 28 426 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 136 426 226 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 28 454 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 136 454 226 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 28 482 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 40 484 50 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-no "" 110 482 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 122 484 92 20 bg=#e0e0e0 ink=#202020
+- "Ship t-118 with the flag, or without it?" 28 546 334 20 bg=#e0e0e0 ink=#202020
+- "Yes, ship it without the flag." 28 574 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 605 96 40 bg=#e0e0e0 ink=#606060
+- "merging t-118 without the feature flag, for t-118 only." 136 605 226 40 bg=#e0e0e0 ink=#202020
+- "Lasts" 28 653 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 136 653 226 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 28 681 96 20 bg=#e0e0e0 ink=#606060
+- "Surveyor, said 2 Dec 11:13" 136 681 226 20 bg=#e0e0e0 ink=#202020
+confirm-state-D-118-2 "Holds" 28 709 334 20 bg=#e0e0e0 ink=#606060
+- "Which disk should nightly backups go to?" 28 769 334 20 bg=#e0e0e0 ink=#202020
+- "Use the second disk for backups." 28 797 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 827 96 40 bg=#e0e0e0 ink=#e0e0e0
+- "pointing nightly backups at the second disk." 136 827 226 40 bg=#e0e0e0 ink=#e0e0e0
+- "Lasts" 28 875 96 20 empty
+- "Once" 136 875 226 20 empty
+- "Recorded by" 28 903 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 136 903 226 20 empty
+- "Not what I said" 28 931 334 20 empty
+- "Do docs-only tickets need your look before merging?" 28 991 334 20 empty
+- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 1019 334 45 empty
+- "Covers" 28 1072 96 40 empty
+- "merging docs-only tickets once their checks are green." 136 1072 226 40 empty
+- "Lasts" 28 1120 96 40 empty
+- "Standing, until the docs move to their own repo" 136 1120 226 40 empty
+- "Recorded by" 28 1168 96 20 empty
+- "Surveyor, said 10 Sep 00:26" 136 1168 226 20 empty
+- "Holds" 28 1196 334 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
 - "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020

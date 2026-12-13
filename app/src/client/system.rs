@@ -1,6 +1,7 @@
-//! `GET /api/system`: the parts Home's status line and Settings read, and the answers roles
-//! recorded in the owner's name, with `POST /api/decisions/{id}/confirm` and `/retract` for one
-//! that is pending.
+//! `GET /api/system`: the System page's read (console-api.md, System), the parts Home's status
+//! line and Settings read, and the answers roles recorded in the owner's name, with
+//! `POST /api/decisions/{id}/confirm` and `/retract` for one that is pending, and
+//! `POST /api/actions/pause` and `/resume`.
 
 use serde::Deserialize;
 
@@ -30,6 +31,100 @@ pub struct System {
     /// `yardd`'s version.
     #[serde(default)]
     pub version: Option<String>,
+    #[serde(default)]
+    pub launching: Option<Launching>,
+    /// Jobs running longer than `console.stuck_minutes`.
+    #[serde(default)]
+    pub stuck: u32,
+    #[serde(default)]
+    pub waiting: Vec<Waiting>,
+    #[serde(default)]
+    pub conditions: Vec<Condition>,
+    #[serde(default)]
+    pub quota: Vec<Quota>,
+    #[serde(default)]
+    pub up_since: Option<i64>,
+    #[serde(default)]
+    pub deployed: Option<Deployed>,
+    #[serde(default)]
+    pub db_bytes: Option<u64>,
+    #[serde(default)]
+    pub silent: Vec<Silent>,
+    #[serde(default)]
+    pub start_command: Option<String>,
+}
+
+/// Whether yard starts new work, and who paused it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Launching {
+    pub on: bool,
+    #[serde(default)]
+    pub paused_by: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub since: Option<i64>,
+}
+
+/// A ticket that is not running: parked on the owner or a role, held by a blocker, or ready.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Waiting {
+    pub ticket: String,
+    pub title: String,
+    /// `owner`, `role`, `blocker` or `ready`.
+    pub kind: String,
+    #[serde(default)]
+    pub on: Option<String>,
+    #[serde(default)]
+    pub since: Option<i64>,
+    /// Why a ready ticket has not started; null before its first tick.
+    #[serde(default)]
+    pub why: Option<Why>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Why {
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// An open condition: a red main, a host away or past a guard, and the like.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Condition {
+    pub name: String,
+    pub role: String,
+    pub since: i64,
+    #[serde(default)]
+    pub tickets: Vec<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// A subscription's fuel. `rate` (percent a day) and `resets_at` come with Fuel's readings;
+/// without them the row shows only what is left.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Quota {
+    pub name: String,
+    pub left: u32,
+    /// When it resets, in words: "resets Mon 09:00".
+    pub reset: String,
+    #[serde(default)]
+    pub rate: Option<f64>,
+    #[serde(default)]
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Deployed {
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Silent {
+    pub role: String,
+    pub since: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -60,6 +155,80 @@ pub struct Running {
     pub ticket: String,
     pub title: String,
     pub step: String,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub since: Option<i64>,
+}
+
+/// `POST <origin>/api/actions/pause`, with the owner's reason when there is one. Signed, as each
+/// action button is.
+pub fn pause(
+    fetch: &dyn Fetch,
+    passkey: &dyn Signer,
+    origin: &str,
+    reason: Option<&str>,
+) -> Result<(), WriteError> {
+    let body = match reason {
+        Some(why) => serde_json::json!({ "reason": why }),
+        None => serde_json::json!({}),
+    };
+    signed::write(
+        fetch,
+        passkey,
+        origin,
+        "/api/actions/pause",
+        body.to_string().as_bytes(),
+    )
+    .map(|_| ())
+}
+
+/// What a resume did: yard runs again, or the console asks the owner to confirm first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resumed {
+    Done,
+    /// 409 `confirm`: the pause holds a reason or a base branch is red. Each line is one.
+    Confirm(Vec<String>),
+}
+
+/// `POST <origin>/api/actions/resume`, `{"confirm":true}` once the owner has read the warning.
+pub fn resume(
+    fetch: &dyn Fetch,
+    passkey: &dyn Signer,
+    origin: &str,
+    confirm: bool,
+) -> Result<Resumed, WriteError> {
+    let path = "/api/actions/resume";
+    let body: &[u8] = if confirm {
+        br#"{"confirm":true}"#
+    } else {
+        b"{}"
+    };
+    let (name, value) =
+        super::auth::one_use(fetch, passkey, origin, path, &String::from_utf8_lossy(body))?;
+    let answer = fetch
+        .send_with(
+            Method::Json,
+            &format!("{origin}{path}"),
+            body,
+            &[(name, &value)],
+        )
+        .map_err(|super::NoAnswer| WriteError::NoAnswer)?;
+    if answer.status == 409 {
+        let v: serde_json::Value = serde_json::from_str(&answer.body).unwrap_or_default();
+        if v["error"] == "confirm" {
+            let lines = v["detail"]
+                .as_array()
+                .map(|d| {
+                    d.iter()
+                        .filter_map(|l| l.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Ok(Resumed::Confirm(lines));
+        }
+    }
+    super::picture::read_reply(answer).map(|_| Resumed::Done)
 }
 
 /// `POST <origin>/api/decisions/<decision>/confirm`: the record is what the owner said.
@@ -143,6 +312,83 @@ pub struct Recorded {
 pub struct Host {
     pub lanes: u32,
     pub lanes_busy: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub builds: u32,
+    #[serde(default)]
+    pub builds_busy: u32,
+    #[serde(default)]
+    pub jobs: u32,
+    #[serde(default)]
+    pub jobs_busy: u32,
+    #[serde(default)]
+    pub gauges: Option<Gauges>,
+    /// The guards it is past: `disk`, `memory`.
+    #[serde(default)]
+    pub past: Vec<String>,
+    #[serde(default = "yes")]
+    pub connected: bool,
+    /// When it connected, or when it went away.
+    #[serde(default)]
+    pub since: Option<i64>,
+    #[serde(default)]
+    pub waiting: Slots,
+    #[serde(default)]
+    pub worker: Option<Worker>,
+    #[serde(default)]
+    pub worker_token: Option<Token>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Gauges {
+    #[serde(default)]
+    pub disks: Vec<Disk>,
+    #[serde(default)]
+    pub memory: Option<Memory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Disk {
+    pub free_gb: u64,
+    pub min_free_gb: u64,
+    #[serde(default)]
+    pub lanes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Memory {
+    pub total_mb: u64,
+    pub avail_mb: u64,
+}
+
+/// Distinct tickets waiting for a host's lanes, builds or jobs.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Slots {
+    #[serde(default)]
+    pub lanes: u32,
+    #[serde(default)]
+    pub builds: u32,
+    #[serde(default)]
+    pub jobs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Worker {
+    pub version: String,
+    pub threads: u32,
+}
+
+/// A worker's token that wants seeing to: `expires_soon` (with `days`), `not_issued`, `expired`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Token {
+    pub state: String,
+    #[serde(default)]
+    pub days: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -159,6 +405,9 @@ pub struct Trouble {
     pub role: String,
     pub count: u32,
     pub since: i64,
+    /// The thread it links to, when it has one.
+    #[serde(default)]
+    pub topic: Option<i64>,
 }
 
 #[cfg(test)]
@@ -211,6 +460,68 @@ mod tests {
             written
                 .iter()
                 .all(|(m, _, b)| *m == Method::Json && b == b"{}")
+        );
+    }
+
+    #[test]
+    fn the_page_read_comes_from_each_fixture() {
+        use crate::fixtures::system::{PAUSED, QUOTA, TROUBLE};
+        let fake = Fake::console();
+        let s = get(&fake, "https://y").unwrap();
+        assert!(s.launching.as_ref().unwrap().on);
+        assert_eq!(s.hosts[0].name, "box");
+        assert_eq!(s.waiting.len(), 6);
+        assert_eq!(s.quota.len(), 4);
+        assert_eq!(
+            s.start_command.as_deref(),
+            Some("systemctl --user start yardd")
+        );
+        let t: System = serde_json::from_str(TROUBLE).unwrap();
+        assert!(!t.hosts[1].connected);
+        assert_eq!(t.hosts[0].past, ["disk", "memory"]);
+        assert_eq!(t.conditions.len(), 3);
+        assert_eq!(t.silent[0].role, "surveyor");
+        let p: System = serde_json::from_str(PAUSED).unwrap();
+        let l = p.launching.unwrap();
+        assert_eq!(
+            (l.on, l.reason.as_deref()),
+            (false, Some("Upgrading the box tonight"))
+        );
+        assert_eq!(p.start_command, None);
+        let q: System = serde_json::from_str(QUOTA).unwrap();
+        assert_eq!(q.quota[1].left, 12);
+    }
+
+    #[test]
+    fn pause_and_resume_are_signed_and_carry_the_reason_or_the_confirm() {
+        let fake = Fake::console();
+        pause(&fake, &Passkeys::signing(), "https://y", Some("Upgrading")).unwrap();
+        pause(&fake, &Passkeys::signing(), "https://y", None).unwrap();
+        assert_eq!(
+            resume(&fake, &Passkeys::signing(), "https://y", true),
+            Ok(Resumed::Done)
+        );
+        let written = fake.written();
+        assert_eq!(written[0].1, "https://y/api/actions/pause");
+        assert_eq!(written[0].2, br#"{"reason":"Upgrading"}"#);
+        assert_eq!(written[1].2, b"{}");
+        assert_eq!(written[2].1, "https://y/api/actions/resume");
+        assert_eq!(written[2].2, br#"{"confirm":true}"#);
+        assert_eq!(fake.challenges().len(), 3);
+    }
+
+    #[test]
+    fn a_resume_the_console_wants_confirmed_gives_its_reasons() {
+        let fake = Fake::console();
+        fake.answer_writes(
+            409,
+            r#"{"ok":false,"error":"confirm","detail":["Paused: Upgrading the box tonight"]}"#,
+        );
+        assert_eq!(
+            resume(&fake, &Passkeys::signing(), "https://y", false),
+            Ok(Resumed::Confirm(vec![
+                "Paused: Upgrading the box tonight".into()
+            ]))
         );
     }
 

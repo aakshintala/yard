@@ -1,0 +1,1206 @@
+//! System's page as console-api.md's "System" draws it: the status sentence and its vitals, the
+//! facts line, Needs attention, Machines, Work and Fuel, and the page `yardd` not answering
+//! leaves. The head and its Pause sheet are in `pause.rs`; the confirm cards in `system.rs`.
+
+use rune::{El, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
+
+use super::system::{List, System};
+use super::{Device, Screen, State, home};
+use crate::client::system::{self as client, Host, Quota};
+
+const DAY: i64 = 86_400_000;
+
+/// One set of status marks (console-api.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Mark {
+    Bad,
+    Watch,
+    Good,
+    Paused,
+    Known,
+}
+
+impl Mark {
+    fn word(self) -> &'static str {
+        match self {
+            Mark::Bad => "Down",
+            Mark::Watch => "Watch",
+            Mark::Good => "Fine",
+            Mark::Paused => "Paused",
+            Mark::Known => "Last known, not current",
+        }
+    }
+}
+
+/// The mark: a disc holding a check or "!", a triangle's stand-in holding "!", a grey disc holding
+/// two bars, or a hollow ring holding a check. Its word is its accessible name.
+pub(super) fn mark(m: Mark, k: &Kit) -> El {
+    let (fill, sign, ink) = match m {
+        Mark::Good => (Some(k.c.success.fg), "✓", k.c.bg_base),
+        Mark::Watch => (Some(k.c.warning.fg), "!", k.c.bg_base),
+        Mark::Bad => (Some(k.c.danger.fg), "!", k.c.bg_base),
+        Mark::Paused => (Some(k.c.text_faint), "‖", k.c.bg_base),
+        Mark::Known => (None, "✓", k.c.text_faint),
+    };
+    let mut out = el()
+        .w(14.0)
+        .h(14.0)
+        .radius(if m == Mark::Watch { 3.0 } else { 7.0 })
+        .center()
+        .role("img")
+        .label(m.word())
+        .child(text(sign).font(k.ty.small_medium).color(ink));
+    out = match fill {
+        Some(c) => out.fill(c),
+        None => out.border(1.0, k.c.text_faint),
+    };
+    out
+}
+
+/// A mark and its words, which never part at a wrap.
+fn item(m: Mark, words: String, k: &Kit) -> El {
+    let ink = if m == Mark::Known {
+        k.c.text_faint
+    } else {
+        k.c.text_base
+    };
+    row()
+        .gap(5.0)
+        .center_y()
+        .child(mark(m, k))
+        .child(text(words).font(k.ty.small).color(ink))
+}
+
+/// A length of time, short: "42 min", "3 h", "1 h 5 min", "4 days".
+pub(super) fn span(ms: i64) -> String {
+    let m = (ms.max(0) + 30_000) / 60_000;
+    match m {
+        0..=59 => format!("{m} min"),
+        60..=2879 if m % 60 == 0 => format!("{} h", m / 60),
+        60..=2879 => format!("{} h {} min", m / 60, m % 60),
+        _ => format!("{} days", (m + 720) / 1440),
+    }
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
+        b => format!("{} MB", (b + 500_000) / 1_000_000),
+    }
+}
+
+/// "Thu evening": the day and the part of it, in the device's zone.
+fn day_part(at: i64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let t = super::local(at);
+    let day = ((at + i64::from(t.offset) * 1000).div_euclid(DAY) + 4).rem_euclid(7);
+    let part = match t.hour {
+        0..=11 => "morning",
+        12..=16 => "afternoon",
+        17..=21 => "evening",
+        _ => "night",
+    };
+    format!("{} {part}", DAYS[day as usize])
+}
+
+fn who(by: Option<&str>) -> String {
+    match by {
+        None | Some("owner") => "you".into(),
+        Some("red-main") => "a red main branch".into(),
+        Some(role) => home::name(role),
+    }
+}
+
+/// The state in one word, for the head.
+pub(super) fn word(sys: &client::System, down: bool) -> &'static str {
+    match () {
+        _ if down => "down",
+        _ if paused(sys) => "paused",
+        _ => "running",
+    }
+}
+
+pub(super) fn paused(sys: &client::System) -> bool {
+    sys.launching.as_ref().is_some_and(|l| !l.on)
+}
+
+/// One trouble or attention row: its mark, what is wrong, what is done or held up, and where it
+/// opens.
+struct Row {
+    mark: Mark,
+    says: String,
+    line: String,
+    opens: Opens,
+}
+
+#[derive(Clone)]
+enum Opens {
+    Nothing,
+    Ticket(String),
+    Thread(u64, String),
+}
+
+/// The trouble the read gives (console-api.md, Trouble), worst first.
+fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
+    let mut out = Vec::new();
+    let mut known = Vec::new();
+    for m in sys.mains.iter().filter(|m| m.state == "red") {
+        known.push(format!("main:{}", m.repo));
+        out.push(Row {
+            mark: Mark::Bad,
+            says: format!("main is red in {}", m.repo),
+            line: "Merges there are held until it is green.".into(),
+            opens: Opens::Nothing,
+        });
+    }
+    if sys.stuck > 0 {
+        let n = sys.stuck;
+        out.push(Row {
+            mark: Mark::Watch,
+            says: match n {
+                1 => "A job is running longer than it should".into(),
+                n => format!("{n} jobs are running longer than they should"),
+            },
+            line: "It holds its lane until it ends.".into(),
+            opens: Opens::Nothing,
+        });
+    }
+    for h in &sys.hosts {
+        if !h.connected {
+            known.push(format!("host:{}", h.name));
+            out.push(Row {
+                mark: Mark::Bad,
+                says: format!(
+                    "{} is not connected since {}",
+                    h.name,
+                    h.since.map_or(String::new(), super::when)
+                ),
+                line: match h.lanes {
+                    0 => "Nothing runs there until it is back.".into(),
+                    n => format!("Its {n} lanes are idle; their tickets wait."),
+                },
+                opens: Opens::Nothing,
+            });
+        }
+        if !h.past.is_empty() {
+            known.push(format!("host:{}:", h.name));
+            let guards = h.past.join(" and ");
+            out.push(Row {
+                mark: Mark::Bad,
+                says: format!(
+                    "{} is past its {guards} guard{}",
+                    h.name,
+                    if h.past.len() > 1 { "s" } else { "" }
+                ),
+                line: "No new lane starts there until it is back under.".into(),
+                opens: Opens::Nothing,
+            });
+        }
+    }
+    if let Some(b) = &sys.backup {
+        let age = b.last_at.map(|at| now - at);
+        if b.nightly_ok == Some(false) {
+            out.push(Row {
+                mark: Mark::Bad,
+                says: "Last night's backup failed".into(),
+                line: format!(
+                    "The last good one to {} is {} old.",
+                    b.target,
+                    age.map_or("not known".into(), span)
+                ),
+                opens: Opens::Nothing,
+            });
+        } else if age.is_none_or(|a| a > 36 * 3_600_000) {
+            out.push(Row {
+                mark: Mark::Bad,
+                says: format!(
+                    "The last backup is {} old",
+                    age.map_or("not known".into(), span)
+                ),
+                line: format!("Backups go to {}.", b.target),
+                opens: Opens::Nothing,
+            });
+        }
+    }
+    // A condition the rows above already say (a red main, a host away or past a guard) is not
+    // said twice.
+    for c in &sys.conditions {
+        let said = known.iter().any(|k| {
+            c.name == *k
+                || c.name.starts_with(k.as_str())
+                || (k.starts_with("main:")
+                    && c.name.starts_with("main:")
+                    && c.name.ends_with(&format!("/{}", &k[5..])))
+        });
+        if said {
+            continue;
+        }
+        let mut line = format!("{} has it", home::name(&c.role));
+        if !c.tickets.is_empty() {
+            line += &format!("; {} wait on it", c.tickets.join(", "));
+        }
+        out.push(Row {
+            mark: Mark::Watch,
+            says: c.detail.clone().unwrap_or_else(|| c.name.clone()),
+            line: format!("{line}."),
+            opens: c
+                .tickets
+                .first()
+                .map_or(Opens::Nothing, |t| Opens::Ticket(t.clone())),
+        });
+    }
+    for t in &sys.trouble {
+        let role = home::name(&t.role);
+        let says = match (t.kind.as_str(), t.count) {
+            ("unstarted", 1) => format!("A ticket waits for {role} to start it"),
+            ("unstarted", n) => format!("{n} tickets wait for {role} to start them"),
+            ("untriaged", 1) => format!("A topic waits for {role} to triage it"),
+            ("untriaged", n) => format!("{n} topics wait for {role} to triage them"),
+            (kind, n) => format!("{role}: {kind} ({n})"),
+        };
+        out.push(Row {
+            mark: Mark::Watch,
+            says,
+            line: format!("Since {}.", super::when(t.since)),
+            opens: t
+                .topic
+                .and_then(|id| u64::try_from(id).ok())
+                .map_or(Opens::Nothing, |id| Opens::Thread(id, role)),
+        });
+    }
+    out.sort_by_key(|r| r.mark);
+    out
+}
+
+/// What a subscription's fuel comes to at its reset: what is left then, or when it runs out.
+#[derive(Debug, PartialEq)]
+pub(super) enum Runway {
+    /// Too few readings: no rate or no reset time.
+    Unknown,
+    Lasts {
+        spare: i64,
+    },
+    RunsOut {
+        at: i64,
+        early: i64,
+        share: f32,
+    },
+}
+
+pub(super) fn runway(q: &Quota, now: i64) -> Runway {
+    let (Some(rate), Some(reset)) = (q.rate, q.resets_at) else {
+        return Runway::Unknown;
+    };
+    let days = (reset - now).max(0) as f64 / DAY as f64;
+    let left = f64::from(q.left);
+    let spare = left - rate * days;
+    if spare >= 0.0 || rate <= 0.0 {
+        return Runway::Lasts {
+            spare: spare.round() as i64,
+        };
+    }
+    let lasts = left / rate;
+    Runway::RunsOut {
+        at: now + (lasts * DAY as f64) as i64,
+        early: (days - lasts).round() as i64,
+        share: (lasts / days) as f32,
+    }
+}
+
+/// What it will have left at reset, for ordering: least first.
+fn at_reset(q: &Quota, now: i64) -> f64 {
+    match (q.rate, q.resets_at) {
+        (Some(rate), Some(reset)) => {
+            f64::from(q.left) - rate * (reset - now).max(0) as f64 / DAY as f64
+        }
+        _ => f64::from(q.left),
+    }
+}
+
+/// Needs attention's rows: each trouble, each subscription that runs out before its reset, and
+/// each host whose lanes are all taken while tickets wait.
+fn attention(sys: &client::System, now: i64) -> Vec<Row> {
+    let mut out = trouble(sys, now);
+    for q in &sys.quota {
+        if let Runway::RunsOut { at, early, .. } = runway(q, now) {
+            out.push(Row {
+                mark: Mark::Watch,
+                says: format!(
+                    "{} runs out {}, {early} days before it resets",
+                    q.name,
+                    day_part(at)
+                ),
+                line: "Work goes to the other subscriptions first.".into(),
+                opens: Opens::Nothing,
+            });
+        }
+    }
+    for h in &sys.hosts {
+        if h.connected && h.lanes > 0 && h.lanes_busy >= h.lanes && h.waiting.lanes > 0 {
+            let waits: Vec<&str> = sys
+                .waiting
+                .iter()
+                .filter(|w| w.kind == "ready")
+                .map(|w| w.ticket.as_str())
+                .collect();
+            out.push(Row {
+                mark: Mark::Watch,
+                says: format!(
+                    "All {} lanes on {} are taken; {} wait for one",
+                    h.lanes,
+                    h.name,
+                    tickets(h.waiting.lanes)
+                ),
+                line: if waits.is_empty() {
+                    "They start as lanes free.".into()
+                } else {
+                    format!("{} wait for a lane.", waits.join(", "))
+                },
+                opens: Opens::Nothing,
+            });
+        }
+    }
+    out.sort_by_key(|r| r.mark);
+    out
+}
+
+fn tickets(n: u32) -> String {
+    match n {
+        1 => "1 ticket".into(),
+        n => format!("{n} tickets"),
+    }
+}
+
+fn opener(o: Opens) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| match &o {
+        Opens::Nothing => {}
+        Opens::Ticket(id) => super::push(
+            st,
+            Screen::Stub(super::stub::Stub::new(format!("Ticket {id}"))),
+        ),
+        Opens::Thread(id, title) => {
+            if let Some(origin) = st.kept() {
+                super::thread::open(st, origin, *id, title.clone());
+            }
+        }
+    }
+}
+
+/// The status sentence led by its mark, with Resume beside it while paused.
+fn status(s: &System, sys: &client::System, down: Option<i64>, k: &Kit) -> El {
+    let (m, says) = if let Some(at) = down {
+        (
+            Mark::Bad,
+            format!(
+                "yardd is not answering since {}. Nothing is running.",
+                super::when(at)
+            ),
+        )
+    } else if let Some(l) = sys.launching.as_ref().filter(|l| !l.on) {
+        let why = l
+            .reason
+            .as_deref()
+            .map_or(String::new(), |r| format!(", “{r}”"));
+        (
+            Mark::Paused,
+            format!(
+                "Yard is paused: {} paused it{why}. Nothing new starts; running jobs finish.",
+                who(l.paused_by.as_deref())
+            ),
+        )
+    } else {
+        let t = trouble(sys, 0);
+        match t.as_slice() {
+            [] => (Mark::Good, "Yard is running.".into()),
+            [one] => (
+                Mark::Watch,
+                format!("Yard is running, with one thing to watch: {}.", one.says),
+            ),
+            many => (
+                Mark::Watch,
+                format!("Yard is running, with {} things to watch.", many.len()),
+            ),
+        }
+    };
+    let mut out = row()
+        .key("system-status")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(mark(m, k))
+        .child(
+            text(says)
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0)
+                .key("system-sentence"),
+        );
+    if down.is_none() && paused(sys) {
+        out = out.child(
+            Button::new("Resume")
+                .variant(ButtonVariant::Contrast)
+                .disabled(s.acting)
+                .on_press(|st: &mut State| super::pause::resume(st, false))
+                .build(k)
+                .key("system-resume"),
+        );
+    }
+    out
+}
+
+/// The vitals: up time, main, backup, machines, and a silent role; or, with `yardd` down, the last
+/// readings with the last-known mark.
+fn vitals(sys: &client::System, now: i64, down: Option<i64>, at: i64, k: &Kit) -> El {
+    let known = |m: Mark| if down.is_some() { Mark::Known } else { m };
+    let mut items = Vec::new();
+    if down.is_some() {
+        items.push(
+            text(format!("Last known at {}", super::when(at)))
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .key("system-last-known"),
+        );
+    } else if let Some(up) = sys.up_since {
+        items.push(item(Mark::Good, format!("yardd up {}", span(now - up)), k));
+    }
+    let red: Vec<&str> = sys
+        .mains
+        .iter()
+        .filter(|m| m.state == "red")
+        .map(|m| m.repo.as_str())
+        .collect();
+    items.push(match red.as_slice() {
+        [] => item(known(Mark::Good), "main green".into(), k),
+        repos => item(
+            known(Mark::Bad),
+            format!("main red in {}", repos.join(", ")),
+            k,
+        ),
+    });
+    if let Some(b) = &sys.backup {
+        let age = b.last_at.map_or(i64::MAX, |l| now - l);
+        let m = match () {
+            _ if b.nightly_ok == Some(false) || age > 36 * 3_600_000 => Mark::Bad,
+            _ if age > 24 * 3_600_000 => Mark::Watch,
+            _ => Mark::Good,
+        };
+        let words = match (down, b.last_at) {
+            (_, None) => "no backup yet".into(),
+            (Some(_), Some(l)) => format!("backup at {}", super::when(l)),
+            (None, Some(_)) => format!("backup {} ago", span(age)),
+        };
+        items.push(item(known(m), words, k));
+    }
+    let n = sys.hosts.len();
+    let on = sys.hosts.iter().filter(|h| h.connected).count();
+    items.push(if on == n {
+        item(known(Mark::Good), format!("{n} machines connected"), k)
+    } else {
+        item(
+            known(Mark::Bad),
+            format!("{on} of {n} machines connected"),
+            k,
+        )
+    });
+    if down.is_none()
+        && let Some(s) = sys.silent.iter().min_by_key(|s| s.since)
+    {
+        items.push(item(
+            Mark::Watch,
+            format!("{} silent {}", home::name(&s.role), span(now - s.since)),
+            k,
+        ));
+    }
+    row()
+        .key("system-vitals")
+        .w_full()
+        .flex_wrap()
+        .gap(12.0)
+        .children(items)
+}
+
+/// Quiet: "<version>, deployed <time>, <size>".
+fn facts(sys: &client::System, k: &Kit) -> Option<El> {
+    let mut parts = Vec::new();
+    parts.extend(sys.version.clone());
+    parts.extend(
+        sys.deployed
+            .as_ref()
+            .map(|d| format!("deployed {}", super::when(d.at))),
+    );
+    parts.extend(sys.db_bytes.map(size));
+    (!parts.is_empty()).then(|| {
+        text(parts.join(", "))
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .key("system-facts")
+    })
+}
+
+fn attention_card(sys: &client::System, now: i64, k: &Kit) -> El {
+    let rows = attention(sys, now);
+    let mut card = col()
+        .key("system-attention")
+        .w_full()
+        .gap(0.0)
+        .radius(8.0)
+        .border(1.0, k.c.border_muted);
+    if rows.is_empty() {
+        return card.padding(12.0).child(
+            text("Nothing needs attention.")
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+        );
+    }
+    for (n, r) in rows.into_iter().enumerate() {
+        card = card.child(
+            row()
+                .key(format!("attention-{n}"))
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .gap(10.0)
+                .role("button")
+                .label(r.says.clone())
+                .on_press(opener(r.opens))
+                .child(mark(r.mark, k))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(r.says)
+                                .font(k.ty.ui_medium)
+                                .color(k.c.text_base)
+                                .wrap()
+                                .w_full(),
+                        )
+                        .child(
+                            text(r.line)
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .w_full(),
+                        ),
+                ),
+        );
+    }
+    card
+}
+
+/// A section: its heading and summary, "as of <time>" and dimmed while `yardd` is down.
+fn section(
+    key: &str,
+    name: &str,
+    summary: String,
+    as_of: Option<i64>,
+    right: Option<El>,
+    body: El,
+    k: &Kit,
+) -> El {
+    let summary = match as_of {
+        Some(at) => format!("{summary}, as of {}", super::when(at)),
+        None => summary,
+    };
+    let mut head = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            text(name.to_owned())
+                .font(k.ty.body_medium)
+                .color(k.c.text_base),
+        )
+        .child(
+            text(summary)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .key(format!("{key}-summary"))
+                .grow(1.0),
+        );
+    if let Some(r) = right {
+        head = head.child(r);
+    }
+    let out = col()
+        .key(key.to_owned())
+        .w_full()
+        .gap(8.0)
+        .child(head)
+        .child(body);
+    if as_of.is_some() {
+        out.opacity(0.55)
+    } else {
+        out
+    }
+}
+
+/// A dot per slot, filled when in use and a ring when free; the watch colour while tickets wait.
+fn dots(used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -> El {
+    let ink = if waiting > 0 {
+        k.c.warning.fg
+    } else {
+        k.c.success.fg
+    };
+    let mut say = format!(
+        "{used} of {slots} {what}{} in use",
+        if slots == 1 { "" } else { "s" }
+    );
+    if waiting > 0 {
+        say += &format!(", {} waiting", tickets(waiting));
+    }
+    let mut out = row().gap(3.0).center_y().flex_wrap().role("img").label(say);
+    for i in 0..slots {
+        let d = el().w(8.0).h(8.0).radius(4.0);
+        out = out.child(if i < used {
+            d.fill(ink)
+        } else {
+            d.border(1.0, k.c.text_faint)
+        });
+    }
+    if slots == 0 {
+        out = out.child(text("none").font(k.ty.small).color(k.c.text_faint));
+    }
+    if waiting > 0 {
+        out = out.child(
+            text(format!("+{waiting} waiting"))
+                .font(k.ty.small)
+                .color(k.c.warning.fg),
+        );
+    }
+    out
+}
+
+/// Disk and Memory: a mark and "<n> GB free", bad past the host's floor and watch within twice it.
+fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
+    let Some(g) = &h.gauges else {
+        return text("not known").font(k.ty.small).color(k.c.text_faint);
+    };
+    let (free_gb, floor) = if disk {
+        let Some(d) = g.disks.iter().find(|d| d.lanes).or(g.disks.first()) else {
+            return text("not known").font(k.ty.small).color(k.c.text_faint);
+        };
+        (d.free_gb as f64, d.min_free_gb as f64)
+    } else {
+        let Some(m) = &g.memory else {
+            return text("not known").font(k.ty.small).color(k.c.text_faint);
+        };
+        (m.avail_mb as f64 / 1024.0, m.total_mb as f64 / 1024.0 * 0.1)
+    };
+    let past = h
+        .past
+        .iter()
+        .any(|p| p == if disk { "disk" } else { "memory" });
+    let m = match () {
+        _ if past || free_gb < floor => Mark::Bad,
+        _ if free_gb < 2.0 * floor => Mark::Watch,
+        _ => Mark::Good,
+    };
+    item(m, format!("{} GB free", free_gb.round() as i64), k)
+}
+
+fn worker(h: &Host, k: &Kit) -> El {
+    let mut out = col().gap(2.0);
+    out = out.child(match &h.worker {
+        Some(w) => text(format!("{}, {} threads", w.version, w.threads))
+            .font(k.ty.small)
+            .color(k.c.text_muted),
+        None => text("not known").font(k.ty.small).color(k.c.text_faint),
+    });
+    if let Some(t) = &h.worker_token {
+        let (m, words) = match t.state.as_str() {
+            "expired" => (Mark::Bad, "token expired".to_owned()),
+            "expires_soon" => (
+                Mark::Watch,
+                format!("token expires in {} days", t.days.unwrap_or(0)),
+            ),
+            "not_issued" => (Mark::Watch, "no token issued".to_owned()),
+            other => (Mark::Watch, format!("token {other}")),
+        };
+        out = out.child(item(m, words, k));
+    }
+    out
+}
+
+/// Machines: one row per host. From 600 points a table; under it each host's cells wrap under its
+/// name.
+fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Kit) -> El {
+    const COLS: [(&str, f32); 7] = [
+        ("Machine", 80.0),
+        ("Lanes", 110.0),
+        ("Builds", 80.0),
+        ("Jobs", 90.0),
+        ("Disk", 100.0),
+        ("Memory", 100.0),
+        ("Worker", 150.0),
+    ];
+    let mut body = col().w_full().gap(6.0);
+    if wide {
+        let mut head = row().w_full().gap(8.0);
+        for (name, w) in COLS {
+            head = head.child(
+                text(name)
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_faint)
+                    .w(w),
+            );
+        }
+        body = body.child(head);
+    }
+    for h in &sys.hosts {
+        let key = format!("machine-{}", h.name);
+        let name = text(h.name.clone())
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base);
+        if !h.connected {
+            let since = h
+                .since
+                .map_or(String::new(), |t| format!(" since {}", super::when(t)));
+            body = body.child(
+                row()
+                    .key(key)
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(mark(Mark::Bad, k))
+                    .child(name)
+                    .child(
+                        text(format!("not connected{since}"))
+                            .font(k.ty.small)
+                            .color(k.c.danger.fg),
+                    ),
+            );
+            continue;
+        }
+        let cells = [
+            dots(h.lanes_busy, h.lanes, h.waiting.lanes, "lane", k),
+            dots(h.builds_busy, h.builds, h.waiting.builds, "build", k),
+            dots(h.jobs_busy, h.jobs, h.waiting.jobs, "job slot", k),
+            gauge(h, true, k),
+            gauge(h, false, k),
+            worker(h, k),
+        ];
+        if wide {
+            let mut r = row()
+                .key(key)
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(name.w(COLS[0].1));
+            for (cell, (_, w)) in cells.into_iter().zip(COLS.iter().skip(1)) {
+                r = r.child(el().w(*w).child(cell));
+            }
+            body = body.child(r);
+        } else {
+            let mut wrap = row().w_full().flex_wrap().gap(12.0);
+            for (cell, (label, _)) in cells.into_iter().zip(COLS.iter().skip(1)) {
+                wrap = wrap.child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(text(*label).font(k.ty.small).color(k.c.text_faint))
+                        .child(cell),
+                );
+            }
+            body = body.child(col().key(key).w_full().gap(4.0).child(name).child(wrap));
+        }
+    }
+    let n = sys.hosts.len();
+    let on = sys.hosts.iter().filter(|h| h.connected).count();
+    let summary = if on == n {
+        format!("{on} connected")
+    } else {
+        format!("{on} of {n} connected")
+    };
+    section(
+        "system-machines",
+        "Machines",
+        summary,
+        down.map(|_| at),
+        None,
+        body,
+        k,
+    )
+}
+
+fn parked(sys: &client::System) -> Vec<&client::Waiting> {
+    let mut out: Vec<_> = sys
+        .waiting
+        .iter()
+        .filter(|w| w.kind == "owner" || w.kind == "role")
+        .collect();
+    out.sort_by_key(|w| std::cmp::Reverse(w.since.unwrap_or(0)));
+    out
+}
+
+fn ready(sys: &client::System) -> Vec<&client::Waiting> {
+    sys.waiting.iter().filter(|w| w.kind == "ready").collect()
+}
+
+fn work_row(key: String, ticket: &str, title: &str, rest: Vec<String>, k: &Kit) -> El {
+    let id = ticket.to_owned();
+    let mut r = row()
+        .key(key)
+        .w_full()
+        .gap(10.0)
+        .py(4.0)
+        .center_y()
+        .role("button")
+        .label(format!("{ticket} {title}"))
+        .on_press(opener(Opens::Ticket(id)))
+        .child(
+            text(ticket.to_owned())
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .w(44.0),
+        )
+        .child(
+            text(title.to_owned())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    for part in rest {
+        r = r.child(text(part).font(k.ty.small).color(k.c.text_muted));
+    }
+    r
+}
+
+/// Work: the three counts and a switch between the lists, Running first.
+fn work(s: &System, sys: &client::System, now: i64, down: Option<i64>, at: i64, k: &Kit) -> El {
+    let parked = parked(sys);
+    let ready = ready(sys);
+    let counts = [
+        (List::Running, "Running", sys.running.len()),
+        (List::Parked, "Parked", parked.len()),
+        (List::Waiting, "Waiting", ready.len()),
+    ];
+    let mut switch = row().key("work-switch").gap(2.0);
+    for (list, name, n) in counts {
+        switch = switch.child(
+            Button::new(format!("{name} {n}"))
+                .variant(if s.list == list {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |st: &mut State| {
+                    if let Some(s) = super::system::find(st) {
+                        s.list = list;
+                    }
+                })
+                .build(k)
+                .key(format!("work-{}", name.to_lowercase())),
+        );
+    }
+    let mut body = col().w_full().gap(2.0);
+    let empty = |words: &str| text(words.to_owned()).font(k.ty.ui).color(k.c.text_muted);
+    match s.list {
+        List::Running => {
+            for r in &sys.running {
+                let mut rest = vec![r.step.clone()];
+                rest.extend(r.host.clone());
+                rest.extend(r.since.map(|t| span(now - t)));
+                body = body.child(work_row(
+                    format!("running-{}", r.ticket),
+                    &r.ticket,
+                    &r.title,
+                    rest,
+                    k,
+                ));
+            }
+            if sys.running.is_empty() {
+                body = body.child(empty("Nothing is running."));
+            }
+        }
+        List::Parked => {
+            for w in &parked {
+                let mut rest = Vec::new();
+                rest.extend(w.on.as_deref().map(home::name));
+                rest.extend(w.since.map(|t| span(now - t)));
+                body = body.child(work_row(
+                    format!("parked-{}", w.ticket),
+                    &w.ticket,
+                    &w.title,
+                    rest,
+                    k,
+                ));
+            }
+            if parked.is_empty() {
+                body = body.child(empty("Nothing is parked."));
+            }
+        }
+        List::Waiting => {
+            for w in &ready {
+                let why = w.why.as_ref().map_or("Not looked at yet".into(), |y| {
+                    y.detail
+                        .clone()
+                        .unwrap_or_else(|| y.reason.replace('_', " "))
+                });
+                body = body.child(work_row(
+                    format!("waiting-{}", w.ticket),
+                    &w.ticket,
+                    &w.title,
+                    vec![why],
+                    k,
+                ));
+            }
+            if ready.is_empty() {
+                body = body.child(empty("Nothing waits for a lane."));
+            }
+        }
+    }
+    let summary = format!(
+        "{} running, {} parked, {} waiting",
+        sys.running.len(),
+        parked.len(),
+        ready.len()
+    );
+    section(
+        "system-work",
+        "Work",
+        summary,
+        down.map(|_| at),
+        Some(switch),
+        body,
+        k,
+    )
+}
+
+/// The runway: a bar from now to the reset, good to the end where it lasts; where it runs out,
+/// the watch colour to that moment, hatched to the end, the watch mark at the break.
+fn bar(r: &Runway, first: bool, k: &Kit) -> El {
+    const W: f32 = 160.0;
+    let mut track = row().w(W).h(8.0).radius(4.0).fill(k.c.bg_deep);
+    match r {
+        Runway::Lasts { .. } => {
+            track = track.child(el().w(W).h(8.0).radius(4.0).fill(k.c.success.fg))
+        }
+        Runway::RunsOut { share, .. } => {
+            let filled = (W * share.clamp(0.0, 1.0)).round();
+            let mut hatch = row().w(W - filled).h(8.0).gap(3.0);
+            for _ in 0..((W - filled) / 5.0) as usize {
+                hatch = hatch.child(el().w(2.0).h(8.0).fill(k.c.warning.fg.alpha(0.45)));
+            }
+            track = track
+                .child(el().w(filled).h(8.0).radius(4.0).fill(k.c.warning.fg))
+                .child(hatch);
+        }
+        Runway::Unknown => {}
+    }
+    let mut out = col().gap(2.0).child(track);
+    if let Runway::RunsOut { share, .. } = r {
+        out = out.child(
+            row()
+                .w(W)
+                .child(el().w((W * share.clamp(0.0, 1.0) - 7.0).max(0.0)))
+                .child(mark(Mark::Watch, k)),
+        );
+    }
+    if first {
+        out = out.child(
+            row()
+                .w(W)
+                .child(text("now").font(k.ty.small).color(k.c.text_faint).grow(1.0))
+                .child(text("reset").font(k.ty.small).color(k.c.text_faint)),
+        );
+    }
+    out
+}
+
+/// Fuel: one row per subscription, least left at reset first.
+fn fuel(sys: &client::System, now: i64, wide: bool, down: Option<i64>, at: i64, k: &Kit) -> El {
+    let mut quota: Vec<&Quota> = sys.quota.iter().collect();
+    quota.sort_by(|a, b| at_reset(a, now).total_cmp(&at_reset(b, now)));
+    let short = quota
+        .iter()
+        .filter(|q| matches!(runway(q, now), Runway::RunsOut { .. }))
+        .count();
+    let mut body = col().w_full().gap(8.0);
+    if quota.is_empty() {
+        body = body.child(text("Not known").font(k.ty.ui).color(k.c.text_muted));
+    }
+    let mut first = true;
+    for q in quota {
+        let r = runway(q, now);
+        let mut cells = vec![
+            text(q.name.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .w(90.0),
+            text(format!("{}% left", q.left))
+                .font(k.ty.small)
+                .color(if matches!(r, Runway::RunsOut { .. }) {
+                    k.c.warning.fg
+                } else {
+                    k.c.text_base
+                })
+                .w(64.0),
+        ];
+        if r != Runway::Unknown {
+            cells.push(bar(&r, first, k));
+            first = false;
+        }
+        match r {
+            Runway::Lasts { spare } => cells.push(
+                text(format!("lasts, {spare}% to spare"))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            ),
+            Runway::RunsOut { at, early, .. } => cells.push(item(
+                Mark::Watch,
+                format!("runs out {}, {early} days early", day_part(at)),
+                k,
+            )),
+            Runway::Unknown => {}
+        }
+        cells.push(text(q.reset.clone()).font(k.ty.small).color(k.c.text_muted));
+        let rate = q.rate.map_or(String::new(), |r| {
+            format!(", {r:.1}% a day over the last 24 hours")
+        });
+        let mut line = row()
+            .key(format!("fuel-{}", q.name))
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .label(format!("{}, {}% left{rate}", q.name, q.left))
+            .children(cells);
+        if !wide {
+            line = line.flex_wrap();
+        }
+        body = body.child(line);
+    }
+    let summary = format!("{short} of {} run out before their reset", sys.quota.len());
+    section(
+        "system-fuel",
+        "Fuel",
+        summary,
+        down.map(|_| at),
+        None,
+        body,
+        k,
+    )
+}
+
+/// The page under the head, from the read it last drew.
+pub(super) fn page(
+    s: &System,
+    sys: &client::System,
+    origin: &str,
+    device: &Device,
+    k: &Kit,
+) -> Vec<El> {
+    let now = (device.now)();
+    let down = s.failed_at;
+    let at = s.at;
+    let wide = device.pane[0] >= 600.0;
+    let mut out = vec![status(s, sys, down, k)];
+    if let Some(note) = &s.note {
+        out.push(
+            text(note.clone())
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full()
+                .key("system-note"),
+        );
+    }
+    out.push(vitals(sys, now, down, at, k));
+    if down.is_some() {
+        let host = origin
+            .split("://")
+            .nth(1)
+            .unwrap_or(origin)
+            .split(['/', ':'])
+            .next()
+            .unwrap_or_default();
+        let with = sys
+            .start_command
+            .as_ref()
+            .map_or(String::new(), |c| format!(" with `{c}`"));
+        let n = sys.running.len();
+        out.push(
+            text(format!(
+                "Start it on {host}{with}. The {n} running job{} pick{} up where {} left off.",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "s" } else { "" },
+                if n == 1 { "it" } else { "they" }
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_base)
+            .wrap()
+            .w_full()
+            .key("system-start"),
+        );
+    }
+    out.extend(facts(sys, k));
+    if down.is_none() {
+        out.push(attention_card(sys, now, k));
+    }
+    out.push(machines(sys, wide, down, at, k));
+    out.push(work(s, sys, now, down, at, k));
+    out.push(fuel(sys, now, wide, down, at, k));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::system::{QUOTA, SYSTEM, TROUBLE};
+
+    const NOW: i64 = 1_796_212_800_000;
+
+    fn read(json: &str) -> client::System {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn spans_read_short() {
+        assert_eq!(span(42 * 60_000), "42 min");
+        assert_eq!(span(3 * 3_600_000), "3 h");
+        assert_eq!(span(65 * 60_000), "1 h 5 min");
+        assert_eq!(span(4 * DAY), "4 days");
+        assert_eq!(size(412_000_000), "412 MB");
+    }
+
+    #[test]
+    fn a_runway_lasts_or_runs_out_early_and_with_too_few_readings_is_not_drawn() {
+        let mut q = read(QUOTA).quota.remove(1);
+        assert_eq!(runway(&q, NOW), Runway::Unknown);
+        q.rate = Some(4.0);
+        q.resets_at = Some(NOW + 2 * DAY);
+        assert_eq!(runway(&q, NOW), Runway::Lasts { spare: 4 });
+        q.rate = Some(12.0);
+        let Runway::RunsOut { at, early, .. } = runway(&q, NOW) else {
+            panic!()
+        };
+        assert_eq!((at, early), (NOW + DAY, 1));
+        q.resets_at = Some(NOW + 5 * DAY);
+        assert!(matches!(runway(&q, NOW), Runway::RunsOut { early: 4, .. }));
+    }
+
+    #[test]
+    fn trouble_is_said_once_and_worst_first() {
+        let sys = read(TROUBLE);
+        let says: Vec<String> = trouble(&sys, NOW).into_iter().map(|r| r.says).collect();
+        assert_eq!(says[0], "main is red in yard");
+        assert!(
+            says.iter()
+                .any(|s| s.starts_with("mac is not connected since"))
+        );
+        assert!(says.contains(&"box is past its disk and memory guards".to_owned()));
+        assert!(says.contains(&"Last night's backup failed".to_owned()));
+        assert!(
+            !says
+                .iter()
+                .any(|s| s.starts_with("host:") || s.starts_with("Failed: test")),
+            "{says:?}"
+        );
+        assert!(read(SYSTEM).hosts.iter().all(|h| h.connected));
+    }
+}

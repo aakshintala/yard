@@ -615,6 +615,12 @@ fn channels(nav: &Nav, k: &Kit) -> El {
         }
         out = out.child(line);
     }
+    if nav.works.iter().any(|w| w.hidden) {
+        out = out.child(
+            press_row("channels-hidden".into(), "Hidden channels".into(), super::hidden::open)
+                .child(text("Hidden channels").font(k.ty.ui).color(k.c.text_muted).grow(1.0).truncate()),
+        );
+    }
     out
 }
 
