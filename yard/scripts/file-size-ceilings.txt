@@ -17,7 +17,8 @@
 2114 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
-3327 yard/docs/design/console-api.md
+# t-667 (repos.md S7): System's hosts[] gains cpu_pressure beside the other host fields
+3328 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 # t-649: briefs per repo; raised to the size after the change
 5844 yard/src/activations.rs
@@ -40,8 +41,10 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-6793 yard/src/config.rs
-7393 yard/src/dispatcher.rs
+# t-667 (repos.md S7): [hosts.<name>] max_cpu_pressure and build_threads live beside the host's other guard keys
+6815 yard/src/config.rs
+# t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
+7399 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
 # t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
@@ -52,7 +55,8 @@
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 2828 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
-3577 yard/src/ports/job_runner/live.rs
+# t-667 (repos.md S7): a check's build_threads sit in its order and the runner's thread share
+3600 yard/src/ports/job_runner/live.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
@@ -61,18 +65,21 @@
 2207 yard/src/service/authz.rs
 # routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-1705 yard/src/service/console.rs
+# t-667 (repos.md S7): GET /api/system gives each host's cpu_pressure beside its other host fields
+1716 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 2766 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
 1828 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-4184 yard/src/service/gate.rs
+# t-667 (repos.md S7): the 30-second build start spacing and the CPU guard's hold live in the build slots
+4238 yard/src/service/gate.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-2670 yard/src/service/mod.rs
+# t-667 (repos.md S7): an in-process host's runner takes its build_threads where it takes test_threads
+2675 yard/src/service/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 3373 yard/src/service/server.rs
@@ -89,7 +96,8 @@
 1564 yard/src/store/handoffs.rs
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1683 yard/src/store/mod.rs
+# t-667 (repos.md S7): the cpu_readings module and its export
+1685 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2301 yard/src/store/parks.rs
@@ -99,12 +107,14 @@
 2716 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2740 yard/src/worker/mod.rs
+# t-667 (repos.md S7): worker.toml max_cpu_pressure and build_threads, reread on SIGHUP with the ceilings
+2779 yard/src/worker/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1734 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: the Order literal gains the order's ending brief field
-9346 yard/src/worker/tests.rs
+# t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
+9352 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -118,4 +128,5 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-12606 yard/tests/service.rs
+# t-667 (repos.md S7): the CPU guard's placement test module, in tests/service/cpu.rs
+12608 yard/tests/service.rs

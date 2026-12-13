@@ -22,6 +22,7 @@ use crate::testing::wait::{self, wait_until};
 use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
+mod threads;
 mod witness;
 use witness::{Witness, wait_for_session};
 
@@ -3423,6 +3424,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
     let setup = Setup::new("order-timeouts");
     let order = CheckOrder {
         builds: Some(5),
+        build_threads: None,
         check: "true".to_string(),
         check_tests: None,
         base_branch: "develop".to_string(),
@@ -5626,6 +5628,7 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         failed_test_pattern: None,
         running_test_pattern: None,
         cache_max_gb: None,
+        build_threads: None,
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
     let both = |n: &str| {

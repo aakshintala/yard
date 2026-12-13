@@ -43,6 +43,9 @@ pub struct Guards {
     pub min_avail_mem_pct: u32,
     /// The ceiling on the 60-second `some` memory pressure, Linux only.
     pub max_mem_pressure: Option<u32>,
+    /// The ceiling on the 10-second `some` CPU pressure, Linux only
+    /// (repos.md, Amendment 2026-12-12).
+    pub max_cpu_pressure: Option<u32>,
     /// Free space on the lanes disk under which idle worktrees' build
     /// output is cleared before a launch.
     pub clear_below_gb: u64,
@@ -66,6 +69,13 @@ pub struct Gauges {
     pub min_avail_mem_pct: u32,
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// The 10-second `some` average of `/proc/pressure/cpu`, rounded up;
+    /// Linux only, so a macOS host sends none and its CPU guard never
+    /// holds it (repos.md, Amendment 2026-12-12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pressure: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cpu_pressure: Option<u32>,
     /// The host's `clear_below_gb`; a worker that sends none has the default.
     #[serde(default = "default_clear_below_gb")]
     pub clear_below_gb: u64,
@@ -92,20 +102,22 @@ pub struct Memory {
 }
 
 /// A guard a host can be past: each is its own wait condition,
-/// `host:<name>:disk` or `host:<name>:memory`.
+/// `host:<name>:disk`, `host:<name>:memory` or `host:<name>:cpu`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Limit {
     Disk,
     Memory,
+    Cpu,
 }
 
 impl Limit {
-    pub const ALL: [Limit; 2] = [Limit::Disk, Limit::Memory];
+    pub const ALL: [Limit; 3] = [Limit::Disk, Limit::Memory, Limit::Cpu];
 
     pub fn name(self) -> &'static str {
         match self {
             Limit::Disk => "disk",
             Limit::Memory => "memory",
+            Limit::Cpu => "cpu",
         }
     }
 
@@ -197,9 +209,27 @@ impl Gauges {
                 }
                 (!why.is_empty()).then(|| why.join("; "))
             }
+            Limit::Cpu => match (self.cpu_pressure, self.max_cpu_pressure) {
+                (Some(pressure), Some(most)) if pressure > most => Some(format!(
+                    "CPU pressure is {pressure}, over the {most} ceiling"
+                )),
+                _ => None,
+            },
         }
     }
+
+    /// Whether a build start on the host waits [`START_SPACING`] after the
+    /// last: while its CPU guard is set, so the reading the next start is
+    /// admitted on includes the last one's load.
+    pub fn spaces_starts(&self) -> bool {
+        self.max_cpu_pressure.is_some()
+    }
 }
+
+/// How long after a build starts on a host whose CPU guard is set the next
+/// build there waits (repos.md, Amendment 2026-12-12): the 10-second
+/// pressure average then holds the last start's load.
+pub const START_SPACING: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Guards {
     /// The guarded disks, the lanes disk first: the entry that names
@@ -245,6 +275,8 @@ impl Guards {
             mem_pressure: pressure(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            cpu_pressure: cpu_pressure(),
+            max_cpu_pressure: self.max_cpu_pressure,
             clear_below_gb: self.clear_below_gb,
         }
     }
@@ -315,6 +347,17 @@ fn pressure() -> Option<u32> {
     None
 }
 
+#[cfg(target_os = "linux")]
+fn cpu_pressure() -> Option<u32> {
+    parse_cpu_pressure(&std::fs::read_to_string("/proc/pressure/cpu").ok()?)
+}
+
+/// macOS has no pressure file: its `builds` cap still sets its pace.
+#[cfg(not(target_os = "linux"))]
+fn cpu_pressure() -> Option<u32> {
+    None
+}
+
 /// `MemTotal` and `MemAvailable` from `/proc/meminfo`: available, not free,
 /// memory, since a host that caches files shows little free while builds
 /// still fit.
@@ -365,10 +408,20 @@ pub fn parse_vm_stat(text: &str) -> Option<u64> {
 /// The `some` line's `avg60` from `/proc/pressure/memory`, rounded up: the
 /// ceiling is a whole number, and an average over it is over it.
 pub fn parse_pressure(text: &str) -> Option<u32> {
+    some_average(text, "avg60=")
+}
+
+/// The `some` line's `avg10` from `/proc/pressure/cpu`, rounded up: the
+/// 10-second average follows a build start within the start spacing.
+pub fn parse_cpu_pressure(text: &str) -> Option<u32> {
+    some_average(text, "avg10=")
+}
+
+fn some_average(text: &str, field: &str) -> Option<u32> {
     let line = text.lines().find(|line| line.starts_with("some "))?;
     let avg = line
         .split_whitespace()
-        .find_map(|field| field.strip_prefix("avg60="))?;
+        .find_map(|each| each.strip_prefix(field))?;
     let avg: f64 = avg.parse().ok()?;
     Some(avg.ceil() as u32)
 }
@@ -387,6 +440,8 @@ mod tests {
             mem_pressure: None,
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            cpu_pressure: None,
+            max_cpu_pressure: None,
             clear_below_gb: 0,
         }
     }
@@ -463,6 +518,7 @@ mod tests {
             }],
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            max_cpu_pressure: None,
             clear_below_gb: 30,
         };
         let lanes = crate::testing::temp_path("gauges-not-made-yet").join("worktrees");
@@ -485,6 +541,7 @@ mod tests {
             disks: vec![other.clone()],
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            max_cpu_pressure: None,
             clear_below_gb: 30,
         };
         let disks = guards.disks(lanes);
@@ -548,12 +605,64 @@ mod tests {
         assert!(!read.below_clear());
     }
 
+    /// The CPU guard reads the 10-second `some` average, rounded up, and
+    /// holds only past a ceiling that is set; with no reading (macOS) it
+    /// never holds.
+    #[test]
+    fn cpu_pressure_over_its_ceiling_is_past_the_cpu_limit() {
+        let text = "some avg10=60.20 avg60=10.00 avg300=1.00 total=9\n\
+                    full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
+        let mut read = gauges(20_000);
+        read.cpu_pressure = parse_cpu_pressure(text);
+        assert_eq!(read.cpu_pressure, Some(61));
+        assert_eq!(read.passed(Limit::Cpu), None, "no ceiling set");
+        assert!(!read.spaces_starts());
+        read.max_cpu_pressure = Some(60);
+        assert!(
+            read.passed(Limit::Cpu)
+                .unwrap()
+                .contains("CPU pressure is 61")
+        );
+        assert!(read.spaces_starts());
+        assert_eq!(read.passed(Limit::Memory), None);
+        read.max_cpu_pressure = Some(61);
+        assert_eq!(read.passed(Limit::Cpu), None);
+        read.max_cpu_pressure = Some(1);
+        read.cpu_pressure = None;
+        assert_eq!(read.passed(Limit::Cpu), None, "a host with no reading");
+        assert_eq!(Limit::Cpu.condition("h"), "host:h:cpu");
+    }
+
+    /// A reading from a worker that sends no CPU fields still parses.
+    #[test]
+    fn a_reading_without_cpu_fields_parses_with_none() {
+        let read: Gauges = serde_json::from_str(r#"{"disks":[],"min_avail_mem_pct":10}"#).unwrap();
+        assert_eq!((read.cpu_pressure, read.max_cpu_pressure), (None, None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_host_reads_its_cpu_pressure_when_the_kernel_keeps_it() {
+        let guards = Guards {
+            disks: Vec::new(),
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+            max_cpu_pressure: Some(50),
+            clear_below_gb: 30,
+        };
+        let read = guards.read(crate::testing::temp_root());
+        let kept = std::fs::read_to_string("/proc/pressure/cpu").is_ok();
+        assert_eq!(read.cpu_pressure.is_some(), kept);
+        assert_eq!(read.max_cpu_pressure, Some(50));
+    }
+
     #[test]
     fn this_host_reads_its_own_disk() {
         let guards = Guards {
             disks: Vec::new(),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            max_cpu_pressure: None,
             clear_below_gb: 30,
         };
         let read = guards.read(crate::testing::temp_root());

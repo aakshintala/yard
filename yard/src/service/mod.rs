@@ -1801,7 +1801,8 @@ impl LiveLanes {
         live.jobs = live
             .jobs
             .with_send_mid_run(crate::config::Host::sends_mid_run(config, host))
-            .with_test_threads(crate::config::Host::test_threads_of(config, host));
+            .with_test_threads(crate::config::Host::test_threads_of(config, host))
+            .with_build_threads(crate::config::Host::build_threads_of(config, host));
         Ok(live)
     }
 
@@ -1862,6 +1863,10 @@ impl LiveLanes {
                     host,
                 ))
                 .with_test_threads(crate::config::Host::test_threads_of(
+                    &self.config.get(),
+                    host,
+                ))
+                .with_build_threads(crate::config::Host::build_threads_of(
                     &self.config.get(),
                     host,
                 )),

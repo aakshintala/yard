@@ -12,7 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::dispatcher::{Medians, brake, stopped};
-use crate::gauges::{Gauges, Limit};
+use crate::gauges::{Gauges, Limit, START_SPACING};
+use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick,
 };
@@ -283,6 +284,10 @@ pub enum HeldBack {
     /// A red main's fix that fits the host waits for a slot, and takes it
     /// first (order.md, Amendment 2026-12-12).
     MainFix { ticket: Option<TicketId> },
+    /// The host's CPU guard is set and a build started there less than
+    /// [`START_SPACING`] ago: the next waits, so the reading it is admitted
+    /// on holds the last start's load (repos.md, Amendment 2026-12-12).
+    Spacing { left_secs: u64 },
 }
 
 impl HeldBack {
@@ -299,12 +304,16 @@ impl HeldBack {
                 limit: Limit::Memory,
                 ..
             } => "guard_memory",
+            HeldBack::Guard {
+                limit: Limit::Cpu, ..
+            } => "guard_cpu",
             HeldBack::Unread => "unread",
             HeldBack::Clearing { .. } => "clearing",
             HeldBack::Unkept { .. } => "unkept",
             HeldBack::Memory { .. } => "memory",
             HeldBack::Disk { .. } => "disk",
             HeldBack::MainFix { .. } => "main_fix",
+            HeldBack::Spacing { .. } => "spacing",
         }
     }
 }
@@ -342,6 +351,11 @@ impl std::fmt::Display for HeldBack {
             HeldBack::Disk { have_gb, need_gb } => write!(
                 f,
                 "{have_gb} GB of the lanes disk is free to promise, under the {need_gb} GB the build and the floor need"
+            ),
+            HeldBack::Spacing { left_secs } => write!(
+                f,
+                "a build started on this host less than {} seconds ago; the next may start in {left_secs} s",
+                START_SPACING.as_secs()
             ),
         }
     }
@@ -423,6 +437,12 @@ struct Taken {
     /// with the tickets placed on the host it held. An entry, even an empty
     /// one, opens the limit's wait condition.
     guarded: BTreeMap<Limit, BTreeSet<TicketId>>,
+    /// When the last build took a slot here, on `clock`'s monotonic time:
+    /// with the CPU guard set the next waits [`START_SPACING`] after it.
+    last_start: Option<Duration>,
+    /// The clock the start spacing is read on; the system's when none is
+    /// set. A test sets a fake one.
+    clock: Option<Arc<dyn Clock>>,
 }
 
 /// A ticket waiting for a job slot.
@@ -436,6 +456,25 @@ struct Waiter {
 }
 
 impl Taken {
+    /// Now on the spacing clock's monotonic time.
+    fn monotonic(&self) -> Duration {
+        match &self.clock {
+            Some(clock) => clock.monotonic(),
+            None => SystemClock.monotonic(),
+        }
+    }
+
+    /// How long until a build may start after the last, while the host's
+    /// CPU guard is set; `None` when it may start now.
+    fn spacing_left(&self, gauges: &Gauges) -> Option<Duration> {
+        if !gauges.spaces_starts() {
+            return None;
+        }
+        let since = self.monotonic().saturating_sub(self.last_start?);
+        let left = START_SPACING.saturating_sub(since);
+        (!left.is_zero()).then_some(left)
+    }
+
     /// Give back every slot whose claim is overdue; the keys given back.
     fn reap(&mut self) -> Vec<String> {
         let now = Instant::now();
@@ -541,6 +580,11 @@ impl Taken {
                 return Some(HeldBack::Guard { limit, why });
             }
         }
+        if let Some(left) = self.spacing_left(gauges) {
+            return Some(HeldBack::Spacing {
+                left_secs: left.as_secs_f64().ceil() as u64,
+            });
+        }
         // debt: a running build's promise counts whole, as if it used none of
         // it yet, since yardd does not read a build's own memory. Upgrade when
         // S6 records each build's memory: subtract what it uses now.
@@ -579,6 +623,11 @@ impl BuildSlots {
             changed: Condvar::new(),
             ledger: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Read the start spacing on `clock` from now on: a test's fake clock.
+    pub fn set_clock(&self, clock: Arc<dyn Clock>) {
+        self.lock().clock = Some(clock);
     }
 
     /// Keep this host's holds in `ledger`, so a restart finds them again.
@@ -1184,6 +1233,7 @@ impl BuildSlots {
             taken.first_queued -= 1;
         }
         if let Ok(number) = granted {
+            taken.last_start = Some(taken.monotonic());
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
             if let Some(within) = need.claim_within {
@@ -2074,6 +2124,9 @@ impl Gated<'_> {
 }
 
 #[cfg(test)]
+mod cpu_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::HashSet;
     use std::path::PathBuf;
@@ -2608,7 +2661,7 @@ mod tests {
             mem_pressure: None,
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
-            clear_below_gb: 0,
+            ..Default::default()
         }
     }
 
@@ -3716,6 +3769,7 @@ mod tests {
             | HeldBack::Unkept { .. }
             | HeldBack::Memory { .. }
             | HeldBack::Disk { .. }
+            | HeldBack::Spacing { .. }
             | HeldBack::MainFix { .. } => held.cause(),
         };
         let held =

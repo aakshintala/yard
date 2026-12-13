@@ -2538,6 +2538,17 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// The ceiling on the 10-second CPU pressure, Linux only: past it the
+    /// host takes no ticket and starts no build, and its builds start 30
+    /// seconds apart (repos.md, Amendment 2026-12-12). Default none.
+    #[serde(default)]
+    pub max_cpu_pressure: Option<u32>,
+    /// The `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` each check on this
+    /// host gets, unless its `check_env` names them; none divides the
+    /// host's cores by its `builds` cap (repos.md section 5 and Amendment
+    /// 2026-12-12). A worker's host takes `worker.toml`'s. Default none.
+    #[serde(default)]
+    pub build_threads: Option<u32>,
     /// Free space on the lanes disk, in GB, under which idle worktrees'
     /// build output is cleared before a launch (repos.md section 5).
     /// In effect the threshold is the higher of this and the lanes disk's
@@ -2573,6 +2584,11 @@ impl Host {
             .map_or_else(default_test_threads, |h| h.test_threads)
     }
 
+    /// `host`'s `build_threads`; none for a host the config does not list.
+    pub fn build_threads_of(config: &Config, host: &str) -> Option<u32> {
+        config.hosts.get(host).and_then(|h| h.build_threads)
+    }
+
     /// `host`'s `send_mid_run`; true for a host the config does not list,
     /// such as the review worker's.
     pub fn sends_mid_run(config: &Config, host: &str) -> bool {
@@ -2585,6 +2601,7 @@ impl Host {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            max_cpu_pressure: self.max_cpu_pressure,
             clear_below_gb: self.clear_below_gb,
         }
     }
@@ -4143,6 +4160,9 @@ pub(crate) mod testing {
 }
 
 #[cfg(test)]
+mod cpu_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -4417,6 +4437,8 @@ mod tests {
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                max_cpu_pressure: None,
+                build_threads: None,
                 clear_below_gb: 30,
                 send_mid_run: true,
                 test_threads: 4,
