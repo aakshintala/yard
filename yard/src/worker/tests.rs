@@ -2758,7 +2758,11 @@ fn a_ticket_placed_on_the_host_again_after_its_worktree_was_removed_takes_git_ca
     let (_worker, _listener, mut yardd, _thread) = connected(&dir);
     let repo = "example/widgets".to_string();
     let _: Worktree = git_ok(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
-    let _: Worktree = git_ok(&mut yardd, 2, GitCall::RemoveWorktree { repo: repo.clone() });
+    let _: Worktree = git_ok(
+        &mut yardd,
+        2,
+        GitCall::RemoveWorktree { repo: repo.clone() },
+    );
     // The ticket is open and placed here again: a call that makes its
     // worktree must succeed, not hit the old tombstone.
     let _: Worktree = git_ok(&mut yardd, 3, GitCall::Worktree { repo });

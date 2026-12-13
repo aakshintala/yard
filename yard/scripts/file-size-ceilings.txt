@@ -427,7 +427,7 @@
 # t-649: the Order literal gains the order's ending brief field
 # t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
 # t-694: a test that a ticket placed on the host again after its worktree was removed takes git calls
-9393 yard/src/worker/tests.rs
+9397 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-638: test_report fields in its check orders and results (one line each)
 9361 yard/src/worker/tests.rs
