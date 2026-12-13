@@ -224,6 +224,14 @@ A ruling that changes what the ticket asks changes the ticket. Rulings left besi
 | Add a finding below P1 in the fix diff | Not reported. The P1 rule is today's (contracts.md Reviews) |
 | Re-raise a sent finding under a new line | Answers the existing id |
 
+### 1i. Two reviews of one head and node
+
+A review job can run twice on one head: a job retried after it failed or was lost, or a node run again with nothing between. For one head and one review node (and one review kind), the newest completed review's findings are the open set from that review. A finding that only an earlier review at that head and node raised is closed with the state `superseded` (`findings.state`) when the newer `review.done` is recorded, in its transaction. A superseded finding counts no review miss, and no verify reopens or counts it. A finding the newer review also raised cannot happen (a review raises new ids), so every earlier finding still open is superseded; one a verify or settle already closed keeps its state.
+
+A review of another head supersedes nothing: a head change already runs every review again (`clear_reviews`), and the old head's findings stay open until a verify judges them. Nor does a review at another node or of another kind at the same head: each node's findings are its own.
+
+The store closes the findings in `Store::record_review`; the position fold reads the same rule from the `review.done` events (`Facts::supersede`), so no new event is written.
+
 ## 2. A confirmed cause before a bug ticket builds
 
 ### 2a. The diagnosis verdict
