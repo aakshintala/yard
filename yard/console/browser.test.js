@@ -44,7 +44,11 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { dumpDom, launchDevtools } = require("./chrome_dump.js"); // retries a Chrome launch that dies for its own reasons (t-533)
+// Every program the run starts, kept so the end of the run can check that Chrome was started once (t-685).
+const started = [];
+const childProcess = require("node:child_process");
+for (const fn of ["spawn", "execFile"]) { const real = childProcess[fn]; childProcess[fn] = function (file, ...rest) { started.push(file); return real.call(this, file, ...rest); }; }
+const { launchDevtools, openPage, dumpPage } = require("./chrome_dump.js"); // one Chrome for the run (t-685), its launch retried (t-533)
 
 const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
   .find(p => p && fs.existsSync(p));
@@ -70,9 +74,8 @@ const waitFor = async (what, ok, bound = WAIT_MS) => {
 /* A harness page runs on Chrome's virtual clock, which a loaded host does not run down, so its bound is virtual time:
    one budget for every page (PAGE_MS, scaled up with YARD_TEST_WAIT_SECS above its two-minute default), and the page's
    waits end MARGIN_MS short of it, counted from the page's start, so a wait that began late still reports its name
-   before Chrome dumps the page. */
+   before the page is dumped. The budget is an upper bound: a page is dumped as soon as it writes its result (t-685). */
 const PAGE_MS = 30000 * Math.max(1, WAIT_MS / 120000), MARGIN_MS = 5000;
-const BUDGET = `--virtual-time-budget=${PAGE_MS}`;
 /* The same wait inside a harness page, put in each as ${pageWait}: wait(label, ok, then) calls then once ok() holds,
    or ends the page with an error naming label (through the page's done when it has one). */
 const pageWait = `
@@ -1223,21 +1226,23 @@ function olderPage(d) {
   });
   const base = `http://127.0.0.1:${near.address().port}`;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-"));
-  const dump = (url, ...flags) => dumpDom(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", ...flags, "--dump-dom", url],
-    { timeout: WAIT_MS, maxBuffer: 1 << 24 });
-  let failed = null;
+  let failed = null, stopChrome, port;
+  // Each page opens in a browser context of its own on this one Chrome (t-685); media emulates a device setting.
+  const dump = (url, media = [], budget = PAGE_MS) => dumpPage(port, url, { budget, media, ms: WAIT_MS });
   try {
+    ({ stop: stopChrome, port } = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], profile,
+      { probe: async port => (await openPage(port)).close() }));
     // Control: a raw <img> to the far origin is seen by the far server, so an empty log below means something.
     nearLog.length = 0;
-    const ctl = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><img src="${farUrl}/control.png">`));
-    await dump(`http://127.0.0.1:${ctl.address().port}/`);
+    const ctl = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><pre id="result"></pre><img src="${farUrl}/control.png" onload="result.textContent='seen'" onerror="result.textContent='seen'">`));
+    await dump(`http://127.0.0.1:${ctl.address().port}/`, [], 8000);
     ctl.close();
     assert.ok(farLog.includes("/control.png"), "the control image reached the far server: the harness can see a request");
     farLog.length = 0; nearLog.length = 0;
 
     // The shared settle step waits for the faces and holds out against a page that keeps moving (t-429).
     {
-      const o = await dump(`${base}/settle.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      const o = await dump(`${base}/settle.html`), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], "the settle harness wrote a result");
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
       assert.ok(v.still && v.still.settled && v.still.faces.length > 0 && v.still.faces.every(x => x === "loaded"), "a still page settles with its faces loaded: " + m[1]);
@@ -1247,8 +1252,13 @@ function olderPage(d) {
     // A wait that begins late in a page ends inside its budget, naming what it waited for; a condition that never answers
     // fails the shared wait naming it. The second keeps an explicit 100 ms bound: its subject is the bound itself.
     {
-      const o = await dump(`${base}/late.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      const o = await dump(`${base}/late.html`), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && /timed out waiting for a thing that never comes/.test(m[1]), "a wait begun 10 s into a page names itself when it times out: " + (m && m[1]));
+      // A page is dumped as its result is written, not when its budget is spent: a later change to it is not seen (t-685).
+      const early = await dump("data:text/html," + encodeURIComponent(`<pre id="result"></pre><script>result.textContent = "first"; setTimeout(() => result.textContent = "later", 1000)</script>`));
+      assert.match(early, /<pre id="result">first<\/pre>/, "a page ends at its result: " + early);
+      const same = await dump("data:text/html," + encodeURIComponent(`<pre id="result"></pre><script>result.textContent = "first"; result.textContent = "later"</script>`));
+      assert.match(same, /<pre id="result">first<\/pre>/, "a result written twice in one task is dumped as first written: " + same);
       await assert.rejects(waitFor("a call with no reply", () => new Promise(() => {}), 100), /timed out after 0\.1s waiting for a call with no reply/);
       farLog.length = 0; nearLog.length = 0;
     }
@@ -1274,7 +1284,7 @@ function olderPage(d) {
     }
     console.log("ok   headless Chrome: the shared settle step waits for the faces and fails on a page that keeps moving; a ready file is read only once it is whole");
 
-    const out = await dump(`${base}/harness.html`, BUDGET);
+    const out = await dump(`${base}/harness.html`);
     const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(out);
     assert.ok(m, "the harness wrote a result: " + out.slice(0, 300));
     const r = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
@@ -1309,7 +1319,7 @@ function olderPage(d) {
       "the detail's long line scrolls inside the 390px post: " + JSON.stringify(r.card.opened));
     // At 390px a tap on "Show more" reaches it, not the Mute button of the swipe layer under the entry.
     {
-      const o = await dump(`${base}/showmore.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      const o = await dump(`${base}/showmore.html`), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, "the Show more harness wrote a result");
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
       assert.ok(!v.error, v.error);
@@ -1319,7 +1329,7 @@ function olderPage(d) {
     // The activity indicator: a filled, pulsing dot while a role works and a still ring while roles only hold the post;
     // with reduced motion the working dot is filled and does not pulse, the holding one is still a ring.
     const indicators = async flags => {
-      const o = await dump(`${base}/activity.html`, BUDGET, ...flags);
+      const o = await dump(`${base}/activity.html`, flags);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, "the activity harness wrote a result");
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
@@ -1328,7 +1338,7 @@ function olderPage(d) {
       return v;
     };
     const clear = "rgba(0, 0, 0, 0)";
-    for (const [name, flags, pulses] of [["with motion", [], true], ["with reduced motion", ["--force-prefers-reduced-motion"], false]]) {
+    for (const [name, flags, pulses] of [["with motion", [], true], ["with reduced motion", [{ name: "prefers-reduced-motion", value: "reduce" }], false]]) {
       const { working, holding } = await indicators(flags);
       assert.ok(working.moving && !holding.moving, name + ": only the working thread moves");
       assert.notEqual(working.fill, clear, name + ": the working indicator is a filled dot: " + JSON.stringify(working));
@@ -1343,7 +1353,7 @@ function olderPage(d) {
       for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["a thread in Direct", "dm/coordinator/topic/90", "/fixtures/threads/90.json"], ["the Direct page", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
         for (const k of Object.keys(added)) delete added[k];
         older.clear();
-        const o = await dump(`${base}/follow.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`, BUDGET);
+        const o = await dump(`${base}/follow.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`);
         const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
         assert.ok(m, `${what} at ${w}px: the follow harness wrote a result`);
         const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
@@ -1365,7 +1375,7 @@ function olderPage(d) {
     // does not move a reader scrolled up (t-225).
     for (const w of [390, 1280]) {
       runEvents.length = 0;
-      const o = await dump(`${base}/run.html?w=${w}`, BUDGET);
+      const o = await dump(`${base}/run.html?w=${w}`);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], `a run at ${w}px: the run harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
@@ -1386,7 +1396,7 @@ function olderPage(d) {
         for (const k of Object.keys(added)) delete added[k];
         for (const k of Object.keys(anchorSteps)) delete anchorSteps[k];
         older.clear();
-        const o = await dump(`${base}/anchor.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`, BUDGET);
+        const o = await dump(`${base}/anchor.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`);
         const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
         assert.ok(m && m[1], `${what} at ${w}px: the anchor harness wrote a result`);
         const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
@@ -1402,8 +1412,8 @@ function olderPage(d) {
     // names are bold exactly while their row holds an unread thread, and the colours follow the device and stay legible.
     const lum = c => { const [r, g, b] = c.match(/[\d.]+/g).slice(0, 3).map(x => { x /= 255; return x <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
     const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
-    for (const [scheme, flags] of [["light", ["--blink-settings=preferredColorScheme=1"]], ["dark", ["--force-dark-mode", "--blink-settings=preferredColorScheme=0"]]]) {
-      const o = await dump(`${base}/nav.html`, BUDGET, ...flags);
+    for (const [scheme, flags] of [["light", [{ name: "prefers-color-scheme", value: "light" }]], ["dark", [{ name: "prefers-color-scheme", value: "dark" }]]]) {
+      const o = await dump(`${base}/nav.html`, flags);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, `${scheme}: the left column harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${scheme}: `, show = " " + m[1];
@@ -1427,7 +1437,7 @@ function olderPage(d) {
     // The thread's column (Amendment 2026-12-07 (18)): at 2,400px every part spans the same 1,000px, centred in the pane;
     // at 1,280px the pane less 28px at each side. An event line starts at the posts' text; the owed question spans the column.
     for (const w of [2400, 1280]) {
-      const o = await dump(`${base}/column.html?w=${w}`, BUDGET);
+      const o = await dump(`${base}/column.html?w=${w}`);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, `${w}px: the column harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
@@ -1449,7 +1459,7 @@ function olderPage(d) {
     // on the recommended option, no For or Against label; an answered card is one row until Show.
     for (const w of [390, 1280]) {
       for (const [what, hash] of [["a question with body options", "needs/topic/1"], ["an older question with for and against", "needs/topic/10"], ["an answered question", "needs/topic/30"]]) {
-        const o = await dump(`${base}/question.html?w=${w}&hash=${encodeURIComponent(hash)}`, BUDGET);
+        const o = await dump(`${base}/question.html?w=${w}&hash=${encodeURIComponent(hash)}`);
         const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
         assert.ok(m && m[1], `${what} at ${w}px: the question harness wrote a result`);
         const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
@@ -1476,7 +1486,7 @@ function olderPage(d) {
     // "All threads" pages at both widths (t-379).
     for (const w of [390, 1280]) {
       pad45 = true;
-      const o = await dump(`${base}/paging.html?w=${w}`, BUDGET);
+      const o = await dump(`${base}/paging.html?w=${w}`);
       pad45 = false;
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], `${w}px: the paging harness wrote a result`);
@@ -1488,7 +1498,7 @@ function olderPage(d) {
     }
     // The header and a post's menu at both widths (Amendment 2026-12-07 (16)).
     for (const w of [390, 1280]) {
-      const o = await dump(`${base}/menu.html?w=${w}`, BUDGET);
+      const o = await dump(`${base}/menu.html?w=${w}`);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, `${w}px: the menu harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
@@ -1529,7 +1539,7 @@ function olderPage(d) {
     // Text cut short at both widths (D-362-1): "Show less" at the foot of what it opened; closing brings "Show more" into view.
     let scrolled = false;
     for (const w of [390, 1280]) {
-      const o = await dump(`${base}/fold.html?w=${w}`, BUDGET);
+      const o = await dump(`${base}/fold.html?w=${w}`);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], `${w}px: the fold harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), show = " " + m[1];
@@ -1558,7 +1568,7 @@ function olderPage(d) {
     // Spacing (Amendment 2026-12-07 (20)): section headings, day lines and channel entries at 1280px and 390px, and an
     // entry's text cut at three lines in a channel 560px wide or more (700px, where the list fills the window).
     for (const [w, hash] of [[1280, "needs"], [390, "needs"], [700, "needs"], [1280, "w/flaky-tests/topic/50"], [390, "w/flaky-tests/topic/50"], [1280, "w/identities"], [390, "w/identities"]]) {
-      const o = await dump(`${base}/spacing.html?w=${w}&hash=${encodeURIComponent(hash)}`, BUDGET);
+      const o = await dump(`${base}/spacing.html?w=${w}&hash=${encodeURIComponent(hash)}`);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], `${hash} at ${w}px: the spacing harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${hash} at ${w}px: `, show = " " + m[1];
@@ -1610,7 +1620,7 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 1280px and 390px section headings are 13px, weight 600 and quiet, with 14px above and 6px below; a day line is 12px with a hairline each side, 14px above and 4px below; a channel entry has 10px above and below and its 15px text cut at two lines, and at three in a channel 560px wide or more");
     // The thread beside its channel (Amendment 2026-12-07 (20); Amendment 2026-12-09 (23)): at 1440px, 1000px and 390px.
     for (const w of [1440, 1000, 390]) {
-      const o = await dump(`${base}/cards.html?w=${w}`, BUDGET);
+      const o = await dump(`${base}/cards.html?w=${w}`);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], `${w}px: the cards harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
@@ -1679,7 +1689,7 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 1440px a channel alone fills the window in a centred column of at most 860px; a thread opens as a second card 560px wide; both handles drag and take their keys within their limits and the widths are kept; Expand shows the thread by itself centred at 860px and Collapse thread puts the channel back; ?solo=1 restores it; Close closes; at 1000px the thread covers the channel; at 390px nothing changes");
     // The confirm card at 390px (ticket 34).
     {
-      const o = await dump(`${base}/confirm.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      const o = await dump(`${base}/confirm.html`), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], "the confirm harness wrote a result");
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), show = " " + m[1];
       assert.ok(!v.error, v.error + show);
@@ -1697,7 +1707,7 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px the confirm card leads with what was asked, then the words, what it covers, its life and who recorded it, inside the page, with Confirm and Not what I said at 44px; Confirm opens its sheet");
     // Settings at 390px and 1280px (ticket 47).
     for (const w of [390, 1280]) {
-      const o = await dump(`${base}/settings.html?w=${w}`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      const o = await dump(`${base}/settings.html?w=${w}`), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], `${w}px: the settings harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
       assert.ok(!v.error, at + v.error + show);
@@ -1719,7 +1729,7 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px and 1280px #settings opens Settings with its five groups and the foot inside the page; the gear is at the top of home under 900px and at the foot of the left column from 900px; a row opens its screen; Restart the workers opens its sheet");
     // A channel's entry draws its root as Markdown, cut and whole, outside its button, at both widths (t-491).
     for (const w of [390, 1280]) {
-      const o = await dump(`${base}/entry.html?w=${w}`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      const o = await dump(`${base}/entry.html?w=${w}`), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, `${w}px: the entry harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
       assert.ok(!v.error, at + v.error + show);
@@ -1738,7 +1748,7 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px and 1280px a channel's entry draws its root as Markdown, cut and whole, no button holds a block or link, the text opens the thread and a link in it its own place");
     // Quoting a part of a post at both widths (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
-      const o = await dump(`${base}/quote.html?w=${w}`, BUDGET);
+      const o = await dump(`${base}/quote.html?w=${w}`);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, `${w}px: the quote harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
@@ -1763,7 +1773,7 @@ function olderPage(d) {
       for (const [what, hash, holder, direct] of [["a reply", "needs/topic/10", "Message, or @ a role"], ["a new thread", "needs/new/thread", "Message, # a channel, or @ a role"],
         ["Direct", "dm/coordinator", "Message, or @ a role", "coordinator"], ["a Direct thread", "dm/coordinator/topic/90", "Message, or @ a role", "coordinator"]]) {
         const role = direct || "design";
-        const o = await dump(`${base}/box.html?w=${w}&hash=${encodeURIComponent(hash)}&role=${role}`, BUDGET);
+        const o = await dump(`${base}/box.html?w=${w}&hash=${encodeURIComponent(hash)}&role=${role}`);
         const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
         assert.ok(m, `${what} at ${w}px: the box harness wrote a result`);
         const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
@@ -1793,7 +1803,7 @@ function olderPage(d) {
     // refused one saying why, at both widths.
     for (const w of [390, 1280]) {
       for (const [what, hash] of [["the reply box", "needs/topic/10"], ["the new-thread box", "needs/new/thread"]]) {
-        const o = await dump(`${base}/files.html?w=${w}&hash=${encodeURIComponent(hash)}`, BUDGET);
+        const o = await dump(`${base}/files.html?w=${w}&hash=${encodeURIComponent(hash)}`);
         const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
         assert.ok(m && m[1], `${what} at ${w}px: the files harness wrote a result`);
         const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
@@ -1824,7 +1834,7 @@ function olderPage(d) {
       for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["Direct", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
         for (const k of Object.keys(added)) delete added[k];
         older.clear();
-        const o = await dump(`${base}/typing.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`, BUDGET);
+        const o = await dump(`${base}/typing.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`);
         const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
         assert.ok(m && m[1], `${what} at ${w}px: the typing harness wrote a result`);
         const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
@@ -1851,14 +1861,9 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px a card's detail is closed under Show the detail, fixed-width, and scrolls inside the post");
     // Real keys (D-362-1): Tab reaches each control, Enter and Space open and close it, sent as trusted key events over the DevTools protocol.
     {
-      const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-keys-"));
-      let stopChrome; // set once Chrome is up; a launch that fails has stopped Chrome itself and still leaves the profile to remove below
+      const page = await openPage(port);   // its own context on the run's Chrome
       try {
-        const launched = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], prof);
-        stopChrome = launched.stop;
-        const port = launched.port;
-        const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-        const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
+        const ws = new WebSocket(page.url);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
         let n = 0; const waiting = new Map();
         ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } };
@@ -1866,6 +1871,7 @@ function olderPage(d) {
         const ev = async expr => { const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true }); if (r.result.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails)); return r.result.result.value; };
         const press = async (key, code, text) => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code, ...(type === "keyDown" && text ? { text } : {}) }); };
         const until = (expr, what) => waitFor(what, () => ev(expr));
+        await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
         await send("Page.enable");
         await send("Page.navigate", { url: `${base}/index.html?fixtures=1#needs/topic/75` });
         await until(`!!document.querySelector("#post-76 .fold") && !!document.querySelector("#post-78 .fold")`, "the posts");
@@ -1887,19 +1893,14 @@ function olderPage(d) {
           }
         }
         ws.close();
-      } finally { if (stopChrome) await stopChrome(); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+      } finally { await page.close(); }
       console.log("ok   headless Chrome: real Tab reaches Show more / the excerpt's control, and real Enter and Space open and close it");
     }
     // A post's actions (Amendment 2026-12-07 (20), D-389-1): a real pointer, real keys and a real long press, over the DevTools protocol.
     {
-      const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-acts-"));
-      let stopChrome; // set once Chrome is up; a launch that fails has stopped Chrome itself and still leaves the profile to remove below
+      const page = await openPage(port);   // its own context on the run's Chrome
       try {
-        const launched = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], prof);
-        stopChrome = launched.stop;
-        const port = launched.port;
-        const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-        const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
+        const ws = new WebSocket(page.url);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
         let n = 0; const waiting = new Map();
         ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } };
@@ -2105,12 +2106,15 @@ function olderPage(d) {
         await until(`!document.getElementById("sheet").open`, "the sheet closed");
         assert.equal(await ev(`(() => { const w = document.createTreeWalker(document.querySelector("#post-12 .body, #post-12"), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) if (n.data.trim().length > 8) break; const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 6); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return postRows("12").map(x => x[1]).join(); })()`), "Quote,Reply,Copy text,Copy link", "390px: selected text in a post adds Quote to its rows");
         ws.close();
-      } finally { if (stopChrome) await stopChrome(); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+      } finally { await page.close(); }
       console.log("ok   headless Chrome: at 1280px hovering or focusing a post shows its bar (Reply, Copy text, Copy link, ⋯) and tint; a right click opens the menu at the pointer, inside the window at each corner; ⋯, the menu key and Shift+F10 open it under ⋯; Quote only with a selection; Escape, a click outside and scrolling close it; the arrows, Enter, Q, R and Ctrl+C work it, and no dialog opens; Copy link's address opens the thread at the post, marked for 2 seconds; a missing post or thread is handled; at 390px a long press opens the same rows as compact rows");
     }
+    // One Chrome serves every page of the run (t-685): a Chrome for each page would start the program again.
+    assert.equal(started.filter(f => f === chrome).length, 1, "Chrome was started once for the whole run: " + started.join(" "));
   } catch (e) { failed = e; }
+  if (stopChrome) await stopChrome();
   near.close(); far.close();
-  fs.rmSync(profile, { recursive: true, force: true });
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   if (failed) { console.error("FAIL headless Chrome:", failed.message); process.exit(1); }
   process.exit(0);
 })();
