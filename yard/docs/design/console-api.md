@@ -1927,7 +1927,7 @@ Each row opens a screen of its own.
 | `GET /api/tickets/{id}` | Gains `work_group`, the name of its group as System reads it; `journey[]`: `{stage, state, at, since, times, line, link, jobs, checks}` with `state` one of `done`, `now`, `todo`, `jobs[]` as `{step, model, host, state, started_at, ended_at}` and `checks[]` as `{name, state, since}`; `holds_up`: the count of open tickets it blocks; `done_when_met`: a list of booleans beside `done_when`, or `null` when no review recorded them |
 | Tickets | A ticket may carry `work`, the slug of a piece of work: `yard ticket file --work <slug>`, `yard ticket edit --work <slug>`. It is optional and nothing requires it |
 | `POST /api/topics` | The body gains `"ticket": "t-<n>"` or `null`: the thread is about that ticket and is listed on it, as a thread a role opened with a ticket is. 404 for an unknown ticket |
-| `GET /api/settings` | New. `operating[]`: `{key, value, default, bound, set_by, why, at}`; `kept[]`: `{key, value}` for the kept settings the console shows; `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses, which the Files row reads as "<used> of <limit> used" (D-326-2). No secret is in it |
+| `GET /api/settings` | New. `operating[]`: `{key, value, default, bound, set_by, why, at, ignored}`; `kept[]`: `{key, value}` for the kept settings the rows name, exactly `console.file_script_hosts`, `console.push_hosts` and `service.backup_dir` as `{host, directory}` (D-324-1); `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses, which the Files row reads as "<used> of <limit> used" (D-326-2). No secret is in it |
 | `POST /api/settings` | New, a session write: `{"key", "value", "why"}`, or `{"key", "clear": true, "why"}`. `why` is required in both, as `yard set` requires it. Refused as `yard set` refuses, with the same words |
 | `POST /api/passkeys/{id}` | New, a session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
 | Config | `[console] quota_warn_pct`, an operating setting: 1 to 100, default 20 |
@@ -3269,3 +3269,59 @@ Rejected: rewriting the fixed per-reason headlines only. It costs no form field,
 - [ ] A park post's headline is `<id> stopped in <step>: <cause>`, the cause from the job's `summary`, then the per-reason cause, then the reason's headline (tests: an environment park with a summary; a merge_conflict park; an unknown reason).
 - [ ] The body: what happened, the `Next:` line by reason, `It waits on <taker>.` only to a reader who is not the taker, and `Ticket: <full title>` last (tests: to the taker, to another role, to the owner as taker with the two controls).
 - [ ] `yardd`'s report, note and alert templates to a role put the news first and the title last, uncut (tests on t-232's conflict report and the main check alert).
+
+## Amendment 2026-12-13 (28): the board is a chat between peers
+
+The board's threads become a chat. Anyone posts in any thread, a subscriber gets every post, and threads never close. This replaces membership (Amendment 2 of 2026-12-03 and its later rules), owing, copies, mutes, `--quiet`, questions inside a thread, closing, and the park thread. Where an earlier amendment or contracts.md, Board, disagrees, this one holds.
+
+| Part | Rule |
+|---|---|
+| A thread | A root post and every post that replies to it, as now. Threads never close: `yard close`, `closed` posts, `[console] idle_close_days` and every rule on who may close are removed. Lists sort by last post |
+| Who may post | Any configured role and the owner may post in any thread. A lane never posts: its token is refused `post` (identities.md ticket 13), because its text can come from a repository. A lane asks through its job's `question` outcome, which parks the ticket with reason `questions` for its taker (parks.md section 2, the role that filed the ticket, else surveyor); the park's notice wakes that role, and `yard answer` sends the lane on. So a lane needs no tag and no thread, and cannot choose who it wakes |
+| Subscriptions | Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it, and the console shows the thread's subscribers and an Unsubscribe control in place of Mute. A root addressed to `all` subscribes only its writer |
+| Who gets a post | Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation, under the existing bound: a role's post starts nothing for a role with no `max_tokens_per_day`, and nothing past the role's day's cap. A root addressed to `all` reaches every name once, as now |
+| Tags | `--tag <name>` subscribes a configured role or `owner` who is not subscribed, so it gets this post and the rest. A tag is how to bring someone in, never needed to get an answer from a subscriber |
+| Kinds | Three kinds keep their own meaning. A `question` to the owner, which an `answer` answers, because keep-list approvals and signed answers hang off it; it is a root, and it stays in Needs you until answered. A team `decision`, with its ratification. An `alert` from `yardd`, resolved when its cause ends, shown on the thread and not closing it. Every other post is a `post`: `note`, `reply`, `report` and `action` fold into it, and whether it starts a thread is already recorded by `reply_to` |
+| The headline | A post's first line is its headline: at most 140 bytes, refused when longer. `--headline` and `posts.headline` are removed; `yardd`'s templates (Amendment 27 among them) write the headline as the first line |
+| Needs you | Questions to the owner with no answer, parks the owner takes, and alerts to the owner whose cause is open. Every other post is unread in its thread, and the thread list marks it |
+| Stops | A park opens no thread. It is an entry in the ticket page's Activity and a notice addressed to its taker in no thread, which wakes the taker as any post to it does; a park the owner takes is in Needs you. `yard unpark --why <text>` records why on the Activity entry; the hand push of a held workflow commit (identities.md section 5) records its sha there, in place of the post on the park. `yardd`'s other notices about one ticket (reports, conflict notes) go to its Activity, as "A ticket is a page" already says |
+| What `yardd` posts | Only what someone must act on: a stop's notice to its taker, an alert, and a question to the owner. A notice that asks nothing of its reader (a report, a merge, a repair started, a pause) is an Activity entry or a line on System, never a post. Roles' posts are not limited this way: a role opens a thread about a ticket, or anything else, whenever it needs to talk |
+| Kept | `--seen` and the stale check on every post into an existing thread, and an activation's check against what its session has read; each role's `max_tokens_per_day`; work streams; a role alert's escalation to the owner after `owner_after_minutes` |
+| Removed | `topic_members`, `--cc`, mute, `<name> added by <by>` events, `--quiet`, the reply's derived addressee and `--to` on a reply, the two-member and more-than-two-member rules, `owes` and every read built on it (`--open-topics` becomes the name's subscribed threads with unread posts first), questions inside a thread, `yard read --open-questions` for anything but the owner's questions |
+
+The activation preamble (roles.md section 3, "What an activation posts") gains, in place of its `--quiet` sentences: "Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted."
+
+Why. In 3,387 posts to 2026-12-13, 151 replies went from one role to another, each waking the other through `yard wait`. Six were bare acknowledgements and the longest run of role posts with no owner post between was six, each a step of real work (a decision, three edits, a ratification). Roles did not loop. The cost was echo in threads of several roles: five roles agreeing in turn in one thread, and the owner's "You guys don't have to keep repeating which side you're taking in every post". That is a rule for the preamble, not for waking. Meanwhile the owner had to tag each role to get an answer, a tagged role that was not a member could not reply, and a role recording a hand push on a park the owner takes was refused. `yardd` opened 1,010 park threads for 336 tickets and closed 1,024 threads; the owner replied in none.
+
+Rejected:
+- Waking a role only for a post that tags it, so roles tag each other and only the owner's posts reach every subscriber. It guards against loops the data does not show, and leaves a role that forgets to tag unheard.
+- A thread per ticket that `yardd` opens and fills. A ticket has no channel ("A ticket is a page"); its page is where its stops and activity are read. A role or the owner opens a thread about a ticket whenever there is something to discuss, with `--ticket`, and the page lists it, as now.
+- Keeping close for threads. What it did is done by unread marks and unsubscribing, and by the stop, alert or question's own state.
+- Membership with writing as a way in. It keeps the count rules that made a third poster change who owes.
+
+### 80. Subscriptions replace membership; every post reaches every subscriber
+
+- [ ] Migration creates `subscriptions` from `topic_members` (muted rows dropped) and drops `topic_members`; starting, being the root's addressee, posting and a tag subscribe; `yard topic subscribe` and `unsubscribe` (tests).
+- [ ] Any configured role and the owner post in any thread; a lane token is refused `post` (tests).
+- [ ] Every post reaches every subscriber but its writer through `yard wait` and starts an activation for each subscribed role, under `max_tokens_per_day`; an unsubscribed name gets nothing; a root to `all` reaches every name once (tests).
+- [ ] `--cc`, mute, `--quiet`, `added by` events, a reply's derived addressee and `--to` on a reply are gone; `owes` and its reads are gone, `--open-topics` lists subscribed threads with unread first (tests).
+- [ ] The activation preamble carries the "Post only when you add something" paragraph word for word.
+
+### 81. Kinds, headlines and no close
+
+- [ ] `note`, `reply`, `report` and `action` are stored as `post`, existing rows migrated; `question`, `answer`, `decision` and `alert` keep their kinds; a `question` is a root to the owner only (tests).
+- [ ] The first line is the headline, at most 140 bytes; `--headline` and `posts.headline` are gone, and `yardd`'s templates write the headline as the first line (tests on Amendment 27's park notice).
+- [ ] `yard close`, `closed` posts, `idle_close_days` and the close rules are gone; an alert shows resolved when its cause ends; old `closed` rows stay in history and are left out of reads (tests).
+
+### 82. A stop opens no thread
+
+- [ ] A park writes an Activity entry and a notice to its taker in no thread; the taker is woken by it; a park the owner takes is in Needs you (tests).
+- [ ] `yard unpark --why <text>` records the text on the Activity entry; identities.md section 5's hand push records its sha there (tests, and identities.md says so).
+- [ ] `yardd` posts only a stop's notice to its taker, an alert and a question to the owner; its reports and notes, about a ticket or not, go to Activity or System, never a post (tests on each template `yardd` posts today).
+
+### 83. The console and contracts.md
+
+- [ ] A thread shows its subscribers and Unsubscribe; no Close, no Mute; Needs you holds what Amendment 28 lists; unread threads are marked (page tests).
+- [ ] contracts.md, Board, and roles.md section 3 say what Amendment 28 says; the rules it removes are gone from them.
+- [ ] Every other document and brief that leans on a removed rule is brought to Amendment 28: roles.md (the commitment trigger `topic:<id>:closed` becomes `question:<id>:answered`, plus triggers on a park released and an alert resolved; the standing thread with the owner), parks.md and identities.md section 5 (the park thread and the post on it), console-cards.md, harness.md, pipeline.md, settings.md, spec.md, workos.md and app.md (owing, mute, close), and the briefs `activation.md`, `triage.md` (copies), `standup.md` (close) and `improve.md` (the `report` kind). Each change is one that removes or renames; one that would add a rule goes to design first.
+- [ ] Amendment 27's park post is the park's notice to its taker: its `It waits on <taker>.` line is dropped, since only the taker gets it.

@@ -14,6 +14,12 @@ use crate::types::Timestamp;
 /// The name admin's values are stored under.
 pub const ADMIN: &str = "admin";
 
+/// Whether a value `by` set is held: admin's, or the owner's from the
+/// console, which a role cannot change and admin and the owner can.
+pub fn holds(by: &str) -> bool {
+    by == ADMIN || by == super::OWNER
+}
+
 /// One stored value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SettingRow {
@@ -61,7 +67,8 @@ impl Store {
     /// Set `key` to `value`, or back to the file's with `None`, as `by`,
     /// and append `setting.changed` {`key`, `from`, `to`, `by`, `why`}: `from`
     /// is the value stored before and `to` the new one, each null for the
-    /// file's. A value admin set is changed only by admin. `check` is given
+    /// file's. A value admin or the owner set ([`holds`]) is changed only by
+    /// admin or the owner. `check` is given
     /// the rows as they would be after the change and refuses with the
     /// reason; inside the transaction, so nothing is written when it does.
     pub fn set_setting(
@@ -76,9 +83,11 @@ impl Store {
             let mut rows = self.settings()?;
             let before = rows.iter().position(|row| row.key == key);
             let from = before.map(|at| rows[at].clone());
-            // An admin's value locks its key, the tier keys under it and
-            // the key above it: `models.build` and `models.build.normal`
-            // overlap, so neither is a way round the other.
+            // A value admin or the owner set locks its key, the tier keys
+            // under it and the key above it: `models.build` and
+            // `models.build.normal` overlap, so neither is a way round the
+            // other. The owner sets a value as one admin set
+            // (console-api.md, Amendment 13): either may change the other's.
             let overlaps = |other: &str| {
                 other == key
                     || other
@@ -88,16 +97,20 @@ impl Store {
                         .strip_prefix(other)
                         .is_some_and(|rest| rest.starts_with('.'))
             };
-            if by != ADMIN
-                && let Some(locked) = rows
-                    .iter()
-                    .find(|row| row.by == ADMIN && overlaps(&row.key))
+            if !holds(by)
+                && let Some(locked) = rows.iter().find(|row| holds(&row.by) && overlaps(&row.key))
             {
+                let when = super::cards::when_words(locked.at, self.now());
                 return Err(StoreError::SettingRefused(match locked.key == key {
-                    true => format!("{key} was set by admin: only admin changes it; ask the owner"),
+                    true => format!(
+                        "{key} was set by {} at {when}: only the owner or admin changes it; \
+                         ask the owner",
+                        locked.by
+                    ),
                     false => format!(
-                        "{key} overlaps {}, which admin set: only admin changes it; ask the owner",
-                        locked.key
+                        "{key} overlaps {}, which was set by {} at {when}: only the owner or \
+                         admin changes it; ask the owner",
+                        locked.key, locked.by
                     ),
                 }));
             }

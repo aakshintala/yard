@@ -38,6 +38,7 @@ use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::git::{closed_ref, wip_ref};
 use crate::ports::job_runner::live::{Harnesses, LiveConfig};
+use crate::ports::job_runner::supervise::LEASE_CHECK;
 use crate::ports::job_runner::{self, JobKind};
 use crate::types::TicketId;
 use protocol::{
@@ -137,6 +138,11 @@ pub struct WorkerConfig {
     /// so a lane cannot extend its own lease.
     #[serde(default)]
     pub lease: Option<PathBuf>,
+    /// How often each job's supervisor reads the lease. Not a key of the
+    /// file: always [`LEASE_CHECK`] but in tests, which shorten it to see
+    /// a lease end in milliseconds.
+    #[serde(skip, default = "lease_check")]
+    pub lease_check: Duration,
     /// Optional: where this host keeps its tools' versions, one dir each,
     /// written by the worker (`docs/design/worker.md`, section 9). Absent,
     /// or with no `[tools]` in yard.toml, each job starts unpinned.
@@ -218,6 +224,10 @@ fn api_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<S
 
 fn runner_socket() -> PathBuf {
     PathBuf::from(RUNNER_SOCKET)
+}
+
+fn lease_check() -> Duration {
+    LEASE_CHECK
 }
 
 /// How the worker logs a refusal. Before its token is proven yardd says
@@ -347,7 +357,7 @@ impl WorkerConfig {
     pub(crate) fn live(&self) -> LiveConfig {
         LiveConfig {
             builds: None,
-            lease: Some(self.lease()),
+            lease: Some((self.lease(), self.lease_check)),
             yard: self.yard.clone(),
             path: self.path.clone().into(),
             state: self.state.clone(),
