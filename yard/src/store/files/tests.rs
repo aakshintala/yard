@@ -756,3 +756,29 @@ fn an_id_is_never_given_twice() {
         "files"
     );
 }
+
+/// t-606: discarding a refused post's uploads drops their rows and the
+/// bytes no other row uses, and leaves another's upload and a posted file.
+#[test]
+fn discard_uploads_drops_only_the_posts_own_waiting_uploads() {
+    let world = world("discard");
+    let store = &world.store;
+    let shared = store.add_file("a.txt", b"same", "flywheel", &limits()).unwrap();
+    let alone = store.add_file("b.txt", b"alone", "flywheel", &limits()).unwrap();
+    let kept = store.add_file("c.txt", b"same", "flywheel", &limits()).unwrap();
+    let theirs = store.add_file("d.txt", b"theirs", "surveyor", &limits()).unwrap();
+    let posted = store.add_file("e.txt", b"posted", "flywheel", &limits()).unwrap();
+    store
+        .attach_files(post(store, "flywheel"), &[posted.id], "flywheel")
+        .unwrap();
+    let ids = [shared.id, alone.id, theirs.id, posted.id];
+    store.discard_uploads(&ids, "flywheel").unwrap();
+    assert!(store.file(shared.id).unwrap().is_none());
+    assert!(store.file(alone.id).unwrap().is_none());
+    let dir = store.files_dir().unwrap();
+    assert!(!dir.join(&alone.hash).exists(), "unused bytes kept");
+    assert!(dir.join(&kept.hash).is_file(), "shared bytes dropped");
+    assert!(store.file(kept.id).unwrap().is_some());
+    assert!(store.file(theirs.id).unwrap().is_some());
+    assert!(store.file(posted.id).unwrap().unwrap().post.is_some());
+}

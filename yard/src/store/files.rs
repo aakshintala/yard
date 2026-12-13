@@ -691,6 +691,36 @@ impl Store {
         Ok(())
     }
 
+    /// Drop the waiting uploads `ids` of `by`'s refused post (t-606): their
+    /// rows, and the bytes of each no other row uses. An id that is on a
+    /// post, removed, or another's upload is left as it is.
+    pub fn discard_uploads(&self, ids: &[i64], by: &str) -> Result<(), StoreError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let dir = self.files_dir()?;
+        self.joined(|| {
+            for id in ids {
+                let Some(row) = self.file(*id)? else { continue };
+                let own = row.by == by || (owns_all(by) && owns_all(&row.by));
+                if !own || row.post.is_some() || row.removed {
+                    continue;
+                }
+                self.conn.execute("DELETE FROM files WHERE id = ?1", [id])?;
+                let used: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM files WHERE hash = ?1 AND removed = 0",
+                    [&row.hash],
+                    |found| found.get(0),
+                )?;
+                let path = dir.join(&row.hash);
+                if used == 0 && path.is_file() {
+                    std::fs::remove_file(&path).map_err(|error| io(&path, error))?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn audit_file(
         &self,
         by: &str,

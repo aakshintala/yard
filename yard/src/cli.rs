@@ -4561,6 +4561,10 @@ fn post_command(
         }
         Ok::<_, StoreError>(post)
     });
+    // A refused `--seen` stores nothing: not even the post's files (t-606).
+    if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
+        store.discard_uploads(&ids, from)?;
+    }
     let post = match written {
         Err(StoreError::Stale {
             seen,
@@ -14496,6 +14500,37 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             "{on_root}"
         );
         assert_eq!(post_ids(&world), before);
+    }
+
+    /// t-606: a refused `--seen` stores no file row and no bytes.
+    #[test]
+    fn a_stale_seen_with_a_file_stores_no_file() {
+        let mut world = World::new("seen-file-none");
+        for host in world.config.hosts.values_mut() {
+            host.disks.push(crate::gauges::DiskFloor {
+                path: world.dir.to_path_buf(),
+                min_free_gb: 0,
+            });
+        }
+        let page = world.dir.join("page.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let note = ["--to", "all", "--kind", "note", "--text", "n"];
+        let root = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let refused = post(&[
+            "--from", "flywheel", "--kind", "reply", "--reply-to", &root, "--text", "B",
+            "--headline", "Pick B", "--seen", "999", "--file",
+            page.to_str().unwrap(),
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(refused, CliError::Store(StoreError::BadSeen(_))),
+            "{refused}"
+        );
+        assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes stored");
+        assert!(world.store.file(1).unwrap().is_none(), "file row stored");
     }
 
     /// A bad `--seen` on a closed topic is the usage error, not `closed`
