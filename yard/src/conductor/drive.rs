@@ -3789,13 +3789,14 @@ impl Conductor<'_> {
         facts: &Facts,
     ) -> Result<Squash, ConductorError> {
         let note = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let (title, body, message) = self.with_pr_parts(ticket, note.as_deref(), |ticket, parts| {
-            (
-                ticket.title.clone(),
-                describe::render(&self.config.pr_template, parts),
-                describe::squash_message(parts),
-            )
-        })?;
+        let (title, body, message) =
+            self.with_pr_parts(ticket, note.as_deref(), |ticket, parts| {
+                (
+                    ticket.title.clone(),
+                    describe::render(&self.config.pr_template, parts),
+                    describe::squash_message(parts),
+                )
+            })?;
         let github = self.github.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
