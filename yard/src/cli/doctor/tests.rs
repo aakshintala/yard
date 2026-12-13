@@ -54,13 +54,18 @@ fn install(dir: &Path) -> PathBuf {
     git(&origin, &["init", "--quiet", "--bare"]);
     let clone = dir.join("clones/example/widgets");
     fs::create_dir_all(&clone).unwrap();
-    git(&clone, &["init", "--quiet"]);
+    git(&clone, &["init", "--quiet", "-b", "main"]);
     git(
         &clone,
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
     git(&clone, &["config", "user.name", "Yard"]);
     git(&clone, &["config", "user.email", "yard@example.invalid"]);
+    git(
+        &clone,
+        &["commit", "--quiet", "--allow-empty", "-m", "base"],
+    );
+    git(&clone, &["push", "--quiet", "origin", "main"]);
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let text = testing::text("yard.db")
         .replacen("\"briefs\"", &format!("{:?}", crate_briefs()), 1)
@@ -160,6 +165,45 @@ fn the_doctor_names_each_missing_piece_and_exits_one() {
         .problem;
     assert!(clone.as_ref().unwrap().contains("no clone"), "{clone:?}");
     assert_eq!(cli(["doctor".into(), "--config".into(), path.into()]), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A repo whose base branch is `develop`: the clone is checked against
+/// origin's `develop`, not `main`.
+#[test]
+fn the_clone_is_checked_against_the_repos_base_branch() {
+    let dir = temp_dir("develop");
+    let path = install(&dir);
+    let clone = dir.join("clones/example/widgets");
+    git(&clone, &["push", "--quiet", "origin", "main:develop"]);
+    git(&clone, &["push", "--quiet", "origin", "--delete", "main"]);
+    let clone_problem = |config: &Config| {
+        all_checks(config)
+            .into_iter()
+            .find(|check| check.name == "clone example/widgets")
+            .unwrap()
+            .problem
+    };
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.repos["example/widgets"].base_branch, "main");
+    let problem = clone_problem(&config);
+    assert!(
+        problem
+            .as_ref()
+            .unwrap()
+            .contains("origin has no refs/heads/main"),
+        "{problem:?}"
+    );
+
+    let text = fs::read_to_string(&path).unwrap().replacen(
+        "base_branch = \"main\"",
+        "base_branch = \"develop\"",
+        1,
+    );
+    fs::write(&path, text).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.repos["example/widgets"].base_branch, "develop");
+    assert_eq!(clone_problem(&config), None);
     let _ = fs::remove_dir_all(&dir);
 }
 
