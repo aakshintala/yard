@@ -512,6 +512,24 @@
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
 12635 yard/tests/service.rs
+# t-565: tests that a merge call which times out is read back before the merge lock goes (merged, third try, never, open, closed); they need this file's World and merge helpers
+17811 yard/tests/end_to_end.rs
+# t-565: after merging main (main grew it after this ticket's read-back change)
+9368 yard/src/conductor/drive.rs
+# t-565: after merging main (main grew it after this ticket's read-back change)
+17815 yard/tests/end_to_end.rs
+# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+12638 yard/tests/service.rs
+# t-565: after merging main (main grew it again after this ticket's read-back change)
+9768 yard/src/conductor/drive.rs
+# t-565: after merging main (main grew it again after this ticket's read-back change)
+1589 yard/src/store/mod.rs
+# t-565: after merging main (main's new tests joined this ticket's read-back tests)
+18364 yard/tests/end_to_end.rs
+# t-565: tests for the merge read-back lock ordering and the clock-measured bound
+18489 yard/tests/end_to_end.rs
+# t-565: tests for the read bound and the unrecorded park
+18520 yard/tests/end_to_end.rs
 # t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12638 yard/tests/service.rs
@@ -551,6 +569,12 @@
 18239 yard/tests/end_to_end.rs
 # t-682: blocked and question forms in these tests carry the now-required summary
 2786 yard/tests/job_end.rs
+# t-565: the merge lock is kept a day when the unknown-outcome park cannot be recorded
+9791 yard/src/conductor/drive.rs
+# t-565: a bounded PR read (fetch_pr_within) cuts each request to the time left
+2673 yard/src/ports/github/live.rs
+# t-565: tests for the bounded read-back and the kept lock
+18535 yard/tests/end_to_end.rs
 # t-711: a failed check on a merge-made head records check.failed and parks, so a ruling starts a fix; the arm sits in check_failed's match
 9806 yard/src/conductor/drive.rs
 # t-711: the reproduction test of a ruling on a failed check after the CI wait merged main
@@ -579,3 +603,13 @@
 18292 yard/tests/end_to_end.rs
 # t-682: merged with main; the required summary in these tests' blocked and question forms adds these lines on top of main
 2791 yard/tests/job_end.rs
+# t-565: after merging main, this ticket's read-back changes sit on top of main's growth
+9822 yard/src/conductor/drive.rs
+# t-565: after merging main, Store::sleep sits on top of main's growth
+1591 yard/src/store/mod.rs
+# t-565: after merging main, the read-back tests sit on top of main's new tests
+18588 yard/tests/end_to_end.rs
+# t-714: the check's YARD_WORKTREE is made canonical where it is set, beside the other check env
+3662 yard/src/ports/job_runner/live.rs
+# t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
+7174 yard/src/ports/job_runner/live/tests.rs
