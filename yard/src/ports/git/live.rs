@@ -3126,6 +3126,16 @@ mod tests {
         std::fs::create_dir_all(path.join("src/target")).unwrap();
         std::fs::write(path.join("src/target/mod.rs"), "source").unwrap();
         std::os::unix::fs::symlink(&outside, path.join("linked")).unwrap();
+        // A symlinked parent, and a name git would read as a glob.
+        std::os::unix::fs::symlink(path.join("crate"), path.join("alias")).unwrap();
+        std::fs::create_dir_all(path.join("tracked2[1]")).unwrap();
+        std::fs::write(path.join("tracked2[1]/CACHEDIR.TAG"), "Signature").unwrap();
+        std::fs::write(path.join("tracked2[1]/kept"), "source").unwrap();
+        sandbox.run(&path, &["add", "-f", "tracked2[[]1]/kept"]);
+        std::fs::create_dir_all(path.join("crate/tracked3")).unwrap();
+        std::fs::write(path.join("crate/tracked3/CACHEDIR.TAG"), "Signature").unwrap();
+        std::fs::write(path.join("crate/tracked3/kept"), "source").unwrap();
+        sandbox.run(&path, &["add", "-f", "crate/tracked3/kept"]);
         let listed = list(&["target", "src/target", "tracked", "linked", "missing"]);
         let cleared = sandbox.git.clear_build(REPO, TICKET, &listed).unwrap();
         let paths: Vec<(&str, bool)> = cleared
@@ -3142,6 +3152,13 @@ mod tests {
             ]
         );
         assert!(!path.join("target").exists());
+        let more = sandbox
+            .git
+            .clear_build(REPO, TICKET, &list(&["alias/tracked3", "tracked2[1]"]))
+            .unwrap();
+        assert!(more.iter().all(|c| c.skipped.is_some()), "{more:?}");
+        assert!(path.join("crate/tracked3/kept").exists());
+        assert!(path.join("tracked2[1]/kept").exists());
         assert!(path.join("crate/target/debug/out").exists());
         assert!(path.join("src/target/mod.rs").exists());
         assert!(path.join("tracked/debug/out").exists());

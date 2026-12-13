@@ -326,6 +326,31 @@ fn a_clear_that_deleted_nothing_is_recorded_once() {
     );
 }
 
+/// A park's clear that left a path whole is tried again at close, and a
+/// park's clear is not repeated while the ticket stays parked.
+#[test]
+fn a_path_skipped_at_a_park_is_tried_again_at_close() {
+    let rig = rig("builds-retry", 0);
+    let id = rig.worktree("parked then closed");
+    rig.park(id);
+    rig.advance(24 * HOUR);
+    let skip = |_: TicketId, paths: &[String]| {
+        Ok(paths
+            .iter()
+            .map(|path| ClearedPath {
+                path: path.clone(),
+                bytes: 0,
+                skipped: Some("holds no CACHEDIR.TAG at its top".to_string()),
+            })
+            .collect())
+    };
+    rig.clearing(&skip).timed(rig.clock.now());
+    assert_eq!(rig.clear(), Vec::<TicketId>::new());
+    rig.event(id, "close.requested", json!({}));
+    assert_eq!(rig.clear(), vec![id]);
+    assert_eq!(rig.clear(), Vec::<TicketId>::new());
+}
+
 /// An unpark within the day keeps the build; a stop counts as a park.
 #[test]
 fn an_unpark_within_the_day_keeps_the_build() {

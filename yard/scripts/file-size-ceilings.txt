@@ -613,3 +613,5 @@
 7106 yard/src/config.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
 2767 yard/src/service/mod.rs
+# t-659: the clear_build test covers a symlinked parent and a glob-named directory
+6733 yard/src/ports/git/live.rs

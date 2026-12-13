@@ -47,21 +47,33 @@ impl LiveGit {
                 cleared.push(skip("not a directory (a symlink or a file)"));
                 continue;
             }
-            if !fs::canonicalize(&dir).is_ok_and(|real| real.starts_with(&real_root)) {
-                cleared.push(skip("resolves outside the worktree"));
+            // Resolving to exactly where it is listed rules out a symlinked
+            // parent, whose tracked files git indexes under another name.
+            if !fs::canonicalize(&dir).is_ok_and(|real| real == real_root.join(path)) {
+                cleared.push(skip("resolves elsewhere than where it is listed"));
                 continue;
             }
             if !dir.join("CACHEDIR.TAG").is_file() {
                 cleared.push(skip("holds no CACHEDIR.TAG at its top"));
                 continue;
             }
-            if !self.git(root, &["ls-files", "--", path])?.trim().is_empty() {
-                cleared.push(skip("holds tracked files"));
-                continue;
+            let literal = format!(":(literal){path}");
+            match self.git(root, &["ls-files", "--", &literal]) {
+                Ok(tracked) if tracked.trim().is_empty() => {}
+                Ok(_) => {
+                    cleared.push(skip("holds tracked files"));
+                    continue;
+                }
+                Err(error) => {
+                    cleared.push(skip(&format!("cannot read the index: {error}")));
+                    continue;
+                }
             }
             let before = crate::gauges::free_bytes(root).unwrap_or(0);
-            fs::remove_dir_all(&dir)
-                .map_err(|error| failed(format!("cannot clear {}: {error}", dir.display())))?;
+            if let Err(error) = fs::remove_dir_all(&dir) {
+                cleared.push(skip(&format!("cannot clear it: {error}")));
+                continue;
+            }
             let after = crate::gauges::free_bytes(root).unwrap_or(0);
             cleared.push(ClearedPath {
                 path: path.clone(),
