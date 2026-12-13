@@ -148,7 +148,7 @@ UNVERIFIED, each to be measured on the large repo (#175):
 |---|---|
 | When is a pushed head's CI green | Every name in `required_checks` is present and passed, and no check on the head is pending or failed. With an empty list: the checks that exist have all passed, and there is at least one |
 | At the merge step | The checks are read and judged again; a pending one waits and a failed one goes to the rerun path (#171) |
-| When is main red | A check named in `main_checks` failed on main's head. A check that is still running is not red (#164). A failed check outside the list is not red. With `main_checks` empty, which needs `required_checks` empty too, any failed check on main's head is red |
+| When is main red | A check named in `main_checks` failed on main's head, once every push workflow run on that commit has finished (order.md section 4, Which run decides main). A check that is still running is not red (#164), and nor is anything read while a push run on the head is queued, waiting or running. A failed check outside the list is not red. With `main_checks` empty, which needs `required_checks` empty too, any failed check on main's head is red |
 | A red check outside a `main_checks` that names at least one | One `alert` to flywheel per check name per day, naming the run. Main is not held |
 | What a red main holds | Every merge but a `fixes_main` ticket's (order.md section 4), while `red_main_holds_merges` is `true`, the default. With `red_main_holds_merges = false` a red main holds no merge; it is red still, so its alert, the `main_red` wait and its fix's place first in the order stay (order.md section 4 (Whether a red main holds merges)). The key changes with `yard config reload` |
 
