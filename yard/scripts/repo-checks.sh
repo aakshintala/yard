@@ -475,10 +475,8 @@ check_briefs() {
 *;;has;;It names each test you ran, with its command and result, and the test for any new behaviour
 *;;has;;or fail only in a test that also fails on main, named in `check`.
 *;;has;;as evidence it works
-*;;has;;`cargo test <module>`
-*;;has;;`cargo test --test <file>`
-*;;has;;one named test
-*;;has;;browser test that covers the change in place of all of `console/check.sh`
+*;;has;;one test file or one named test
+*;;has;;When you change a test file, run every test in that file, not a filtered subset.
 *;;lacks;;runs the full suite
 *;;has;;`yard slot run --
 
@@ -507,10 +505,8 @@ check_briefs() {
 *;;has;;It names each test you ran, with its command and result, and the test for any new behaviour
 *;;has;;or fail only in a test that also fails on main, named in `check`.
 *;;has;;as evidence it works
-*;;has;;`cargo test <module>`
-*;;has;;`cargo test --test <file>`
-*;;has;;one named test
-*;;has;;browser test that covers the change in place of all of `console/check.sh`
+*;;has;;one test file or one named test
+*;;has;;When you change a test file, run every test in that file, not a filtered subset.
 *;;lacks;;runs the full suite
 # A job that builds runs each build through `yard slot run`, so it holds a
 # build slot only while it builds (repos.md section 3).

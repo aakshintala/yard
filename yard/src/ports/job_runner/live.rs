@@ -247,8 +247,9 @@ pub struct LiveConfig {
     pub path: OsString,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
-    /// The installed brief templates, one `<kind>.md` per model job kind.
-    pub briefs: PathBuf,
+    /// The installed brief templates, one `<kind>.md` per model job kind:
+    /// `[jobs] briefs`, with the repo's own `briefs` over it file by file.
+    pub briefs: crate::briefs::Briefs,
     /// The list of each model job kind at each ticket tier, in preference
     /// order. A kind with none for a tier cannot start.
     pub models: HashMap<(JobKind, Tier), Vec<Model>>,
@@ -536,6 +537,12 @@ pub struct Order {
     /// job, for a merge repair, and for a repo with no `format`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// A model job's `ending.md` brief, unfilled: what a session that does
+    /// not get the job's environment is told so it can end its job, filled
+    /// in by its supervisor with the job's key, token file and address.
+    /// `None` for a job that runs no model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<String>,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -1873,6 +1880,7 @@ impl LiveJobRunner {
             head: None,
             permission: None,
             format: None,
+            ending: None,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -1948,12 +1956,12 @@ impl LiveJobRunner {
             (None, Some(_)) => MERGE_REVIEW_BRIEF.to_string(),
             (None, None) => format!("{}.md", spec.kind),
         };
-        let template = self.config.briefs.join(name);
-        let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
+        let briefs = &self.config.briefs;
+        let template = briefs.read(&name).map_err(failed)?;
+        order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
         if spec.kind == JobKind::Questions && spec.ticket_kind == TicketKind::Task {
-            let path = self.config.briefs.join(TASK_QUESTIONS_BRIEF);
-            let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
+            let section = briefs.read(TASK_QUESTIONS_BRIEF).map_err(failed)?;
             spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
         }
         order.restore = spec.lane.restore.clone();
@@ -1965,7 +1973,8 @@ impl LiveJobRunner {
             .map(|_| self.config.session_keep_days);
         if let Some(failure) = &spec.repair {
             let output = check_output(&self.config.state, &failure.log);
-            let section = repair_section(REPAIR_SECTION, failure, &output);
+            let repair = briefs.read(REPAIR_BRIEF).map_err(failed)?;
+            let section = repair_section(repair.trim_end(), failure, &output);
             // A repair that resumes the session that wrote the code is
             // sent the failure, what is new and how to end: it holds the
             // ticket and its own work already.
@@ -1974,7 +1983,7 @@ impl LiveJobRunner {
                 let end = fill(end, &spec, &self.config.base_branch);
                 order.prompt = Some(format!(
                     "{section}\n\n{}\n\n{end}",
-                    resumed_brief(news).trim_end()
+                    resumed_brief(briefs, news)?.trim_end()
                 ));
                 return Ok(order);
             }
@@ -1984,7 +1993,7 @@ impl LiveJobRunner {
         // what is new on the ticket in place of the ticket: the session read
         // the ticket and the repo docs already.
         if let Some(news) = &spec.lane.news {
-            spec.brief = resumed_brief(news);
+            spec.brief = resumed_brief(briefs, news)?;
             spec.docs = String::new();
         }
         order.prompt = Some(fill(&template, &spec, &self.config.base_branch));
@@ -2758,46 +2767,32 @@ fn check_state(ended: &str) -> JobState {
     }
 }
 
-/// The prompt for a model job: the kind's template with its placeholders
-/// filled. The brief goes in last, so text in it is never taken for a
-/// placeholder.
-/// The section a repair job's prompt gets: the failed tests, the end of
-/// the check's output and the path of its log. A repair resumes the
-/// session that wrote the code, so its rules are here and not in a brief of
-/// their own (`docs/design/pipeline.md`, section 5).
-pub const REPAIR_SECTION: &str = "## The local check failed
-
-Your last commit for this ticket failed the local check. Repair it in this worktree: make the check pass without weakening or deleting a test the ticket asked for. Change nothing else. Leave your changes uncommitted: yard commits them.
-
-Failed tests:
-
-{{tests}}
-The last lines of the check's output:
-
-```text
-{{output}}
-```
-
-The full log is at `{{log}}`.
-
-End through `yard job end` as the brief says, with the repair's form, which differs from the build's and the fix's: `done` gives `changed`, `check`, `left_out` and `weakened` for the branch as it now stands, and may give `traps` and `state`; it gives no `approach`, `rejected`, `claims` or `evidence`. A `question` and a `blocked` are as the brief says.";
+/// The section a repair job's prompt gets, in the briefs dir: the failed
+/// tests, the end of the check's output, the path of its log and the
+/// repair's end form. A repair resumes the session that wrote the code, so
+/// its rules are a section and not a brief of their own
+/// (`docs/design/pipeline.md`, section 5).
+pub const REPAIR_BRIEF: &str = "repair.md";
 
 /// The heading a brief's ending lines start under.
 const HOW_TO_END: &str = "## How to end";
 
-/// What a resumed session is told in place of the ticket: what is new on
-/// it since the session's last prompt.
-fn resumed_brief(news: &str) -> String {
-    let news = news.trim();
-    let news = match news.is_empty() {
-        true => "Nothing is new on the ticket since your last prompt.",
-        false => news,
-    };
-    format!(
-        "You hold this ticket, and what you did on it, from earlier in this session. \
-         What is new since your last prompt:\n\n{news}\n"
-    )
+/// What a resumed session is told in place of the ticket, in the briefs
+/// dir: `{{news}}` is what is new on it since the session's last prompt,
+/// empty when nothing is.
+pub const RESUMED_BRIEF: &str = "resumed.md";
+
+fn resumed_brief(briefs: &crate::briefs::Briefs, news: &str) -> Result<String, PortError> {
+    let text = briefs
+        .fill(RESUMED_BRIEF, &[("news", news.trim())])
+        .map_err(failed)?;
+    Ok(format!("{}\n", text.trim_end()))
 }
+
+/// What a session that does not get the job's environment is told so it
+/// can end its job, in the briefs dir: `{{facts}}`, `{{command}}` and
+/// `{{build}}` are filled in by the supervisor (`builtin.rs`).
+pub const ENDING_BRIEF: &str = "ending.md";
 
 /// The section a `task` ticket's question brief gets, in the briefs dir.
 pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
@@ -2861,6 +2856,9 @@ fn check_output(state: &Path, log: &str) -> String {
         .unwrap_or_else(|error| format!("(the log cannot be read: {error})"))
 }
 
+/// The prompt for a model job: the kind's template with its placeholders
+/// filled. The brief goes in last, so text in it is never taken for a
+/// placeholder.
 /// `base` is the repo's base branch, the value of `{{base}}`.
 fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
     let findings: String = spec

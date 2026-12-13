@@ -13,6 +13,8 @@ sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 
 yardd reads the briefs at run time and will not start without all of them.
 
+A repo may have its own briefs, which win file by file for its jobs (`docs/design/repos.md`, "A repo's own briefs"). For yard's own repo, install `deploy/briefs/yard/*.md` to `/usr/local/share/yard/briefs-yard/` and set `briefs = "/usr/local/share/yard/briefs-yard"` in its `[repos."<owner>/<name>"]` table.
+
 ## 2. Users and the socket group
 
 Each kind of process has its own user (`docs/design/identities.md`, section 3): `yardd` runs as `yard`, the worker as `yard-worker`, and every job, check and git command in a worktree as `yard-lane`, in the runner (section 9). No job runs as `yard`, so none can read the store or act as admin. Each role's session runs as its own `yard-role-<name>`, which the owner makes.
