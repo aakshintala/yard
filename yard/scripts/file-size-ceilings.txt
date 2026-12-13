@@ -596,3 +596,11 @@
 3662 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
+# t-719: System's hosts[].worker gains build, protocol and refused
+1732 yard/src/service/console.rs
+# t-719: yard status shows each worker host's build, protocol and refusal
+3437 yard/src/service/server.rs
+# t-719: the protocol refusal, the close-reason logs and their tests (with yard status); every Register literal names protocol and build
+3272 yard/src/service/workers.rs
+# t-719: each Register literal names protocol and build
+9380 yard/src/worker/tests.rs

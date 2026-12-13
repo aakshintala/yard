@@ -1812,6 +1812,54 @@ pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
     (json!({"hosts": hosts}), lines.join("\n"))
 }
 
+/// The build and protocol a host's worker runs (t-719): yardd's own for a
+/// host inside it; for a worker host, what its last `register` in this run
+/// named, with why yardd refused it, if it did. `None` before any.
+fn worker_of(
+    shared: &Shared,
+    name: &str,
+    in_process: bool,
+) -> Option<crate::ports::job_runner::remote::WorkerSent> {
+    use crate::worker::protocol::{BUILD, PROTOCOL, VERSION};
+    match in_process {
+        true => Some(crate::ports::job_runner::remote::WorkerSent {
+            version: VERSION.to_string(),
+            build: Some(BUILD.to_string()),
+            protocol: Some(PROTOCOL),
+            ..Default::default()
+        }),
+        false => shared.workers.sent(name),
+    }
+}
+
+fn worker_json(worker: &Option<crate::ports::job_runner::remote::WorkerSent>) -> Value {
+    worker.as_ref().map_or(Value::Null, |sent| {
+        json!({
+            "version": sent.version,
+            "build": sent.build,
+            "protocol": sent.protocol,
+            "refused": sent.refused,
+        })
+    })
+}
+
+/// `; worker build <b> protocol <n>`, and `; refused: <why>` after it.
+fn worker_line(worker: &Option<crate::ports::job_runner::remote::WorkerSent>) -> String {
+    let Some(sent) = worker else {
+        return "; worker build unknown".to_string();
+    };
+    let mut line = format!(
+        "; worker build {} protocol {}",
+        sent.build.as_deref().unwrap_or("unknown"),
+        sent.protocol
+            .map_or("unknown".to_string(), |n| n.to_string())
+    );
+    if let Some(why) = &sent.refused {
+        line.push_str(&format!("; refused: {why}"));
+    }
+    line
+}
+
 /// The `yard status` payload and its text: launching, red mains, running
 /// tickets, `parked` (the ids this host holds that are stopped; the text
 /// line `holding a lane while parked: <ids>`, left out when there are
@@ -1906,6 +1954,7 @@ pub fn status(
             sizes.insert(0, format!("disks: {}", disks.join(", ")));
         }
         let test_threads = test_threads_of(config, shared, name);
+        let worker = worker_of(shared, name, in_process);
         // A worker host's token, when it needs saying; yardd's own host
         // has no worker.
         let token = match in_process {
@@ -1927,6 +1976,7 @@ pub fn status(
             "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
             "worker_token": super::workers::TokenState::json(token),
+            "worker": worker_json(&worker),
         }));
         let standing = match (connected, down_since) {
             (true, _) => "connected".to_string(),
@@ -1954,6 +2004,7 @@ pub fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        host_lines.push(worker_line(&worker));
         if let Some(token) = token {
             host_lines.push(format!("; {}", token.line(name)));
         }
@@ -1967,18 +2018,21 @@ pub fn status(
     if shared.workers.get(review).is_some() {
         let review_slots = shared.slots(review);
         let cap = dispatcher::job_caps(&store, config, shared, review, 0)?.cap;
+        let worker = worker_of(shared, review, false);
         hosts.push(json!({
             "name": review,
             "connected": true,
             "in_process": false,
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
             "test_threads": test_threads_of(config, shared, review),
+            "worker": worker_json(&worker),
         }));
         host_lines.push(format!(
-            "\nhost {review}: connected; jobs {}; test_threads {}",
+            "\nhost {review}: connected; jobs {}; test_threads {}{}",
             jobs_text(&review_slots, cap),
             test_threads_of(config, shared, review)
-                .map_or("unknown".to_string(), |n| n.to_string())
+                .map_or("unknown".to_string(), |n| n.to_string()),
+            worker_line(&worker)
         ));
     }
     let unplaced: Vec<_> = state

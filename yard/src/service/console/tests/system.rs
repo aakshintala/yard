@@ -758,7 +758,13 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     );
     assert_eq!(
         lane_host["worker"],
-        json!({"version": crate::worker::protocol::VERSION, "threads": 4})
+        json!({
+            "version": crate::worker::protocol::VERSION,
+            "build": crate::worker::protocol::BUILD,
+            "protocol": crate::worker::protocol::PROTOCOL,
+            "refused": null,
+            "threads": 4,
+        })
     );
     // A worker that never connected: not connected, no time, nothing sent.
     let mac = host(&value, "mac");
@@ -811,9 +817,23 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
         fake.load(std::sync::atomic::Ordering::SeqCst)
     }));
     assert!(workers.insert(connection.clone()));
-    workers.note_version("mac", crate::worker::protocol::VERSION);
+    workers.note_sent(
+        "mac",
+        crate::ports::job_runner::remote::WorkerSent {
+            version: crate::worker::protocol::VERSION.to_string(),
+            build: Some("170a8577".to_string()),
+            protocol: Some(crate::worker::protocol::PROTOCOL),
+            ..Default::default()
+        },
+    );
     workers.note_threads("mac", Some(3));
-    let sent = json!({"version": crate::worker::protocol::VERSION, "threads": 3});
+    let sent = json!({
+        "version": crate::worker::protocol::VERSION,
+        "build": "170a8577",
+        "protocol": crate::worker::protocol::PROTOCOL,
+        "refused": null,
+        "threads": 3,
+    });
     let mac = host(&read(&config), "mac");
     assert_eq!(mac["connected"], true);
     assert_eq!(mac["since"], 1_700_000_000_000_i64);
@@ -829,7 +849,7 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     workers.note_version("mac", "9.9.9");
     assert_eq!(
         host(&read(&config), "mac")["worker"],
-        json!({"version": "9.9.9", "threads": null}),
+        json!({"version": "9.9.9", "build": null, "protocol": null, "refused": null, "threads": null}),
     );
 }
 
@@ -861,7 +881,12 @@ fn api_system_keeps_the_last_worker_and_when_it_went_across_a_restart() {
         .unwrap();
     assert_eq!(mac["connected"], false);
     assert_eq!(mac["since"], 12_345);
-    assert_eq!(mac["worker"], json!({"version": "9.9.9", "threads": 3}));
+    // The store keeps the version alone: build, protocol and refusal are
+    // known again at the worker's next register.
+    assert_eq!(
+        mac["worker"],
+        json!({"version": "9.9.9", "build": null, "protocol": null, "refused": null, "threads": 3})
+    );
 }
 
 #[test]

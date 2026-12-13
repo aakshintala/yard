@@ -24,12 +24,14 @@ use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
-use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, TokenLive};
+use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, TokenLive, WorkerSent};
 use crate::ports::job_runner::{JobHandle, JobKind};
 
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, ReviewAnswer, Store, StoreError, TicketState};
 use crate::types::TicketId;
-use crate::worker::protocol::{GitCall, JobDirState, JobEntry, Message, VERSION};
+use crate::worker::protocol::{
+    BUILD, GitCall, JobDirState, JobEntry, Message, PROTOCOL, UNKNOWN_BUILD, VERSION,
+};
 use crate::worker::{key_kind, key_ticket};
 
 /// How long a failed reservation waits before it tries again.
@@ -298,47 +300,60 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let (host, proof, jobs, guards, pinned, tools, version) =
-            match self.read_register(&mut reader) {
-                Ok(Some(message)) => match self.check(&message) {
-                    Ok((host, proof)) => match message {
-                        Message::Register {
-                            jobs,
-                            guards,
-                            pinned,
-                            tools,
-                            version,
-                            ..
-                        } => (host, proof, jobs, guards, pinned, tools, version),
-                        _ => (host, proof, Vec::new(), None, false, None, String::new()),
-                    },
-                    Err(refusal) => {
-                        eprintln!("yardd: refused a worker: {}", refusal.detail);
-                        let reason = match refusal.proven {
-                            true => refusal.detail,
-                            false => REFUSED.to_string(),
-                        };
-                        let connection = Connection::new("", writer);
-                        let _ = connection.send(&Message::Refused { reason });
-                        connection.close();
-                        return;
+        let (host, proof, jobs, guards, pinned, tools, sent) = match self.read_register(&mut reader)
+        {
+            Ok(Some(message)) => match self.check(&message) {
+                Ok((host, proof)) => match message {
+                    Message::Register {
+                        jobs,
+                        guards,
+                        pinned,
+                        tools,
+                        version,
+                        protocol,
+                        build,
+                        ..
+                    } => {
+                        let sent = sent_of(version, protocol, &build, None);
+                        (host, proof, jobs, guards, pinned, tools, sent)
                     }
+                    _ => (
+                        host,
+                        proof,
+                        Vec::new(),
+                        None,
+                        false,
+                        None,
+                        WorkerSent::default(),
+                    ),
                 },
-                Ok(None) => return,
-                Err(Unread::Quiet(detail)) => {
-                    eprintln!("yardd: a worker's register was not read: {detail}");
-                    return;
-                }
-                Err(Unread::Refused { detail, reason }) => {
-                    eprintln!("yardd: refused a worker: {detail}");
+                Err(refusal) => {
+                    eprintln!("yardd: refused a worker: {}", refusal.detail);
+                    let reason = match refusal.proven {
+                        true => refusal.detail,
+                        false => REFUSED.to_string(),
+                    };
                     let connection = Connection::new("", writer);
-                    let _ = connection.send(&Message::Refused {
-                        reason: reason.unwrap_or_else(|| REFUSED.to_string()),
-                    });
+                    let _ = connection.send(&Message::Refused { reason });
                     connection.close();
                     return;
                 }
-            };
+            },
+            Ok(None) => return,
+            Err(Unread::Quiet(detail)) => {
+                eprintln!("yardd: a worker's register was not read: {detail}");
+                return;
+            }
+            Err(Unread::Refused { detail, reason }) => {
+                eprintln!("yardd: refused a worker: {detail}");
+                let connection = Connection::new("", writer);
+                let _ = connection.send(&Message::Refused {
+                    reason: reason.unwrap_or_else(|| REFUSED.to_string()),
+                });
+                connection.close();
+                return;
+            }
+        };
         place.registered();
         reader.get_mut().until = None;
         if stream.set_read_timeout(Some(self.silence)).is_err() {
@@ -349,8 +364,9 @@ impl Listener {
         connection.set_tools(pinned, tools);
         // What `yard settings` prints of the host (settings.md, "Worker
         // files").
-        connection.set_version(&version);
+        connection.set_version(&sent.version);
         let refuse = |reason: String| {
+            eprintln!("yardd: refused {host}'s worker: {reason}");
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
         };
@@ -443,7 +459,8 @@ impl Listener {
         if !self.shared.workers.insert(connection.clone()) {
             return refuse(format!("a worker for {host} is already connected"));
         }
-        self.shared.workers.note_version(&host, &version);
+        let version = sent.version.clone();
+        self.shared.workers.note_sent(&host, sent);
         self.keep_worker(|store| store.worker_registered(&host, &version));
         drop(registering);
         // Lines read during the cleanup are taken now, each while the token
@@ -471,11 +488,23 @@ impl Listener {
         // Opened at the review worker's first answer, and kept for the
         // connection: what its receipts are written to.
         let mut stores: (Option<Store>, Option<Store>) = (None, None);
-        while let Ok(Some(message)) = read_message(&mut reader, MAX_LINE) {
+        // Each way out says why in yardd's log (t-719): a line it cannot
+        // read, silence, the worker's own close, or its token.
+        loop {
+            let message = match read_message(&mut reader, MAX_LINE) {
+                Ok(Some(message)) => message,
+                Ok(None) => {
+                    eprintln!("yardd: {host}'s worker closed its connection");
+                    break;
+                }
+                Err(error) => {
+                    eprintln!("yardd: closing {host}'s connection: {}", closed_by(&error));
+                    break;
+                }
+            };
             // A worker registered with the file is closed at its first
             // heartbeat once a `worker:<host>` token is issued.
             if self.superseded(&proof, &host, &message) {
-                eprintln!("yardd: closing {host}'s connection: a worker token was issued");
                 refuse("a worker token was issued for this host: register with it".to_string());
                 break;
             }
@@ -485,6 +514,9 @@ impl Listener {
             let taken = connection
                 .gated(|| self.take(&connection, &host, review, expires_at, message, &mut stores));
             if taken.is_none() {
+                eprintln!(
+                    "yardd: closing {host}'s connection: its token was revoked or has expired"
+                );
                 break;
             }
         }
@@ -946,6 +978,8 @@ impl Listener {
             host,
             token,
             version,
+            protocol,
+            build,
             scope,
             ..
         } = message
@@ -954,8 +988,18 @@ impl Listener {
                 "the first line was not register: {message:?}"
             )));
         };
+        // Once the token is proven, a worker that cannot read yardd's
+        // messages is told why, and the host shows it (t-719).
+        let speaks = |host: &str| {
+            let refused = skew(version, *protocol, build);
+            if let Some(reason) = &refused {
+                let sent = sent_of(version.clone(), *protocol, build, Some(reason.clone()));
+                self.shared.workers.note_sent(host, sent);
+            }
+            refused.map_or(Ok(()), |reason| Err(Refusal::proven(reason)))
+        };
         if scope.review {
-            return self.check_review(token, version);
+            return self.check_review(token, || speaks(REVIEW_WORKER));
         }
         let config = self.config.get();
         let Some(configured) = config.hosts.get(host) else {
@@ -999,11 +1043,7 @@ impl Listener {
                 Proof::File
             }
         };
-        if version != VERSION {
-            return Err(Refusal::proven(format!(
-                "worker version {version} is not yardd's {VERSION}"
-            )));
-        }
+        speaks(host)?;
         Ok((host.clone(), proof))
     }
 
@@ -1011,7 +1051,11 @@ impl Listener {
     /// is a store token of [`REVIEW_WORKER`] with `scope.review`, and it is
     /// taken only once `yard review trust-on` has run. It connects as the
     /// host [`REVIEW_WORKER`].
-    fn check_review(&self, token: &str, version: &str) -> Result<(String, Proof), Refusal> {
+    fn check_review(
+        &self,
+        token: &str,
+        speaks: impl FnOnce() -> Result<(), Refusal>,
+    ) -> Result<(String, Proof), Refusal> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
         let hash = super::actor::hash(token);
@@ -1022,11 +1066,7 @@ impl Listener {
                 "no live review worker token with review scope".to_string(),
             ));
         };
-        if version != VERSION {
-            return Err(Refusal::proven(format!(
-                "worker version {version} is not yardd's {VERSION}"
-            )));
-        }
+        speaks()?;
         if !store
             .review_trusted()
             .map_err(|e| Refusal::proven(e.to_string()))?
@@ -1251,9 +1291,64 @@ fn read_message(reader: &mut impl BufRead, max: u64) -> std::io::Result<Option<M
     if line.is_empty() {
         return Ok(None);
     }
-    serde_json::from_str(&line)
-        .map(Some)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    serde_json::from_str(&line).map(Some).map_err(|error| {
+        let kind = serde_json::from_str::<serde_json::Value>(&line)
+            .ok()
+            .and_then(|value| value.get("type")?.as_str().map(str::to_string));
+        let what = match kind {
+            Some(kind) => format!("a `{kind}` message it could not read"),
+            None => "a line that is no message".to_string(),
+        };
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{what} ({} bytes): {error}", line.len()),
+        )
+    })
+}
+
+/// Why a worker that sent `version`, `protocol` and `build` cannot be
+/// served, or `None` when it speaks yardd's protocol at yardd's version.
+/// The protocol is the rule: a build that changes a message raises it, where
+/// the crate version stays (t-719). A register with no `protocol` is
+/// protocol 0.
+fn skew(version: &str, protocol: u32, build: &str) -> Option<String> {
+    let build = match build {
+        "" => UNKNOWN_BUILD,
+        build => build,
+    };
+    if protocol != PROTOCOL {
+        return Some(format!(
+            "worker build {build} speaks protocol {protocol}; yardd {BUILD} needs {PROTOCOL}: \
+             upgrade the worker"
+        ));
+    }
+    (version != VERSION).then(|| format!("worker version {version} is not yardd's {VERSION}"))
+}
+
+/// What a worker's `register` says of itself, as `GET /api/system` and
+/// `yard status` show it.
+fn sent_of(version: String, protocol: u32, build: &str, refused: Option<String>) -> WorkerSent {
+    WorkerSent {
+        version,
+        threads: None,
+        build: Some(match build {
+            "" => UNKNOWN_BUILD.to_string(),
+            build => build.to_string(),
+        }),
+        protocol: Some(protocol),
+        refused,
+    }
+}
+
+/// Why reading a registered worker's next line failed, for yardd's log.
+fn closed_by(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+            "the worker was silent past the heartbeat timeout".to_string()
+        }
+        std::io::ErrorKind::InvalidData => error.to_string(),
+        _ => format!("reading from it failed: {error}"),
+    }
 }
 
 /// Run `attempt` until it succeeds (`true`), pausing `pause` after each
@@ -1355,14 +1450,29 @@ mod tests {
         Config::parse(&text, dir).unwrap()
     }
 
-    /// Send a `register` for `host` with `token` and return yardd's answer
-    /// line.
+    /// Send a `register` for `host` with `token` from a worker of this build
+    /// and return yardd's answer line.
+    fn register_now(addr: &str, host: &str, token: &str) -> String {
+        register_as(addr, host, token, PROTOCOL, BUILD)
+    }
+
+    /// Send the `register` of a worker built before `protocol` and `build`
+    /// were sent, at yardd's crate version, as the box's worker was on
+    /// 12-13 (t-719), and return yardd's answer line.
     fn register(addr: &str, host: &str, token: &str) -> String {
+        register_as(addr, host, token, 0, "")
+    }
+
+    /// Send a `register` for `host` with `token` from a worker that speaks
+    /// `protocol` at `build`, and return yardd's answer line.
+    fn register_as(addr: &str, host: &str, token: &str, protocol: u32, build: &str) -> String {
         let mut stream = connect(addr);
         let message = Message::Register {
             host: host.to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
+            protocol,
+            build: build.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
@@ -1384,6 +1494,8 @@ mod tests {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
@@ -1413,6 +1525,8 @@ mod tests {
             host: "lane-host".to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
@@ -1467,6 +1581,120 @@ mod tests {
         assert!(answer.contains("worker version 0.0.0-skew"), "{answer}");
     }
 
+    /// A worker of an older build with the same crate version (it sends no
+    /// `protocol`) cannot read yardd's newer calls: it is refused, naming both
+    /// builds (t-719).
+    #[test]
+    fn a_register_with_no_protocol_is_refused_as_protocol_0() {
+        let (dir, addr) = listening("no-protocol", TOKEN);
+        let answer = register(&addr, "lane-host", TOKEN);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(answer.contains("\"type\":\"refused\""), "{answer}");
+        assert!(answer.contains("protocol 0"), "{answer}");
+    }
+
+    /// A worker of another protocol is refused once its token is proven,
+    /// with both builds named, and the host shows it as not connected with
+    /// that reason and the worker's build (t-719).
+    #[test]
+    fn a_register_of_another_protocol_is_refused_naming_both_builds() {
+        let (dir, addr, shared, config) = issued_listener("other-protocol", true);
+        let clock: Arc<dyn crate::ports::clock::Clock> = Arc::new(SystemClock);
+        let status = || crate::service::server::status(&config, &clock, &shared).unwrap();
+        let answer = register_as(&addr, "lane-host", TOKEN, PROTOCOL + 1, "170a8577");
+        let wanted = format!(
+            "worker build 170a8577 speaks protocol {}; yardd {BUILD} needs {PROTOCOL}: \
+             upgrade the worker",
+            PROTOCOL + 1
+        );
+        assert!(answer.contains("\"type\":\"refused\""), "{answer}");
+        assert!(answer.contains(&wanted), "{answer}");
+        assert!(shared.workers.get("lane-host").is_none());
+        let sent = shared
+            .workers
+            .sent("lane-host")
+            .expect("the refused worker is noted");
+        assert_eq!(sent.build.as_deref(), Some("170a8577"));
+        assert_eq!(sent.protocol, Some(PROTOCOL + 1));
+        assert_eq!(sent.refused.as_deref(), Some(wanted.as_str()));
+        let (value, text) = status();
+        assert!(
+            text.contains(&format!(
+                "; worker build 170a8577 protocol {}; refused: {wanted}",
+                PROTOCOL + 1
+            )),
+            "{text}"
+        );
+        let lane = |value: &serde_json::Value| {
+            value["hosts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|host| host["name"] == "lane-host")
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(lane(&value)["connected"], serde_json::json!(false));
+        assert_eq!(
+            lane(&value)["worker"]["build"],
+            serde_json::json!("170a8577")
+        );
+        assert_eq!(lane(&value)["worker"]["refused"], serde_json::json!(wanted));
+        // A worker of this build registers, and the refusal is gone.
+        assert!(register_now(&addr, "lane-host", TOKEN).contains("registered"));
+        // yardd notes the worker just after its `registered` goes out.
+        wait_until("the lane host's new worker noted", || {
+            shared
+                .workers
+                .sent("lane-host")
+                .is_some_and(|sent| sent.refused.is_none())
+        });
+        let sent = shared.workers.sent("lane-host").unwrap();
+        assert_eq!(sent.build.as_deref(), Some(BUILD));
+        assert_eq!(sent.protocol, Some(PROTOCOL));
+        assert_eq!(sent.refused, None);
+        let (_, text) = status();
+        assert!(
+            text.contains(&format!("; worker build {BUILD} protocol {PROTOCOL}")),
+            "{text}"
+        );
+        assert!(!text.contains("refused:"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The protocol is read only after the token: an old worker with a wrong
+    /// token is told only `refused`, and the host notes nothing of it.
+    #[test]
+    fn an_old_worker_with_a_wrong_token_is_told_only_refused() {
+        let (dir, addr, shared, _config) = issued_listener("old-wrong-token", true);
+        let answer = register(&addr, "lane-host", "a-wrong-token");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(answer.contains("\"type\":\"refused\""), "{answer}");
+        assert!(!answer.contains("protocol"), "{answer}");
+        assert_eq!(shared.workers.sent("lane-host"), None);
+    }
+
+    /// A line yardd cannot read names the message type it carried, for the
+    /// log line that says why the connection closed; silence says silence.
+    #[test]
+    fn why_a_connection_closed_names_the_message_or_the_silence() {
+        let line = "{\"type\":\"no_such_call\",\"id\":3}\n";
+        let error = read_message(&mut line.as_bytes(), MAX_LINE).unwrap_err();
+        let why = closed_by(&error);
+        assert!(
+            why.contains("a `no_such_call` message it could not read"),
+            "{why}"
+        );
+        let error = read_message(&mut "not json\n".as_bytes(), MAX_LINE).unwrap_err();
+        assert!(closed_by(&error).contains("a line that is no message"));
+        let silent = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+        assert!(
+            closed_by(&silent).contains("silent"),
+            "{}",
+            closed_by(&silent)
+        );
+    }
+
     /// A line over `MAX_REGISTER` that is no register at all is refused.
     #[test]
     fn a_long_line_that_is_not_a_register_is_refused() {
@@ -1511,6 +1739,8 @@ mod tests {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
@@ -1544,6 +1774,8 @@ mod tests {
             host: "review".to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
             guards: Some(Vec::new()),
@@ -1625,6 +1857,8 @@ mod tests {
             host: "lane-host".to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
@@ -1741,7 +1975,7 @@ mod tests {
         gone(&shared);
 
         let id = issue(&config, "worker:lane-host", ISSUED, Some(30 * DAY));
-        let line = register(&addr, "lane-host", TOKEN);
+        let line = register_now(&addr, "lane-host", TOKEN);
         assert!(
             line.contains("refused"),
             "the file, once a row exists: {line}"
@@ -1755,15 +1989,15 @@ mod tests {
 
         let other = "yard_worker_other-host-token-for-the-tests";
         issue(&config, "worker:other-host", other, None);
-        assert!(register(&addr, "lane-host", other).contains("refused"));
+        assert!(register_now(&addr, "lane-host", other).contains("refused"));
         let role = "yard_role_flywheel-token-for-the-worker-tests";
         issue(&config, "role:flywheel", role, None);
-        assert!(register(&addr, "lane-host", role).contains("refused"));
+        assert!(register_now(&addr, "lane-host", role).contains("refused"));
 
         store_of(&config)
             .revoke_tokens(&crate::store::Revoke::Id(id), "admin")
             .unwrap();
-        assert!(register(&addr, "lane-host", ISSUED).contains("refused"));
+        assert!(register_now(&addr, "lane-host", ISSUED).contains("refused"));
     }
 
     /// yardd starts with no token file; with no row either, every register
@@ -1772,13 +2006,13 @@ mod tests {
     fn with_no_file_yardd_starts_and_registers_once_a_token_is_issued() {
         let (_dir, addr, _shared, config) = issued_listener("no-file", false);
         check_tokens(&config, &store_of(&config)).unwrap();
-        assert!(register(&addr, "lane-host", TOKEN).contains("refused"));
+        assert!(register_now(&addr, "lane-host", TOKEN).contains("refused"));
         assert_eq!(
             token_state(&store_of(&config), "lane-host").unwrap(),
             Some(TokenState::NotIssued)
         );
         issue(&config, "worker:lane-host", ISSUED, None);
-        assert!(register(&addr, "lane-host", ISSUED).contains("registered"));
+        assert!(register_now(&addr, "lane-host", ISSUED).contains("registered"));
     }
 
     /// A link taken on the file keeps its acks until a row appears, and
@@ -2060,7 +2294,7 @@ mod tests {
         assert!(taken);
         refused_and_closed(&mut reader, "refusal after the rotated token's use");
         gone(&shared);
-        assert!(register(&addr, "lane-host", next).contains("registered"));
+        assert!(register_now(&addr, "lane-host", next).contains("registered"));
     }
 
     /// `yard status` gives each worker host's token one line and a
@@ -2241,6 +2475,8 @@ mod tests {
             host: "review".to_string(),
             token,
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
             guards: Some(Vec::new()),
@@ -2302,6 +2538,8 @@ mod tests {
             host: "review".to_string(),
             token,
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
             guards: Some(Vec::new()),
@@ -2371,7 +2609,7 @@ mod tests {
         };
         std::thread::spawn(move || listener.serve(tcp));
         // The answer comes after the slots close, so the cap is 0 by now.
-        let answer = register(&addr, "lane-host", TOKEN);
+        let answer = register_now(&addr, "lane-host", TOKEN);
         assert!(answer.contains("registered"), "{answer}");
         assert_eq!(shared.slots("lane-host").cap(), 0);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2390,8 +2628,8 @@ mod tests {
     #[test]
     fn a_refusal_before_the_token_is_proven_says_only_refused() {
         let (dir, addr) = listening("refusals", TOKEN);
-        let known = register(&addr, "lane-host", "a-wrong-token");
-        let unknown = register(&addr, "no-such-host", "a-wrong-token");
+        let known = register_now(&addr, "lane-host", "a-wrong-token");
+        let unknown = register_now(&addr, "no-such-host", "a-wrong-token");
         assert_eq!(known, "{\"type\":\"refused\",\"reason\":\"refused\"}\n");
         assert_eq!(known, unknown);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2400,7 +2638,7 @@ mod tests {
     #[test]
     fn an_empty_or_short_token_file_accepts_no_token() {
         let (dir, addr) = listening("empty-token", "\n");
-        let answer = register(&addr, "lane-host", "");
+        let answer = register_now(&addr, "lane-host", "");
         assert_eq!(answer, "{\"type\":\"refused\",\"reason\":\"refused\"}\n");
         let short = config(&dir, "127.0.0.1:1", "short\n");
         let store = store_of(&short);
@@ -2444,6 +2682,8 @@ mod tests {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
@@ -2563,6 +2803,8 @@ mod tests {
             host: "review".to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
             guards: Some(Vec::new()),

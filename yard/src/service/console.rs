@@ -1094,6 +1094,9 @@ impl Console {
                     up_since,
                     json!({
                         "version": crate::worker::protocol::VERSION,
+                        "build": crate::worker::protocol::BUILD,
+                        "protocol": crate::worker::protocol::PROTOCOL,
+                        "refused": null,
                         "threads": crate::config::Host::test_threads_of(&config, name),
                     }),
                 ),
@@ -1107,11 +1110,25 @@ impl Console {
                         },
                     },
                     match workers.sent(name) {
-                        Some(sent) => json!({"version": sent.version, "threads": sent.threads}),
-                        None => store.host_worker(name)?.map_or(
-                            Value::Null,
-                            |kept| json!({"version": kept.version, "threads": kept.threads}),
-                        ),
+                        // The build and protocol its register named, and
+                        // why yardd refused it, if it did (t-719).
+                        Some(sent) => json!({
+                            "version": sent.version,
+                            "build": sent.build,
+                            "protocol": sent.protocol,
+                            "refused": sent.refused,
+                            "threads": sent.threads,
+                        }),
+                        // After a restart the store keeps the version alone.
+                        None => store.host_worker(name)?.map_or(Value::Null, |kept| {
+                            json!({
+                                "version": kept.version,
+                                "build": null,
+                                "protocol": null,
+                                "refused": null,
+                                "threads": kept.threads,
+                            })
+                        }),
                     },
                 ),
             };
