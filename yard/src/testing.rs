@@ -107,13 +107,14 @@ mod tests {
         assert!(shared_path("x").starts_with(shared_root()));
     }
 
-    /// Two children get two homes and two temp dirs: what one writes under
-    /// `$HOME` or a fixed name under `$TMPDIR`, the next does not see.
+    /// Two children get two homes: what one writes under `$HOME`, the next
+    /// does not see. They share one `TMPDIR`, this process's [`child_tmp`],
+    /// so the macOS git shim reuses its cache there.
     #[test]
-    fn a_child_writes_to_a_home_and_temp_dir_no_other_child_sees() {
+    fn a_child_writes_to_a_home_no_other_child_sees_and_shares_one_temp_dir() {
         let run = || {
             let out = command("sh")
-                .args(["-c", "ls -A \"$HOME\" \"$TMPDIR\"; touch \"$HOME/probe\" \"$TMPDIR/probe\"; echo $HOME $TMPDIR"])
+                .args(["-c", "ls -A \"$HOME\"; touch \"$HOME/probe\"; echo $HOME; echo $TMPDIR"])
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{out:?}");
@@ -123,8 +124,41 @@ mod tests {
         for out in [&first, &second] {
             assert!(!out.contains("probe"), "left by another child: {out}");
         }
-        let places = |out: &str| out.lines().last().unwrap().to_string();
-        assert_ne!(places(&first), places(&second));
+        let lines = |out: &str| -> Vec<String> { out.lines().map(String::from).collect() };
+        let (first, second) = (lines(&first), lines(&second));
+        let n = first.len();
+        assert_ne!(first[n - 2], second[second.len() - 2], "one home for two children");
+        assert_eq!(first[n - 1], second[second.len() - 1]);
+        assert_eq!(Path::new(&first[n - 1]), child_tmp());
+        assert!(child_tmp().starts_with(temp_root()));
+    }
+
+    /// `git --version` through [`command`] costs well under the ~59 ms a call
+    /// the macOS shim took when every child had a new `TMPDIR` (~12 ms with
+    /// the shared one). A timing, so a host opts in with `YARD_TIME_GIT=1`
+    /// on an idle Mac: under load, or on Linux, which has no shim, the figure
+    /// says nothing about this.
+    #[test]
+    fn git_through_command_is_fast_on_macos() {
+        if opt_in("YARD_TIME_GIT").is_none() {
+            eprintln!("skipped: set YARD_TIME_GIT=1 to time git through command()");
+            return;
+        }
+        let git = || {
+            let status = command("/usr/bin/git").arg("--version").status().unwrap();
+            assert!(status.success());
+        };
+        git();
+        let calls = 20;
+        let start = std::time::Instant::now();
+        for _ in 0..calls {
+            git();
+        }
+        let each = start.elapsed() / calls;
+        eprintln!("git --version through command(): {each:?} a call");
+        if cfg!(target_os = "macos") {
+            assert!(each < std::time::Duration::from_millis(20), "{each:?} a call");
+        }
     }
 
     /// The build gets the SQLite flags and incremental setting this crate
